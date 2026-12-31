@@ -14,6 +14,7 @@ import {
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
+import { canonicalLockPath } from './lib/lock-path.mjs';
 import { walkTree } from './lib/walk-tree.mjs';
 import {
   replaceUserFile,
@@ -23,8 +24,9 @@ import {
 // Every user file that holds profile facts an agent reads. article-digest.md and
 // data/career-profile.yml carry the same employers, schools and project names as
 // cv.md, so leaving them out left those values readable after a scrub (#8317).
-// config/privacy.yml `workspace_files:` adds the user's own files.
-const USER_FILES = ['cv.md', 'config/profile.yml', 'modes/_profile.md', 'article-digest.md', 'data/career-profile.yml'];
+// modes/_brief.md opens with the candidate's name and location, and triage reads
+// it in place of cv.md. config/privacy.yml `workspace_files:` adds the user's own files.
+const USER_FILES = ['cv.md', 'config/profile.yml', 'modes/_profile.md', 'modes/_brief.md', 'article-digest.md', 'data/career-profile.yml'];
 const TOKEN_MAP_NAME = '.pii-token-map.json';
 // Status reads only text files this size or smaller when it looks for configured values.
 const STATUS_MAX_BYTES = 2 * 1024 * 1024;
@@ -63,7 +65,7 @@ function isInside(dir, target) {
 /** True when `rel` is the token map under another name (a symbolic link to it). */
 function isTokenMapAlias(rel) {
   try {
-    return fs.realpathSync(path.resolve(root, rel)) === fs.realpathSync(tokenMapPath);
+    return canonicalLockPath(path.resolve(root, rel)) === canonicalLockPath(tokenMapPath);
   } catch {
     return false;
   }
@@ -71,14 +73,15 @@ function isTokenMapAlias(rel) {
 
 /**
  * True when `rel` resolves inside the data root once symbolic links are
- * followed. A path that does not exist yet is judged by its nearest existing
- * folder, so `notes/me.md` under a `notes` link to another folder is outside.
+ * followed, the way replaceUserFile() follows them. A path that does not exist
+ * yet is judged by its nearest existing folder, so `notes/me.md` under a `notes`
+ * link to another folder is outside.
  */
 function resolvesInsideRoot(rel) {
   let p = path.resolve(root, rel);
   for (;;) {
     try {
-      return isInside(fs.realpathSync(root), fs.realpathSync(p));
+      return isInside(canonicalLockPath(root), canonicalLockPath(p));
     } catch (err) {
       if (err.code !== 'ENOENT' || path.dirname(p) === p) return false;
       p = path.dirname(p);
@@ -89,7 +92,8 @@ function resolvesInsideRoot(rel) {
 /**
  * The files scrub, restore and status work on: the defaults, the config's
  * workspace_files, and (for restore) every file the map says it tokenized, so a
- * file dropped from the config is still restored.
+ * file dropped from the config is still restored. `refused` lists the map's
+ * entries that are skipped, because their tokens still need the map.
  */
 function workspaceFiles(config, map) {
   // A link to the token map is never a workspace file, whatever its name: scrub
@@ -104,17 +108,23 @@ function workspaceFiles(config, map) {
   const files = USER_FILES.filter((f) => !isAlias(f, 'default file'));
   // Paths the user listed: a missing one is reported, a missing default is not.
   const listed = new Set();
+  const refused = new Set();
   // Every extra path, from the config or from a token map, stays inside the data
   // root and is never the token map itself: restore writes to these paths.
   const add = (f, source) => {
     if (typeof f !== 'string') return;
+    const refuse = () => { if (source === 'token map __files__') refused.add(f); };
     const rel = path.posix.normalize(f.replace(/\\/g, '/'));
     if (path.isAbsolute(f) || rel === '.' || rel === '..' || rel.startsWith('../') || rel === TOKEN_MAP_NAME
         || path.resolve(root, rel) === tokenMapPath) {
       console.warn(`[privacy] WARNING: ${source} entry "${f}" is not a file inside the data root; skipped.`);
+      refuse();
       return;
     }
-    if (isAlias(rel, `${source} entry`)) return;
+    if (isAlias(rel, `${source} entry`)) {
+      refuse();
+      return;
+    }
     if (source === 'workspace_files') listed.add(rel);
     if (files.includes(rel)) return;
     // The default files may be links on purpose (a cv.md kept elsewhere); an
@@ -122,13 +132,14 @@ function workspaceFiles(config, map) {
     if (!resolvesInsideRoot(rel)) {
       console.warn(`[privacy] WARNING: ${source} entry "${f}" leads outside the data root through a symbolic link; skipped.`);
       listed.delete(rel);
+      refuse();
       return;
     }
     files.push(rel);
   };
   for (const f of config?.workspaceFiles ?? []) add(f, 'workspace_files');
   for (const f of Array.isArray(map?.__files__) ? map.__files__ : []) add(f, 'token map __files__');
-  return { files, listed };
+  return { files, listed, refused };
 }
 
 /**
@@ -179,6 +190,15 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const METADATA_KEYS = new Set(['__files__', '__restored__']);
 const isTokenKey = (k) => !METADATA_KEYS.has(k);
+/** A token that ends in its number, so a digit right after it would read as part of it. */
+const isNumericToken = (k) => /^PRIVACY_VALUE_\d+$/.test(k);
+
+/** True when `token` itself stands in `text`, not a longer token that starts with it. */
+function holdsToken(text, token) {
+  if (isNumericToken(token)) return new RegExp(`${token}(?!\\d)`).test(text);
+  if (/^PRIVACY_VALUE_\d+_$/.test(token)) return text.includes(token);
+  return new RegExp(`\\b${escapeRe(token)}\\b`).test(text);
+}
 
 function loadTokenMap(explicitPath) {
   const mapPath = explicitPath ?? tokenMapPath;
@@ -214,7 +234,7 @@ function scrub(text, guard, map) {
       if (n > maxIndex) maxIndex = n;
     }
   }
-  for (const match of text.matchAll(/\bPRIVACY_VALUE_(\d+)\b/g)) {
+  for (const match of text.matchAll(/PRIVACY_VALUE_(\d+)/g)) {
     const n = Number(match[1]);
     if (n > maxIndex) maxIndex = n;
   }
@@ -317,7 +337,12 @@ function scrub(text, guard, map) {
   for (const span of taken.filter((sp) => sp.value).sort((a, b) => a.order - b.order)) {
     const matched = text.slice(span.start, span.end);
     // Reuse an existing token only when the spelling and casing match exactly.
-    const existing = Object.entries(map).find(([k, v]) => isTokenKey(k) && v === matched);
+    // Right before a digit a token ending in a number cannot be told from a
+    // longer one ("PRIVACY_VALUE_1" + "0"), so it gets a closing underscore there.
+    // rehydrate() matches such a key literally, ahead of the numeric tokens.
+    const beforeDigit = /\d/.test(text[span.end] ?? '');
+    const existing = Object.entries(map).find(([k, v]) =>
+      isTokenKey(k) && v === matched && !(beforeDigit && /\d$/.test(k)));
     if (existing) {
       span.token = existing[0];
     } else {
@@ -325,7 +350,7 @@ function scrub(text, guard, map) {
         throw new RangeError(`Cannot allocate token ID: token index ${index + 1} exceeds Number.MAX_SAFE_INTEGER`);
       }
       // Use an identifier valid as an unquoted YAML scalar (no braces).
-      span.token = `PRIVACY_VALUE_${++index}`;
+      span.token = `PRIVACY_VALUE_${++index}${beforeDigit ? '_' : ''}`;
       map[span.token] = matched;
     }
   }
@@ -439,7 +464,7 @@ async function main() {
     let hasUnresolved = false;
     const restoredTokens = new Set();
 
-    const { files, listed } = workspaceFiles(config, mode === 'restore' ? map : null);
+    const { files, listed, refused } = workspaceFiles(config, mode === 'restore' ? map : null);
     for (const file of files) {
       const filePath = path.join(root, file);
       if (!fs.existsSync(filePath)) {
@@ -454,9 +479,7 @@ async function main() {
           if (!map.__files__) map.__files__ = [];
           if (!map.__files__.includes(file)) map.__files__.push(file);
           if (Array.isArray(map.__restored__)) {
-            map.__restored__ = map.__restored__.filter(
-              (t) => !new RegExp(`\\b${escapeRe(t)}\\b`).test(scrubbed)
-            );
+            map.__restored__ = map.__restored__.filter((t) => !holdsToken(scrubbed, t));
           }
           // Persist the token map immediately before each rewritten file loses its real values.
           saveTokenMap(map);
@@ -495,7 +518,7 @@ async function main() {
         }
       } else {
         const mapTokens = Object.keys(map).filter(isTokenKey);
-        const hasMapToken = mapTokens.some((t) => new RegExp(`\\b${escapeRe(t)}\\b`).test(content));
+        const hasMapToken = mapTokens.some((t) => holdsToken(content, t));
         const hasTokens = hasMapToken || /PRIVACY_VALUE_|PRIVACY_REDACTED_|CANDIDATE_/.test(content);
         console.log(`[privacy] ${file}: ${hasTokens ? 'contains tokens' : 'no tokens detected'}`);
       }
@@ -536,7 +559,13 @@ async function main() {
       ]);
       const mapTokens = Object.keys(map).filter(isTokenKey);
       const unrestored = mapTokens.filter((t) => !allRestored.has(t));
-      if (unrestored.length > 0) {
+      if (refused.size > 0) {
+        console.warn(
+          `[privacy] WARNING: ${refused.size} tokenized file(s) skipped (${[...refused].join(', ')}); ` +
+            `retaining the token map at ${tokenMapPath}, which still holds the real values. ` +
+            `Correct the path and run restore again. Delete the token map only if you no longer need it: tokens left in a file cannot be restored without it.`
+        );
+      } else if (unrestored.length > 0) {
         console.warn(
           `[privacy] WARNING: ${unrestored.length} token map entry(ies) not restored; retaining ${TOKEN_MAP_NAME}`
         );

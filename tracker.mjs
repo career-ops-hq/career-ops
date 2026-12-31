@@ -52,7 +52,7 @@
  * since the last sync, so the index can never serve stale reads.
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync, statSync, accessSync, constants as fsConstants } from 'fs';
+import { readFileSync, existsSync, mkdirSync, statSync, accessSync, constants as fsConstants } from 'fs';
 import { createHash } from 'crypto';
 import { dirname, resolve, join, basename } from 'path';
 import { pathToFileURL, fileURLToPath } from 'url';
@@ -65,8 +65,9 @@ import {
   resolveColumns, detectColumns, isHeaderRow, isSeparatorRow, LEGACY_COLMAP, firstLinkTarget,
 } from './tracker-parse.mjs';
 import {
-  canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
+  canonicalizeTrackerPath, openTrackerTransaction, assertNotUtf16, readUserText, writeFileAtomic, backupFileAtomically, loadCanonicalStates,
   companiesMatchIgnoringCorporateForm, pathIsInsideCanonical, resolveWorkspaceRoot, resolveWorkspaceRootFor,
+  resolveCanonicalState, stripStatusDecoration, statusDateInCell, statusTextAfterDate,
 } from './tracker-utils.mjs';
 import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -75,8 +76,10 @@ import {
   COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget,
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { SHIFT_FIELDS, readShiftFields } from './lib/shift-fields.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
+import { deriveTitleLevel } from './lib/title-level.mjs';
 
 /**
  * Where the derived SQLite index lives for a given tracker.
@@ -167,8 +170,10 @@ const SCHEMA_FIELDS = {
 // reader (#8734) reads four-backtick and indented fences the old one skipped,
 // so an index stamped 4 can hold null pay for a report that states it. 6: each
 // row records its own # cell in `num_cell`, which tells a duplicate row from
-// the one whose id it takes over (#9101).
-const SCHEMA_VERSION = '6';
+// the one whose id it takes over (#9101). 7: a dated Status cell
+// (`Applied 2026-08-03`) is read as the state it names, so an index stamped 6
+// can hold it as Evaluated. 8: the shift_* columns are filled from each report.
+const SCHEMA_VERSION = '8';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
@@ -328,7 +333,8 @@ const COMP_COLUMN_TYPES = {
 /**
  * Normalised salary (lib/comp-fields.mjs normalizeSalary: annual, profile
  * currency, base where an OTE split is stated) and the first-class pay record
- * (lib/pay-record.mjs), derived from each report's Machine Summary on every sync.
+ * (lib/pay-record.mjs), then the stated shift (lib/shift-fields.mjs, #8281), all
+ * derived from each report's Machine Summary on every sync.
  */
 export const SALARY_COLUMN_TYPES = {
   salary_min: 'REAL', salary_max: 'REAL', salary_mid: 'REAL', salary_currency: 'TEXT',
@@ -337,12 +343,14 @@ export const SALARY_COLUMN_TYPES = {
   pay_usd_min: 'REAL', pay_usd_max: 'REAL', pay_usd_mid: 'REAL', pay_fx_source: 'TEXT', pay_fx_date: 'TEXT',
   period_original: 'TEXT', pay_type: 'TEXT', pay_source: 'TEXT', pay_raw: 'TEXT',
   comp_cited: 'TEXT', salary_flags: 'TEXT',
+  shift_class: 'TEXT', shift_start: 'TEXT', shift_end: 'TEXT', shift_weekend: 'TEXT',
+  shift_employment: 'TEXT', shift_fte: 'REAL', shift_raw: 'TEXT',
 };
 export const SALARY_COLUMNS = Object.keys(SALARY_COLUMN_TYPES);
 const PAY_KEYS = ['pay_min', 'pay_max', 'pay_mid', 'pay_currency', 'pay_usd_min', 'pay_usd_max', 'pay_usd_mid', 'pay_fx_source', 'pay_fx_date', 'period_original', 'pay_type', 'pay_source', 'pay_raw'];
 
 /**
- * Add the pay columns to an index created before they existed. Idempotent:
+ * Add the pay and title_level columns to an index created before they existed. Idempotent:
  * only missing columns are added, so it runs on every open. Returns the number
  * of columns added; the rows are refilled by the next sync.
  */
@@ -354,11 +362,11 @@ export function migrateCompColumns(db) {
 
 function missingCompColumns(db) {
   const have = new Set(db.prepare('PRAGMA table_info(applications)').all().map((c) => c.name));
-  const wanted = [...COMP_FIELDS.map((col) => [col, COMP_COLUMN_TYPES[col]]), ...Object.entries(SALARY_COLUMN_TYPES)];
+  const wanted = [...COMP_FIELDS.map((col) => [col, COMP_COLUMN_TYPES[col]]), ...Object.entries(SALARY_COLUMN_TYPES), ['title_level', 'TEXT']];
   return wanted.filter(([col]) => !have.has(col));
 }
 
-/** comp_* and salary_* values for one tracker row from its report, in COMP_FIELDS then SALARY_COLUMNS order. */
+/** comp_*, salary_*, pay_* and shift_* values for one tracker row from its report, in COMP_FIELDS then SALARY_COLUMNS order. */
 export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(getCareerOpsRoot()) } = {}) {
   const path = reportFileFor(reportCell, mdPath);
   let md = null;
@@ -366,6 +374,7 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
     try { md = readFileSync(path, 'utf-8'); } catch { md = null; }
   }
   const ms = md ? loadMachineSummary(md) : null;
+  const shift = md ? readShiftFields(md) : null;
   let fields = ms ? normalizeCompFields(ms) : null;
   let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
   let statedPeriod;
@@ -393,6 +402,8 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
     ...PAY_KEYS.map((k) => (pay[k] === '' ? null : pay[k] ?? null)),
     salary ? salary.cited : null,
     salary ? salary.flags.join(',') : null,
+    // A hand edit can leave a list or a boolean here, which SQLite cannot bind.
+    ...SHIFT_FIELDS.map((k) => (['string', 'number'].includes(typeof shift?.[k]) ? shift[k] : null)),
   ];
 }
 
@@ -450,29 +461,21 @@ function loadStates(ctx) {
     throw new TrackerExit(1);
   }
   const doc = loadYaml(readFileSync(STATES_PATH, 'utf-8'));
-  const byKey = new Map(); // lowercased label/alias → canonical label
   const labels = [];
   for (const s of doc?.states || []) {
-    if (!s?.label) continue;
-    labels.push(s.label);
-    byKey.set(s.label.toLowerCase(), s.label);
-    if (s.id) byKey.set(String(s.id).toLowerCase(), s.label);
-    for (const alias of s.aliases || []) byKey.set(String(alias).toLowerCase(), s.label);
+    if (s?.label) labels.push(s.label);
   }
-  // The shape parseStatusLog() resolves ledger states against.
-  return { byKey, labels, canonical: loadCanonicalStates(STATES_PATH) };
+  // The shape parseStatusLog() and normalizeStatus() resolve states against.
+  return { labels, canonical: loadCanonicalStates(STATES_PATH) };
 }
 
-// Strip markdown bold, trailing dates, and surrounding noise, then resolve
-// against canonical labels/aliases. Returns the canonical label or null.
+// Resolve a Status cell to its canonical label, or null. Through the shared
+// reader, so every dated shape it knows (`Applied - 2026-08-03`, `Applied on
+// 2026-08-03`, `Rejected, 2026-09-01`, `2026-10-01 Rejected`) indexes as the
+// state the rest of the codebase reads it as, not as Evaluated (#9264).
 function normalizeStatus(raw, states) {
   if (!raw) return null;
-  const cleaned = String(raw)
-    .replace(/\*\*/g, '')
-    .replace(/\(?\d{4}-\d{2}-\d{2}\)?/g, '')
-    .trim()
-    .toLowerCase();
-  return states.byKey.get(cleaned) || null;
+  return resolveCanonicalState(stripStatusDecoration(raw), states.canonical);
 }
 
 const SCORE_RE = /^\*{0,2}(\d+(?:\.\d+)?\/5)\*{0,2}$/;
@@ -606,6 +609,11 @@ function parseMarkdownRows(text, diag) {
     if (!t.startsWith('|')) continue;
     let parts = t.split('|').map(c => c.trim());
     if (parts.length < 3) continue; // needs at least one real cell
+    // A hand-edited row need not end with a pipe. The stray-pipe fold below and
+    // the extras loop both count the trailing empty part a closed row carries,
+    // so give an unclosed row the same shape instead of reading it one cell
+    // short (CodeRabbit review on #9704).
+    if (!t.endsWith('|')) parts.push('');
     const isStructure = index === layout?.headerIndex || isHeaderRow(t) || isSeparatorRow(t);
     if (isStructure && layout && index > (layout.separatorIndex ?? layout.headerIndex)
         && secondaryFrom === null) {
@@ -613,15 +621,50 @@ function parseMarkdownRows(text, diag) {
     }
     if (index === layout?.headerIndex) continue;
     if ((parts[colmap.num] ?? '') === '#' || isHeaderRow(t) || /^[-: ]*$/.test(parts.join(''))) continue; // header / separator
-    if (parts.length > width && colmap.notes === width - 2) {
-      // Stray pipes inside the trailing free-text column → fold back into notes.
-      parts = [...parts.slice(0, colmap.notes), parts.slice(colmap.notes, parts.length - 1).join(' | '), ''];
-      if (diag) diag.strayPipes++;
+    // A pipe typed into a free-text cell splits it into extra cells, and every
+    // column to its right moves one place. Notes is the column users type prose
+    // into, so the extra cells are folded back there and the columns the header
+    // declares to the right of Notes keep their own values: without that, a
+    // note reading "asked about C|C++" put the URL in Notes and the note's tail
+    // in URL, and sync still called the file clean. The legacy headerless
+    // layout has no column after Notes, so its extra cells all land in Notes,
+    // which is what the old notes-last-only guard did.
+    // A row below a second table's header belongs to that table, not to the
+    // layout this fold is sized on: folding it on the first table's Notes index
+    // would rewrite cells the row never had, and counting it as a stray pipe
+    // reports the user's second table as corruption (#9745 review).
+    if (secondaryFrom === null && colmap.notes != null && parts.length > width) {
+      const trailing = (width - 2) - colmap.notes; // real cells right of Notes
+      const tailStart = parts.length - 1 - trailing;
+      if (trailing >= 0 && tailStart > colmap.notes) {
+        parts = [
+          ...parts.slice(0, colmap.notes),
+          parts.slice(colmap.notes, tailStart).join(' | '),
+          ...parts.slice(tailStart),
+        ];
+        // The fold is not conditional on diagnostics being collected; only the
+        // count of folded rows is (CodeRabbit review on #9704).
+        if (diag) {
+          diag.strayPipes++;
+          // The row itself, not just the count: the diagnostic is the fix the
+          // user acts on, and "3 rows" does not say which three (#9704 review).
+          diag.strayPipeRows.push({ num: (parts[colmap.num] ?? '').trim(), line: t.length > 160 ? `${t.slice(0, 157)}...` : t });
+        }
+      }
     }
+    // A row still wider than the header could not be folded: no Notes column to
+    // put the extra cells in (a user's own layout), or the header puts more
+    // columns right of Notes than the row has. Every column after the stray
+    // pipe is shifted, so it is corruption like any other and belongs in the
+    // diagnostics rather than in a clean bill of health. Rows below a second
+    // table's header are indexed against the FIRST table's columns by design,
+    // so they are not counted here.
+    if (secondaryFrom === null && parts.length > width && diag) diag.raggedRows++;
     const at = (k) => (colmap[k] != null ? (parts[colmap[k]] ?? '') : '');
-    // Last index holding a real cell: the trailing empty part only exists when
-    // the row ends with a pipe — a hand-edited row without one ends in data.
-    const lastCell = t.endsWith('|') ? parts.length - 2 : parts.length - 1;
+    // Last index holding a real cell. `parts` carries the trailing empty part
+    // whether or not the row ended with a pipe, because an unclosed one was
+    // given it above.
+    const lastCell = parts.length - 2;
     const extras = {};
     for (let i = 1; i <= lastCell; i++) {
       if (schemaIndices.has(i)) continue;
@@ -715,6 +758,8 @@ export function removeRowByNum(content, num) {
 // dedup-tracker.mjs).
 function parseTracker(states, content) {
   const diag = { mojibake: 0, scoreInStatus: 0, unknownStatus: 0, badId: 0, badDate: 0, strayPipes: 0 };
+  diag.strayPipeRows = [];
+  diag.raggedRows = 0;
   const { rows, layout } = parseMarkdownRows(content.toString('utf-8'), diag);
 
   const usedIds = new Set();
@@ -744,6 +789,14 @@ function parseTracker(states, content) {
       status = 'Evaluated';
       diag.unknownStatus++;
     } else {
+      // A date (`Applied - 2026-08-03`) or text after it (`Applied 2026-08-03
+      // via referral`) is no part of the state. Keep the cell in Notes, as for
+      // an unknown status, so export does not drop the date or the text. A
+      // cell with neither (`applied`, an alias, `**Applied**`) loses nothing,
+      // and its Notes stay as the user wrote them.
+      if (statusDateInCell(status) || statusTextAfterDate(status)) {
+        notes = notes ? `${notes} [sync: original status "${status}"]` : `[sync: original status "${status}"]`;
+      }
       status = canonical;
     }
 
@@ -769,6 +822,13 @@ function parseTracker(states, content) {
   for (const app of apps) if (app.id === 0) app.id = ++maxId;
 
   return { apps, diag, layout };
+}
+
+// Also before an index is reused: one made from a UTF-16 tracker holds no rows.
+function readTrackerBytes(ctx) {
+  const content = readFileSync(ctx.mdPath);
+  assertNotUtf16(ctx.mdPath, content);
+  return content;
 }
 
 function mdHash(content) {
@@ -947,7 +1007,11 @@ function pairPreviousRows(previous, apps) {
 }
 
 function reportDiagnostics(diag, ctx) {
-  const total = Object.values(diag).reduce((a, b) => a + b, 0);
+  // Counters only. `strayPipeRows` holds the rows themselves, and adding an
+  // array to a number turns the total into a string: a clean file summed to
+  // "00" (reported as corrupt) and a folded row to "1[object Object]0",
+  // which `sync --check` read as zero and passed (CodeRabbit review, #9745).
+  const total = Object.values(diag).filter(v => typeof v === 'number').reduce((a, b) => a + b, 0);
   if (total === 0) {
     ctx.error('No corruption detected — index matches the markdown cleanly.');
     return 0;
@@ -958,7 +1022,15 @@ function reportDiagnostics(diag, ctx) {
   if (diag.unknownStatus) ctx.error(`  ${diag.unknownStatus} non-canonical status(es), indexed as Evaluated (original kept in notes)`);
   if (diag.badId) ctx.error(`  ${diag.badId} missing/malformed/duplicate id(s), reassigned in the index`);
   if (diag.badDate) ctx.error(`  ${diag.badDate} malformed date(s), kept as-is`);
-  if (diag.strayPipes) ctx.error(`  ${diag.strayPipes} row(s) with stray pipes, folded into notes`);
+  if (diag.strayPipes) {
+    ctx.error(`  ${diag.strayPipes} row(s) with stray pipes, folded into notes:`);
+    const shown = diag.strayPipeRows.slice(0, 10);
+    for (const row of shown) ctx.error(`    #${row.num}: ${row.line}`);
+    if (diag.strayPipeRows.length > shown.length) {
+      ctx.error(`    ... and ${diag.strayPipeRows.length - shown.length} more`);
+    }
+  }
+  if (diag.raggedRows) ctx.error(`  ${diag.raggedRows} row(s) have more cells than the header, so a column after the extra cell is shifted — check the row for a stray pipe`);
   ctx.error('Fix at the source with `node normalize-statuses.mjs` / `node dedup-tracker.mjs`, then re-sync.');
   return total;
 }
@@ -966,7 +1038,7 @@ function reportDiagnostics(diag, ctx) {
 // The rebuild itself, inside syncIndex()'s transaction. The tracker is read once,
 // so the rows and the hash that marks the index fresh come from the same bytes.
 function rebuildIndex(db, states, ctx) {
-  const content = readFileSync(ctx.mdPath);
+  const content = readTrackerBytes(ctx);
   const { apps, diag, layout } = parseTracker(states, content);
   const parsedAt = performance.now();
   const ledger = readLedger(states, ctx);
@@ -1000,10 +1072,10 @@ function rebuildIndex(db, states, ctx) {
   db.exec('DELETE FROM status_events');
   db.exec('DELETE FROM applications');
 
-  const payCols = [...COMP_FIELDS, ...SALARY_COLUMNS];
-  const insertApp = db.prepare(`INSERT INTO applications (id, pos, num_cell, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(12 + payCols.length).fill('?').join(', ')})`);
+  const derivedCols = [...COMP_FIELDS, ...SALARY_COLUMNS, 'title_level'];
+  const insertApp = db.prepare(`INSERT INTO applications (id, pos, num_cell, date, company, role, score, status, pdf, report, notes, extras, ${derivedCols.join(', ')}) VALUES (${Array(12 + derivedCols.length).fill('?').join(', ')})`);
   const payCtx = { profile: payProfile, mdPath: ctx.mdPath };
-  for (const a of apps) insertApp.run(a.id, a.pos, a.numCell, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
+  for (const a of apps) insertApp.run(a.id, a.pos, a.numCell, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx), deriveTitleLevel(a.role) || null);
 
   // Status history, rebuilt per row from the ledger plus the observations
   // only a sync made (see buildStatusHistory).
@@ -1075,7 +1147,7 @@ async function sync(args, ctx) {
   const states = loadStates(ctx);
 
   if (args.includes('--check')) {
-    const { apps, diag } = parseTracker(states, readFileSync(ctx.mdPath));
+    const { apps, diag } = parseTracker(states, readTrackerBytes(ctx));
     ctx.error(`Parsed ${apps.length} data rows from ${ctx.mdPath}`);
     const issues = reportDiagnostics(diag, ctx);
     ctx.error('(--check — no index written)');
@@ -1114,7 +1186,7 @@ function ensureFresh(db, states, ctx) {
   // The pay columns also depend on each linked report and the profile's FX
   // rates, which the tracker hash does not see.
   const payInputs = db.prepare('SELECT value FROM meta WHERE key = ?').get('pay_inputs_sha256');
-  if (synced && synced.value === mdHash(readFileSync(ctx.mdPath)) && version?.value === SCHEMA_VERSION
+  if (synced && synced.value === mdHash(readTrackerBytes(ctx)) && version?.value === SCHEMA_VERSION
       && ledger?.value === readLedger(states, ctx).hash
       && payInputs?.value === payInputsHash(db.prepare('SELECT report FROM applications').all().map((r) => r.report), ctx.mdPath)) return;
   ctx.error(`(index stale — resyncing from ${ctx.mdPath})`);
@@ -1217,7 +1289,7 @@ async function query(args, ctx) {
     where.push('id = ?'); params.push(id);
   }
 
-  let sql = `SELECT id, date, company, role, score, status, pdf, report, notes, ${[...COMP_FIELDS, ...SALARY_COLUMNS].join(', ')} FROM applications`
+  let sql = `SELECT id, date, company, role, score, status, pdf, report, notes, ${[...COMP_FIELDS, ...SALARY_COLUMNS, 'title_level'].join(', ')} FROM applications`
     + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY id DESC';
   // parseInt read `--limit abc`, `--limit -1` and `--limit ""` as no limit and
   // printed every row at exit 0, and `--limit 1.5` as 1, while `--limit=` was
@@ -1507,13 +1579,16 @@ async function exportMd(args, ctx) {
       // leave the tracker lock dir held until it goes stale.
       return 1;
     }
-    // Never silently clobber — whatever was there is backed up first.
+    // Never silently clobber — whatever was there is backed up first. Under the
+    // export's own suffix for every target: a plain `.bak` on a file named
+    // applications.md.pre-delete would land on the delete backup.
     if (existsSync(writeTarget)) {
-      copyFileSync(writeTarget, writeTarget + '.bak');
-      ctx.error(`Existing ${outPath} backed up to ${outPath}.bak`);
+      const backupPath = backupFileAtomically(writeTarget, '.pre-export.bak');
+      ctx.error(`Existing ${outPath} backed up to ${backupPath}`);
     }
     if (trackerTransaction) trackerTransaction.replace(out);
-    else writeFileAtomic(outPath, out);
+    // As bytes: the old file has its backup, so it is replaced in any encoding.
+    else writeFileAtomic(outPath, Buffer.from(out));
     ctx.error(`Exported ${body.length} applications to ${outPath}`);
     // Index the numbers just written, still under the tracker lock. Left to the
     // next sync, a date or company corrected before it would leave a renumbered
@@ -1646,7 +1721,7 @@ async function deleteApp(args, ctx) {
     throw new TrackerExit(1);
   }
   if (args.includes('--dry-run')) {
-    const before = readFileSync(ctx.mdPath, 'utf-8');
+    const before = readUserText(ctx.mdPath);
     const { removed, removedCount, report } = removeRowByNum(before, num);
     if (!removed) {
       ctx.error(`No application numbered ${num} in ${ctx.mdPath}.`);
@@ -1664,7 +1739,7 @@ async function deleteApp(args, ctx) {
   let removal;
   // Beside the transaction's canonical path, not ctx.mdPath: a tracker reached
   // through a symlink keeps its backup next to the real file.
-  const backupPath = `${trackerTransaction.path}.bak`;
+  const backupPath = `${trackerTransaction.path}.pre-delete.bak`;
   try {
     before = trackerTransaction.read();
     removal = removeRowByNum(before, num);
@@ -1676,8 +1751,9 @@ async function deleteApp(args, ctx) {
     // tracker writer (and this script's own `export`). A delete takes the
     // row's status, report link and notes with it, and nothing else on disk
     // holds them. If the backup cannot be written this throws and the row is
-    // not removed.
-    writeFileAtomic(backupPath, before);
+    // not removed. It takes the tracker's mode: a chmod 600 tracker must not
+    // leave a world-readable copy.
+    writeFileAtomic(backupPath, before, { mode: statSync(trackerTransaction.path).mode & 0o777 });
     trackerTransaction.replace(removal.newContent);
   } finally {
     trackerTransaction.close();

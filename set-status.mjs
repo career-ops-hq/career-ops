@@ -55,16 +55,18 @@
  *
  * Exit codes: 0 success (including no-op re-runs) · 1 usage error,
  * non-canonical state, unreadable states.yml, or non-retryable lock/write failure ·
- * 2 row not found or unreadable tracker · 3 ambiguous company match ·
+ * 2 row not found or unreadable tracker · 3 ambiguous company match, or a row
+ * whose Status cell cannot be told apart ·
  * 4 tracker lock timeout (busy — retry later).
  *
  * --undo takes back the row's last logged status change: it restores the
  * prior status and appends a retraction line ("-" to-state) to the ledger, so
  * every ledger reader drops the change as if it never happened. It refuses
- * when the tracker no longer shows that change's status (someone edited the
- * row since) and when the change has no known prior status. Undoing a move
- * into Applied also removes the follow-up pin that move seeded; the JSON
- * output reports it as `followupRetracted`.
+ * when the tracker shows neither that change's status nor the one before it
+ * (someone edited the row since) and when the change has no known prior status.
+ * Undoing a move into Applied also removes the follow-up pin that move seeded;
+ * the JSON output reports it as `followupRetracted`. An undo that was stopped
+ * part-way is finished by running it again.
  *
  * When the new status is Applied, the JSON output carries
  * `"followupSeedCandidate": true` — the hook point for seeding
@@ -119,17 +121,17 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { createHash } from 'node:crypto';
-import { extractTrackerReportNumbers, parseMarkdownLinks, soleMarkdownLink, resolveColumns, parseTrackerRow, normalizeTextKey, splitTrackerCells, trackerRowSeparator, trackerRowIdentity } from './tracker-parse.mjs';
+import { extractTrackerReportNumbers, parseMarkdownLinks, soleMarkdownLink, resolveColumns, parseTrackerRow, normalizeTextKey, splitTrackerCells, splitTrackerRow, EXTRA_CELL_NOTICE, trackerRowSeparator, trackerRowIdentity } from './tracker-parse.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
-  resolveTrackerPath, writeFileAtomic, loadCanonicalStates, resolveCanonicalState, stripStatusDecoration, statusTextAfterDate, statusDateInCell,
+  resolveTrackerPath, readUserText, writeFileAtomic, loadCanonicalStates, resolveCanonicalState, stripStatusDecoration, statusTextAfterDate, statusDateInCell,
   prependNote, hasNoteEntry, normalizeCompany, cell, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
   appendLedgerRows, companiesMatchIgnoringCorporateForm,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import {
-  claimStatusActivity, appendStatusTransition, statusLogPath, isFollowupMissing, seedFollowupOnApplied, retractFollowupOnUndo, archiveJdOnInterview,
+  claimStatusActivity, appendStatusTransition, statusLogPath, isFollowupMissing, seedFollowupOnApplied, restoreFollowupPins, retractFollowupOnUndo, archiveJdOnInterview,
 } from './lib/status-hooks.mjs';
 import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
 
@@ -581,7 +583,7 @@ const lock = await acquireTrackerLockForCli(APPS_FILE, { dryRun: flags.dryRun, f
 
 let content;
 try {
-  content = readFileSync(APPS_FILE, 'utf-8');
+  content = readUserText(APPS_FILE, readFileSync(APPS_FILE));
 } catch (err) {
   failWith(EXIT_NOT_FOUND, 'read-failure', `Cannot read tracker at ${APPS_FILE}: ${err.message}`);
 }
@@ -784,10 +786,15 @@ async function notesForRepair(num, notes) {
   return parseAppliedDate(rest) ? rest : kept;
 }
 
+// The ledger and the follow-ups know a row by its number only. When two rows
+// share it, neither can show which of them is missing something.
+const numberShared = rows.filter(row => row.num === target.num).length > 1;
+
 // The change --undo takes back is the one a retraction line would pop: the
 // last surviving entry of this row's ledger replay. Read under the lock, so no
 // writer can append between this read and the retraction below.
 let undone = null;
+let undoneAlready = false;
 if (flags.undo) {
   let ledger = '';
   try {
@@ -799,7 +806,12 @@ if (flags.undo) {
   if (!undone) {
     failWith(EXIT_NOT_FOUND, 'nothing-to-undo', `#${target.num} has no logged status change to undo`);
   }
-  if (statusKey(oldStatus) !== undone.to) {
+  // The prior status is accepted too: the row is already back there, after an
+  // undo stopped before it logged the retraction or a hand edit, and the logged
+  // change is what is left to take back. Not when two rows share the number:
+  // the change may be the other row's, and this one shows no sign of it.
+  undoneAlready = statusKey(oldStatus) === undone.from && undone.from !== undone.to;
+  if (statusKey(oldStatus) !== undone.to && (!undoneAlready || numberShared)) {
     failWith(EXIT_AMBIGUOUS, 'undo-stale',
       `#${target.num} is ${oldStatus}, but its last logged change was to ${undone.to}. Set the status you want instead.`,
       { currentStatus: oldStatus, lastLogged: undone.to });
@@ -826,9 +838,12 @@ if (flags.reportLink !== null && !resolveCanonicalState(stripStatusDecoration(ol
 if (flags.expectRow !== null && trackerRowIdentity(target) !== flags.expectRow) {
   failWith(EXIT_AMBIGUOUS, 'row-changed', `Tracker #${target.num} changed since review; review it again before retrying`);
 }
+// A repeated --undo writes although the status is already back, so there it is
+// checked too. The status on screen may still be the one the first run undid.
+const reviewedStatuses = [statusKey(oldStatus), ...(undone && statusKey(oldStatus) === undone.from ? [undone.to] : [])];
 if (flags.expectStatus !== null
-    && (flags.keepStatus || statusKey(oldStatus) !== newStatus)
-    && statusKey(oldStatus) !== statusKey(flags.expectStatus)) {
+    && (flags.keepStatus || undone || statusKey(oldStatus) !== newStatus)
+    && !reviewedStatuses.includes(statusKey(flags.expectStatus))) {
   failWith(EXIT_AMBIGUOUS, 'status-changed',
     `Tracker #${target.num} is now ${oldStatus}, not ${flags.expectStatus}; review it again before retrying`,
     { currentStatus: oldStatus });
@@ -868,17 +883,17 @@ let authoredNotes = '';
 let statusLogged = false;
 let statusLogRepaired = false;
 let statusLogRepair = null;
+let followupRetracted = null;
 let retriedApplied = false;
-// The ledger and the follow-ups know a row by its number only. When two rows
-// share it, neither can show which of them is missing something.
-const numberShared = rows.filter(row => row.num === target.num).length > 1;
 let statusLogMissing = false;
 let loggedAppliedDate = null;
 const replacedNote = flags.replaceNote !== null ? cell(flags.replaceNote) : null;
 try {
   // Rebuild only the matched line: change the Status cell, append the note, keep
   // every other cell exactly as parsed.
-  const parts = splitTrackerCells(rawLine);
+  const setsStatus = !flags.keepStatus && !undoneAlready;
+  const parts = splitTrackerRow(rawLine, colmap, setsStatus ? ['status'] : [], parseOptions);
+  if (!parts) failWith(EXIT_AMBIGUOUS, 'malformed-row', `Tracker #${target.num} ${EXTRA_CELL_NOTICE}`);
   while (parts.length <= Math.max(colmap.status, colmap.notes ?? 0)) parts.push('');
 
   const replaceCellValue = (index, value) => {
@@ -895,7 +910,8 @@ try {
     }
   };
 
-  statusChanged = !flags.keepStatus && parts[colmap.status].trim() !== newStatus;
+  // A cell already back at the prior status keeps what else it holds, like a date.
+  statusChanged = setsStatus && parts[colmap.status].trim() !== newStatus;
   if (statusChanged) replaceCellValue(colmap.status, newStatus);
 
   // Text after a date in the old cell is no part of any state, and replacing the
@@ -959,6 +975,22 @@ try {
     }
   }
 
+  // An undo that takes the row back out of Applied takes back the pin that move
+  // seeded. Left in place, the next move into Applied finds it, reports
+  // already-seeded and keeps the old date. The pin goes first and the
+  // retraction last, so a run stopped part-way still has the change in the
+  // ledger, and repeating it finishes the rest. A repeat that finds the status
+  // already back leaves pins alone: the run that wrote it has seen to them.
+  const takesPin = undone?.to === 'Applied' && statusKey(oldStatus) === 'Applied' && newStatus !== 'Applied';
+  const retractPin = (options) => retractFollowupOnUndo(target.num, {
+    trackerPath: APPS_FILE, since: undone.date, authoredNotes, quiet: flags.json, ...options,
+  });
+  if (takesPin) followupRetracted = await retractPin({ beforeWrite: true, dryRun: flags.dryRun });
+  // For an undo that fails after that and leaves the row Applied.
+  const putPinBack = async () => {
+    if (followupRetracted?.retracted) await restoreFollowupPins(target.num, followupRetracted, { trackerPath: APPS_FILE });
+  };
+
   if ((statusChanged || noteChanged) && !flags.dryRun) {
     if (separator === '\t') {
       const closing = rawLine.trimEnd().endsWith('|');
@@ -970,10 +1002,27 @@ try {
     try {
       writeFileAtomic(APPS_FILE, lines.join('\n'));
     } catch (err) {
+      await putPinBack();
       // Same structured error contract as every other failure path — a raw
       // stack trace on stdout/stderr would break --json consumers.
       failWith(EXIT_USAGE, 'write-failure', `Cannot write tracker at ${APPS_FILE}: ${err.message}`);
     }
+  }
+
+  // A move into Applied that was still running may have seeded a pin until the
+  // write above. Taken back before the retraction, for the reason given there.
+  if (takesPin && !flags.dryRun && !followupRetracted.reason) {
+    const late = await retractPin({});
+    if (late.retracted) {
+      const { pins, before } = followupRetracted;
+      // What the row had before either removal: the late pins came last. When
+      // the other pins changed in between, they were replaced, and only what the
+      // second removal found is current.
+      const left = (all, gone) => all.filter((line) => !gone.includes(line)).join('\n');
+      const same = before && left(before, pins) === left(late.before, late.pins);
+      followupRetracted = { ...late, pins: [...pins, ...late.pins], before: same ? [...before, ...late.pins] : late.before };
+    }
+    else if (late.reason) followupRetracted = { ...late, ...followupRetracted };
   }
 
   // ── status-log append (transition ledger, read by funnel-velocity.mjs) ──
@@ -1002,6 +1051,7 @@ try {
           restored = true;
         } catch { /* reported below */ }
       }
+      if (restored && statusChanged) await putPinBack();
       failWith(EXIT_USAGE, 'undo-not-logged', restored
         ? `Could not log the undo for #${target.num}, so it stays ${oldStatus}`
         : `Could not log the undo for #${target.num}, and could not put it back to ${oldStatus}; it now reads ${newStatus}`);
@@ -1146,6 +1196,7 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
   if (flags.repairFollowup && !statusChanged) authoredNotes = await notesForRepair(target.num, authoredNotes);
   followupSeeded = await seedFollowupOnApplied(target.num, {
     trackerPath: APPS_FILE,
+    expectRow: target,
     // --on is the only explicit date. An Applied date in the notes the user
     // wrote, or in --note, still outranks the cell. Text moved out of the old
     // status cell is left out above, including on a repair. The cell day is
@@ -1164,21 +1215,6 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
 // have removed the follow-up on purpose.
 const followupMissing = retriedApplied && !numberShared && !flags.repairFollowup
   && await isFollowupMissing(target.num, { trackerPath: APPS_FILE });
-
-// An undo that takes the row back out of Applied takes back the pin that move
-// seeded. Left in place, the next move into Applied finds it, reports
-// already-seeded and keeps the old date. Same lock order and failure policy as
-// the seeding above.
-let followupRetracted = null;
-if (undone && undone.to === 'Applied' && newStatus !== 'Applied') {
-  followupRetracted = await retractFollowupOnUndo(target.num, {
-    trackerPath: APPS_FILE,
-    since: undone.date,
-    authoredNotes,
-    dryRun: flags.dryRun,
-    quiet: flags.json,
-  });
-}
 
 // ── JD archive trigger on Interview (#4506-direction-2) ─────────────
 //
@@ -1217,9 +1253,9 @@ const result = {
   ...(undone ? { undone: { from: undone.from, to: undone.to, date: undone.date } } : {}),
   ...(!undone && statusChanged && newStatus === 'Applied' ? { followupSeedCandidate: true } : {}),
   ...(followupSeeded ? { followupSeeded } : {}),
-  ...(followupRetracted ? { followupRetracted } : {}),
+  ...(followupRetracted ? { followupRetracted: { ...followupRetracted, before: undefined } } : {}),
   ...(jdArchiveTriggered ? { jdArchiveTriggered } : {}),
-  ...(statusChanged && !flags.dryRun ? { statusLogged } : {}),
+  ...((statusChanged || undone) && !flags.dryRun ? { statusLogged } : {}),
   ...(statusLogRepaired ? { statusLogRepaired } : {}),
   ...(statusLogRepair ? { statusLogRepair } : {}),
   ...(statusLogMissing ? { statusLogMissing } : {}),
@@ -1263,11 +1299,14 @@ if (flags.json) {
   console.log(JSON.stringify(result, null, 2));
 } else {
   const verb = undone ? (flags.dryRun ? 'would undo' : 'undid') : flags.dryRun ? 'would set' : changed ? 'set' : 'already';
-  console.log(`✅ #${target.num} ${target.company} — ${target.role}: ${verb} ${oldStatus} → ${newStatus}${note ? ` (note: ${note})` : ''}`);
+  const move = undone && !statusChanged && undone.from !== undone.to
+    ? `${undone.from} → ${undone.to} (status was already ${newStatus})` : `${oldStatus} → ${newStatus}`;
+  console.log(`✅ #${target.num} ${target.company} — ${target.role}: ${verb} ${move}${note ? ` (note: ${note})` : ''}`);
   // Only when seeding did NOT happen. The advisory predates the seeding above
   // and asked the user to do by hand what now runs for them; leaving it
   // unconditional would read as a contradiction right under "Follow-up seeded".
-  if (!undone && statusChanged && !flags.dryRun && newStatus === 'Applied' && !followupSeeded?.seeded && followupSeeded?.reason !== 'disabled') {
+  // A failure has already said why, and the number may be another job's by now.
+  if (!undone && statusChanged && !flags.dryRun && newStatus === 'Applied' && !followupSeeded?.seeded && !['disabled', 'error'].includes(followupSeeded?.reason)) {
     console.error('ℹ️  Status is Applied — consider seeding follow-ups in data/follow-ups.md (#1430: node followup-cadence.mjs)');
   }
 }

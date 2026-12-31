@@ -755,6 +755,7 @@ Usage:
                   {NNN}-{company}-cover-{candidate}-{date}.pdf
   --max-pages     Preferred letter length in pages (default: ${DEFAULT_COVER_MAX_PAGES})
   --strict-pages  Fail instead of warning when the letter is longer than --max-pages
+  --allow-ask     Approve one ask-first entry id for this document (repeatable)
 `;
 
 /**
@@ -782,6 +783,7 @@ export function parseCoverArgs(argv) {
         report:         { type: "string" },
         "max-pages":    { type: "string" },
         "strict-pages": { type: "boolean" },
+        "allow-ask":    { type: "string", multiple: true },
         help:           { type: "boolean", short: "h" },
       },
       strict: true,
@@ -811,6 +813,9 @@ export function parseCoverArgs(argv) {
   if (values.out !== undefined && values.out.trim() === "") {
     return { ok: false, error: 'Invalid --out "". Give a path inside output/, e.g. --out output/acme-cover.pdf.' };
   }
+  if (values["allow-ask"]?.some(id => !id.trim())) {
+    return { ok: false, error: "--allow-ask requires a non-empty entry id." };
+  }
   const maxPagesInput = values["max-pages"];
   const maxPages = maxPagesInput === undefined ? DEFAULT_COVER_MAX_PAGES : Number(maxPagesInput);
   if (!Number.isInteger(maxPages) || maxPages < 1) {
@@ -823,6 +828,7 @@ export function parseCoverArgs(argv) {
       report: values.report,
       maxPages,
       strictPages: Boolean(values["strict-pages"]),
+      allowAsk: values["allow-ask"] ?? [],
     },
   };
 }
@@ -896,6 +902,8 @@ async function main() {
     const factOptions = {
       label: "cover letter",
       planTexts: letterInputTexts(payload),
+      targetIsHtml: true,
+      allowAsk: args.allowAsk,
     };
     const factCheck = assertFacts(html, factOptions);
     // Ahead of the verdict, because it qualifies it: with no config the phrase

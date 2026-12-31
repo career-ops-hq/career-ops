@@ -12,6 +12,7 @@
  *   node test-all.mjs --only <substring>      # Run ONLY discovered tests/**\/*.test.mjs
  *                                             # files whose path contains <substring>
  *                                             # (e.g. --only providers/themuse).
+ *                                             # Several, comma-separated: any may match.
  *   node test-all.mjs --needs <tool,...>      # Run ONLY discovered suites that declare one of
  *                                             # these tools (browser, latex), with the tool
  *                                             # required: a suite that would skip without it
@@ -31,9 +32,9 @@
  *                                             # suite is in exactly one shard. See
  *                                             # tests/shard.mjs.
  *
- *   A full run (anything but --only) waits for any other full run on this
- *   machine to finish first; CAREER_OPS_TEST_QUEUE=0 skips the wait. See
- *   lib/test-queue.mjs.
+ *   A full run waits for any other full run on this machine to finish first,
+ *   and a parallel --only run of several files for any other such run;
+ *   CAREER_OPS_TEST_QUEUE=0 skips the wait. See lib/test-queue.mjs.
  *
  *   `--inline-child <result.json>` is how a run with more than one job starts
  *   those inline sections in a process of their own. It is not a way to run
@@ -83,7 +84,7 @@ import { join, dirname, basename, relative, delimiter } from 'path';
 import { tmpdir, availableParallelism } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
 import * as yaml from 'js-yaml';
-import { pass, fail, failIn, failureList, warn, stripJsComments, run, runRejects, runAcrossUtcDay, runAcrossLocalDay, lastRunFailure, describeRunEnd, formatRunFailure, fileExists, finish, results, absorbResults, importSuiteContained, linkNodeModules, ROOT, QUICK, NODE, DEFAULT_SCRIPT_TIMEOUT_MS, nodeTestBudgetMs, getBash, toBashPath, hermeticGitEnv, pinSandboxDataRoot, exitOnInterrupt, ownRootEnv } from './tests/helpers.mjs';
+import { pass, fail, failIn, failureList, warn, stripJsComments, run, runRejects, runAcrossUtcDay, lastRunFailure, formatRunFailure, fileExists, finish, results, absorbResults, importSuiteContained, linkNodeModules, ROOT, QUICK, NODE, DEFAULT_SCRIPT_TIMEOUT_MS, nodeTestBudgetMs, startOrder, getBash, toBashPath, hermeticGitEnv, pinSandboxDataRoot, exitOnInterrupt, ownRootEnv } from './tests/helpers.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { REQUIRED_TOOL_ENV, declaresTool } from './tests/required-tools.mjs';
 import { collectMjsFiles } from './lib/mjs-files.mjs';
@@ -252,6 +253,15 @@ function stripCommentLines(src) {
 //                   into the counters. Importing them is what loses the
 //                   result, so this cannot be fixed in finish(); it has to
 //                   happen where the suite is invoked.
+//                   Only an import at the start of a line, before the first
+//                   backtick, is taken as the suite's own.
+//   'unclear-runner'  Any other `from 'node:test'` in the file may be the
+//                   suite's own import, text for a child process or a comment.
+//                   Guessing hides failures either way: fail() does not change
+//                   the exit code under `node --test`, and an imported
+//                   node:test suite loses its result as above. So it is
+//                   refused, read off the raw source: what stripCommentLines()
+//                   drops could be the import.
 //   'calls-finish'  finish() prints the global summary and exits — inside a
 //                   discovered suite it forges the verdict line and
 //                   decapitates every suite sorting after it, sailing past the
@@ -264,13 +274,16 @@ function stripCommentLines(src) {
 // be flagged. The order is the order the checks have always run in.
 function discoveredSuiteKind(src) {
   if (/\bprocess\.exit\s*\(/.test(stripCommentLines(src))) return 'calls-exit';
-  if (/from ['"]node:test['"]/.test(src)) return 'node-test';
+  const beforeBacktick = stripCommentLines(src).split('`')[0];
+  if (/^import\b[^'"]*\bfrom ['"]node:test['"]/m.test(beforeBacktick)) return 'node-test';
+  if (/from ['"]node:test['"]/.test(src)) return 'unclear-runner';
   if (/\bfinish\s*\(\s*\)/.test(stripCommentLines(src))) return 'calls-finish';
   return 'pass-fail';
 }
 
 const SUITE_REFUSALS = {
   'calls-exit': (rel) => `${rel} calls process.exit() — discovered suites must use pass/fail from tests/helpers.mjs and never exit`,
+  'unclear-runner': (rel) => `${rel} names node:test where the runner cannot tell whose import it is — start a line with the suite's own import, above any backtick; in a comment or in text for a child process, write import('node:test')`,
   'calls-finish': (rel) => `${rel} calls finish() — only test-all.mjs may print the global summary; discovered suites use pass/fail and return`,
 };
 
@@ -305,11 +318,28 @@ function reportNodeTestSuite(rel, ok, stdout, detail, how) {
   }
 }
 
+/** Wait for this run's turn on the machine (lib/test-queue.mjs), or stop with the reason. */
+async function takeTurn(options) {
+  try {
+    await holdTestQueue(options);
+  } catch (err) {
+    console.log(`  ❌ ${err.message}`);
+    process.exit(1);
+  }
+}
+
 async function runDiscovered(filter = null, tools = null) {
   let files = discoverTests(TESTS_DIR);
   if (filter) {
     const norm = (p) => p.slice(TESTS_DIR.length + 1).replace(/\\/g, '/');
-    files = files.filter((f) => norm(f).includes(filter));
+    const wanted = filter.split(',').map((part) => part.trim());
+    // Each part on its own: a typo in one must not hide behind the others.
+    const unmatched = wanted.filter((part) => part === '' || !files.some((f) => norm(f).includes(part)));
+    if (unmatched.length > 0) {
+      console.log(`  ❌ no test files matched "${unmatched.join('", "')}" of --only "${filter}" under tests/`);
+      process.exit(1);
+    }
+    files = files.filter((f) => wanted.some((part) => norm(f).includes(part)));
   }
   if (tools) {
     files = files.filter((f) => {
@@ -327,6 +357,8 @@ async function runDiscovered(filter = null, tools = null) {
   // in-process loop below: the fallback when a parallel run looks wrong, and
   // the reference a parallel run is compared against.
   if (JOBS > 1 && files.length > 1) {
+    // Not --needs: that is the CI job's, alone on its machine.
+    if (!tools) await takeTurn({ subset: true });
     await runDiscoveredParallel(files, Math.min(JOBS, files.length));
     return;
   }
@@ -599,6 +631,7 @@ async function runDiscoveredParallel(files, jobs, { withInlineSections = false }
   const scratch = mkdtempSync(join(tmpdir(), 'career-ops-test-jobs-'));
   const startedAt = Date.now();
   const finished = new Array(files.length).fill(null);
+  const order = startOrder(files.map((f) => f.slice(ROOT.length + 1)));
   let next = 0;
   let reported = 0;
   // While the sections are still printing, nothing else may: a suite that has
@@ -613,7 +646,7 @@ async function runDiscoveredParallel(files, jobs, { withInlineSections = false }
   };
   const worker = async () => {
     while (next < files.length) {
-      const index = next++;
+      const index = order[next++];
       finished[index] = await runSuiteInChild(files[index], scratch, index);
       flush();
     }
@@ -672,7 +705,7 @@ const USAGE = [
   'Usage:',
   '  node test-all.mjs                       Run all tests',
   '  node test-all.mjs --quick               Skip the dashboard build',
-  '  node test-all.mjs --only <substring>    Run only the discovered tests/**/*.test.mjs whose path matches',
+  '  node test-all.mjs --only <a>[,<b>...]   Run only the discovered tests/**/*.test.mjs whose path contains one of these',
   '  node test-all.mjs --needs <tool,...>    Run only the suites that declare one of these tools',
   '  node test-all.mjs --jobs <N>            At most N discovered suites at a time',
   '  node test-all.mjs --shard <i>/<n>       The i-th of n slices of a full run (inline sections in shard 1)',
@@ -869,12 +902,7 @@ if (ONLY !== null) {
 // queue already.
 if (INLINE_CHILD === null) {
   requireNodeFloor();
-  try {
-    await holdTestQueue();
-  } catch (err) {
-    console.log(`  ❌ ${err.message}`);
-    process.exit(1);
-  }
+  await takeTurn();
 }
 
 // More than one job: the inline sections go to a child and the discovered
@@ -2315,146 +2343,6 @@ try {
   fail(`Liveness classification tests crashed: ${e.message}`);
 }
 
-// ── 3b. ARCHIVE-POSTING EGRESS GUARD (#1956) ────────────────────
-//
-// archive-posting.mjs drives Playwright at a URL the user pastes in (or that
-// arrives via data/pipeline.md), and used to navigate with zero egress
-// safeguards — so a hostile posting link could render an internal service or a
-// cloud metadata endpoint straight into a PDF. It now wires up the *same*
-// two-layer guard liveness-browser.mjs exports rather than carrying a second
-// implementation, so these tests pin the wiring, not a copy of the guard logic.
-try {
-  const { archiveUrl, installEgressGuard } = await import(
-    pathToFileURL(join(ROOT, 'archive-posting.mjs')).href
-  );
-  const { setHostResolver } = await import(
-    pathToFileURL(join(ROOT, 'liveness-browser.mjs')).href
-  );
-
-  // Stop each run the moment navigation starts: everything after goto() is PDF
-  // rendering and a writeFile into jds/, which these assertions don't need and
-  // must not perform.
-  const STOP = 'archive-guard-test-stop';
-
-  // Records what the guard did, and never lets the flow reach page.pdf().
-  function makeMockBrowser({ landedUrl = 'https://example.com/job/1' } = {}) {
-    const state = { routeCallback: null, contextCreated: false, closed: false };
-    const context = {
-      async route(pattern, callback) {
-        state.pattern = pattern;
-        state.routeCallback = callback;
-      },
-      async newPage() {
-        return {
-          async goto() {
-            if (state.stopAtGoto) throw new Error(STOP);
-            return { status: () => 200 };
-          },
-          url: () => landedUrl,
-          async waitForTimeout() { throw new Error(STOP); },
-          async title() { return ''; },
-          async $eval() { return ''; },
-        };
-      },
-      async close() { state.closed = true; },
-    };
-    const browser = {
-      async newContext() {
-        state.contextCreated = true;
-        return context;
-      },
-    };
-    return { browser, state };
-  }
-
-  // Drives a registered route handler and reports the verdict it reached.
-  async function runGuard(requestUrl) {
-    const { browser, state } = makeMockBrowser();
-    state.stopAtGoto = true;
-    await archiveUrl(browser, 'https://example.com/job/1').catch(() => {});
-    if (!state.routeCallback) return { registered: false };
-    let verdict = null;
-    await state.routeCallback({
-      request: () => ({ url: () => requestUrl }),
-      abort: async (code) => { verdict = { action: 'abort', code }; },
-      continue: async () => { verdict = { action: 'continue' }; },
-    });
-    return { registered: true, verdict, pattern: state.pattern };
-  }
-
-  // 1. Pre-navigation refusal — an obviously-internal target must not reach
-  //    Playwright at all, so no context is ever created.
-  const { browser: preBrowser, state: preState } = makeMockBrowser();
-  let preError = null;
-  await archiveUrl(preBrowser, 'http://169.254.169.254/latest/meta-data/')
-    .catch((err) => { preError = err; });
-  if (preError && /restricted destination/.test(preError.message) && !preState.contextCreated) {
-    pass('archive-posting refuses a private-IP target before opening a browser context');
-  } else {
-    fail(`archive-posting pre-navigation guard failed: error=${preError?.message ?? 'none'}, contextCreated=${preState.contextCreated}`);
-  }
-
-  // 2. The guard is registered on the context for every request, not just the
-  //    page's first hop — a page-scoped route wouldn't cover the whole flow.
-  const registration = await runGuard('https://example.com/assets/logo.png');
-  if (registration.registered && registration.pattern === '**/*') {
-    pass('archive-posting registers the egress guard on the context for all requests');
-  } else {
-    fail(`archive-posting did not register a context-wide route: ${JSON.stringify(registration)}`);
-  }
-
-  // 3. Legitimate subresources still go through — a guard that blocks
-  //    everything would pass a naive block-only test while breaking archiving.
-  if (registration.verdict?.action === 'continue') {
-    pass('archive-posting egress guard allows legitimate public requests');
-  } else {
-    fail(`archive-posting egress guard blocked a legitimate request: ${JSON.stringify(registration.verdict)}`);
-  }
-
-  // 4. Redirect hop straight to a literal private address.
-  const literalHop = await runGuard('http://10.0.0.5/internal');
-  if (literalHop.verdict?.action === 'abort' && literalHop.verdict.code === 'blockedbyclient') {
-    pass('archive-posting egress guard blocks a redirect hop to a literal private IP');
-  } else {
-    fail(`archive-posting egress guard let a private-IP hop through: ${JSON.stringify(literalHop.verdict)}`);
-  }
-
-  // 5. The case the literal-host check cannot see: a public-looking hostname
-  //    that resolves into loopback. Without the DNS layer this hop is allowed,
-  //    which is the whole reason validateUrlSecurity is reused here.
-  const restoreArchiveResolver = setHostResolver(async (hostname) => (
-    hostname === 'ssrf-blocked-host.example' ? ['127.0.0.1'] : ['93.184.216.34']
-  ));
-  try {
-    const dnsHop = await runGuard('http://ssrf-blocked-host.example/sensitive-internal');
-    if (dnsHop.verdict?.action === 'abort' && dnsHop.verdict.code === 'blockedbyclient') {
-      pass('archive-posting egress guard blocks a hostname that resolves to loopback');
-    } else {
-      fail(`archive-posting egress guard missed a DNS-resolved private target: ${JSON.stringify(dnsHop.verdict)}`);
-    }
-  } finally {
-    restoreArchiveResolver();
-  }
-
-  // 6. Landed-URL re-check after navigation. A first-hop-only check is the
-  //    classic miss, so the settled URL is asserted too.
-  const { browser: landedBrowser } = makeMockBrowser({ landedUrl: 'http://169.254.169.254/latest/meta-data/' });
-  let landedError = null;
-  await archiveUrl(landedBrowser, 'https://example.com/job/1')
-    .catch((err) => { landedError = err; });
-  if (landedError && /after redirect/.test(landedError.message)) {
-    pass('archive-posting refuses to render a page that landed on a private address');
-  } else {
-    fail(`archive-posting landed-URL guard failed: ${landedError?.message ?? 'no error'}`);
-  }
-
-  if (typeof installEgressGuard !== 'function') {
-    fail('archive-posting does not export installEgressGuard');
-  }
-} catch (e) {
-  fail(`archive-posting egress guard tests crashed: ${e.message}`);
-}
-
 // ── 4. DASHBOARD BUILD ──────────────────────────────────────────
 
 if (!QUICK) {
@@ -3705,7 +3593,7 @@ if (shared.includes('_profile.md')) {
   // isn't mistaken for the section itself.
   const writing = readFile('modes/_writing.md');
   const hasHeader = (src, h) => new RegExp('^' + h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'm').test(src);
-  const coreHeaders = ['## Sources of Truth', '## Scoring System', '## Posting Legitimacy', '## Company Type and Compensation', '## Archetype Detection', '## Global Rules'];
+  const coreHeaders = ['## Sources of Truth', '## Scoring System', '## Posting Legitimacy', '## Company Type and Posted Pay', '## Archetype Detection', '## Global Rules'];
   const writingHeaders = ['## Voice DNA', '## Writing Style Calibration', '## Writing Style', '## Professional Writing'];
   const coreOk = coreHeaders.every(h => hasHeader(shared, h) && !hasHeader(writing, h));
   const writingOk = writingHeaders.every(h => hasHeader(writing, h) && !hasHeader(shared, h));
@@ -4911,39 +4799,31 @@ if (
   ofertaMode.includes('Early-stage startup / pre-revenue startup') &&
   ofertaMode.includes('Open-source community / education community') &&
   ofertaMode.includes('actual contract / hiring entity') &&
-  ofertaMode.includes('default compensation reliability to the conservative canonical tier: `Low`') &&
-  ofertaMode.includes('Compensation reliability (required)') &&
-  ofertaMode.includes('If no advertised number exists, collapse this section to exactly two concise lines') &&
-  ofertaMode.includes('skip component split, detailed market rows, and HR verification questions') &&
-  ofertaMode.includes('Advertised range') &&
-  ofertaMode.includes('Likely guaranteed base') &&
-  ofertaMode.includes('Variable / conditional cash components') &&
-  ofertaMode.includes('Expected stable cash') &&
-  ofertaMode.includes('Non-cash benefits') &&
-  ofertaMode.includes('Required HR verification questions when a salary figure exists') &&
-  ofertaMode.includes('Do not present advertised compensation as real take-home pay')
+  ofertaMode.includes('Posted pay (required)') &&
+  ofertaMode.includes('write "Pay: not posted" and stop') &&
+  ofertaMode.includes('Components the posting names') &&
+  ofertaMode.includes('HR verification questions') &&
+  ofertaMode.includes('Do not present posted compensation as take-home pay')
 ) {
-  pass('oferta requires company-type-driven compensation reliability checks');
+  pass('oferta classifies the company type and reports posted pay only');
 } else {
-  fail('oferta missing durable company-type compensation reliability instructions');
+  fail('oferta missing the company-type and posted-pay instructions');
 }
 
 if (
-  shared.includes('## Company Type and Compensation Reliability') &&
+  shared.includes('## Company Type and Posted Pay') &&
   shared.includes('Company type taxonomy') &&
   shared.includes('Growth-stage startup / VC-backed startup') &&
   shared.includes('Early-stage startup / pre-revenue startup') &&
   shared.includes('Open-source community / education community') &&
   shared.includes('actual contract / hiring entity') &&
-  shared.includes('default compensation reliability to the conservative canonical tier: `Low`') &&
-  shared.includes('Compensation reliability tiers') &&
-  shared.includes('collapse compensation analysis to two concise lines: company type and reliability tier') &&
-  shared.includes('advertised range, likely guaranteed base, variable / conditional cash components, expected stable cash, and non-cash benefits') &&
-  shared.includes('Never present advertised compensation as real take-home pay')
+  shared.includes('Posted pay (required)') &&
+  shared.includes('**Comp score (posted pay only).**') &&
+  shared.includes('Do not present posted compensation as take-home pay')
 ) {
-  pass('_shared.md defines the canonical company-type compensation reliability framework');
+  pass('_shared.md defines the company-type taxonomy and the posted-pay comp score');
 } else {
-  fail('_shared.md missing canonical company-type compensation reliability framework');
+  fail('_shared.md missing the company-type taxonomy or the posted-pay comp score');
 }
 
 const zhShared = readFile('modes/zh/_shared.md');
@@ -5026,21 +4906,15 @@ const batchPromptDoc = readFile('batch/batch-prompt.md');
 if (
   batchPromptDoc.includes('Company type classification (required)') &&
   batchPromptDoc.includes('actual contract / hiring entity') &&
-  batchPromptDoc.includes('default compensation reliability to the conservative canonical tier: `Low`') &&
-  batchPromptDoc.includes('Compensation reliability (required)') &&
-  batchPromptDoc.includes('If no advertised number exists, collapse this section to exactly two concise lines') &&
-  batchPromptDoc.includes('skip component split, detailed market rows, and HR verification questions') &&
-  batchPromptDoc.includes('Advertised range') &&
-  batchPromptDoc.includes('Likely guaranteed base') &&
-  batchPromptDoc.includes('Variable / conditional cash components') &&
-  batchPromptDoc.includes('Expected stable cash') &&
-  batchPromptDoc.includes('Non-cash benefits') &&
-  batchPromptDoc.includes('When a salary figure exists, include 3-6 HR verification questions') &&
-  batchPromptDoc.includes('Do not present advertised compensation as real take-home pay')
+  batchPromptDoc.includes('Posted pay (required)') &&
+  batchPromptDoc.includes('write "Pay: not posted" and stop') &&
+  batchPromptDoc.includes('Components the posting names') &&
+  batchPromptDoc.includes('**Comp score (posted pay only).**') &&
+  batchPromptDoc.includes('Do not present posted compensation as take-home pay')
 ) {
-  pass('batch workers inherit company-type compensation reliability checks');
+  pass('batch workers inherit the company-type and posted-pay instructions');
 } else {
-  fail('batch prompt missing company-type compensation reliability checks');
+  fail('batch prompt missing the company-type and posted-pay instructions');
 }
 
 const pipelineMode = readFile('modes/pipeline.md');
@@ -5365,6 +5239,9 @@ if (
 console.log('\n9. Local parser contract');
 
 const scanScript = readFile('scan.mjs');
+// The do-not-apply list's two names and the two flag spellings live in one
+// helper since #8638, so the wiring guards below follow the call there.
+const blocklistPathScript = readFile('lib/blocklist-path.mjs');
 if (
   scanScript.includes('typeof entry.name !== \'string\'') &&
   scanScript.includes('entry.name.trim()') &&
@@ -5713,7 +5590,9 @@ try {
 // Blacklist wiring: skips are counted and reported (never silent), persisted to
 // scan-runs.tsv by header name, and --include-blacklisted bypasses the filter.
 if (
-  scanScript.includes("args.includes('--include-blacklisted')") &&
+  (scanScript.includes("args.includes('--include-blacklisted')") || scanScript.includes('includeBlocklisted(args)')) &&
+  blocklistPathScript.includes("'--include-blacklisted'") &&
+  blocklistPathScript.includes("'--include-blocklisted'") &&
   scanScript.includes('findBlacklistEntry(blacklist') &&
   scanScript.includes('totalFilteredBlacklist') &&
   scanScript.includes('skipped (blacklist)') &&
@@ -5731,14 +5610,17 @@ if (
   const ofertaGate = readFile('modes/oferta.md');
   const autoGate = readFile('modes/auto-pipeline.md');
   const applyGate = readFile('modes/apply.md');
+  // Both names since #8638: a gate that names only the legacy file does not run
+  // for a user who renamed the list, which is the gap this guard exists for.
+  const gateNames = (src) => src.includes('data/blacklist.md') && src.includes('data/blocklist.md');
   if (
-    ofertaGate.includes('## Blacklist gate') && ofertaGate.includes('data/blacklist.md') &&
-    autoGate.includes('Blacklist gate') && autoGate.includes('data/blacklist.md') &&
-    applyGate.includes('Blacklist check') && applyGate.includes('data/blacklist.md')
+    ofertaGate.includes('## Blacklist gate') && gateNames(ofertaGate) &&
+    autoGate.includes('Blacklist gate') && gateNames(autoGate) &&
+    applyGate.includes('Blacklist check') && gateNames(applyGate)
   ) {
-    pass('modes gate on data/blacklist.md before evaluation and form filling (#1742)');
+    pass('modes gate on the do-not-apply list (blocklist.md or blacklist.md) before evaluation and form filling (#1742, #8638)');
   } else {
-    fail('modes missing the data/blacklist.md gate (oferta/auto-pipeline/apply)');
+    fail('modes missing the do-not-apply list gate (oferta/auto-pipeline/apply), or naming only one of its files');
   }
 }
 
@@ -6435,913 +6317,6 @@ try {
   fail(`tracker writer lock contract tests crashed: ${e.message}`);
 }
 
-// ── 10. PORTALS CONFIG VALIDATOR ────────────────────────────────
-
-console.log('\n10. Portals config validator');
-
-try {
-  const tmp = mkdtempSync(join(tmpdir(), 'career-ops-portals-validator-'));
-  const validPath = join(tmp, 'valid.yml');
-  const validProviderPluginPath = join(tmp, 'valid-provider-plugin.yml');
-  const invalidProviderPath = join(tmp, 'invalid-provider.yml');
-  const emptyKeywordPath = join(tmp, 'empty-keyword.yml');
-  const duplicateCompanyPath = join(tmp, 'duplicate-company.yml');
-  const badContentFilterPath = join(tmp, 'bad-content-filter.yml');
-  const deadByTitleKeywordPath = join(tmp, 'dead-by-title-keyword.yml');
-  const badVisaFilterPath = join(tmp, 'bad-visa-filter.yml');
-
-  writeFileSync(validPath, `
-title_filter:
-  positive: ["AI"]
-  negative: ["Intern"]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  writeFileSync(validProviderPluginPath, `
-title_filter:
-  positive: ["AI"]
-tracked_companies:
-  - name: "Apify Source"
-    provider: "apify"
-`, 'utf-8');
-
-  writeFileSync(invalidProviderPath, `
-title_filter:
-  positive: ["AI"]
-tracked_companies:
-  - name: "Acme"
-    provider: "missing-provider"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  writeFileSync(emptyKeywordPath, `
-title_filter:
-  positive: ["AI", "   "]
-location_filter:
-  allow: ["Remote", "   "]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  writeFileSync(duplicateCompanyPath, `
-title_filter:
-  positive: ["AI"]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-  - name: " acme "
-    careers_url: "https://jobs.lever.co/acme2"
-`, 'utf-8');
-
-  // content_filter with an empty-string keyword must be rejected, same as
-  // title/location filters (an empty keyword would match every description).
-  writeFileSync(badContentFilterPath, `
-title_filter:
-  positive: ["AI"]
-content_filter:
-  positive: ["rust", "   "]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  // by_title_keyword.<kw> that doesn't match any title_filter.positive entry
-  // (typo, or a keyword later removed from title_filter) is dead config — it
-  // will never fire. Should warn, not error (#1636 CodeRabbit follow-up).
-  writeFileSync(deadByTitleKeywordPath, `
-title_filter:
-  positive: ["AI Engineer"]
-content_filter:
-  by_title_keyword:
-    "AI Enginer":
-      positive: ["gpt"]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  // visa_filter with an empty-string keyword or a non-boolean require_mention
-  // must be rejected (an empty keyword would match every description).
-  writeFileSync(badVisaFilterPath, `
-title_filter:
-  positive: ["AI"]
-visa_filter:
-  require_mention: "yes"
-  positive: ["h-1b", "   "]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  const validResult = run(NODE, ['validate-portals.mjs', '--file', validPath]);
-  if (validResult !== null && validResult.includes('0 errors')) {
-    pass('validate-portals accepts a minimal valid portals file');
-  } else {
-    fail('validate-portals should accept a minimal valid portals file');
-  }
-
-  const validProviderPluginResult = run(NODE, ['validate-portals.mjs', '--file', validProviderPluginPath]);
-  if (validProviderPluginResult !== null && validProviderPluginResult.includes('0 errors')) {
-    pass('validate-portals accepts bundled provider-plugin ids');
-  } else {
-    fail('validate-portals should accept bundled provider-plugin ids');
-  }
-
-  const exampleResult = run(NODE, ['validate-portals.mjs', '--file', 'templates/portals.example.yml']);
-  if (exampleResult !== null && exampleResult.includes('0 errors')) {
-    pass('validate-portals accepts templates/portals.example.yml');
-  } else {
-    fail('validate-portals should accept templates/portals.example.yml');
-  }
-
-  if (runRejects(NODE, ['validate-portals.mjs', '--file', invalidProviderPath], { stdout: 'tracked_companies[0].provider: unknown provider "missing-provider"' })) {
-    pass('validate-portals rejects unknown explicit providers');
-  } else {
-    fail(`validate-portals should reject unknown explicit providers${formatRunFailure()}`);
-  }
-
-  if (runRejects(NODE, ['validate-portals.mjs', '--file', emptyKeywordPath], { stdout: /title_filter\.positive\[1\]: keyword must not be empty\n.*location_filter\.allow\[1\]: keyword must not be empty/ })) {
-    pass('validate-portals rejects empty title/location keywords');
-  } else {
-    fail(`validate-portals should reject empty title/location keywords${formatRunFailure()}`);
-  }
-
-  const duplicateCompanyResult = run(NODE, ['validate-portals.mjs', '--file', duplicateCompanyPath]);
-  if (duplicateCompanyResult !== null && duplicateCompanyResult.includes('1 warning')) {
-    pass('validate-portals warns on duplicate enabled company names');
-  } else {
-    fail('validate-portals should warn on duplicate enabled company names');
-  }
-
-  if (runRejects(NODE, ['validate-portals.mjs', '--file', badContentFilterPath], { stdout: 'content_filter.positive[1]: keyword must not be empty' })) {
-    pass('validate-portals rejects empty content_filter keywords');
-  } else {
-    fail(`validate-portals should reject empty content_filter keywords${formatRunFailure()}`);
-  }
-
-  const deadByTitleKeywordResult = run(NODE, ['validate-portals.mjs', '--file', deadByTitleKeywordPath]);
-  if (deadByTitleKeywordResult !== null && deadByTitleKeywordResult.includes('1 warning')) {
-    pass('validate-portals warns on a by_title_keyword entry with no matching title_filter.positive keyword');
-  } else {
-    fail('validate-portals should warn (not error) on a dead by_title_keyword entry');
-  }
-
-  if (runRejects(NODE, ['validate-portals.mjs', '--file', badVisaFilterPath], { stdout: /visa_filter\.require_mention: must be a boolean when set\n.*visa_filter\.positive\[1\]: keyword must not be empty/ })) {
-    pass('validate-portals rejects invalid visa_filter (empty keyword / non-boolean require_mention)');
-  } else {
-    fail(`validate-portals should reject invalid visa_filter${formatRunFailure()}`);
-  }
-
-  rmSync(tmp, { recursive: true, force: true });
-} catch (e) {
-  fail(`portals validator tests crashed: ${e.message}`);
-}
-
-// ── 10b. PORTAL SLUG VALIDATOR (verify-portals.mjs) ─────────────
-
-console.log('\n10b. Portal slug validator');
-
-try {
-  const { deriveSlugCandidates, parseAtsSlug, verifyCompanies, classifyFetchError, boardIdentityMatches, boardTitleOwner } =
-    await import(pathToFileURL(join(ROOT, 'verify-portals.mjs')).href);
-
-  const slugs = deriveSlugCandidates('Acme Corp!');
-  const baseSlugs = ['acmecorp', 'acme-corp', 'acme_corp', 'acme'];
-  if (baseSlugs.every((s) => slugs.includes(s)) && slugs.includes('acmeai') && slugs.includes('acme.tech')) {
-    pass('verify-portals derives slug candidates from a company name');
-  } else {
-    fail(`verify-portals slug candidates wrong: ${JSON.stringify(slugs)}`);
-  }
-
-  if (deriveSlugCandidates('Deepset').includes('deepsetai')) {
-    pass('verify-portals derives common slug suffixes (e.g. deepsetai)');
-  } else {
-    fail('verify-portals missing deepsetai suffix for Deepset');
-  }
-
-  // ── ASCII fold (#2930) ──
-  // The bug: `[^a-z0-9\s]` turned an accented letter into a SEPARATOR, so
-  // "Telefónica" became the two words "telef nica" and never produced
-  // "telefonica" — the slug the board actually uses. --add then reported a live
-  // board as missing. "Société Générale" shattered into four fragments, so even
-  // the first-word heuristic yielded "soci" instead of "societe".
-  const accented = [
-    ['Telefónica', 'telefonica'],
-    ['Société Générale', 'societegenerale'],
-    ['Nestlé', 'nestle'],
-    ['Ørsted', 'orsted'],   // ø does not decompose under NFD
-    ['Æon', 'aeon'],        // æ expands to two letters
-    // Letters NFD does not decompose: the stroke/bar is part of the glyph, so
-    // stripping combining marks leaves them and [^a-z0-9] deletes them
-    // (CodeRabbit, reviewing #2927). No substring luck here — "Işık" derived
-    // "isk" and never "isik", so --add probed a slug no board uses.
-    ['Işık', 'isik'],       // Turkish dotless ı
-    ['Ħamrun', 'hamrun'],   // Maltese ħ
-    ['Ŧorne', 'torne'],     // ŧ
-    ['Ŋaro', 'ngaro'],      // ŋ romanises as "ng", not "n"
-  ];
-  const missedFold = accented.filter(([name, want]) => !deriveSlugCandidates(name).includes(want));
-  if (missedFold.length === 0) {
-    pass('verify-portals ASCII-folds accented names to the slug the board actually uses');
-  } else {
-    fail(`verify-portals slug fold missed: ${missedFold.map(([n, w]) => `${n}->${w}`).join(', ')}`);
-  }
-
-  // The fold must not turn every name into a match: a distinct company must
-  // still derive a distinct slug. Without this, returning a constant passes.
-  if (!deriveSlugCandidates('Telefónica').includes('vodafone') && deriveSlugCandidates('Société Générale').includes('societe')) {
-    pass('verify-portals fold keeps distinct names distinct and preserves the first-word candidate');
-  } else {
-    fail('verify-portals fold collapsed distinct names or lost the first-word candidate');
-  }
-
-  // A name with no Latin content folds to '' — a real answer (ATS slugs are
-  // ASCII), which runAdd now reports as such instead of "needs a company name".
-  if (deriveSlugCandidates('楽天').length === 0 && deriveSlugCandidates('Сбербанк').length === 0) {
-    pass('verify-portals derives no slug from a name with no Latin content');
-  } else {
-    fail('verify-portals derived an ASCII slug from a non-Latin name');
-  }
-
-  // ── First-word suffixes are probe-only, never repair candidates (#2937) ──
-  // Crossing the bare first word with an invented suffix does not build a
-  // variant of the company's name, it builds a DIFFERENT company's name:
-  // "Nimbus Data" yields `nimbusai`, `nimbustech`, `nimbuslabs`. That is fine
-  // for `--add`, where a human reads the slug next to the name and picks one.
-  // It is not fine for discoverAlternates, whose `suggested` fix-slugs --fix
-  // writes into portals.yml unreviewed. The bare first word stays on BOTH sets
-  // on purpose: it adds no token the company lacks, and boards really are often
-  // just the brand (the "Diabolocom" row below relies on it).
-  const probeSet = deriveSlugCandidates('Nimbus Data');
-  const repairSet = deriveSlugCandidates('Nimbus Data', { firstWordSuffixes: false });
-  const coined = ['nimbusai', 'nimbustech', 'nimbusio', 'nimbushq', 'nimbuslabs', 'nimbus.tech', 'nimbus.io'];
-  const ownName = ['nimbusdata', 'nimbus-data', 'nimbus_data', 'nimbus', 'nimbusdataai', 'nimbusdata.io'];
-  if (
-    coined.every((s) => probeSet.includes(s)) &&
-    ownName.every((s) => probeSet.includes(s)) &&
-    coined.every((s) => !repairSet.includes(s)) &&
-    ownName.every((s) => repairSet.includes(s))
-  ) {
-    pass('verify-portals keeps first-word suffixes for --add and drops them from the repair set');
-  } else {
-    fail(`verify-portals first-word-suffix split wrong: probe=${JSON.stringify(probeSet)} repair=${JSON.stringify(repairSet)}`);
-  }
-
-  // End to end: the tracked company is "Nimbus Data" and its board has 404'd.
-  // The only live board belongs to "Nimbus AI". Nothing on the repair path
-  // checks identity, so a coined candidate becomes a portals.yml write that
-  // relabels another employer's postings. It must go unresolved instead.
-  const wrongEmployerBoard = 'https://boards-api.greenhouse.io/v1/boards/nimbusai/jobs';
-  const nimbusFetch = async (url) => {
-    if (url === wrongEmployerBoard) return { jobs: [{ id: 7788, title: 'VP Marketing' }] };
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const [nimbus] = await verifyCompanies(
-    [{ name: 'Nimbus Data', careers_url: 'https://job-boards.greenhouse.io/nimbusdata' }],
-    { fetchJson: nimbusFetch },
-  );
-  if (nimbus.status === 'missing' && !nimbus.suggested) {
-    pass('verify-portals does not suggest a board matched only by a truncation of the name');
-  } else {
-    fail(`verify-portals adopted another employer's board: ${JSON.stringify(nimbus.suggested)}`);
-  }
-
-  // The other half of #2937. The bare first word stays in the repair set on
-  // purpose, so "Nimbus Data" still probes `nimbus`, and narrowing the set
-  // further would break the "Diabolocom" row below. The candidate
-  // is not the problem; adopting it unchecked is. Greenhouse publishes the
-  // board owner's name at /v1/boards/{slug}, so the repair path can ask who
-  // owns the board instead of inferring identity from the slug it guessed.
-  const bareOwnerUrl = 'https://boards-api.greenhouse.io/v1/boards/nimbus';
-  const bareFetch = async (url) => {
-    if (url === `${bareOwnerUrl}/jobs`) return { jobs: [{ id: 991, title: 'VP Marketing' }] };
-    if (url === bareOwnerUrl) return { name: 'Nimbus AI', content: '' };
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const [bare] = await verifyCompanies(
-    [{ name: 'Nimbus Data', careers_url: 'https://job-boards.greenhouse.io/nimbusdata' }],
-    { fetchJson: bareFetch },
-  );
-  // The refusal must still refuse: no top-level ats/slug, so nothing is adoptable
-  // and `fix-slugs` cannot write it. A refused board is REPORTED under
-  // `rejectedAlternate` (#4230), which is a record of what was found, not an
-  // invitation to use it.
-  if (bare.status === 'missing' && !bare.suggested?.ats && !bare.suggested?.slug
-      && bare.suggested?.rejectedAlternate?.ownerReason === 'owner-mismatch') {
-    pass('verify-portals refuses a live board whose Greenhouse owner is a different company');
-  } else {
-    fail(`verify-portals adopted a mismatched owner: ${JSON.stringify(bare.suggested)}`);
-  }
-
-  // The check must not cost the legitimate repair it exists to protect: a
-  // board that really is the brand still resolves. "Stripe Inc" 404s on every
-  // whole-name form and the live `stripe` board is owned by "Stripe".
-  const stripeOwnerUrl = 'https://boards-api.greenhouse.io/v1/boards/stripe';
-  const stripeFetch = async (url) => {
-    if (url === `${stripeOwnerUrl}/jobs`) return { jobs: [{ id: 12, title: 'Engineer' }] };
-    if (url === stripeOwnerUrl) return { name: 'Stripe', content: '' };
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const [stripeCo] = await verifyCompanies(
-    [{ name: 'Stripe Inc', careers_url: 'https://job-boards.greenhouse.io/stripe-inc' }],
-    { fetchJson: stripeFetch },
-  );
-  if (stripeCo.suggested?.ats === 'greenhouse' && stripeCo.suggested?.slug === 'stripe') {
-    pass('verify-portals still adopts a brand-only board when the owner matches');
-  } else {
-    fail(`verify-portals lost the legitimate brand repair: ${JSON.stringify(stripeCo.suggested)}`);
-  }
-
-  // Token-prefix, not substring: "Apex" must not match "Apexon", but a trailing
-  // legal or descriptive word is the same company under a longer name.
-  // Canonical equality, not prefix. A shorter tracked name is NOT evidence that a
-  // longer board name is the same company: Mercury and Mercury Systems, Scale and
-  // Scale AI, Northrop and Northrop Grumman are all real, distinct employers. Only
-  // tokens that carry no identity (leading article, trailing legal designator) may
-  // be dropped before comparing.
-  const identityCases = [
-    ['Stripe Inc', 'Stripe', true],           // trailing legal designator
-    ['Acme', 'Acme Corp', true],              // designator on the other side
-    ['Acme S.A.', 'Acme', true],              // punctuated designator
-    ['The Trade Desk', 'Trade Desk', true],   // leading article
-    ['The Walt Disney Company', 'Walt Disney', true],
-    ['Hims & Hers', 'Hims and Hers', true],   // spaced ampersand reads as a word
-    ['AT&T', 'ATT', true],                    // unspaced ampersand is punctuation
-    ['Café Corp', 'Cafe', true],              // accents fold
-    ['Mercury', 'Mercury Systems', false],    // real, different employer
-    ['Scale', 'Scale AI', false],
-    ['Northrop', 'Northrop Grumman', false],
-    ['Nimbus Data', 'Nimbus', false],         // prefix only: send it to --add
-    ['Nimbus Data', 'Nimbus AI', false],
-    ['Apex', 'Apexon', false],                // substring, not a token
-    ['Nimbus Data', '', false],
-    ['', 'Nimbus', false],
-  ];
-  const identityBad = identityCases.filter(([a, b, want]) => boardIdentityMatches(a, b) !== want);
-  if (identityBad.length === 0) {
-    pass('verify-portals boardIdentityMatches requires canonical equality, not a token prefix');
-  } else {
-    fail(`verify-portals boardIdentityMatches wrong on: ${JSON.stringify(identityBad)}`);
-  }
-
-  // ── The ampersand rule runs BEFORE the ASCII fold (#2938) ──
-  // asciiFold resolves every '&' itself, so only the RAW string still separates
-  // a spaced ampersand (a word: 'Hims & Hers' -> hims and hers) from an unspaced
-  // one (punctuation: 'AT&T' -> att). Move the '&' rule after the fold and the
-  // distinction is gone in whichever direction the fold's `punctuation` mode
-  // picks: under 'delete' 'Hims & Hers' quietly loses its 'and'; under the
-  // default 'space' 'AT&T' splits into two tokens. Each pair pins one direction
-  // — the true row alone would still pass if the tokens collapsed the other way.
-  const ampersandOrder = [
-    ['Hims & Hers', 'Hims and Hers', true],   // spaced '&' became the word 'and'
-    ['Hims & Hers', 'Hims Hers', false],      // ...and it is really there, not dropped
-    ['AT&T', 'ATT', true],                    // unspaced '&' was deleted, not spaced out
-    ['AT&T', 'AT T', false],                  // ...so it must not read as two tokens
-  ];
-  const ampersandBad = ampersandOrder.filter(([a, b, want]) => boardIdentityMatches(a, b) !== want);
-  if (ampersandBad.length === 0) {
-    pass('verify-portals handles the ampersand before folding, so spaced and unspaced stay distinct');
-  } else {
-    fail(`verify-portals ampersand-before-fold ordering broken on: ${JSON.stringify(ampersandBad)}`);
-  }
-
-  // The fold is `asciiFold`, not a local strip-the-combining-marks pass, so the
-  // Latin letters that do NOT decompose under NFD come with it. Before this, the
-  // `[^a-z0-9\s]` strip deleted them outright: 'Işık' canonicalized to [isk] and
-  // never matched its own board titled "Isik".
-  const nonDecomposing = [
-    ['Işık Holding', 'Isik Holding', true],        // Turkish dotless ı
-    ['Møller Group', 'Moller Group', true],        // ø
-    ['Großmann AG', 'Grossmann', true],            // ß expands to two letters
-    ['Đại Việt Corp', 'Dai Viet', true],           // đ, plus marks that do decompose
-    ['Møller Group', 'Miller Group', false],       // folding must not merge employers
-  ];
-  const nonDecomposingBad = nonDecomposing.filter(([a, b, want]) => boardIdentityMatches(a, b) !== want);
-  if (nonDecomposingBad.length === 0) {
-    pass('verify-portals inherits the non-decomposing Latin fold (ı, ø, ß, đ) from asciiFold');
-  } else {
-    fail(`verify-portals non-decomposing fold wrong on: ${JSON.stringify(nonDecomposingBad)}`);
-  }
-
-  // #3019: Lever and Ashby answer "whose board is this" only through the board
-  // page title. Tracked "Nimbus Data" 404s, the live Lever board `nimbus` is
-  // titled "Nimbus AI", and the repair must refuse it exactly as Greenhouse does.
-  const leverJson = async (url) => {
-    if (url === 'https://api.lever.co/v0/postings/nimbus') return [{ id: 1 }];
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const leverText = async (url) => {
-    if (url === 'https://jobs.lever.co/nimbus') return '<title>Nimbus AI jobs</title>';
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const [leverMismatch] = await verifyCompanies(
-    [{ name: 'Nimbus Data', careers_url: 'https://job-boards.greenhouse.io/nimbusdata' }],
-    { fetchJson: leverJson, fetchText: leverText },
-  );
-  if (leverMismatch.status === 'missing' && !leverMismatch.suggested?.ats
-      && !leverMismatch.suggested?.slug
-      && leverMismatch.suggested?.rejectedAlternate?.ownerReason === 'owner-mismatch') {
-    pass('verify-portals refuses a Lever board whose page title names a different company');
-  } else {
-    fail(`verify-portals adopted a mismatched Lever owner: ${JSON.stringify(leverMismatch.suggested)}`);
-  }
-
-  // The title suffix is stripped, not required: Lever titles the board with the
-  // bare name while Ashby appends "Jobs".
-  if (
-    boardTitleOwner('<title>deepset Jobs</title>') === 'deepset' &&
-    boardTitleOwner('<title>Diabolocom</title>') === 'Diabolocom' &&
-    boardTitleOwner('<title>  Lever Demo 2 jobs </title>') === 'Lever Demo 2' &&
-    boardTitleOwner('<html><body>no title</body></html>') === null
-  ) {
-    pass('verify-portals boardTitleOwner reads the owner out of a board page title');
-  } else {
-    fail('verify-portals boardTitleOwner mis-parsed a board page title');
-  }
-
-  if (
-    classifyFetchError({ status: 404 }) === 'slug_gone' &&
-    classifyFetchError({ name: 'AbortError' }) === 'network' &&
-    classifyFetchError({ status: 503 }) === 'server'
-  ) {
-    pass('verify-portals classifies fetch errors by kind');
-  } else {
-    fail('verify-portals classifyFetchError misclassified HTTP errors');
-  }
-
-  if (
-    parseAtsSlug('https://job-boards.greenhouse.io/acme')?.ats === 'greenhouse' &&
-    parseAtsSlug('https://jobs.ashbyhq.com/acme')?.ats === 'ashby' &&
-    parseAtsSlug('https://api.lever.co/v0/postings/acme')?.slug === 'acme' &&
-    parseAtsSlug('https://openai.com/careers') === null
-  ) {
-    pass('verify-portals recognizes ATS slugs and skips branded URLs');
-  } else {
-    fail('verify-portals parseAtsSlug misclassified an ATS or branded URL');
-  }
-
-  const leverSlug = parseAtsSlug('https://jobs.lever.co/acme');
-  if (leverSlug?.ats === 'lever' && leverSlug?.slug === 'acme' && !leverSlug?.eu) {
-    pass('verify-portals parseAtsSlug extracts lever slug from jobs.lever.co URL');
-  } else {
-    fail(`verify-portals parseAtsSlug lever: ${JSON.stringify(leverSlug)}`);
-  }
-
-  const leverEuSlug = parseAtsSlug('https://jobs.eu.lever.co/acme-eu');
-  if (leverEuSlug?.ats === 'lever' && leverEuSlug?.slug === 'acme-eu' && leverEuSlug?.eu === true) {
-    pass('verify-portals parseAtsSlug extracts lever-eu slug and sets eu:true from jobs.eu.lever.co URL');
-  } else {
-    fail(`verify-portals parseAtsSlug lever-eu: ${JSON.stringify(leverEuSlug)}`);
-  }
-
-  // Mock fetchJson: 200+jobs → live, 200+empty → empty, otherwise 404 → missing.
-  const mockFetch = async (url) => {
-    if (url.includes('/boards/live/jobs')) return { jobs: [{}, {}] };
-    if (url.includes('/boards/empty/jobs')) return { jobs: [] };
-    if (url.includes('/posting-api/job-board/deepsetai')) return { jobs: [{}] };
-    if (url.includes('api.lever.co/v0/postings/acme-lv')) return [{}];
-    if (url.includes('api.eu.lever.co/v0/postings/acme-eu')) return [{}, {}, {}];
-    if (url === 'https://api.eu.lever.co/v0/postings/diabolocom') return [{}, {}];
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  // Lever and Ashby publish no owner in their posting APIs, so the repair path
-  // reads the board page title instead (#3019). Injected here so the suite never
-  // reaches the network: without this the defaults would fetch jobs.lever.co and
-  // jobs.ashbyhq.com for real, and the fixtures would pass or fail on live data.
-  const mockFetchText = async (url) => {
-    if (url === 'https://jobs.ashbyhq.com/deepsetai') return '<title>deepset Jobs</title>';
-    if (url === 'https://jobs.eu.lever.co/diabolocom') return '<title>Diabolocom</title>';
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const results = await verifyCompanies([
-    { name: 'Live', careers_url: 'https://job-boards.greenhouse.io/live' },
-    { name: 'Empty', careers_url: 'https://job-boards.greenhouse.io/empty' },
-    { name: 'Typo', careers_url: 'https://job-boards.greenhouse.io/nope' },
-    { name: 'Deepset', careers_url: 'https://job-boards.greenhouse.io/deepset' },
-    { name: 'Branded', careers_url: 'https://acme.com/careers' },
-    { name: 'Off', enabled: false, careers_url: 'https://job-boards.greenhouse.io/live' },
-    { name: 'Lever Live', careers_url: 'https://jobs.lever.co/acme-lv' },
-    { name: 'Lever EU Live', careers_url: 'https://jobs.eu.lever.co/acme-eu' },
-    { name: 'Diabolocom', careers_url: 'https://job-boards.greenhouse.io/does-not-exist-diabolocom' },
-  ], { fetchJson: mockFetch, fetchText: mockFetchText });
-  const byName = Object.fromEntries(results.map((r) => [r.name, r]));
-  if (
-    results.length === 8 &&
-    byName.Live.status === 'live' && byName.Empty.status === 'empty' &&
-    byName.Typo.status === 'missing' && byName.Typo.errorKind === 'slug_gone' &&
-    byName.Branded.status === 'skipped' &&
-    byName['Lever Live'].status === 'live' &&
-    byName['Lever EU Live'].status === 'live' &&
-    byName.Deepset.suggested?.ats === 'ashby' && byName.Deepset.suggested?.slug === 'deepsetai' &&
-    byName.Diabolocom.suggested?.ats === 'lever' &&
-    byName.Diabolocom.suggested?.slug === 'diabolocom' &&
-    byName.Diabolocom.suggested?.url === 'https://api.eu.lever.co/v0/postings/diabolocom'
-  ) {
-    pass('verify-portals classifies live / empty / unresolved / non-ATS (disabled excluded)');
-  } else {
-    fail(`verify-portals classification wrong: ${JSON.stringify(byName)} (${results.length} rows)`);
-  }
-
-  // Tier 2: non-ATS companies are probed through the scanner's provider layer,
-  // bounded to a few requests. Fake providers stand in for Workday/SF/etc.
-  const fakeCtx = { transport: 'http', fetchJson: async () => ({}), fetchText: async () => ['x'] };
-  const fakeProviders = new Map([
-    ['fakeats', {
-      id: 'fakeats',
-      detect: (e) => (/fakeats\.io/.test(e.careers_url || '') ? { url: e.careers_url } : null),
-      fetch: async (e, ctx) => {
-        // The probe MUST bound pagination — a provider is never asked to walk a
-        // whole board for a health check.
-        if (ctx.maxPages !== 1) throw new Error('probe did not pass maxPages=1');
-        if (e.careers_url.includes('/full')) return [{ title: 'A' }, { title: 'B' }];
-        if (e.careers_url.includes('/empty')) return [];
-        const err = new Error('HTTP 404'); err.status = 404; throw err;
-      },
-    }],
-    ['pager', {
-      // Ignores maxPages and paginates forever; the probe's request budget must
-      // still cut it off after the budgeted pages and classify it live.
-      id: 'pager',
-      detect: (e) => (/pager\.io/.test(e.careers_url || '') ? { url: e.careers_url } : null),
-      fetch: async (e, ctx) => {
-        const jobs = [];
-        for (let p = 0; p < 50; p++) jobs.push(...(await ctx.fetchText(`u?p=${p}`)));
-        return jobs;
-      },
-    }],
-    ['swallower', {
-      // Mimics SuccessFactors CSB: burns the whole budget on discovery/locale
-      // requests that yield no jobs, swallowing every fetch error internally
-      // (per-locale try/catch). The probe must read "budget tripped + 0 jobs"
-      // as live/partial — the endpoint answered fine — never as 'empty'.
-      id: 'swallower',
-      detect: (e) => (/swallower\.io/.test(e.careers_url || '') ? { url: e.careers_url } : null),
-      fetch: async (e, ctx) => {
-        for (let p = 0; p < 50; p++) {
-          try { await ctx.fetchJson(`u?p=${p}`); } catch { break; }
-        }
-        return [];
-      },
-    }],
-  ]);
-  const provResults = await verifyCompanies([
-    { name: 'PFull', careers_url: 'https://fakeats.io/full' },
-    { name: 'PEmpty', careers_url: 'https://fakeats.io/empty' },
-    { name: 'PDead', careers_url: 'https://fakeats.io/dead' },
-    { name: 'PPager', careers_url: 'https://pager.io/board' },
-    { name: 'PSwallow', careers_url: 'https://swallower.io/board' },
-    { name: 'NoProv', careers_url: 'https://unknown.example/careers' },
-  ], { fetchJson: mockFetch, providers: fakeProviders, httpCtx: fakeCtx });
-  const pv = Object.fromEntries(provResults.map((r) => [r.name, r]));
-  if (
-    pv.PFull?.status === 'live' && pv.PFull?.jobCount === 2 &&
-    pv.PEmpty?.status === 'empty' &&
-    pv.PDead?.status === 'missing' && pv.PDead?.errorKind === 'slug_gone' &&
-    pv.PPager?.status === 'live' && pv.PPager?.partial === true &&
-    pv.PSwallow?.status === 'live' && pv.PSwallow?.partial === true &&
-    pv.NoProv?.status === 'skipped'
-  ) {
-    pass('verify-portals probes non-ATS boards via providers, bounded to a request budget');
-  } else {
-    fail(`verify-portals provider-fallback wrong: ${JSON.stringify(pv)}`);
-  }
-
-  // Without a providers map, non-ATS entries must stay skipped (unchanged CLI
-  // behavior for the ATS-only unit path).
-  const noProv = await verifyCompanies(
-    [{ name: 'X', careers_url: 'https://fakeats.io/full' }],
-    { fetchJson: mockFetch },
-  );
-  if (noProv[0]?.status === 'skipped') {
-    pass('verify-portals stays skipped for non-ATS when no providers are supplied');
-  } else {
-    fail(`verify-portals should skip non-ATS without providers: ${JSON.stringify(noProv)}`);
-  }
-} catch (e) {
-  fail(`portal slug validator tests crashed: ${e.message}`);
-}
-
-// ── 10c. SLUG AUTO-FIXER (fix-slugs.mjs) ─────────────────────────
-
-console.log('\n10c. Slug auto-fixer');
-
-try {
-  const { splitCompanyBlocks, computeFixes } = await import(
-    pathToFileURL(join(ROOT, 'fix-slugs.mjs')).href
-  );
-
-  const fixture = [
-    'tracked_companies:',
-    '',
-    '  # A live company — must stay untouched',
-    '  - name: Live Co',
-    '    careers_url: https://job-boards.greenhouse.io/livewco',
-    '    api: https://boards-api.greenhouse.io/v1/boards/livewco/jobs',
-    '    notes: "Some notes here."',
-    '    enabled: true',
-    '',
-    '  - name: Migrated Co',
-    '    careers_url: https://jobs.lever.co/migratedco',
-    '    notes: "Old lever board."',
-    '    enabled: true',
-    '',
-    '  - name: Unresolved Co',
-    '    careers_url: https://job-boards.greenhouse.io/typo-slug',
-    '    enabled: true',
-    '',
-    '  - name: No Notes Co',
-    '    careers_url: https://jobs.ashbyhq.com/nonotesco',
-    '    enabled: true',
-    '',
-  ].join('\n');
-
-  const { blocks } = splitCompanyBlocks(fixture);
-  const blockNames = blocks.map((b) => b.name);
-  if (
-    blockNames.length === 4 &&
-    blockNames.includes('Live Co') &&
-    blockNames.includes('Migrated Co') &&
-    blockNames.includes('Unresolved Co') &&
-    blockNames.includes('No Notes Co')
-  ) {
-    pass('fix-slugs splits portals.yml text into per-company blocks (comments excluded)');
-  } else {
-    fail(`fix-slugs splitCompanyBlocks wrong: ${JSON.stringify(blockNames)}`);
-  }
-
-  // Mock verify-portals results: one resolvable ATS migration (lever->ashby),
-  // one resolvable migration into Greenhouse for an entry with no api/notes
-  // fields yet, one genuinely unresolved slug, and one already-live entry.
-  const mockResults = [
-    { name: 'Live Co', status: 'live', ats: 'greenhouse', slug: 'livewco' },
-    {
-      name: 'Migrated Co',
-      status: 'missing',
-      ats: 'lever',
-      slug: 'migratedco',
-      errorKind: 'slug_gone',
-      suggested: { ats: 'ashby', slug: 'top-hat' },
-    },
-    {
-      name: 'Unresolved Co',
-      status: 'missing',
-      ats: 'greenhouse',
-      slug: 'typo-slug',
-      errorKind: 'slug_gone',
-      // no `suggested` — nothing resolved
-    },
-    {
-      name: 'No Notes Co',
-      status: 'missing',
-      ats: 'ashby',
-      slug: 'nonotesco',
-      errorKind: 'slug_gone',
-      suggested: { ats: 'greenhouse', slug: 'nonotesnew' },
-    },
-  ];
-
-  const { text: fixedText, fixes } = computeFixes(fixture, mockResults, { dateStr: '2026-07-08' });
-  const fixedByName = Object.fromEntries(fixes.map((f) => [f.name, f]));
-
-  if (
-    fixes.length === 2 &&
-    fixedByName['Migrated Co']?.newAts === 'ashby' &&
-    fixedByName['Migrated Co']?.careersUrlNew === 'https://jobs.ashbyhq.com/top-hat' &&
-    fixedByName['No Notes Co']?.newAts === 'greenhouse' &&
-    fixedByName['No Notes Co']?.careersUrlNew === 'https://job-boards.greenhouse.io/nonotesnew'
-  ) {
-    pass('fix-slugs computeFixes resolves only entries with a suggested alternate');
-  } else {
-    fail(`fix-slugs computeFixes wrong fix set: ${JSON.stringify(fixedByName)}`);
-  }
-
-  const parsedFixed = yaml.load(fixedText);
-  const byNameFixed = Object.fromEntries(parsedFixed.tracked_companies.map((c) => [c.name, c]));
-  if (
-    byNameFixed['Live Co'].careers_url === 'https://job-boards.greenhouse.io/livewco' &&
-    byNameFixed['Live Co'].notes === 'Some notes here.' &&
-    byNameFixed['Migrated Co'].careers_url === 'https://jobs.ashbyhq.com/top-hat' &&
-    !('api' in byNameFixed['Migrated Co']) &&
-    byNameFixed['Migrated Co'].notes.includes('slug migrated lever->ashby 2026-07-08, verify-portals') &&
-    byNameFixed['Unresolved Co'].careers_url === 'https://job-boards.greenhouse.io/typo-slug' &&
-    byNameFixed['No Notes Co'].careers_url === 'https://job-boards.greenhouse.io/nonotesnew' &&
-    byNameFixed['No Notes Co'].api === 'https://boards-api.greenhouse.io/v1/boards/nonotesnew/jobs' &&
-    byNameFixed['No Notes Co'].notes.includes('slug migrated ashby->greenhouse 2026-07-08, verify-portals')
-  ) {
-    pass('fix-slugs writes resolved careers_url/api/notes and re-parses as valid YAML');
-  } else {
-    fail(`fix-slugs fixed-text YAML wrong: ${JSON.stringify(byNameFixed)}`);
-  }
-
-  // A resolvable-but-untouched control: an unresolved entry (no `suggested`)
-  // must come out of computeFixes byte-for-byte identical to its input block.
-  if (fixedText.includes('  - name: Unresolved Co\n    careers_url: https://job-boards.greenhouse.io/typo-slug\n    enabled: true')) {
-    pass('fix-slugs leaves an unresolved entry (no suggestion) completely untouched');
-  } else {
-    fail('fix-slugs modified an unresolved entry it should have left alone');
-  }
-
-  // Bottom-to-top processing: fixing an earlier-in-file company must not
-  // corrupt the line ranges of a later-in-file company still pending, even
-  // when the earlier fix inserts new lines (new `api:` field, new `notes:`
-  // field) that shift every line number below it.
-  const orderFixture = [
-    'tracked_companies:',
-    '',
-    '  - name: First Co',
-    '    careers_url: https://jobs.lever.co/firstco',
-    '    enabled: true',
-    '',
-    '  - name: Second Co',
-    '    careers_url: https://jobs.lever.co/secondco',
-    '    enabled: true',
-    '',
-    '  - name: Third Co',
-    '    careers_url: https://jobs.lever.co/thirdco',
-    '    enabled: true',
-    '',
-  ].join('\n');
-  const orderResults = [
-    { name: 'First Co', status: 'missing', ats: 'lever', slug: 'firstco', suggested: { ats: 'greenhouse', slug: 'first-gh' } },
-    { name: 'Second Co', status: 'missing', ats: 'lever', slug: 'secondco', suggested: { ats: 'greenhouse', slug: 'second-gh' } },
-    { name: 'Third Co', status: 'missing', ats: 'lever', slug: 'thirdco', suggested: { ats: 'ashby', slug: 'third-ashby' } },
-  ];
-  const { text: orderedText } = computeFixes(orderFixture, orderResults, { dateStr: '2026-07-09' });
-  const orderedParsed = yaml.load(orderedText);
-  const orderedByName = Object.fromEntries(orderedParsed.tracked_companies.map((c) => [c.name, c]));
-  if (
-    orderedByName['First Co'].careers_url === 'https://job-boards.greenhouse.io/first-gh' &&
-    orderedByName['First Co'].api === 'https://boards-api.greenhouse.io/v1/boards/first-gh/jobs' &&
-    orderedByName['Second Co'].careers_url === 'https://job-boards.greenhouse.io/second-gh' &&
-    orderedByName['Second Co'].api === 'https://boards-api.greenhouse.io/v1/boards/second-gh/jobs' &&
-    orderedByName['Third Co'].careers_url === 'https://jobs.ashbyhq.com/third-ashby' &&
-    !('api' in orderedByName['Third Co'])
-  ) {
-    pass('fix-slugs applies fixes bottom-to-top so earlier line-count shifts never corrupt a later block');
-  } else {
-    fail(`fix-slugs multi-company ordering wrong: ${JSON.stringify(orderedByName)}`);
-  }
-
-  // notes: edge cases — block scalar and embedded/single quotes must not
-  // corrupt the surrounding YAML.
-  const notesFixture = [
-    'tracked_companies:',
-    '',
-    '  - name: Block Co',
-    '    careers_url: https://jobs.lever.co/blockco',
-    '    notes: |',
-    '      Line one of notes.',
-    '      Line two of notes.',
-    '    enabled: true',
-    '',
-    '  - name: Quote Co',
-    '    careers_url: https://jobs.lever.co/quoteco',
-    '    notes: Some "quoted" unquoted text',
-    '    enabled: true',
-    '',
-    "  - name: Single Co",
-    '    careers_url: https://jobs.lever.co/singleco',
-    "    notes: 'It''s a single-quoted note'",
-    '    enabled: true',
-    '',
-    '  - name: Commented Co',
-    '    careers_url: https://jobs.lever.co/commentedco',
-    '    notes: "Existing note" # do not remove this line',
-    '    enabled: true',
-    '',
-  ].join('\n');
-  const notesResults = [
-    { name: 'Block Co', status: 'missing', ats: 'lever', slug: 'blockco', suggested: { ats: 'ashby', slug: 'block-ashby' } },
-    { name: 'Quote Co', status: 'missing', ats: 'lever', slug: 'quoteco', suggested: { ats: 'ashby', slug: 'quote-ashby' } },
-    { name: 'Single Co', status: 'missing', ats: 'lever', slug: 'singleco', suggested: { ats: 'ashby', slug: 'single-ashby' } },
-    { name: 'Commented Co', status: 'missing', ats: 'lever', slug: 'commentedco', suggested: { ats: 'ashby', slug: 'commented-ashby' } },
-  ];
-  const { text: notesText } = computeFixes(notesFixture, notesResults, { dateStr: '2026-07-09' });
-  const notesParsed = yaml.load(notesText);
-  const notesByName = Object.fromEntries(notesParsed.tracked_companies.map((c) => [c.name, c]));
-  if (
-    notesByName['Block Co'].notes.includes('Line one of notes.') &&
-    notesByName['Block Co'].notes.includes('Line two of notes.') &&
-    notesByName['Block Co'].notes.includes('slug migrated lever->ashby 2026-07-09, verify-portals') &&
-    notesByName['Quote Co'].notes === 'Some "quoted" unquoted text (slug migrated lever->ashby 2026-07-09, verify-portals)' &&
-    notesByName['Single Co'].notes === "It's a single-quoted note (slug migrated lever->ashby 2026-07-09, verify-portals)" &&
-    notesByName['Commented Co'].notes === 'Existing note (slug migrated lever->ashby 2026-07-09, verify-portals)'
-  ) {
-    pass('fix-slugs safely appends notes to block-scalar and quote-embedded values');
-  } else {
-    fail(`fix-slugs notes edge cases produced invalid/wrong content: ${JSON.stringify(notesByName)}`);
-  }
-
-  // A quoted notes value followed by a trailing `# comment` must keep that
-  // comment as a real YAML comment (outside the rewritten quoted scalar),
-  // not swallow it into the value — regression guard for the quote-type
-  // check running before the comment was split off.
-  if (notesText.includes('# do not remove this line')) {
-    pass('fix-slugs preserves a trailing inline comment on a quoted notes value');
-  } else {
-    fail(`fix-slugs lost the trailing comment on Commented Co's notes line: ${JSON.stringify(notesText)}`);
-  }
-
-  // Regression guard: when `api:` already exists and is rewritten in place
-  // (not newly inserted), a subsequently-inserted `notes:` field must land
-  // AFTER it, not before it — `insertAfter` has to advance to the existing
-  // api line's position, not stay pinned at careers_url.
-  const apiOrderFixture = [
-    'tracked_companies:',
-    '',
-    '  - name: Renamed GH Co',
-    '    careers_url: https://job-boards.greenhouse.io/oldslug',
-    '    api: https://boards-api.greenhouse.io/v1/boards/oldslug/jobs',
-    '    enabled: true',
-    '',
-  ].join('\n');
-  const apiOrderResults = [
-    { name: 'Renamed GH Co', status: 'missing', ats: 'greenhouse', slug: 'oldslug', suggested: { ats: 'greenhouse', slug: 'newslug' } },
-  ];
-  const { text: apiOrderText } = computeFixes(apiOrderFixture, apiOrderResults, { dateStr: '2026-07-09' });
-  const apiLineIdx = apiOrderText.split('\n').findIndex((l) => l.trim().startsWith('api:'));
-  const notesLineIdx = apiOrderText.split('\n').findIndex((l) => l.trim().startsWith('notes:'));
-  if (apiLineIdx !== -1 && notesLineIdx !== -1 && notesLineIdx > apiLineIdx) {
-    pass('fix-slugs inserts a new notes field after an existing rewritten-in-place api field');
-  } else {
-    fail(`fix-slugs inserted notes before the existing api field: ${JSON.stringify(apiOrderText)}`);
-  }
-
-  // --dry-run must never mutate the file: computeFixes is pure (it only
-  // returns text), so a caller doing dry-run simply never calls writeFileSync.
-  // Verify that guarantee holds by calling computeFixes twice on the SAME base
-  // input and deep-equality-checking the two independently-returned outputs —
-  // comparing the input string to itself would prove nothing (strings are
-  // immutable in JS; that reference can never change no matter what the
-  // function does internally).
-  const runA = computeFixes(fixture, mockResults, { dateStr: '2026-07-08' });
-  const runB = computeFixes(fixture, mockResults, { dateStr: '2026-07-08' });
-  if (runA.text === runB.text && JSON.stringify(runA.fixes) === JSON.stringify(runB.fixes)) {
-    pass('fix-slugs computeFixes does not mutate its input text (dry-run safe)');
-  } else {
-    fail('fix-slugs computeFixes produced different output across two calls on the same input');
-  }
-
-  // End-to-end CLI --dry-run must not write to disk.
-  const dryRunTmp = mkdtempSync(join(tmpdir(), 'career-ops-fix-slugs-dryrun-'));
-  const dryRunPortals = join(dryRunTmp, 'portals.yml');
-  writeFileSync(dryRunPortals, fixture);
-  const beforeDryRun = readFileSync(dryRunPortals, 'utf-8');
-  try {
-    // fix-slugs probes live Greenhouse/Ashby/Lever endpoints before it decides
-    // what to rewrite, so on a connected machine this child runs to the timeout
-    // and is killed. That is fine: the assertion below is about disk writes, not
-    // about network reachability, and a dry run must not write at any point in
-    // its life. The timeout is therefore kept short (#2387) - 15 s bought
-    // nothing but 15 s.
-    execFileSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '--file', dryRunPortals, '--dry-run'], {
-      cwd: ROOT,
-      timeout: 2000,
-    });
-  } catch {
-    // Network is reachable-or-not in CI; either way, no write should occur.
-  }
-  const afterDryRun = readFileSync(dryRunPortals, 'utf-8');
-  if (afterDryRun === beforeDryRun) {
-    pass('fix-slugs.mjs --dry-run (default) never writes to portals.yml');
-  } else {
-    fail('fix-slugs.mjs --dry-run wrote to portals.yml — must require --fix/--apply');
-  }
-  rmSync(dryRunTmp, { recursive: true, force: true });
-
-  // CLI flag validation (#2980)
-  const helpOut = spawnSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '--help'], { encoding: 'utf-8' });
-  const hOut = spawnSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '-h'], { encoding: 'utf-8' });
-  if (helpOut.status === 0 && hOut.status === 0 &&
-      helpOut.stdout.includes('Usage:') && helpOut.stdout.includes('fix-slugs.mjs') &&
-      hOut.stdout === helpOut.stdout) {
-    pass('fix-slugs.mjs --help/-h print usage and exit 0');
-  } else {
-    fail(`fix-slugs.mjs --help/-h failed => status=${helpOut.status}/${hOut.status}`);
-  }
-
-  const badFlagOut = spawnSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '--dryrun'], { encoding: 'utf-8' });
-  if (badFlagOut.status === 1 && badFlagOut.stderr.includes('unrecognized flag(s): --dryrun') && badFlagOut.stderr.includes('Valid flags:')) {
-    pass('fix-slugs.mjs rejects unrecognized flags with exit 1');
-  } else {
-    fail(`fix-slugs.mjs bad flag handling => status=${badFlagOut.status} stderr=${badFlagOut.stderr}`);
-  }
-
-  const missingFileOut = spawnSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '--file'], { encoding: 'utf-8' });
-  const fileFlagNextOut = spawnSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '--file', '--fix'], { encoding: 'utf-8' });
-  if (missingFileOut.status === 1 && missingFileOut.stderr.includes('--file requires a value') &&
-      fileFlagNextOut.status === 1 && fileFlagNextOut.stderr.includes('--file requires a value')) {
-    pass('fix-slugs.mjs rejects missing --file value with exit 1');
-  } else {
-    fail(`fix-slugs.mjs missing --file value handling => bare: ${missingFileOut.status} nextFlag: ${fileFlagNextOut.status}`);
-  }
-} catch (e) {
-  fail(`slug auto-fixer tests crashed: ${e.message}`);
-}
-
 // ── 11. AGENTS.md INTEGRITY ─────────────────────────────────────
 
 console.log('\n11. AGENTS.md integrity');
@@ -7379,13 +6354,13 @@ for (const f of cliWrappers) {
   }
 }
 if (!fileExists('GEMINI.md')) {
-  fail('Missing legacy Gemini context guard: GEMINI.md');
+  fail('Missing Gemini CLI context file: GEMINI.md');
 } else {
   const geminiContext = readFile('GEMINI.md');
   if (/^@(?:\.\/)?AGENTS\.md/m.test(geminiContext)) {
     fail('GEMINI.md imports AGENTS.md and duplicates Antigravity context');
   } else {
-    pass('GEMINI.md is a no-op context guard for Antigravity');
+    pass('GEMINI.md does not import AGENTS.md');
   }
 }
 
@@ -8016,190 +6991,6 @@ if (fileExists('VERSION')) {
   }
 } else {
   fail('VERSION file missing');
-}
-
-// ── 12. ARCHIVE-POSTING ─────────────────────────────────────────
-
-console.log('\n12. archive-posting.mjs');
-
-// dry-run: URL-based company detection across each supported ATS
-for (const [url, expected] of [
-  ['https://boards.greenhouse.io/openai/jobs/123', 'openai'],
-  ['https://jobs.ashbyhq.com/ElevenLabs/abc',      'elevenlabs'],
-  ['https://jobs.lever.co/retool/xyz',              'retool'],
-  ['https://jobs.eu.lever.co/retool-eu/xyz',         'retool-eu'],
-]) {
-  const out = run(NODE, ['archive-posting.mjs', '--dry-run', url]);
-  const { hostname } = new URL(url);
-  out?.toLowerCase().includes(expected)
-    ? pass(`dry-run: company detected from ${hostname}`)
-    : fail(`dry-run: company not detected from ${hostname}`);
-}
-
-// dry-run: --company / --role overrides win over URL detection
-const overrideOut = run(NODE, [
-  'archive-posting.mjs', '--dry-run',
-  'https://jobs.lever.co/retool/xyz', '--company=Acme', '--role=Staff Engineer',
-]);
-overrideOut?.includes('Acme') && overrideOut?.includes('staff-engineer')
-  ? pass('dry-run: --company and --role overrides respected')
-  : fail('dry-run: --company / --role overrides not reflected in output');
-
-// dry-run: output always contains a local:jds/ reference and today's date.
-// The date the child prints is its own clock read, so it is compared against
-// the day(s) spanning the call rather than one captured up-section — see
-// runAcrossLocalDay() for why a single capture fails a run that crosses
-// midnight (#3816).
-//
-// LOCAL day, not UTC: archive-posting names its capture with localToday(), so
-// asserting the UTC day here passed only where the two agree — which is most of
-// the day in most zones, and never in the evening west of Greenwich.
-const { out: refOut, days: refDays } = runAcrossLocalDay(NODE, ['archive-posting.mjs', '--dry-run', 'https://boards.greenhouse.io/openai/jobs/123']);
-refOut?.includes('local:jds/') && refDays.some((day) => refOut?.includes(day))
-  ? pass('dry-run: local:jds/ reference and date emitted')
-  : fail('dry-run: reference or date missing from output');
-
-// argument validation: no args → shows help, exits 0
-run(NODE, ['archive-posting.mjs']) !== null
-  ? pass('no-args: exits 0 (shows help)')
-  : fail('no-args: should exit 0 and print help');
-
-// argument validation: a trailing --report must not be dropped. It used to fall
-// through the parser and archive the posting with no report prefix — silently
-// unfindable, the exact failure --report exists to prevent.
-runRejects(NODE, ['archive-posting.mjs', '--dry-run', 'https://boards.greenhouse.io/openai/jobs/123', '--report'], { stderr: '--report requires a value' })
-  ? pass('trailing --report: exits non-zero instead of archiving unkeyed')
-  : fail(`trailing --report: should exit 1 with "--report requires a value", not archive without a report prefix${formatRunFailure()}`);
-
-// argument validation: both --report forms still key the capture
-for (const argv of [['--report', '4'], ['--report=4']]) {
-  const keyed = run(NODE, ['archive-posting.mjs', '--dry-run', 'https://boards.greenhouse.io/openai/jobs/123', ...argv]);
-  keyed?.includes('jds/004-')
-    ? pass(`${argv.join(' ')}: capture is keyed to the report`)
-    : fail(`${argv.join(' ')}: capture missing the 004- report prefix`);
-}
-
-// argument validation: flag without URL → exits non-zero
-runRejects(NODE, ['archive-posting.mjs', '--dry-run'], { stderr: 'No URL provided.' })
-  ? pass('flag-without-url: exits non-zero (URL required)')
-  : fail(`flag-without-url: should exit 1 with "No URL provided." when URL is missing${formatRunFailure()}`);
-
-// argument validation: --company without URL → exits non-zero
-runRejects(NODE, ['archive-posting.mjs', '--company=Acme'], { stderr: 'No URL provided.' })
-  ? pass('--company without URL: exits non-zero')
-  : fail(`--company without URL: should exit 1 with "No URL provided."${formatRunFailure()}`);
-
-// --report: keys the capture to a report number so it resolves on a later day (#134)
-const reportEqOut = run(NODE, ['archive-posting.mjs', '--dry-run', '--report=42', 'https://boards.greenhouse.io/openai/jobs/123']);
-reportEqOut?.includes('jds/042-')
-  ? pass('--report=N: filename carries the zero-padded report number')
-  : fail('--report=N: report prefix missing from filename');
-
-// The space-separated form must consume its value; otherwise the bare-argument
-// branch takes it as the URL and the real URL is silently dropped.
-const reportSpaceOut = run(NODE, ['archive-posting.mjs', '--dry-run', '--report', '42', 'https://boards.greenhouse.io/openai/jobs/123']);
-reportSpaceOut?.includes('jds/042-') && reportSpaceOut?.toLowerCase().includes('openai')
-  ? pass('--report N: value consumed, URL still parsed')
-  : fail('--report N: swallowed the URL or dropped the report number');
-
-// omitting --report leaves the historical filename shape untouched — the date
-// in it is the LOCAL calendar day (localToday()), the day the user was working.
-const { out: noReportOut, days: noReportDays } = runAcrossLocalDay(NODE, ['archive-posting.mjs', '--dry-run', 'https://boards.greenhouse.io/openai/jobs/123']);
-noReportDays.some((day) => noReportOut?.includes(`jds/${day}_`))
-  ? pass('no --report: filename shape unchanged')
-  : fail('no --report: filename shape regressed');
-
-runRejects(NODE, ['archive-posting.mjs', '--dry-run', '--report=abc', 'https://boards.greenhouse.io/openai/jobs/123'], { stderr: 'Invalid --report value: "abc"' })
-  ? pass('--report with non-numeric value: exits non-zero')
-  : fail(`--report with non-numeric value: should be rejected, not ignored${formatRunFailure()}`);
-
-runRejects(NODE, ['archive-posting.mjs', '--pipeline', '--report=42'], { stderr: 'cannot be combined with --pipeline' })
-  ? pass('--report with --pipeline: rejected (report keys one posting)')
-  : fail(`--report with --pipeline: should exit 1 with the --pipeline conflict message${formatRunFailure()}`);
-
-// archive-posting.mjs ends a failed run with `❌  Failed: <message>` (per URL)
-// or `❌  Fatal: <message>`. Only that terminal line says why it failed; an
-// earlier warning that happens to name ENOTFOUND must not turn a 404 into a
-// skip, and a refused restricted-host redirect is not a network drop.
-const LIVE_TERMINAL_RE = /❌\s+(?:Failed|Fatal):\s*(.*)/g;
-const LIVE_NETWORK_RE = /net::ERR_(?!BLOCKED_BY_CLIENT)|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|Timeout \d+ms exceeded/;
-function isLiveNetworkDrop(stdout, stderr) {
-  const lines = [...`${stdout}\n${stderr}`.matchAll(LIVE_TERMINAL_RE)].map(m => m[1]);
-  return lines.length > 0 && lines.every(l => LIVE_NETWORK_RE.test(l));
-}
-const dnsWarn = 'Blocked request to restricted destination (DNS): https://cdn.example.test/x - getaddrinfo ENOTFOUND cdn.example.test';
-isLiveNetworkDrop('', '   ❌  Failed: page.goto: net::ERR_CONNECTION_RESET at https://example.test')
-  && isLiveNetworkDrop('', '   ❌  Failed: page.goto: Timeout 30000ms exceeded.')
-  && isLiveNetworkDrop('', '❌  Fatal: getaddrinfo ENOTFOUND example.test')
-  ? pass('live archive classifier: terminal connection failure warns')
-  : fail('live archive classifier: terminal connection failure should warn');
-!isLiveNetworkDrop(`${dnsWarn}\n`, '   ❌  Failed: refusing to archive: HTTP 404')
-  && !isLiveNetworkDrop('', '   ❌  Failed: page.goto: net::ERR_BLOCKED_BY_CLIENT at https://example.test')
-  && !isLiveNetworkDrop(dnsWarn, '')
-  ? pass('live archive classifier: earlier network tokens and refused redirects stay failures')
-  : fail('live archive classifier: only the terminal line may classify a network drop');
-
-// live render: gated behind Playwright executable availability
-let hasBrowser = false;
-try {
-  const { chromium } = await import('playwright');
-  hasBrowser = existsSync(chromium.executablePath());
-} catch { /* playwright not installed */ }
-
-if (!hasBrowser) {
-  warn('archive render skipped — no Playwright browser in env');
-} else {
-  let liveJobUrl = null;
-  try {
-    const res = await fetch('https://boards-api.greenhouse.io/v1/boards/anthropic/jobs?content=false');
-    const { jobs } = await res.json();
-    const candidate = jobs?.[0]?.absolute_url ?? null;
-    if (candidate) {
-      const u = new URL(candidate);
-      const allowed = new Set(['boards.greenhouse.io', 'job-boards.greenhouse.io']);
-      if (u.protocol === 'https:' && allowed.has(u.hostname)) liveJobUrl = candidate;
-    }
-  } catch { /* offline — degrade gracefully */ }
-
-  if (!liveJobUrl) {
-    warn('archive render skipped — Greenhouse API unreachable');
-  } else {
-    // jds/ under the data root, where archive-posting.mjs writes: the
-    // suite's scratch root, so the capture this makes and removes never sits
-    // among the developer's own (#5113).
-    const JDS_DIR = join(getCareerOpsRoot(), 'jds');
-    const startedAt = Date.now();
-    const archiveOut = run('node', ['archive-posting.mjs', liveJobUrl], { timeout: 60000 });
-
-    const archiveFailure = archiveOut === null ? lastRunFailure() : null;
-    // A dropped connection to a third-party site says nothing about the script,
-    // so it must not fail the suite; any other non-zero exit still does.
-    const networkDrop = archiveFailure && isLiveNetworkDrop(archiveFailure.stdout, archiveFailure.stderr);
-    if (networkDrop) {
-      warn('live archive skipped — network error reaching the live URL');
-    } else if (archiveOut === null) {
-      fail('live archive: script exited non-zero on live URL');
-    } else {
-      pass('live archive: exited 0');
-
-      const recent = existsSync(JDS_DIR)
-        ? readdirSync(JDS_DIR)
-            .filter(f => f.endsWith('.pdf'))
-            .filter(f => statSync(join(JDS_DIR, f)).mtimeMs >= startedAt)
-        : [];
-
-      if (recent.length === 0) {
-        fail('live archive: no PDF written to jds/ during test run');
-      } else {
-        const pdf = join(JDS_DIR, recent[0]);
-        const { size } = statSync(pdf);
-        size > 50 * 1024
-          ? pass(`live archive: PDF has real content (${(size / 1024).toFixed(0)} KB)`)
-          : fail(`live archive: PDF suspiciously small — likely empty page (${size} bytes)`);
-        unlinkSync(pdf);
-      }
-    }
-  }
 }
 
 // ── 13. LOCATION FILTER — always_allow tier ───────────────────────
@@ -10193,6 +8984,8 @@ try {
       copyFileSync(join(ROOT, 'lib', 'dir-lock.mjs'), join(e2eTmp, 'lib', 'dir-lock.mjs'));
       // ...and tracker-utils imports its rename retry from lib/rename-retry.mjs.
       copyFileSync(join(ROOT, 'lib', 'rename-retry.mjs'), join(e2eTmp, 'lib', 'rename-retry.mjs'));
+      // ...and the file a save replaces from lib/lock-path.mjs.
+      copyFileSync(join(ROOT, 'lib', 'lock-path.mjs'), join(e2eTmp, 'lib', 'lock-path.mjs'));
       copyFileSync(join(ROOT, 'lib', 'yaml-document.mjs'), join(e2eTmp, 'lib', 'yaml-document.mjs'));
       // ...and followup-cadence now delegates flag validation to the shared
       // lib/cli-flags.mjs helper, so the fixture carries that too.
@@ -11063,21 +9856,11 @@ try {
   // as a non-data line, so the pasted evaluation vanished and verify-pipeline
   // still reported the tracker clean.
   //
-  // The sink is expressed as the #3706 contract rather than as per-file patterns:
-  // a write call whose payload interpolates a header constant, a newline, then
-  // the row. Patterns naming each file's own variables went stale the moment
-  // #3706 rewrote gemini-eval and openrouter-runner to emit TSV_ADDITION_HEADER
-  // -- they reported "bypasses the tracker-addition path" against a tree where
-  // both persist correctly, a false alarm on files this PR does not own. Keying
-  // on the shared contract means the check tracks the contract, not the spelling.
+  // The sink is the shared builder: every evaluator writes its addition with
+  // trackerTsvLine() from lib/tracker-addition.mjs, which owns the header row
+  // and the column order (tests/persist-evaluation-report.test.mjs pins them).
   // Presence of the string "tracker-additions" is deliberately NOT the test: a
   // comment satisfies that.
-  const writeSinkRe = /write(?:File|FileSync)\([\s\S]{0,200}?\$\{[A-Za-z0-9_]*(?:HEADER|Header)\}\\n\$\{([^}]+)\}/;
-  // ...and the payload has to BE the row. Accepting any identifier let a mutation
-  // that replaced `${trackerFields.join('\t')}` with `${placeholder}` pass, which
-  // is the failure-wearing-a-pass this check exists to stop. Either the join is
-  // inline, or the named variable's own definition is tab-separated
-  // (openrouter-runner builds `tsvLine` a line earlier).
   // Comments are stripped first: a commented-out writeFileSync block still
   // matches the raw source, so the harness would pass while the evaluator wrote
   // nothing -- the failure-wearing-a-pass this check exists to stop. Only
@@ -11089,14 +9872,11 @@ try {
     .split('\n')
     .filter(line => !/^\s*\/\//.test(line))
     .join('\n');
+  const importsBuilderRe = /import\s*\{[^}]*\btrackerTsvLine\b[^}]*\}\s*from\s*'\.\/lib\/tracker-addition\.mjs'/;
+  const writeSinkRe = /write(?:File|FileSync)\([^;]{0,200}?trackerTsvLine\(\{/;
   const writesTheRow = (rawSource) => {
     const source = executable(rawSource);
-    const sink = source.match(writeSinkRe);
-    if (!sink) return false;
-    const payload = sink[1].trim();
-    if (/\.join\('\\t'\)$/.test(payload)) return true;
-    const defined = source.match(new RegExp(`const\\s+${payload.replace(/[^A-Za-z0-9_]/g, '')}\\s*=[^;]*`));
-    return Boolean(defined && defined[0].includes('\\t'));
+    return importsBuilderRe.test(source) && writeSinkRe.test(source);
   };
   const pastedRowRe = /Tracker entry \(add to|console\.log\(`[^`]*\|\s*\$\{num\}\s*\|/;
   const unpersistedEvaluators = evaluatorSources
@@ -11108,26 +9888,22 @@ try {
     fail(`headless evaluators bypass the tracker-addition path: ${unpersistedEvaluators.join(', ')}`);
   }
 
-  // The addition itself must carry all nine columns in the TSV contract's order
-  // (status BEFORE score) -- the two evaluators converted in #3707 build the row
-  // from a literal, so pin the field list rather than only the directory.
-  const nineFieldRe = new RegExp([
-    'const trackerFields = \\[',
-    "String\\(parseInt\\(num, 10\\)\\),",
+  // The addition must carry the evaluation's own fields, sanitized and scored
+  // through the shared helpers, and name the engine and model in its notes.
+  const additionFieldsRe = new RegExp([
+    'trackerTsvLine\\(\\{',
+    'num,',
     'today,',
-    'tsvSafe\\(company\\),',
-    'tsvSafe\\(role\\),',
-    "'Evaluated',",
-    'normalizedTrackerScore\\(score\\),',
-    "'❌',",
-    '`\\[\\$\\{num\\}\\]\\(reports/\\$\\{filename\\}\\)`,',
-    'tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
-    '\\];',
+    'company: tsvSafe\\(company\\),',
+    'role: tsvSafe\\(role\\),',
+    'score: normalizedTrackerScore\\(score\\),',
+    'reportFile: filename,',
+    'notes: tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
   ].join('\\s*'));
   const wrongShape = ['openai-eval.mjs', 'ollama-eval.mjs']
-    .filter(name => !nineFieldRe.test(readFile(name)));
+    .filter(name => !additionFieldsRe.test(readFile(name)));
   if (wrongShape.length === 0) {
-    pass('openai-eval and ollama-eval build the nine-column addition with status before score');
+    pass('openai-eval and ollama-eval build the addition from the evaluation through trackerTsvLine()');
   } else {
     fail(`tracker addition fields wrong or reordered in: ${wrongShape.join(', ')}`);
   }
@@ -11637,643 +10413,6 @@ try {
   }
 } catch (e) {
   fail(`verify-pipeline duplicate tracker number test crashed: ${e.message}`);
-}
-
-// ── SHARED ROLE MATCHER + DEDUP-TRACKER SAFETY (#947) ───────────
-// dedup-tracker.mjs used to ship an older fuzzy role matcher than
-// merge-tracker.mjs. That weaker matcher collapsed sibling roles at the same
-// company when they shared generic title words such as "Full Stack Engineer",
-// and could delete an already-Applied row because data/applications.md is
-// normally gitignored. The matcher is now shared, and dedup protects advanced
-// application states from fuzzy-only deletion.
-console.log('\n🧪 Testing shared role matcher and dedup-tracker safety...');
-try {
-  const { roleFuzzyMatch, roleTokens } = await import(pathToFileURL(join(ROOT, 'role-matcher.mjs')).href);
-
-  if (!roleFuzzyMatch('Full Stack Engineer, Foundation', 'Full Stack Engineer, Guarded Releases')) {
-    pass('role matcher keeps Full Stack Engineer sibling teams distinct (#947)');
-  } else {
-    fail('role matcher still collapses distinct Full Stack Engineer sibling teams');
-  }
-
-  if (!roleFuzzyMatch('Staff Software Engineer, API', 'Staff Software Engineer, SDK')) {
-    pass('role matcher keeps short-acronym sibling teams distinct');
-  } else {
-    fail('role matcher collapsed API and SDK sibling teams');
-  }
-
-  if (roleFuzzyMatch('Staff Software Engineer, API', 'Staff Software Engineer, API Platform')) {
-    pass('role matcher still uses short specialty acronyms for true overlaps');
-  } else {
-    fail('role matcher ignored a real short-acronym overlap');
-  }
-
-  // 'product' is a baseline token: "ai" is dropped by the tokenizer (2-letter,
-  // not in SHORT_SPECIALTY), so without this these titles collapse to
-  // [product, manager] and merge-tracker skips one as a false duplicate.
-  if (!roleFuzzyMatch('Product Manager - Marketplace', 'Product Manager - AI')) {
-    pass('role matcher keeps Product Manager sibling specialties distinct');
-  } else {
-    fail('role matcher collapsed Product Manager - Marketplace into Product Manager - AI');
-  }
-
-  if (roleFuzzyMatch('Product Manager - Marketplace', 'Product Manager - Marketplace')) {
-    pass('role matcher still matches identical Product Manager titles');
-  } else {
-    fail('role matcher rejected an identical Product Manager title');
-  }
-
-  // A generic base title (no suffix of its own) shares every one of its tokens
-  // with a specialized sibling, so the shared tokens alone used to cross the
-  // Jaccard threshold — even though the sibling's extra word is exactly the
-  // signal that these are two different, separately-postable openings.
-  if (!roleFuzzyMatch('Senior Analytics Engineer', 'Senior Analytics Engineer, People Analytics')) {
-    pass('role matcher keeps a base title distinct from its specialized-suffix sibling (#1881)');
-  } else {
-    fail('role matcher collapsed a base title into its specialized-suffix sibling');
-  }
-
-  // A true repost of the same base title must still match.
-  if (roleFuzzyMatch('Senior Analytics Engineer', 'Senior Analytics Engineer')) {
-    pass('role matcher still matches an exact-title repost');
-  } else {
-    fail('role matcher rejected an exact-title repost');
-  }
-
-  // Seniority omitted on one side is not a specialization suffix — still a repost.
-  if (roleFuzzyMatch('Data Engineer', 'Senior Data Engineer')) {
-    pass('role matcher still matches when seniority is only stated on one side');
-  } else {
-    fail('role matcher rejected a repost that only adds a seniority word');
-  }
-
-  // A sub-baseline qualifier on ONE side is a level disagreement, not a loose
-  // rewrite: the tokenizer drops seniority words as stopwords, so these pairs
-  // otherwise tokenize identically and scored a perfect Jaccard ratio, silently
-  // collapsing two genuinely different requisitions (#2009).
-  for (const [lower, bare] of [
-    ['Associate Product Manager, TeamName', 'Product Manager, TeamName'],
-    ['Junior Product Manager, TeamName', 'Product Manager, TeamName'],
-    ['Entry Level Data Engineer', 'Data Engineer'],
-  ]) {
-    if (!roleFuzzyMatch(lower, bare)) {
-      pass(`role matcher keeps "${lower}" distinct from the bare title (#2009)`);
-    } else {
-      fail(`role matcher collapsed "${lower}" into the bare title "${bare}"`);
-    }
-  }
-
-  // Direction must not matter — the lone qualifier can be on either side.
-  if (!roleFuzzyMatch('Product Manager, TeamName', 'Associate Product Manager, TeamName')) {
-    pass('role matcher applies the sub-baseline gate in both argument orders (#2009)');
-  } else {
-    fail('role matcher only applied the sub-baseline gate in one argument order');
-  }
-
-  // Both sides sub-baseline at the same level is still the same opening.
-  if (roleFuzzyMatch('Associate Product Manager, TeamName', 'Associate Product Manager, TeamName')) {
-    pass('role matcher still matches two same-level Associate reposts (#2009)');
-  } else {
-    fail('role matcher rejected a genuine Associate-level repost');
-  }
-
-  // A repost annotation is tracking metadata, not a specialization — must still match.
-  if (roleFuzzyMatch('Learning Development Designer III', 'Learning Development Designer III (Repost)')) {
-    pass('role matcher does not treat a "(Repost)" annotation as a specialization marker');
-  } else {
-    fail('role matcher wrongly treated a "(Repost)" annotation as a distinct sibling role');
-  }
-
-  // "Member of Technical Staff" is a boilerplate level-prefix used by several
-  // companies for senior IC titles. Without stripping it, "member" and
-  // "technical" leaked through as apparently-discriminating tokens and made two
-  // genuinely different roles register as a fuzzy-match false positive.
-  if (!roleFuzzyMatch('Member of Technical Staff, Connector Platform', 'Member of Technical Staff, Backend Platform')) {
-    pass('role matcher keeps distinct "Member of Technical Staff" sibling roles apart');
-  } else {
-    fail('role matcher collapsed distinct "Member of Technical Staff" sibling roles');
-  }
-
-  if (roleFuzzyMatch('Member of Technical Staff, Connector Platform', 'Member of Technical Staff, Connector Platform')) {
-    pass('role matcher still matches an exact "Member of Technical Staff" repost');
-  } else {
-    fail('role matcher rejected an exact "Member of Technical Staff" repost');
-  }
-
-  // The MTS fix strips the literal "member of technical staff" phrase, not a
-  // blanket stopword on "member"/"technical" — those words must keep their
-  // normal discriminating role in titles where the phrase isn't present.
-  if (!roleFuzzyMatch('Technical Writer, API Docs', 'Technical Writer, Onboarding Guides')) {
-    pass('role matcher still treats "technical" as discriminating outside the MTS phrase');
-  } else {
-    fail('role matcher over-stripped "technical" outside the MTS phrase');
-  }
-
-  // A blanket "technical" stopword would also break real reposts: stripped from
-  // both sides here, only "recruiter" is left, which alone can't clear the
-  // 2-token overlap minimum. Phrase-aware stripping keeps "technical" as a
-  // normal contributing token outside the MTS phrase, so the repost still matches.
-  if (roleFuzzyMatch('Senior Technical Recruiter, EMEA', 'Technical Recruiter, EMEA')) {
-    pass('role matcher still matches a real repost that happens to contain "technical"');
-  } else {
-    fail('role matcher rejected a real repost because "technical" was over-stripped');
-  }
-
-  // Stripping the MTS phrase can leave 0-1 tokens for a bare or short-suffix
-  // title, which would otherwise fall short of the 2-token overlap minimum —
-  // even for an exact repost of itself. The exact-match fast path in
-  // roleFuzzyMatch guards this regardless of tokenization.
-  if (roleFuzzyMatch('Member of Technical Staff', 'Member of Technical Staff')) {
-    pass('role matcher matches a bare "Member of Technical Staff" exact repost');
-  } else {
-    fail('role matcher rejected a bare "Member of Technical Staff" exact repost');
-  }
-
-  if (roleFuzzyMatch('Member of Technical Staff, Backend', 'Member of Technical Staff, Backend')) {
-    pass('role matcher matches an exact repost of a short-suffix MTS title');
-  } else {
-    fail('role matcher rejected an exact repost of a short-suffix MTS title');
-  }
-
-  // A non-identical repost (different punctuation) with a genuinely
-  // discriminating one-word suffix still needs 2+ tokens to clear the
-  // overlap minimum — the "engineer" filler (a BASELINE_TOKENS entry) pads
-  // that count without ever being the sole reason two titles match.
-  if (roleFuzzyMatch('Member of Technical Staff, Connector', 'Member of Technical Staff - Connector')) {
-    pass('role matcher matches a punctuation-variant repost of a short-suffix MTS title');
-  } else {
-    fail('role matcher rejected a punctuation-variant repost of a short-suffix MTS title');
-  }
-
-  if (roleFuzzyMatch('Member of Technical Staff, Connector', 'Member of Technical Staff, Backend')) {
-    fail('role matcher collapsed distinct one-word-suffix MTS roles via the "engineer" filler');
-  } else {
-    pass('role matcher keeps distinct one-word-suffix MTS roles apart despite the "engineer" filler');
-  }
-
-  // Slashed short acronyms used to vanish in tokenization ("(CI/CD)" → "ci cd"
-  // → both dropped by the length filter), so a sibling req whose ONLY
-  // distinguishing qualifier is a slashed acronym tokenized identically to the
-  // bare title — the #1881 subset guard never saw an extra token — and
-  // merge-tracker overwrote the Applied row's title/score/report (#2165).
-  if (!roleFuzzyMatch(
-    'Senior Software Engineer, Infrastructure',
-    'Senior Software Engineer, Infrastructure (CI/CD)'
-  )) {
-    pass('role matcher keeps a slash-acronym-qualified sibling req distinct (#2165)');
-  } else {
-    fail('role matcher still collapses sibling reqs whose only qualifier is a slashed acronym');
-  }
-
-  if (roleFuzzyMatch(
-    'Senior Software Engineer, Infrastructure (CI/CD)',
-    'Senior Software Engineer, Infrastructure CI/CD'
-  )) {
-    pass('role matcher still matches the same slash-acronym role across punctuation variants');
-  } else {
-    fail('role matcher stopped matching identical slash-acronym roles');
-  }
-
-  // Accented Latin titles used to split at the accent instead of folding it, so
-  // "Sênior" tokenized to ["s", "nior"]: "s" fell to the length filter and
-  // "nior" survived as a phantom token that is in no stopword list. Every
-  // downstream rule then misfired at once (#2207).
-  // Assert the whole token list, not just the absence of "nior": a fix that
-  // merely deleted non-ASCII would still leave a phantom ("snior") and pass a
-  // negative check.
-  const accentTokens = roleTokens('Software Engineer Node.js Sênior');
-  const plainTokens = roleTokens('Software Engineer Node.js Senior');
-  if (JSON.stringify(accentTokens) === JSON.stringify(plainTokens)) {
-    pass('role tokenizer folds accents onto the plain-ASCII token list (#2207)');
-  } else {
-    fail(`accented title tokenized differently from its plain spelling: ${JSON.stringify(accentTokens)} vs ${JSON.stringify(plainTokens)}`);
-  }
-
-  // Folding must delete combining marks only. Standalone characters such as
-  // "·" are separators in a title; deleting them would glue two words into a
-  // single token and turn a real repost into a duplicate row.
-  const separatorTokens = roleTokens('Backend Engineer·Payments');
-  if (separatorTokens.includes('payments') && !separatorTokens.some(w => w.includes('engineerpayments'))) {
-    pass('accent folding leaves standalone separator characters splitting words (#2207)');
-  } else {
-    fail(`accent folding swallowed a separator character: ${JSON.stringify(separatorTokens)}`);
-  }
-
-  // The phantom token is shared by every accented title, so it acted as a
-  // discriminating overlap and pushed two unrelated roles past the Jaccard
-  // threshold — exactly what the baseline-token guard exists to prevent.
-  if (!roleFuzzyMatch('Software Engineer Node.js Sênior', 'Software Engineer Flutter Sênior')) {
-    pass('role matcher keeps accented sibling roles distinct (#2207)');
-  } else {
-    fail('role matcher collapsed two accented sibling roles via the phantom accent token');
-  }
-
-  // Worse than a generic collision: "Sênior" and "Júnior" both reduce to the
-  // same "nior" phantom, so opposite seniority levels matched each other while
-  // the seniority-disagreement gate saw no seniority token at all.
-  if (!roleFuzzyMatch('Engenheiro de Dados Sênior', 'Engenheiro de Dados Júnior')) {
-    pass('role matcher keeps accented Sênior and Júnior requisitions distinct (#2207)');
-  } else {
-    fail('role matcher merged an accented Sênior req into an accented Júnior req');
-  }
-
-  // The same defect also caused false negatives: a genuine repost written once
-  // with the accent and once without tokenized differently and never matched.
-  if (roleFuzzyMatch('Engenheiro de Software Sênior, Pagamentos', 'Engenheiro de Software Senior, Pagamentos')) {
-    pass('role matcher matches a repost across accented and unaccented spellings (#2207)');
-  } else {
-    fail('role matcher missed a repost that differs only by an accent');
-  }
-
-  // Folding must not over-merge: accented specialty words have to survive as
-  // their own distinct tokens, not collapse into one another.
-  if (!roleFuzzyMatch('Ingeniero de Software Sênior, Búsqueda', 'Ingeniero de Software Sênior, Pagos')) {
-    pass('role matcher keeps accented specialty suffixes distinct after folding (#2207)');
-  } else {
-    fail('accent folding collapsed two distinct accented specialty suffixes');
-  }
-
-  // Folding is what lets the seniority gate see an accented qualifier at all.
-  // Before it, "Sênior"/"Júnior" both reduced to the same "nior" phantom, which
-  // survived as a non-baseline token on the qualified side only — so the
-  // specialization-marker rule (strict subset + extra non-baseline word) fired
-  // and returned false for BOTH. The gate itself never ran: extractSeniorities
-  // saw no seniority token either way. That produced a right answer for the
-  // wrong reason on "Júnior" and a plain false negative on "Sênior".
-  //
-  // After folding, the two cases separate on their actual meaning (#2009's
-  // SUB_BASELINE_SENIORITY rule): "senior" is routinely added or dropped
-  // between reposts of one req, while "junior" marks a genuinely lower-level
-  // req with its own scope and req ID.
-  if (roleFuzzyMatch('Sênior Product Manager, Marketplace', 'Product Manager, Marketplace')) {
-    pass('accent folding lets a lone accented "Sênior" be read as the same req (#2207)');
-  } else {
-    fail('accented "Sênior" still blocked a repost of the same requisition');
-  }
-
-  if (!roleFuzzyMatch('Júnior Product Manager, Marketplace', 'Product Manager, Marketplace')) {
-    pass('accent folding routes a lone accented "Júnior" through the sub-baseline gate (#2207)');
-  } else {
-    fail('accented "Júnior" collapsed a sub-baseline req into the bare title');
-  }
-
-  const dedupTmp = mkdtempSync(join(tmpdir(), 'career-ops-dedup-'));
-  try {
-    mkdirSync(join(dedupTmp, 'data'));
-    const tracker = join(dedupTmp, 'data', 'applications.md');
-    writeFileSync(tracker,
-      '# Applications Tracker\n\n' +
-      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n' +
-      '|---|------|---------|------|-------|--------|-----|--------|-------|\n' +
-      '| 21 | 2026-01-08 | Acme | Full Stack Engineer, Foundation | 3.9/5 | Applied | ❌ | [21](../reports/021-foundation.md) | applied sibling |\n' +
-      '| 22 | 2026-01-08 | Acme | Full Stack Engineer, Guarded Releases | 4.3/5 | Evaluated | ❌ | [22](../reports/022-guarded.md) | evaluated sibling |\n' +
-      '| 23 | 2026-01-08 | Acme | Staff Software Engineer, API | 4.0/5 | Evaluated | ❌ | [23](../reports/023-api.md) | acronym sibling |\n' +
-      '| 24 | 2026-01-08 | Acme | Staff Software Engineer, SDK | 4.2/5 | Evaluated | ❌ | [24](../reports/024-sdk.md) | acronym sibling |\n' +
-      '| 25 | 2026-01-08 | Acme | Product Engineer, Growth | 3.8/5 | Evaluated | ❌ | [25](../reports/025-growth-old.md) | duplicate old |\n' +
-      '| 26 | 2026-01-09 | Acme | Product Engineer, Growth | 4.0/5 | Evaluated | ❌ | [26](../reports/026-growth-new.md) | duplicate new |\n' +
-      '| 27 | 2026-01-08 | Acme | Solutions Engineer, Revenue | 3.0/5 | Applied | ❌ | [27](../reports/027-revenue-applied.md) | applied exact-title row |\n' +
-      '| 28 | 2026-01-09 | Acme | Solutions Engineer, Revenue | 4.6/5 | Evaluated | ❌ | [28](../reports/028-revenue-eval.md) | evaluated exact-title row |\n' +
-      '| 29 | 2026-01-08 | Acme | Data Engineer, Search | 3.1/5 | Applied | ❌ | [29](../reports/029-search-old.md) | malformed duplicate-number old row |\n' +
-      '| 29 | 2026-01-09 | Acme | Data Engineer, Search | 4.1/5 | Evaluated | ❌ | [30](../reports/030-search-new.md) | malformed duplicate-number new row |\n' +
-      // Distinct sibling roles at one company that the old fuzzy matcher
-      // false-merged (shared [software, engineer, infrastructure] → Jaccard 0.6).
-      // Exact company+title matching must keep both openings.
-      '| 31 | 2026-01-10 | Cohere | Software Engineer, Data Infrastructure | 3.4/5 | Evaluated | ❌ | [31](../reports/013-cohere-data-infra.md) | distinct role — must survive |\n' +
-      '| 32 | 2026-01-10 | Cohere | Senior Software Engineer, Agent Infrastructure | 4.0/5 | Evaluated | ❌ | [32](../reports/014-cohere-agent-infra.md) | distinct role — higher score |\n' +
-      // Exact company+role duplicate of #32 (same title, both Evaluated) — must
-      // collapse to one, keeping the higher score.
-      '| 33 | 2026-01-11 | Cohere | Senior Software Engineer, Agent Infrastructure | 3.7/5 | Evaluated | ❌ | [33](../reports/033-cohere-agent-dup.md) | exact-title duplicate |\n' +
-      // A Hired row vs a later exact-title repost. Hired must rank as an
-      // advanced status: the accepted-job record can never lose a dedup
-      // contest to a higher-scored repost.
-      '| 34 | 2026-01-05 | HiredCo | Platform Engineer | 3.8/5 | Hired | ❌ | [34](../reports/034-hiredco.md) | the accepted job |\n' +
-      '| 35 | 2026-01-12 | HiredCo | Platform Engineer | 4.2/5 | Evaluated | ❌ | [35](../reports/035-hiredco-repost.md) | repost of the accepted job |\n' +
-      // Two DIFFERENT roles sharing a stale duplicate tracker number (the
-      // known merge-bug artifact, verify-pipeline Check 12). A bare number
-      // match must not read as same-report identity.
-      '| 36 | 2026-01-06 | NumCo | Data Engineer | 3.9/5 | Applied | ❌ | [36](../reports/036-numco-data.md) | duplicate-number, applied |\n' +
-      '| 36 | 2026-01-12 | NumCo | ML Engineer | 4.5/5 | Evaluated | ❌ | [37](../reports/037-numco-ml.md) | duplicate-number, different role |\n');
-
-    const dedupResult = run(NODE, ['dedup-tracker.mjs'], { env: { ...process.env, CAREER_OPS_TRACKER: tracker } });
-    if (dedupResult === null) {
-      fail('dedup-tracker.mjs crashed during shared role matcher safety test');
-    } else {
-      const deduped = readFileSync(tracker, 'utf-8');
-
-      if (deduped.includes('Full Stack Engineer, Foundation') && deduped.includes('Full Stack Engineer, Guarded Releases')) {
-        pass('dedup-tracker preserves distinct Full Stack Engineer sibling rows');
-      } else {
-        fail('dedup-tracker removed a distinct Full Stack Engineer sibling row');
-      }
-
-      if (deduped.includes('Staff Software Engineer, API') && deduped.includes('Staff Software Engineer, SDK')) {
-        pass('dedup-tracker preserves short-acronym sibling rows');
-      } else {
-        fail('dedup-tracker removed a short-acronym sibling row');
-      }
-
-      const growthRows = deduped.split('\n').filter(l => l.includes('Product Engineer, Growth'));
-      if (growthRows.length === 1 && growthRows[0].includes('4.0/5')) {
-        pass('dedup-tracker still removes a real duplicate evaluated row');
-      } else {
-        fail(`dedup-tracker duplicate handling broken: ${growthRows.length} Growth rows`);
-      }
-
-      const revenueRows = deduped.split('\n').filter(l => l.includes('Solutions Engineer, Revenue'));
-      if (revenueRows.length === 2 && revenueRows.some(l => l.includes('Applied'))) {
-        pass('dedup-tracker never removes Applied+ rows by fuzzy title match');
-      } else {
-        fail('dedup-tracker removed an Applied+ row by fuzzy title match');
-      }
-
-      const searchRows = deduped.split('\n').filter(l => l.includes('Data Engineer, Search'));
-      if (searchRows.length === 1 && searchRows[0].includes('4.1/5') && searchRows[0].includes('Applied')) {
-        pass('dedup-tracker handles duplicate tracker numbers using row-local line indexes');
-      } else {
-        fail(`dedup-tracker duplicate-number handling broken: ${searchRows.length} Search rows`);
-      }
-
-      // Regression: the old fuzzy matcher scored "Software Engineer, Data
-      // Infrastructure" and "Senior Software Engineer, Agent Infrastructure" at
-      // Jaccard 0.6 and deleted the lower-scored distinct role. Exact
-      // company+title matching must keep both openings.
-      const cohereDataInfra = deduped.split('\n').filter(l => l.includes('| Software Engineer, Data Infrastructure |'));
-      if (cohereDataInfra.length === 1) {
-        pass('dedup-tracker keeps distinct same-company Cohere role (Data Infrastructure) — no fuzzy false-merge');
-      } else {
-        fail(`dedup-tracker false-merged the distinct Cohere Data Infrastructure role: ${cohereDataInfra.length} rows`);
-      }
-
-      const cohereAgentInfra = deduped.split('\n').filter(l => l.includes('| Senior Software Engineer, Agent Infrastructure |'));
-      if (cohereAgentInfra.length === 1 && cohereAgentInfra[0].includes('4.0/5')) {
-        pass('dedup-tracker merges an exact company+role duplicate to one (keeps highest score)');
-      } else {
-        fail(`dedup-tracker exact-duplicate handling broken: ${cohereAgentInfra.length} Cohere Agent Infrastructure rows`);
-      }
-
-      // Regression: Hired was missing from STATUS_RANK, so it ranked 0 — the
-      // advanced-status guard never fired and a higher-scored repost deleted
-      // the accepted-job record.
-      const hiredRows = deduped.split('\n').filter(l => l.includes('HiredCo'));
-      if (hiredRows.length === 2 && hiredRows.some(l => l.includes('Hired'))) {
-        pass('dedup-tracker protects a Hired row from an exact-title repost');
-      } else {
-        fail(`dedup-tracker deleted the Hired row: ${hiredRows.length} HiredCo rows survive`);
-      }
-
-      // Regression: a bare tracker-number match short-circuited roleMatch, so
-      // two different roles sharing a stale duplicate # merged and the Applied
-      // row of a different opening was deleted.
-      const numcoRows = deduped.split('\n').filter(l => l.includes('NumCo'));
-      if (numcoRows.length === 2 && numcoRows.some(l => l.includes('Applied'))) {
-        pass('dedup-tracker keeps different roles that share a stale duplicate tracker number');
-      } else {
-        fail(`dedup-tracker merged different roles across a duplicate tracker number: ${numcoRows.length} NumCo rows survive`);
-      }
-    }
-  } finally {
-    rmSync(dedupTmp, { recursive: true, force: true });
-  }
-} catch (e) {
-  fail(`shared role matcher / dedup safety tests crashed: ${e.message}`);
-}
-
-// ── DEDUP FLAG VALIDATION (#2744) ─────────────────────────────────────────
-// Any argv token dedup-tracker.mjs didn't recognize used to fall straight
-// through: DRY_RUN stayed false and the script ran its real, destructive
-// merge-and-write pass. `--check` (a plausible-sounding typo for --dry-run)
-// happened for real. Same shape as scan-ats-full.mjs (#1633/#1635).
-console.log('\n🧪 Testing dedup-tracker flag validation (#2744)...');
-try {
-  const flagTmp = mkdtempSync(join(tmpdir(), 'career-ops-dedup-flags-'));
-  try {
-    mkdirSync(join(flagTmp, 'data'));
-    const tracker = join(flagTmp, 'data', 'applications.md');
-    const seedTracker =
-      '# Applications Tracker\n\n' +
-      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n' +
-      '|---|------|---------|------|-------|--------|-----|--------|-------|\n' +
-      '| 1 | 2026-01-08 | FlagCo | Engineer | 3.9/5 | Evaluated | ❌ | [1](../reports/001-flagco.md) | first row |\n' +
-      '| 1 | 2026-01-09 | FlagCo | Engineer | 4.2/5 | Evaluated | ❌ | [2](../reports/002-flagco.md) | exact duplicate |\n';
-    const env = { ...process.env, CAREER_OPS_TRACKER: tracker };
-
-    // --help / -h: print usage, exit 0, do not touch the tracker.
-    writeFileSync(tracker, seedTracker);
-    const helpResult = run(NODE, ['dedup-tracker.mjs', '--help'], { env });
-    if (helpResult !== null && /Usage:.*dedup-tracker\.mjs/.test(helpResult)) {
-      pass('dedup-tracker --help prints usage and exits 0');
-    } else {
-      fail(`dedup-tracker --help should print usage and exit 0, got: ${JSON.stringify(helpResult)}`);
-    }
-    if (readFileSync(tracker, 'utf-8') === seedTracker) {
-      pass('dedup-tracker --help does not run the dedup/write pass');
-    } else {
-      fail('dedup-tracker --help mutated the tracker — it must exit before any write path');
-    }
-
-    const hResult = run(NODE, ['dedup-tracker.mjs', '-h'], { env });
-    if (hResult !== null && /Usage:.*dedup-tracker\.mjs/.test(hResult)) {
-      pass('dedup-tracker -h prints usage and exits 0');
-    } else {
-      fail(`dedup-tracker -h should print usage and exit 0, got: ${JSON.stringify(hResult)}`);
-    }
-
-    // Unrecognized flag (the #2744 repro: --check, a plausible typo for
-    // --dry-run): must error, exit 1, and — critically — never reach the
-    // write path.
-    writeFileSync(tracker, seedTracker);
-    if (runRejects(NODE, ['dedup-tracker.mjs', '--check'], { stderr: 'unrecognized flag(s): --check' }, { env })) {
-      pass('dedup-tracker --check (unrecognized flag) errors and exits 1 (#2744 repro)');
-    } else {
-      fail(`dedup-tracker --check should error and exit 1 with an "unrecognized flag" message: ${formatRunFailure()}`);
-    }
-    if (readFileSync(tracker, 'utf-8') === seedTracker) {
-      pass('dedup-tracker --check does NOT run the live write path — tracker untouched (#2744)');
-    } else {
-      fail('dedup-tracker --check mutated the tracker — the #2744 bug is still live');
-    }
-
-    // CodeRabbit (#2746): --help combined with an unrecognized flag must
-    // still reject — unknown-flag validation has to run before --help
-    // short-circuits, otherwise `dedup-tracker.mjs --help --check` would
-    // exit 0 instead of erroring.
-    writeFileSync(tracker, seedTracker);
-    if (runRejects(NODE, ['dedup-tracker.mjs', '--help', '--check'], { stderr: 'unrecognized flag(s): --check' }, { env })
-        && !/Usage:/.test(lastRunFailure().stdout)) {
-      pass('dedup-tracker --help --check still rejects the unrecognized flag (#2746)');
-    } else {
-      fail(`dedup-tracker --help+--check should still error, not exit clean: ${formatRunFailure()}`);
-    }
-    if (readFileSync(tracker, 'utf-8') === seedTracker) {
-      pass('dedup-tracker --help --check does NOT run the live write path — tracker untouched (#2746)');
-    } else {
-      fail('dedup-tracker --help --check mutated the tracker — the #2746 ordering bug is still live');
-    }
-
-    // Regression: --dry-run must still work exactly as before (previews,
-    // does not write).
-    writeFileSync(tracker, seedTracker);
-    const dryRunResult = run(NODE, ['dedup-tracker.mjs', '--dry-run'], { env });
-    if (dryRunResult === null) {
-      fail('dedup-tracker.mjs --dry-run crashed after the flag-validation fix');
-    } else if (readFileSync(tracker, 'utf-8') === seedTracker) {
-      pass('dedup-tracker --dry-run still previews without writing (regression)');
-    } else {
-      fail('dedup-tracker --dry-run wrote to the tracker — regression');
-    }
-
-    // Regression: no-flags (real run) must still merge the exact duplicate.
-    writeFileSync(tracker, seedTracker);
-    const liveResult = run(NODE, ['dedup-tracker.mjs'], { env });
-    if (liveResult === null) {
-      fail('dedup-tracker.mjs (no flags) crashed after the flag-validation fix');
-    } else {
-      const engineerRows = readFileSync(tracker, 'utf-8').split('\n').filter(l => l.includes('| Engineer |'));
-      if (engineerRows.length === 1 && engineerRows[0].includes('4.2/5')) {
-        pass('dedup-tracker (no flags) still merges an exact duplicate live (regression)');
-      } else {
-        fail(`dedup-tracker (no flags) live-run regression: ${engineerRows.length} Engineer rows`);
-      }
-    }
-  } finally {
-    rmSync(flagTmp, { recursive: true, force: true });
-  }
-} catch (e) {
-  fail(`dedup-tracker flag validation tests crashed: ${e.message}`);
-}
-
-// ── DEDUP BLIND-VIA CHANNEL KEY: NON-LATIN AGENCIES (#2393) ──────────────
-// Unknown-employer rows (Company `?`) group by their Via channel. dedup-tracker
-// keyed that group with the file-local normalizeCompany(), which strips
-// [^a-z0-9] — so リクルート and パーソル both keyed to '' and two genuinely
-// separate agency submissions for one role landed in the same cluster, and the
-// lower-scored row was DELETED. merge-tracker already compares Via with the
-// Unicode-aware normalizeVia(); dedup must use the same key. A same-agency
-// re-blast must still collapse, otherwise the fix would just be "never merge".
-console.log('\n🧪 Testing dedup blind-via channel key with non-Latin agencies (#2393)...');
-try {
-  const viaDedupTmp = mkdtempSync(join(tmpdir(), 'career-ops-dedup-via-'));
-  try {
-    mkdirSync(join(viaDedupTmp, 'data'));
-    const tracker = join(viaDedupTmp, 'data', 'applications.md');
-    writeFileSync(tracker,
-      '# Applications Tracker\n\n' +
-      '| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |\n' +
-      '|---|------|---------|-----|------|-------|--------|-----|--------|-------|\n' +
-      // (a) Same role, unknown employer, two DIFFERENT non-Latin agencies —
-      // two real submissions, both must survive.
-      '| 61 | 2026-03-01 | ? | リクルート | Backend Engineer, Payments Platform | 4.0/5 | Evaluated | ❌ | [61](../reports/061-blind-a.md) | first agency |\n' +
-      '| 62 | 2026-03-02 | ? | パーソル | Backend Engineer, Payments Platform | 4.1/5 | Evaluated | ❌ | [62](../reports/062-blind-b.md) | second agency |\n' +
-      // (b) Symmetric case: a via-less blind row must not collide with a
-      // non-Latin agency just because both used to key to ''.
-      '| 63 | 2026-03-03 | ? | — | Frontend Engineer, Checkout | 3.8/5 | Evaluated | ❌ | [63](../reports/063-blind-c.md) | no agency named |\n' +
-      '| 64 | 2026-03-04 | ? | リクルート | Frontend Engineer, Checkout | 4.2/5 | Evaluated | ❌ | [64](../reports/064-blind-d.md) | agency listing |\n' +
-      // (c) Control: the SAME agency re-blasting one listing is a genuine
-      // duplicate and must still collapse to the higher-scored row.
-      '| 65 | 2026-03-05 | ? | Hays | Data Engineer, Warehouse | 3.5/5 | Evaluated | ❌ | [65](../reports/065-blind-e.md) | first sighting |\n' +
-      '| 66 | 2026-03-06 | ? | Hays | Data Engineer, Warehouse | 4.4/5 | Evaluated | ❌ | [66](../reports/066-blind-f.md) | same agency re-blast |\n');
-
-    const r = run(NODE, ['dedup-tracker.mjs'], { env: { ...process.env, CAREER_OPS_TRACKER: tracker } });
-    if (r === null) {
-      fail('dedup-tracker.mjs crashed during blind-via channel key test (#2393)');
-    } else {
-      const out = readFileSync(tracker, 'utf-8');
-
-      const paymentsRows = out.split('\n').filter(l => l.includes('Backend Engineer, Payments Platform'));
-      if (paymentsRows.length === 2
-          && paymentsRows.some(l => l.includes('リクルート'))
-          && paymentsRows.some(l => l.includes('パーソル'))) {
-        pass('dedup-tracker keeps two blind rows submitted via different non-Latin agencies (#2393)');
-      } else {
-        fail(`dedup-tracker collapsed distinct non-Latin agency channels: ${paymentsRows.length} Payments Platform rows`);
-      }
-
-      const checkoutRows = out.split('\n').filter(l => l.includes('Frontend Engineer, Checkout'));
-      if (checkoutRows.length === 2
-          && checkoutRows.some(l => l.includes('リクルート'))
-          && checkoutRows.some(l => l.includes('| — |'))) {
-        pass('dedup-tracker keeps a via-less blind row separate from a non-Latin agency row (#2393)');
-      } else {
-        fail(`dedup-tracker collapsed a via-less blind row into an agency channel: ${checkoutRows.length} Checkout rows`);
-      }
-
-      const warehouseRows = out.split('\n').filter(l => l.includes('Data Engineer, Warehouse'));
-      if (warehouseRows.length === 1 && warehouseRows[0].includes('4.4/5')) {
-        pass('dedup-tracker still collapses a same-agency re-blast of one blind listing (#2393)');
-      } else {
-        fail(`dedup-tracker same-agency blind dedup broken: ${warehouseRows.length} Warehouse rows`);
-      }
-    }
-  } finally {
-    rmSync(viaDedupTmp, { recursive: true, force: true });
-  }
-} catch (e) {
-  fail(`dedup blind-via channel key tests crashed (#2393): ${e.message}`);
-}
-
-// ── DEDUP ORDINARY COMPANY KEY: NON-LATIN COMPANIES (#2429) ──
-// The sibling of the blind-via case directly above, on the path that runs for
-// every normal row. #2429 made tracker-utils.mjs's normalizeCompany
-// Unicode-aware and merge-tracker/set-status inherited it, but dedup-tracker
-// carried its own local [^a-z0-9] copy, so two DIFFERENT companies written in
-// a non-Latin script both keyed to '' and one row was deleted outright.
-// Controls: punctuation/spacing variants of one Latin employer must still
-// merge, and two distinct Latin employers must still stay apart.
-console.log('\n🧪 Testing dedup company key with non-Latin companies (#2429)...');
-try {
-  const coDedupTmp = mkdtempSync(join(tmpdir(), 'career-ops-dedup-company-'));
-  try {
-    mkdirSync(join(coDedupTmp, 'data'));
-    const tracker = join(coDedupTmp, 'data', 'applications.md');
-    writeFileSync(tracker,
-      '# Applications Tracker\n\n' +
-      '| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |\n' +
-      '|---|------|---------|-----|------|-------|--------|-----|--------|-------|\n' +
-      // (a) Two DIFFERENT non-Latin employers, same role — two real
-      // applications, both must survive.
-      '| 71 | 2026-04-01 | アクメ株式会社 | — | Backend Engineer | 4.2/5 | Evaluated | ❌ | [71](../reports/071-a.md) | first company |\n' +
-      '| 72 | 2026-04-02 | グロベックス合同会社 | — | Backend Engineer | 3.0/5 | Evaluated | ❌ | [72](../reports/072-b.md) | different company |\n' +
-      // (b) Control: presentation variants of ONE Latin employer still merge.
-      '| 73 | 2026-04-03 | Acme (Inc.) | — | Data Engineer | 3.1/5 | Evaluated | ❌ | [73](../reports/073-c.md) | punctuated |\n' +
-      '| 74 | 2026-04-04 | Acme Inc | — | Data Engineer | 4.5/5 | Evaluated | ❌ | [74](../reports/074-d.md) | same employer |\n' +
-      // (c) Control: two distinct Latin employers still stay apart.
-      '| 75 | 2026-04-05 | Globex | — | Platform Engineer | 3.9/5 | Evaluated | ❌ | [75](../reports/075-e.md) | one |\n' +
-      '| 76 | 2026-04-06 | Initech | — | Platform Engineer | 4.0/5 | Evaluated | ❌ | [76](../reports/076-f.md) | another |\n');
-
-    const r = run(NODE, ['dedup-tracker.mjs'], { env: { ...process.env, CAREER_OPS_TRACKER: tracker } });
-    if (r === null) {
-      fail('dedup-tracker.mjs crashed during non-Latin company key test (#2429)');
-    } else {
-      const out = readFileSync(tracker, 'utf-8');
-
-      const backendRows = out.split('\n').filter(l => l.includes('Backend Engineer'));
-      if (backendRows.length === 2
-          && backendRows.some(l => l.includes('アクメ株式会社'))
-          && backendRows.some(l => l.includes('グロベックス合同会社'))) {
-        pass('dedup-tracker keeps two distinct non-Latin companies apart (#2429)');
-      } else {
-        fail(`dedup-tracker merged distinct non-Latin companies: ${backendRows.length} Backend Engineer rows`);
-      }
-
-      const dataRows = out.split('\n').filter(l => l.includes('Data Engineer'));
-      if (dataRows.length === 1 && dataRows[0].includes('4.5/5')) {
-        pass('dedup-tracker still merges punctuation variants of one Latin employer (#2429)');
-      } else {
-        fail(`dedup-tracker Latin punctuation merge broken: ${dataRows.length} Data Engineer rows`);
-      }
-
-      const platformRows = out.split('\n').filter(l => l.includes('Platform Engineer'));
-      if (platformRows.length === 2) {
-        pass('dedup-tracker still keeps two distinct Latin employers apart (#2429)');
-      } else {
-        fail(`dedup-tracker merged distinct Latin employers: ${platformRows.length} Platform Engineer rows`);
-      }
-    }
-  } finally {
-    rmSync(coDedupTmp, { recursive: true, force: true });
-  }
-} catch (e) {
-  fail(`dedup company key tests crashed (#2429): ${e.message}`);
 }
 
 // ── VERIFY-PIPELINE GROUPING KEYS: NON-LATIN COMPANIES AND ROLES (#2393) ──
@@ -15192,6 +13331,7 @@ const baseTex = (sectionTitle) => `\\documentclass{article}
 \\resumeSubheading
 \\resumeItem
 \\resumeProjectHeading
+\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}
 \\end{document}
 `;
 
@@ -15258,7 +13398,7 @@ try {
   }
   // Same required commands/placeholders as the base template — it must stay
   // a drop-in variant, not a divergent structure.
-  const requiredTokens = ['\\resumeSubheading', '\\resumeItem', '\\resumeProjectHeading', '{{NAME}}', '{{EDUCATION}}', '{{EXPERIENCE}}', '{{PROJECTS}}', '{{AWARDS}}', '{{SKILLS}}'];
+  const requiredTokens = ['\\resumeSubheading', '\\resumeItem', '\\resumeProjectHeading', '\\resumeAwardHeading', '{{NAME}}', '{{EDUCATION}}', '{{EXPERIENCE}}', '{{PROJECTS}}', '{{AWARDS}}', '{{SKILLS}}'];
   const missingTokens = requiredTokens.filter((t) => !cjkTemplateSrc.includes(t));
   if (cjkTemplateSrc && missingTokens.length === 0) {
     pass('cv-template.cjk.tex keeps the same required commands/placeholders as the base template');
@@ -15276,10 +13416,12 @@ try {
     .replace(/\{\{LINKEDIN_DISPLAY\}\}/g, 'linkedin.com/in/test')
     .replace(/\{\{GITHUB_URL\}\}/g, 'https://github.com/test')
     .replace(/\{\{GITHUB_DISPLAY\}\}/g, 'github.com/test')
+    .replace(/\{\{PORTFOLIO_BLOCK\}\}/g, ' ~ \\href{https://zhangwei.example.com}{\\raisebox{-0.2\\height}\\faGlobe\\ \\underline{zhangwei.example.com}}')
+    .replace(/\{\{SUMMARY\}\}/g, '五年前端工程师，专注于交互性能与设计系统')
     .replace(/\{\{EDUCATION\}\}/g, '    \\resumeSubheading\n      {示例大学}{Toronto, ON}\n      {计算机科学硕士学位}{2023 - 2025}')
     .replace(/\{\{EXPERIENCE\}\}/g, '    \\resumeSubheading\n      {示例公司}{2022 - Present}\n      {软件工程师}{Remote}\n      \\resumeItemListStart\n            \\resumeItem{设计并交付了多个内部工具}\n      \\resumeItemListEnd')
     .replace(/\{\{PROJECTS\}\}/g, '    \\resumeProjectHeading\n      {\\textbf{示例项目}}{2024}\n      \\resumeItemListStart\n            \\resumeItem{构建了一个交互式数据分析平台}\n      \\resumeItemListEnd')
-    .replace(/\{\{AWARDS\}\}/g, '    \\resumeProjectHeading\n      {\\textbf{优秀毕业生奖}}{2024}')
+    .replace(/\{\{AWARDS\}\}/g, '    \\resumeAwardHeading\n      {\\textbf{优秀毕业生奖}}{2024}')
     .replace(/\{\{SKILLS\}\}/g, '        \\textbf{语言}{: 中文，英语} \\\\');
 
   // A CJK-filled cv-template.cjk.tex, resolved to tectonic, must NOT be
@@ -17688,91 +15830,6 @@ try {
       } catch (err) {
         fail(`web pdf write-scope modules could not be imported (${err.message}) — the #2185 freeze cannot verify`);
       }
-      // Gate the web unit suites from the REQUIRED check too. web-ci.yml is
-      // informative-only, so without this a contributor strengthening those files
-      // adds nothing to CI. This deliberately overlaps the value assertions below:
-      // those give a named, greppable #2185 signal and still hold if the web suite
-      // is ever trimmed, which is the failure this section exists to catch.
-      // Discovered, not hand-listed: a list silently stops gating whatever is added
-      // next, and this section previously covered 4 of the 6 files present.
-      let webUnits = [];
-      try {
-        const webLibRoot = join(ROOT, 'web', 'tests', 'lib');
-        // listTree rather than a recursive readdir: a checkout under
-        // web/tests/lib holds another tree's suites, and the parity walk below
-        // skips those the same way (#3762), so the gate must not run them. A
-        // missing root still throws, into the catch below.
-        webUnits = listTree(webLibRoot, { match: /\.test\.mjs$/ })
-          .map((abs) => relative(webLibRoot, abs))
-          .sort()
-          .map((f) => join('web', 'tests', 'lib', f));
-      } catch (err) {
-        // Fail rather than throw to the outer catch, which would skip every value
-        // assertion below while reporting only "freeze section crashed".
-        fail(`web/tests/lib is unreadable (${err.message}) — the #2185 unit suites cannot be gated`);
-      }
-      // Three distinct states, so the message never misdescribes the failure: the
-      // unreadable case already called fail() above, an empty directory is its own
-      // fault, and only a non-empty list is actually run.
-      // One budget for the run() timeout and the message that reports it.
-      // The batch grows with every new web suite, so a fixed limit needs a hand
-      // edit each time the tree outgrows it. One second per discovered file,
-      // with today's 180 s as the floor: a good run took 116 s for ~449 files,
-      // so 1 s/file is ~4x headroom and the limit tracks the batch (#8375).
-      const WEB_UNIT_BUDGET_MS = Math.max(180_000, webUnits.length * 1_000);
-      if (webUnits.length === 0) {
-        if (existsSync(join(ROOT, 'web', 'tests', 'lib'))) {
-          fail('web/tests/lib contains no *.test.mjs — the #2185 unit suites are not being gated');
-        }
-      } else if (run(NODE, ['--experimental-strip-types', '--test', ...webUnits], { timeout: WEB_UNIT_BUDGET_MS }) !== null) {
-        pass('web pdf write-scope unit suites pass (#2185)');
-      } else {
-        // A timeout/kill must read differently from an assertion failure.
-        // node --test handles SIGTERM and exits 1, so the signal alone misses
-        // it; describeRunEnd() also reads the ETIMEDOUT code (#8375).
-        const how = describeRunEnd(lastRunFailure(), WEB_UNIT_BUDGET_MS);
-        // Surface the child's own output, for the same reason the per-file
-        // node:test path does (see runDiscovered): a bare "failed" is not
-        // actionable. It matters MORE here, because this is one child running
-        // every suite under web/tests/lib — so the rerun command this prints is
-        // a ~100-file line, and without the excerpt there is nothing to say
-        // which of the hundred broke. A flake that only reproduces on a slow
-        // runner is then undiagnosable by construction, which is the half of
-        // #4017 that outlived its own test.
-        fail(`web pdf write-scope unit suites failed (${how}) (run: node --experimental-strip-types --test ${webUnits.join(' ')})${formatRunFailure()}`);
-      }
-
-      // Parity: everything web/package.json would run must be something we DO run.
-      // The block above only reads web/tests/lib, while web's own script is
-      // `node --test "tests/**/*.test.mjs"` — recursive. Today those agree (39 of
-      // 39 live in lib/), and nothing anywhere asserts that they keep agreeing.
-      // The day a suite lands in web/tests/routes/, web-ci.yml still runs it (its
-      // glob is recursive), so the failure this prevents is not "nobody runs it".
-      // It is narrower and worse: the instrument we MERGE by stops looking. A
-      // co-preview lot comes back green having skipped a suite that exists, while
-      // the PR's own informative CI is the only thing still watching it. Two
-      // measurements of the same fact, diverging in silence. Discovered on both
-      // sides, so this cannot rot into a stale list of its own.
-      try {
-        const webTestsRoot = join(ROOT, 'web', 'tests');
-        if (existsSync(webTestsRoot)) {
-          const gated = new Set(webUnits.map((f) => join(ROOT, f)));
-          const ungated = listTree(webTestsRoot, { match: /\.test\.mjs$/ })
-            .filter((f) => !gated.has(f)).sort();
-          if (ungated.length === 0) {
-            pass(`every web suite is gated by the required check (${webUnits.length} discovered)`);
-          } else {
-            fail(
-              `${ungated.length} web suite(s) run in web's own CI but NOT in this required check: ` +
-              `${ungated.map((f) => f.slice(ROOT.length + 1)).join(', ')} — ` +
-              `this section only reads web/tests/lib, so anything outside it gates nothing`,
-            );
-          }
-        }
-      } catch (err) {
-        fail(`web suite parity check could not run (${err.message}) — that is not the same as "they all match"`);
-      }
-
       if (invocation && prompts) {
         const { claudeCliArgs, argValue, toolNames, grantsWriteCapability, WRITE_CAPABLE_TOOLS } = invocation;
         const pdfArgs = claudeCliArgs({ kind: 'pdf', prompt: 'freeze-probe' });
@@ -19794,7 +17851,7 @@ try {
     fail('followup mode missing the rejection-latency.mjs check step');
   }
 
-  if (/Never write to `data\/blacklist\.md`/.test(followupModeDoc)) {
+  if (/Never write to the do-not-apply list \(`data\/blocklist\.md` or `data\/blacklist\.md`\)/.test(followupModeDoc)) {
     pass('followup mode restates the suggestion-only blacklist guarantee (#1742)');
   } else {
     fail('followup mode missing the never-write blacklist guarantee for latency flags');

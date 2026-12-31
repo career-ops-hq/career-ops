@@ -69,7 +69,7 @@ import { fetchJsonWithRetry, makeHttpCtx } from './providers/_http.mjs';
  * @property {'overall'|'skill'|'degree-substitute'|'sub'} scope
  * @property {boolean} degreeAlt  One of several degree-conditional bars
  * @property {boolean} [alternative] The JD offers another way to meet it
- *   ("or an equivalent combination of education and experience")
+ *   ("or an equivalent combination of education and experience", "or equivalent")
  * @property {string} quote       The sentence it came from (trimmed)
  */
 
@@ -80,7 +80,7 @@ import { fetchJsonWithRetry, makeHttpCtx } from './providers/_http.mjs';
  * @property {number|null} min      Gating floor (lowest required overall floor)
  * @property {number|null} max      Upper bound when that bar is a range
  * @property {boolean} confident    The lowest bar found is a hard bar: the text was the whole
- *   JD and offers no "equivalent combination" route around it
+ *   JD and offers no "or equivalent" route around it
  * @property {string} display       Compact form for the pipeline row
  * @property {YearsMention[]} mentions
  */
@@ -176,7 +176,9 @@ const REQUIRED_CUE = /\b(?:require[ds]?|requirements?|minimum|must|at least|basi
 
 const DEGREE_WORD = /\b(?:degree|bachelor'?s?|master'?s?|mba|ph\.?\s?d|doctorate|b\.?s\.?|b\.?a\.?|m\.?s\.?|m\.?a\.?|bsc|msc|undergraduate|graduate|advanced degree|diploma)\b/i;
 const DEGREE_SUBSTITUTE_AFTER = /^[^.;]{0,50}\b(?:in lieu of|instead of|in place of|as a substitute|equivalent to a degree|without a degree)/i;
-const DEGREE_SUBSTITUTE_OWN = /^(?:'s|')?\s*(?:of\s+)?(?:\w+\s+){0,2}?equivalent\b/i;
+// "or" stays out of the free words: "5 years of experience or equivalent" is a
+// bar with an equivalent tail, not a substitute (#9784).
+const DEGREE_SUBSTITUTE_OWN = /^(?:'s|')?\s*(?:of\s+)?(?:(?!or\b)\w+\s+){0,2}?equivalent\b/i;
 const DEGREE_OR_BEFORE = /\b(?:degree|bachelor'?s?|diploma|b\.?s\.?|b\.?a\.?|bsc)\b[^.;]{0,40}\bor\s+(?:an?\s+)?(?:equivalent\s+)?(?:combination\s+of\s+)?(?:at least\s+|a minimum of\s+|minimum of\s+)?$/i;
 const SUB_LEAD = /\b(?:including|incl\.?|of which|of those|of this|within that|with at least|out of which)\s*(?:at least\s+|a minimum of\s+)?$/i;
 // "with a Bachelor's" names the degree the bar goes with, not a skill.
@@ -186,6 +188,23 @@ const SKILL_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:(?:hands[- ]on|direct|p
 // "or an equivalent combination of education and experience": the bar can
 // be met another way, so it is shown but never drops on its own.
 const EQUIVALENT_COMBINATION = /\bequivalent combination\b|\bor (?:an? )?equivalent (?:amount|level|mix) of\b|\bcombination of (?:education|training) and (?:work )?experience\b/i;
+
+// "5+ years of experience or equivalent": the tail offers another way to meet
+// that bar. It is read from the text after the figure up to the next stop, so
+// "Bachelor's degree or equivalent, 5+ years" stays a hard bar. Postings rarely
+// stop at the phrase itself: "... work experience in a related field", "...
+// experience required".
+const EQUIVALENT_TAIL = /^((?:[^.;:()]{0,60}?\bexp(?:erience)?\b)?[^,.;:()]{0,60}?)[,(]?\s*\bor\s+(?:an?\s+|the\s+)?equivalent(?:\s+(?:(?:work|professional|practical|industry|relevant|related)\s+){0,2}(?:experience|education|training|qualifications?))?(?:\s+(?:is\s+)?(?:required|needed))?(?:\s+(?:in|within|at|for|from|as)\b[^.;:()]{0,60}?)?\s*(?:[.,;:)]|$)/i;
+// Something else named in between owns the tail: a second requirement ("5+ years
+// of experience and fluent English or equivalent", "... in finance and a CPA or
+// equivalent") or another figure's years or months ("including 6 months of ...").
+const TAIL_OF_ANOTHER = /(?:^|\bexp(?:erience)?\b)\s*(?:and|plus|with|[&+])\s|\s(?:and|plus|with|[&+])\s+an?\s|\b(?:years?|yrs?|months?|mos?)\b/i;
+
+/** @param {string} trail The sentence after the figure and its unit. */
+function offersEquivalent(trail) {
+  const between = EQUIVALENT_TAIL.exec(trail)?.[1];
+  return between !== undefined && !DEGREE_WORD.test(between) && !TAIL_OF_ANOTHER.test(between);
+}
 
 const NO_EXPERIENCE_RE = /\bno (?:prior |previous )?(?:work |professional |industry )?experience (?:is )?(?:required|necessary|needed)\b/i;
 
@@ -544,6 +563,7 @@ function mentionsIn(sentence, sectionKind) {
       kind: mentionKind(sentence, at, sectionKind),
       scope,
       degreeAlt: false,
+      ...(offersEquivalent(trail) ? { alternative: true } : {}),
       quote: quoted.length > 220 ? `${quoted.slice(0, 217)}...` : quoted,
       at,
       end,
@@ -826,6 +846,7 @@ export function resolveExperienceFilter(block, profileYears) {
   if (cfg.enabled !== undefined && cfg.enabled !== true) return { enabled: false, reason: 'experience_filter.enabled must be true or false' };
   const years = cfg.years ?? profileYears;
   if (typeof years !== 'number' || !Number.isFinite(years) || years < 0 || years > 60) {
+    if (cfg.years != null) return { enabled: false, reason: 'experience_filter.years must be a number from 0 to 60, without a unit or quotes. As written the filter is off.' };
     return { enabled: false, reason: 'experience_filter is on but no years are set: add candidate.years_of_experience to config/profile.yml (or experience_filter.years)' };
   }
   const stretch = cfg.stretch_years ?? 1;
