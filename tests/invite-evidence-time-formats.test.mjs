@@ -80,3 +80,32 @@ test('a date and time on opposite sides of a sentence break are not one appointm
     assert.equal(r.when, '', text);
   }
 });
+
+test('a date whose own dot ends a day or month word still reads with its time', () => {
+  assert.equal(when('4. January 2027 at 15:00'), '2027-01-04T15:00');
+  assert.equal(when('04.01.2027. Time: 15:00'), '2027-01-04T15:00');
+  assert.equal(when('4 January 2027. Time: 3pm'), '2027-01-04T15:00');
+  assert.equal(when('4 Jan. Monday 15:00'), '2027-01-04T15:00');
+  const r = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview is confirmed\nDate: 4. January 2027 at 15:00',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(r.invite, true);
+  assert.equal(r.score, 5);
+  assert.equal(r.when, '2027-01-04T15:00');
+});
+
+test('a range end does not consume the start of another appointment', () => {
+  assert.equal(when('Your interview dates: 1 October at 10:00 - 4 January at 15:00'), '2027-01-04T15:00');
+  assert.equal(when('January 4 from 3pm to 4'), '2027-01-04T15:00');
+  const r = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview dates: 1 October at 10:00 - 4 January at 15:00',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(r.invite, true);
+  assert.equal(r.when, '2027-01-04T15:00');
+});
