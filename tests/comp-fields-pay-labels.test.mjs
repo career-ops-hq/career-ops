@@ -1,10 +1,11 @@
-// A component word labels an amount only when it is not part of a role title.
+// A component word labels an amount only when it is not part of a role title,
+// and a repeated ISO code does not hide the range Block D quotes.
 // Run: node --test tests/comp-fields-pay-labels.test.mjs
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseCompText } from '../lib/comp-fields.mjs';
+import { parseCompText, withoutUnstatedPeriod } from '../lib/comp-fields.mjs';
 
 const range = (text) => {
   const p = parseCompText(text);
@@ -20,4 +21,12 @@ test('a role title does not mark the hourly range as a bonus', () => {
 test('a labelled bonus range is still left out', () => {
   assert.deepEqual(range('$5 - $10 bonus per hour, $20 - $25 per hour'), [20, 25, 'USD', 'hour']);
   assert.equal(parseCompText('Stock award for clerks: $5 - $10 per hour'), null);
+});
+
+test('Block D keeps the period of a range that repeats its ISO code', () => {
+  const fields = { comp_period: 'hour', comp_min: 30, comp_max: 35 };
+  const md = '## D) Comp\n\nJD salary: 30 USD - 35 USD per hour.\n\n## E) Next\n';
+  assert.equal(withoutUnstatedPeriod(fields, '30 USD - 35 USD', md).comp_period, 'hour');
+  const other = md.replace('30 USD - 35 USD', '40 USD - 45 USD');
+  assert.equal(withoutUnstatedPeriod(fields, '30 USD - 35 USD', other).comp_period, null);
 });
