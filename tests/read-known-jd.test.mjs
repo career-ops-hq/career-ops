@@ -90,6 +90,7 @@ test('actual isolated CLI delegates native Ashby normalization once and records 
   const packet = JSON.parse(result.stdout);
   assert.equal(packet.originalURL, ORIGINAL); assert.equal(packet.result.url, ORIGINAL);
   assert.equal(packet.result.ats, 'ashby'); assert.equal(packet.result.title, 'Fictional Product Manager');
+  assert.equal('header' in packet.result, false, 'the reader header is not part of the packet');
   assert.ok(packet.result.text.includes(JD.trim()));
   assert.equal(packet.transport.fetchCallCount, 1); assert.equal(f.requests().length, 1);
   assert.equal(packet.transport.requests[0].requestURL, API); assert.equal(packet.transport.requests[0].finalURL, API);
