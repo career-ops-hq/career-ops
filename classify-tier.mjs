@@ -20,12 +20,16 @@ import { isMainModule } from './lib/is-main-module.mjs';
 // must open the title (#10694). "EA - CEO", "Nurse, Hilton Head, SC" and "CFO
 // Advisory Consultant" only mention them.
 const ROLE_ENDS = '(?=\\s*(?:$|[,;:|/()\\[&+\\u2013\\u2014]|-\\s|and\\b|of\\b|at\\b|in\\b))';
-const NOT_FOR_ANOTHER_ROLE = '(?!.{0,80}\\b(?:assist\\w*|asist\\w*|secretary|intern|internship|trainee|working student|werkstudent(?:in)?|praktikant(?:in)?|analyst|consultant)\\s*(?:$|[,;|/()\\u2013\\u2014-]))';
+const INTERN_WORD = '(?:intern|internship|trainee|working student|werkstudent(?:in)?|praktikant(?:in)?)';
+// "Assistance" is a department, "assistant" is another role.
+const NOT_FOR_ANOTHER_ROLE = `(?!.{0,80}\\b(?:assist(?!ance|ed|ing|ive|\\b)\\w*|asist\\w*|secretary|${INTERN_WORD}|analyst|consultant)\\s*(?:$|[,;:|/()\\[\\u2013\\u2014-]|(?:20\\d{2}|to|in|at|for|with|remote|hybrid|summer|winter|[mwfd]/[mwfd])\\b))`;
+// "CTO - Internship Berlin" is an internship, "COO, Intern Programs" is not.
+const NOT_AN_INTERNSHIP = `(?!\\s*[-,;:|/(\\[\\u2013\\u2014]\\s*${INTERN_WORD}\\b(?!\\s*(?:&|and\\b|programs?\\b|programmes?\\b|talent\\b)))`;
 // Up to three words may qualify the role ("Interim CFO", "Group CTO").
 const QUALIFIERS = '(?:(?!(?:(?:assist|asist|secretar|advis[eo]r)\\w{0,8}|office|ea|pa|to|of|for|with|by|des|du|del|dem|der)\\s)[\\p{L}\\d][\\p{L}\\d.-]{0,29}\\s{1,3}){0,3}';
 const CO_TITLE = '(?:(?:(?:co-?)?founder|president|chair(?:man|woman)?)\\s{0,3}(?:[,/(&+\\u2013\\u2014-]|and\\b)\\s{0,3}){0,2}';
 // The acronyms of C-Level in lib/title-level.mjs.
-const CHIEF_ACRONYM = new RegExp(`^(\\s*${CO_TITLE}${QUALIFIERS}(?:co-)?)c[eftio]o\\b${ROLE_ENDS}${NOT_FOR_ANOTHER_ROLE}`, 'iu');
+const CHIEF_ACRONYM = new RegExp(`^(\\s*${CO_TITLE}${QUALIFIERS}(?:co-)?)c[eftio]o\\b${NOT_AN_INTERNSHIP}${ROLE_ENDS}${NOT_FOR_ANOTHER_ROLE}`, 'iu');
 const chiefAcronymAt = (text) => text.match(CHIEF_ACRONYM)?.[1].length ?? -1;
 
 /**
@@ -212,7 +216,7 @@ export function classifyTier(title) {
       // without the bound "Associate Counsel, Office of the General Counsel"
       // would match `general counsel` from the department name.
       if (/^\s+(?:[a-z]+\s+){0,2}(director|vice[\s-]+president|vp|principal|partner|chief|head\s+of|professor|dean|provost|chancellor|superintendent|general\s+counsel)\b/i.test(afterAssociate)
-        || (/^\s/.test(afterAssociate) && chiefAcronymAt(afterAssociate.trim()) === 0)) {
+        || (/^\s/.test(afterAssociate) && chiefAcronymAt(afterAssociate.trim()) >= 0)) {
         return 'senior';
       }
     }
@@ -273,7 +277,7 @@ export function classifyTier(title) {
     const sep = rest.search(/[,;:|/\u2013\u2014]|(?<!\blead\s*)(?:\s+-|-\s+)/i);
     const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
     if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|${STAFF_SENIOR_ROLE}|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|(?:sr|snr)\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)
-      || chiefAcronymAt(roleClause) === 0) {
+      || chiefAcronymAt(roleClause) >= 0) {
       return 'senior';
     }
   }

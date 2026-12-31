@@ -15,7 +15,7 @@ test('a chief title written as an acronym is senior', () => {
     'Interim CFO', 'Founding CTO', 'Field CTO (Japan)', 'Co-CEO', 'CEO/CTO',
     'Co-Founder & CTO', 'Co-Founder, CTO', 'Founder, President and CEO', 'CTO / Founding Engineer',
     'CTO (m/f/d)', 'CTO [Remote]', 'CTO - Berlin', 'CTO in Berlin', 'Part Time CFO', 'Part-time CFO', 'Paris CTO', 'CFO, EMEA', 'CEO & General Manager',
-    'CIO at a growing hospital group',
+    'CIO at a growing hospital group', 'COO, Intern Programs',
   ]);
 });
 
@@ -23,7 +23,8 @@ test('"Head," and "Head -" are senior like "Head of"', () => {
   expectAll('senior', [
     'Head of Data', 'Head, Data Science', 'Global Head, Risk', 'Global Head (Risk)',
     'Head - Marketing', 'Head – Marketing', 'Head: Corporate Communications',
-    'Head, Internal Audit', 'Head - Analyst Relations',
+    'Head, Internal Audit', 'Head - Analyst Relations', 'Head, Intern Programs',
+    'Head, Technical Assistance for Africa',
   ]);
 });
 
@@ -31,6 +32,7 @@ test('a title that only mentions one keeps its own level', () => {
   expectAll('mid', [
     'Executive Assistant to the CEO', 'Executive Assistant to CEO & CFO', 'Executive Assistant - CEO',
     'Assistant CEO', 'EA to CEO', 'EA - CEO', 'EA CEO', 'CEO/CFO Assistant', 'CEO, Executive Assistant',
+    'CEO, Assistant to the CEO', 'CEO & COO Executive Assistant Remote',
     'Assistenz CEO', 'Referent des CEO', 'Asistente ejecutiva del CEO',
     'Program Manager, Office of the CTO', 'Program Manager, CTO Office', 'Project Manager, CEO', 'Project Manager - CEO',
     'Business Analyst - CFO',
@@ -39,12 +41,16 @@ test('a title that only mentions one keeps its own level', () => {
     'Print Head - Technician', 'Head, Neck & Oral Surgery Nurse', 'Head & Neck Surgery Nurse',
     'Head Nurse', 'Head Chef', 'Headhunter',
   ]);
-  expectAll('intern', ['Intern, Office of the CTO', 'Intern - CTO', 'CTO - Intern', 'CTO - Working Student']);
+  expectAll('intern', [
+    'Intern, Office of the CTO', 'Intern - CTO', 'CTO - Intern', 'CTO - Working Student',
+    'CTO - Intern 2026', 'CTO - Intern in Berlin', 'CTO - Intern: Berlin', 'CTO - Intern [Remote]',
+    'CTO - Werkstudent m/w/d', 'CTO - Internship Berlin',
+  ]);
   expectAll('entry', ['Junior Analyst, CFO', 'Associate, CFO Services', 'Associate to the CEO', 'Junior CFO']);
 });
 
 test('the associate and programme guards read the acronym too', () => {
-  expectAll('senior', ['Associate CIO', 'Intern Program CTO']);
+  expectAll('senior', ['Associate CIO', 'Associate Interim CIO', 'Intern Program CTO', 'Intern Program Interim CTO']);
   expectAll('entry', ['Associate CFO Advisory']);
 });
 
