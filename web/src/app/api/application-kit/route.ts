@@ -16,6 +16,7 @@ import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { parseApplications } from "@/lib/tracker-table.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { isRealISODate, localISODate } from "@/lib/followups";
+import { statusLogAppliedDate as statusLogAppliedDateFromText } from "@/lib/application-dates.mjs";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
 import {
@@ -322,21 +323,25 @@ async function statusLogAppliedDate(root: string, rowNum: number): Promise<strin
     if (err?.code !== "ENOENT") throw err;
     return null;
   }
-  const { parseStatusLog, replayObservations } =
-    await import(/* webpackIgnore: true */ pathToFileURL(rootScript("funnel-velocity")).href);
-  const { loadCanonicalStates } =
-    await import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-utils")).href);
-  const states = loadCanonicalStates(path.join(codeRoot, "templates", "states.yml"));
-  const timeline = replayObservations(parseStatusLog(content, states).observations).get(rowNum) ?? [];
-  return timeline.filter((entry: { to: string }) => entry.to === "Applied").at(-1)?.date ?? null;
+  const core = await import(/* webpackIgnore: true */ pathToFileURL(rootScript("followup-cadence")).href);
+  return statusLogAppliedDateFromText(content, rowNum, core);
 }
 
 /**
  * The day a kit that is not saved yet was first marked applied, as its additions
  * tell it, or null. A save that finishes an earlier one is not a new application.
  */
-function firstSaveDay(additions: { date: string }[], today: string) {
-  return additions.map(({ date }) => date).filter((date) => isRealISODate(date) && date <= today).sort()[0] ?? null;
+function firstSaveDay(
+  additions: { date: string }[],
+  today: string,
+  statusLogDay?: string | null,
+  finishing?: boolean,
+) {
+  const additionsDate = additions
+    .map(({ date }) => date)
+    .filter((date) => isRealISODate(date) && date <= today)
+    .sort()[0] ?? null;
+  return additionsDate ?? statusLogDay ?? (finishing ? today : null);
 }
 
 /**
@@ -477,15 +482,16 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     // A tracked kit with no partial-save marker does not need additions to
     // repair history. Preserve its best-effort recovery of any readable dates.
     const read = (dir: string) => kitAdditions(dir, String(kit.id), { skipUnreadable: !!selected && !finishing });
-    const { stripStatusDecoration } = await loadTrackerParse();
-    const statusLogDay = finishing && selected ? await statusLogAppliedDate(root, selected.number) : null;
-    const rowDay = finishing && selected && canonicalizeStatus(stripStatusDecoration(selected.status)) === "Applied"
-      && isRealISODate(selected.date) ? selected.date : null;
-    const first = firstSaveDay([
+    const additions = [
       ...waiting,
       ...read(additionsDir),
       ...read(path.join(additionsDir, "merged")),
-    ], day) ?? statusLogDay ?? rowDay;
+    ];
+    const additionsDate = additions.map(({ date }) => date).filter((date) => isRealISODate(date) && date <= day).sort()[0] ?? null;
+    const statusLogDay = !additionsDate && finishing && selected
+      ? await statusLogAppliedDate(root, selected.number)
+      : null;
+    const first = firstSaveDay(additions, day, statusLogDay, finishing);
     // Midday, so that the page shows the same day in this time zone.
     appliedAt = first && first !== day ? new Date(`${first}T12:00:00`).toISOString() : now.toISOString();
     day = first ?? day;

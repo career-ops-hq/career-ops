@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as core from "../../../followup-cadence.mjs";
-import { appliedDatesByRow } from "../../src/lib/application-dates.mjs";
+import { appliedDatesByRow, lastStatusChangeByRow, statusLogAppliedDate } from "../../src/lib/application-dates.mjs";
 
 const HEADER = "# tracker#\tdate\tfrom\tto\tsource\tnote";
 const ledger = (...lines) => [HEADER, ...lines].join("\n");
@@ -68,8 +68,6 @@ test("a row number the ledger cannot key on resolves from notes alone", () => {
   assert.deepEqual(datesFor([row("—", "applied 2026-09-09")], log), { "—": "2026-09-09" });
 });
 
-import { lastStatusChangeByRow } from "../../src/lib/application-dates.mjs";
-
 const changesFor = (apps, log) => Object.fromEntries(lastStatusChangeByRow(apps, log, core));
 
 test("the last status change is the newest status-log date per row", () => {
@@ -103,4 +101,37 @@ test("a retraction removes the move it retracts", () => {
 test("a zero-padded tracker row finds its ledger date", () => {
   const log = ledger("7\t2026-09-05\tEvaluated\tApplied\tset-status\t");
   assert.deepEqual(changesFor([row("007")], log), { "007": "2026-09-05" });
+});
+
+test("statusLogAppliedDate reads applied date for a row with corrections, retractions, aliases and reapplication", () => {
+  const logApplied = ledger("40\t2026-09-02\tEvaluated\tApplied\tset-status\t");
+  assert.equal(statusLogAppliedDate(logApplied, 40, core), "2026-09-02");
+  assert.equal(statusLogAppliedDate(logApplied, "40", core), "2026-09-02");
+  assert.equal(statusLogAppliedDate(logApplied, "0040", core), "2026-09-02");
+  assert.equal(statusLogAppliedDate(logApplied, 99, core), null);
+
+  const logAlias = ledger("41\t2026-09-05\tEvaluated\tsent\tset-status\t");
+  assert.equal(statusLogAppliedDate(logAlias, 41, core), "2026-09-05");
+
+  const logCorrection = ledger(
+    "43\t2026-09-02\tEvaluated\tApplied\tset-status\t",
+    "43\t2026-08-15\tEvaluated\tApplied\tcorrection\t",
+  );
+  assert.equal(statusLogAppliedDate(logCorrection, 43, core), "2026-08-15");
+
+  const logUndo = ledger(
+    "44\t2026-09-02\tEvaluated\tApplied\tset-status\t",
+    "44\t2026-09-03\tApplied\t-\tset-status\t",
+  );
+  assert.equal(statusLogAppliedDate(logUndo, 44, core), null);
+
+  const logReapplied = ledger(
+    "45\t2026-09-02\tEvaluated\tApplied\tset-status\t",
+    "45\t2026-09-03\tApplied\t-\tset-status\t",
+    "45\t2026-09-10\tEvaluated\tApplied\tset-status\t",
+  );
+  assert.equal(statusLogAppliedDate(logReapplied, 45, core), "2026-09-10");
+
+  assert.equal(statusLogAppliedDate(null, 40, core), null);
+  assert.equal(statusLogAppliedDate("", 40, core), null);
 });

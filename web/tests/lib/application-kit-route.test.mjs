@@ -1589,3 +1589,37 @@ for (const where of ["waiting", "merged"]) {
     });
   }
 }
+
+test("date recovery does not query status-log when additions provide an application date, ignoring ledger read errors", async (t) => {
+  const { altRoot, kit, kitFile } = await markedPartialSave(t, "");
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-20T12:00:00").getTime() });
+  const additionsDir = join(altRoot, "batch", "tracker-additions", "merged");
+  await mkdir(additionsDir, { recursive: true });
+  await writeFile(
+    join(additionsDir, "001-ledger-co-engineer.tsv"),
+    "num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n1\t2026-11-12\tLedger Co\tEngineer\tEvaluated\t4/5\t❌\t[001](reports/001.md)\tApplied via Workspace; kitMarker:kit-ledger\n"
+  );
+  const statusLogPath = join(altRoot, "data", "status-log.tsv");
+  await writeFile(statusLogPath, "INVALID_HEADER_LOG_CORRUPT");
+  const originalRead = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (file, ...args) => {
+    if (String(file) === statusLogPath) throw Object.assign(new Error("status log read error: EACCES"), { code: "EACCES" });
+    return originalRead(file, ...args);
+  });
+
+  const res = await patch({ id: kit.id });
+  assert.equal(res.status, 200);
+  assert.equal(applicationDate(JSON.parse(await readFile(kitFile, "utf8")).appliedAt), "2026-11-12");
+});
+
+test("interrupted retry on pre-existing row without Applied ledger entry uses save day instead of evaluation date", async (t) => {
+  const { altRoot, kit, kitFile } = await markedPartialSave(t, "");
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-20T12:00:00").getTime() });
+  const appPath = join(altRoot, "data", "applications.md");
+  const content = await readFile(appPath, "utf8");
+  await writeFile(appPath, content.replace("2026-11-10", "2026-08-01"));
+
+  const res = await patch({ id: kit.id });
+  assert.equal(res.status, 200);
+  assert.equal(applicationDate(JSON.parse(await readFile(kitFile, "utf8")).appliedAt), "2026-11-20");
+});
