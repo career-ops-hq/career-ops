@@ -2542,14 +2542,35 @@ export async function mergeTracker(options = {}) {
         if (!isAggregatorUrl(candPostingUrl) && !isAggregatorUrl(addition.url)
           && postingUrlRelation(candPostingUrl, addition.url) === 'one-sided-language') return true;
         // When only one side names the posting, a title or entry-number guess
-        // cannot say whether both describe the same job (#10606). An addition
-        // with no URL already stays out of a row whose posting is known; the
-        // mirror case — an addition with a URL against a row that has none —
-        // used to claim it, so the same two evaluations gave two rows when the
-        // keyed one was merged first and one row when it was merged second.
-        // Both directions stay out now, so the order no longer decides. The
-        // exact tiers above (URL, report file, report number) are unaffected.
-        return Boolean(normalizeUrl(candPostingUrl)) !== Boolean(addUrl);
+        // cannot say whether both describe the same job (#10606). These two
+        // evaluations still have to land on the same rows whatever order they
+        // are merged in, so the call follows which evaluation is newer:
+        //
+        // - A keyed addition (the posting URL is known) may claim a keyless
+        //   row when it is at least as new as that row's date. A keyed
+        //   evaluation older than the row it would claim stays apart.
+        // - A keyless addition never claims a keyed row newer than it or from
+        //   the same day (the Date column cannot order one day). Older than
+        //   the row, it folds in only when the row holds a scored evaluation
+        //   with its own report, so the older-evaluation branch below keeps
+        //   the newer evaluation; otherwise it stays apart.
+        // - Undated rows cannot be ordered, so the original one-way guard
+        //   stands: an unkeyed addition stays out of a row whose posting is known.
+        // The exact tiers above (URL, report file, report number) are unaffected.
+        const candHasUrl = Boolean(normalizeUrl(candPostingUrl));
+        const addHasUrl = Boolean(addUrl);
+        if (candHasUrl !== addHasUrl) {
+          const addDay = String(addition.date ?? '').trim();
+          const rowDay = String(cand.date ?? '').trim();
+          if (ISO_DAY_RE.test(addDay) && ISO_DAY_RE.test(rowDay)) {
+            if (addHasUrl) return addDay < rowDay;
+            if (addDay >= rowDay) return true;
+            const rowReportNum = extractReportNum(cand.report, cand.notes);
+            return !(rowReportNum != null && !isUnscoreable(cand.score));
+          }
+          return candHasUrl && !addHasUrl;
+        }
+        return false;
       };
 
       // Two req IDs that are both present and differ prove two postings. A

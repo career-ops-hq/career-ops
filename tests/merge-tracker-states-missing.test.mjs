@@ -120,18 +120,13 @@ test('an Applied row keeps its posting when templates/states.yml is missing', (t
     assert.equal(r.status, 0, describeSpawn(r, `merge-tracker died without states.yml:\n${out}`));
 
     const rows = readFileSync(tracker, 'utf-8').split('\n').filter(l => l.startsWith('|') && !l.includes('---') && !/\|\s*#\s*\|/.test(l));
-    // The incoming evaluation names a posting and row 3 does not, so it cannot
-    // claim row 3 by title alone (#10606): it is added as its own row.
-    assert.equal(rows.length, 3, `the keyed evaluation is its own row:\n${rows.join('\n')}\n${out}`);
+    assert.equal(rows.length, 2, `the Evaluated row is updated, not a new row:\n${rows.join('\n')}\n${out}`);
     const applied = rows.find(l => l.includes('**Applied**'));
     assert.ok(applied, `no Applied row:\n${rows.join('\n')}`);
     assert.equal(postingHref(applied), appliedUrl, `the Applied row was retargeted: ${applied}`);
     const evaluated = rows.find(l => /\|\s*3\s*\|/.test(l));
     assert.ok(evaluated, `no Evaluated row:\n${rows.join('\n')}`);
-    assert.ok(!/https?:\/\//.test(evaluated), `the keyless Evaluated row was retargeted: ${evaluated}`);
-    const incoming = rows.find(l => l.includes('2-fixture.md'));
-    assert.ok(incoming, `no row for the incoming evaluation:\n${rows.join('\n')}`);
-    assert.equal(postingHref(incoming), incomingUrl, `the incoming row lost its posting: ${incoming}`);
+    assert.equal(postingHref(evaluated), incomingUrl, `the Evaluated row was not updated: ${evaluated}`);
   } finally {
     rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

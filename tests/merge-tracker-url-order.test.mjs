@@ -1,11 +1,15 @@
 // The same two evaluations of one company and title - one naming the posting
 // URL and one not - must give the same tracker rows whatever order they are
-// merged in (#10606). A URL on only one side is not proof of two postings, but
-// it is not proof of one either: the title alone cannot say whether it is the
-// same job, so the keyed evaluation is added as its own row instead of taking
-// over the keyless one (verify-pipeline lists the pair; dedup-tracker folds it
-// when the user asks). Exact identity - the same posting URL or the same report
-// number - still updates the existing row.
+// merged in (#10606). The dates decide which evaluation the row keeps:
+//
+// - Keyed newer than keyless: one row. A keyed evaluation at least as new as
+//   the keyless row takes it over; a keyless evaluation older than the keyed
+//   row arriving afterwards is recorded as an older evaluation and does not
+//   replace the row.
+// - Keyed older than keyless: two rows. Neither can claim the other by title
+//   alone, so the order they arrive in does not change the outcome either.
+// Exact identity - the same posting URL or the same report number - still
+// updates the existing row.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
@@ -62,6 +66,19 @@ async function mergeAll(env, groups) {
   }
 }
 
+function cellsOf(row) {
+  return row.split('|').map((s) => s.trim());
+}
+
+function assertOneKeyedRow(rows) {
+  assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+  const c = cellsOf(rows[0]);
+  assert.equal(c[2], '2026-12-02', `the newer date is on the row: ${rows[0]}`);
+  assert.equal(c[5], '4.2/5', `the keyed score is on the row: ${rows[0]}`);
+  assert.ok(c[8].includes('002-acme-2026-12-02.md'), `the keyed report is on the row: ${rows[0]}`);
+  assert.ok(rows[0].includes(KEYED_URL), `the keyed URL is on the row: ${rows[0]}`);
+}
+
 function assertTwoRows(rows, keyed, keyless) {
   assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
   const keyedRow = rows.find((r) => r.includes(keyed.file));
@@ -69,37 +86,62 @@ function assertTwoRows(rows, keyed, keyless) {
   assert.ok(keyedRow, `the row for the keyed evaluation is missing:\n${rows.join('\n')}`);
   assert.ok(keylessRow, `the row for the keyless evaluation is missing:\n${rows.join('\n')}`);
   assert.ok(keyedRow.includes(KEYED_URL), `the keyed row lost its URL: ${keyedRow}`);
+  assert.ok(keyedRow.includes('4.2/5'), `the keyed row lost its score: ${keyedRow}`);
   assert.ok(!/https?:\/\//.test(keylessRow), `the keyless row gained a URL: ${keylessRow}`);
+  assert.ok(keylessRow.includes('4.0/5'), `the keyless row lost its score: ${keylessRow}`);
 }
 
-for (const keyedOlder of [true, false]) {
-  for (const mergeOrder of ['keyed first', 'keyless first']) {
-    test(`a keyed and a keyless evaluation give two rows (keyed ${keyedOlder ? 'older' : 'newer'}, ${mergeOrder})`, async () => {
-      const env = makeRoot();
-      try {
-        const keyed = evaluation({ keyed: true, older: keyedOlder });
-        const keyless = evaluation({ keyed: false, older: !keyedOlder });
-        const groups = mergeOrder === 'keyed first' ? [[keyed], [keyless]] : [[keyless], [keyed]];
-        await mergeAll(env, groups);
-        assertTwoRows(rowsOf(env.tracker), keyed, keyless);
-      } finally {
-        rmSync(env.root, { recursive: true, force: true });
-      }
-    });
-  }
-
-  test(`a keyed and a keyless evaluation merged in one run give two rows (keyed ${keyedOlder ? 'older' : 'newer'})`, async () => {
+for (const mergeOrder of ['keyed first', 'keyless first']) {
+  test(`keyed newer + keyless older give one row (${mergeOrder})`, async () => {
     const env = makeRoot();
     try {
-      const keyed = evaluation({ keyed: true, older: keyedOlder });
-      const keyless = evaluation({ keyed: false, older: !keyedOlder });
-      await mergeAll(env, [[keyed, keyless]]);
+      const keyed = evaluation({ keyed: true, older: false });
+      const keyless = evaluation({ keyed: false, older: true });
+      const groups = mergeOrder === 'keyed first' ? [[keyed], [keyless]] : [[keyless], [keyed]];
+      await mergeAll(env, groups);
+      assertOneKeyedRow(rowsOf(env.tracker));
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+
+  test(`keyed older + keyless newer give two rows (${mergeOrder})`, async () => {
+    const env = makeRoot();
+    try {
+      const keyed = evaluation({ keyed: true, older: true });
+      const keyless = evaluation({ keyed: false, older: false });
+      const groups = mergeOrder === 'keyed first' ? [[keyed], [keyless]] : [[keyless], [keyed]];
+      await mergeAll(env, groups);
       assertTwoRows(rowsOf(env.tracker), keyed, keyless);
     } finally {
       rmSync(env.root, { recursive: true, force: true });
     }
   });
 }
+
+test('keyed newer + keyless older in one run give one row', async () => {
+  const env = makeRoot();
+  try {
+    const keyed = evaluation({ keyed: true, older: false });
+    const keyless = evaluation({ keyed: false, older: true });
+    await mergeAll(env, [[keyless, keyed]]);
+    assertOneKeyedRow(rowsOf(env.tracker));
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('keyed older + keyless newer in one run give two rows', async () => {
+  const env = makeRoot();
+  try {
+    const keyed = evaluation({ keyed: true, older: true });
+    const keyless = evaluation({ keyed: false, older: false });
+    await mergeAll(env, [[keyed, keyless]]);
+    assertTwoRows(rowsOf(env.tracker), keyed, keyless);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
 
 test('the same report number still updates a row that has no URL', async () => {
   const env = makeRoot();
