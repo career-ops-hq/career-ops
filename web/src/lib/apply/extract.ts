@@ -163,18 +163,29 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
       if (!words) return "";
       const titles = 'label, legend, h1, h2, h3, h4, h5, h6, [class*="heading" i], [class*="label" i], [class*="title" i], [class*="question" i]';
       // A react-select shows its value or placeholder ahead of its own input.
-      const widget = el.closest('[class*="select__control"], .select-shell');
+      const widget = el.getAttribute("role") === "combobox" ? el.closest('[class*="select__control"], .select-shell') : null;
+      // A fixed box has no offsetParent, but the page still draws what is in it.
+      const drawn = (part: Node) => {
+        const range = document.createRange();
+        range.selectNode(part);
+        const box = part.nodeType === Node.ELEMENT_NODE ? (part as Element) : part.parentElement!;
+        return range.getClientRects().length > 0 && getComputedStyle(box).visibility !== "hidden";
+      };
       const before = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
       before.currentNode = el;
       for (let node = before.previousNode(); node; node = before.previousNode()) {
+        const own = !!widget?.contains(node);
         if (node.nodeType === Node.ELEMENT_NODE) {
-          if ((node as Element).matches("input, textarea, select") && isEligibleControl(node as Element)) return "";
+          const control = node as HTMLElement;
+          // The loop below never reads a react-select's extra input as a question.
+          if (own && control.tagName === "INPUT" && control.getAttribute("role") !== "combobox") continue;
+          if (control.matches("input, textarea, select") && (isEligibleControl(control) || (control.offsetParent === null && drawn(control)))) return "";
           continue;
         }
-        if (widget?.contains(node)) continue;
+        if (own) continue;
         const text = normalize(node.textContent);
         // A star or a dash asks nothing.
-        if (!/[\p{L}\p{N}]/u.test(text) || !isVisibleNode(node.parentElement!)) continue;
+        if (!/[\p{L}\p{N}]/u.test(text) || !(isVisibleNode(node.parentElement!) || drawn(node))) continue;
         // Only a whole title counts, not a part such as the words without the star.
         let title: Element | null = null;
         for (let up = node.parentElement?.closest(titles); up && !up.contains(el); up = up.parentElement?.closest(titles)) title = up;
