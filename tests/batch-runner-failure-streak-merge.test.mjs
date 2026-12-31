@@ -62,7 +62,7 @@ test('a run that stops before an offer whose last attempt left a row merges noth
   const outlived = (row) => `
     eval "stub_$(declare -f claude)"
     claude() {
-      [[ -s calls.log ]] || sed -i $'s|^5\\t.*|${row.replaceAll('\t', '\\t')}|' batch/batch-state.tsv
+      [[ -s calls.log ]] || { sed $'s|^5\\t.*|${row.replaceAll('\t', '\\t')}|' batch/batch-state.tsv > state.tmp && mv state.tmp batch/batch-state.tsv; }
       stub_claude "$@"
     }`;
   const spent = run({ ids: [1, 2, 3, 5, 6], acts: Array(3).fill('outage'), args: '--parallel 1', state: earlier('processing', ['5.tsv']),
