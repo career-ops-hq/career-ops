@@ -3188,12 +3188,42 @@ export async function mergeTracker(options = {}) {
           // submitted row's application is never removed.
           if (addUrl && dupReason === 'url' && COLMAP.url != null
               && ISO_DAY_RE.test(additionDay) && ISO_DAY_RE.test(rowDay) && additionDay > rowDay) {
+            // The refreshed survivor keeps the identity it already held: a
+            // re-evaluation that omits the requisition number or JD reference
+            // leaves the row's existing Notes in place. Compare every candidate
+            // with that retained identity too, so a keyless row whose own
+            // requisition or JD reference conflicts with the survivor stays.
+            const survivorReqNum = extractReqNumber(duplicate.notes);
+            const survivorJdRef = jdReferenceNote(duplicate.notes);
+            const conflictsWithSurvivor = (app) => {
+              const appReqNum = extractReqNumber(app.notes);
+              if (appReqNum && appReqNum !== survivorReqNum) return true;
+              const appJdRef = jdReferenceNote(app.notes);
+              return Boolean(appJdRef && survivorJdRef && appJdRef !== survivorJdRef);
+            };
+            // Content the merge did not write is the user's to deduplicate: a
+            // Notes entry another writer joined with '; ' (set-status --note),
+            // or a value in a column this script never writes (a custom
+            // column). Deleting such a row would lose edits no archived TSV
+            // holds, so it is left in place.
+            const userOwnedRow = (app) => {
+              const entries = String(app.notes ?? '').split('; ').map(s => s.trim()).filter(Boolean);
+              const machine = (entry) => /^location:/i.test(entry) || /^Also listed /i.test(entry)
+                || /^Re-eval /.test(entry) || /^Superseded report /.test(entry) || /^Report: /.test(entry);
+              if (entries.slice(1).some(entry => !machine(entry))) return true;
+              const merged = ['num', 'date', 'company', 'via', 'role', 'location', 'score', 'status', 'pdf', 'report', 'notes', 'url']
+                .map(key => COLMAP[key]).filter(idx => idx != null);
+              const parts = String(app.raw ?? '').split('|').map(s => s.trim());
+              return parts.some((value, idx) => idx > 0 && !merged.includes(idx) && value !== '' && !PLACEHOLDER_CELL.test(value));
+            };
             const reconciled = existingApps.filter(app => app !== duplicate
               && !normalizeUrl(postingUrl(app))
               && ISO_DAY_RE.test(String(app.date ?? '').trim())
               && String(app.date).trim() < additionDay
               && !submittedStatus(app.status)
               && resolveCanonicalStateId(app.status, _canonicalStates) === 'evaluated'
+              && !conflictsWithSurvivor(app)
+              && !userOwnedRow(app)
               && fuzzyTierMatch(app, false));
             for (const app of reconciled) {
               if (!removeTrackerLine(app.raw)) continue;

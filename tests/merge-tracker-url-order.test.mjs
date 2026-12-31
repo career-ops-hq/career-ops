@@ -45,14 +45,14 @@ function evaluation({ keyed, older, date, num, score, notes }) {
   };
 }
 
-function makeRoot() {
+function makeRoot(header = HEADER, sep = SEP) {
   const root = mkdtempSync(join(tmpdir(), 'merge-url-order-'));
   mkdirSync(join(root, 'data'));
   mkdirSync(join(root, 'reports'));
   mkdirSync(join(root, 'batch', 'tracker-additions'), { recursive: true });
   writeFileSync(join(root, 'batch', 'batch-state.tsv'), '');
   const tracker = join(root, 'data', 'applications.md');
-  writeFileSync(tracker, [HEADER, SEP, ''].join('\n'));
+  writeFileSync(tracker, [header, sep, ''].join('\n'));
   return { root, tracker };
 }
 
@@ -254,6 +254,112 @@ test('two keyless evaluations still complete one row', async () => {
     await mergeAll(env, [[older], [newer]]);
     const rows = rowsOf(env.tracker);
     assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+
+const WIDE_HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL | Follow-up |';
+const WIDE_SEP = '|---|---|---|---|---|---|---|---|---|---|---|';
+
+for (const order of ['K1, U2, K3', 'K3, U2, K1']) {
+  test(`a requisition conflict with the refreshed survivor keeps the keyless row (${order})`, async () => {
+    const env = makeRoot();
+    try {
+      const evals = [
+        null,
+        evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1 Req: AAA111' }),
+        evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2 Req: BBB222' }),
+        evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+      ];
+      const groups = order === 'K1, U2, K3' ? [[1], [2], [3]] : [[3], [2], [1]];
+      await mergeAll(env, groups.map((g) => g.map((n) => evals[n])));
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+      const keyedRow = rows.find((r) => r.includes('003-acme-2026-12-03.md'));
+      const keylessRow = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+      assert.ok(keyedRow, `the keyed row is missing:\n${rows.join('\n')}`);
+      assert.ok(keylessRow, `the keyless row with its own requisition is missing:\n${rows.join('\n')}`);
+      assert.equal(urlOf(keyedRow), KEYED_URL, `the keyed row lost its URL: ${keyedRow}`);
+      assert.ok(keyedRow.includes('AAA111'), `the survivor lost its retained requisition: ${keyedRow}`);
+      assert.ok(keylessRow.includes('BBB222'), `the keyless row lost its requisition: ${keylessRow}`);
+      assert.ok(!/^https?:/i.test(urlOf(keylessRow)), `the keyless row gained a URL: ${keylessRow}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('a JD reference conflict with the refreshed survivor keeps the keyless row', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1. JD: local:jds/aaa.md' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2. JD: local:jds/bbb.md' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]], [evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    const keyedRow = rows.find((r) => r.includes('003-acme-2026-12-03.md'));
+    const keylessRow = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+    assert.ok(keyedRow && keylessRow, `both rows expected:\n${rows.join('\n')}`);
+    assert.ok(keyedRow.includes('local:jds/aaa.md'), `the survivor lost its JD reference: ${keyedRow}`);
+    assert.ok(keylessRow.includes('local:jds/bbb.md'), `the keyless row lost its JD reference: ${keylessRow}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('a note added to a keyless row after its evaluation keeps the row', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]]]);
+    const before = readFileSync(env.tracker, 'utf8');
+    assert.ok(before.includes('| u2 |'), `the keyless row is on the tracker:\n${before}`);
+    writeFileSync(env.tracker, before.replace('| u2 |', '| u2; call recruiter back |'));
+    await mergeAll(env, [[evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    const kept = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+    assert.ok(kept, `the keyless row with the user note was removed:\n${rows.join('\n')}`);
+    assert.ok(kept.includes('call recruiter back'), `the user note was lost: ${kept}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('a value in a custom column keeps the keyless row', async () => {
+  const env = makeRoot(WIDE_HEADER, WIDE_SEP);
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]]]);
+    const edited = readFileSync(env.tracker, 'utf8').split('\n').map((line) => {
+      if (!line.includes('| u2 |')) return line;
+      const parts = line.split('|');
+      parts[parts.length - 2] = ' 2026-12-10 ';
+      return parts.join('|');
+    }).join('\n');
+    assert.ok(edited.includes('2026-12-10'), `the custom column value was written:\n${edited}`);
+    writeFileSync(env.tracker, edited);
+    await mergeAll(env, [[evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    const kept = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+    assert.ok(kept && kept.includes('2026-12-10'), `the custom column value was lost:\n${rows.join('\n')}`);
   } finally {
     rmSync(env.root, { recursive: true, force: true });
   }
