@@ -109,3 +109,72 @@ test('a range end does not consume the start of another appointment', () => {
   assert.equal(r.invite, true);
   assert.equal(r.when, '2027-01-04T15:00');
 });
+
+test('an ISO date range followed by a time reads the later date', () => {
+  assert.equal(when('2027-01-04 to 2027-01-05 at 10am'), '2027-01-05T10:00');
+  assert.equal(when('2027-01-04 - 2027-01-05 15:00'), '2027-01-05T15:00');
+  assert.equal(when('2027-01-04 to 2027-01-05'), '', 'a date range without a time is not a time');
+  assert.equal(when('2027-01-04T15:00:00Z'), '2027-01-04T15:00');
+  assert.equal(when('2027-01-04T15:00-05:00'), '2027-01-04T15:00');
+  const r = inviteEvidence({
+    subject: 'Interview invitation',
+    text: 'Your interview window is 2027-01-04 to 2027-01-05 at 10am',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(r.invite, true);
+  assert.equal(r.when, '2027-01-05T10:00');
+});
+
+test('version, price and duration text after a date is not a time', () => {
+  for (const text of [
+    'Updated 2027-01-04 (v2.10)',
+    'Updated 2027-01-04 cost is $12.50',
+    'Deadline 2027-01-04 score 9.50',
+    'Deadline 2027-01-04 for 10h',
+    'Release 2027-01-04, 2.30 patch',
+  ]) assert.equal(when(text), '', text);
+  const r = inviteEvidence({
+    subject: 'Interview invitation',
+    text: 'Please schedule your interview for 2027-01-04 (v2.10)',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(r.when, '');
+});
+
+test('version, price and duration text before "on <date>" is not a time', () => {
+  for (const text of [
+    'We offer 12.50 on January 4',
+    'Version 2.10 on January 4',
+    '10h on January 4',
+  ]) assert.equal(when(text), '', text);
+});
+
+test('a time before an abbreviated month ending in a dot is read', () => {
+  assert.equal(when('3pm on Jan. 4'), '2027-01-04T15:00');
+  assert.equal(when('1:00pm to 2:00pm on Jan. 4, 2027'), '2027-01-04T13:00');
+  assert.equal(when('Please reply by Jan. 4. 9am on Jan 5 works'), '2027-01-05T09:00');
+  assert.equal(when('Call at 3pm. On Jan. 4 we decide'), '');
+});
+
+test('a day followed by another digit is not a day', () => {
+  assert.equal(when('3pm on January 100'), '');
+  assert.equal(when('3pm on January 10'), '2027-01-10T15:00');
+  const r = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview is confirmed for 3pm on January 100.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(r.when, '');
+});
+
+test('the time-first pattern stays fast on a long whitespace run', () => {
+  for (const n of [800, 1600]) {
+    const started = performance.now();
+    parseProposedTime(`Interview 3${' '.repeat(n)}to 4${' '.repeat(n)}x`, REF);
+    const ms = performance.now() - started;
+    assert.ok(ms < 1000, `n=${n} took ${ms.toFixed(0)}ms`);
+  }
+});
