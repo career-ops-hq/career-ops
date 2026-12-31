@@ -173,7 +173,9 @@ const SCHEMA_FIELDS = {
 // the one whose id it takes over (#9101). 7: a dated Status cell
 // (`Applied 2026-08-03`) is read as the state it names, so an index stamped 6
 // can hold it as Evaluated. 8: the shift_* columns are filled from each report.
-const SCHEMA_VERSION = '8';
+// 9: a lead generation role no longer has the level Lead, so an index stamped 8
+// can hold it as Lead.
+const SCHEMA_VERSION = '9';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.

@@ -40,7 +40,8 @@ test('the tracker index holds title_level, also when the index predates the colu
     writeFileSync(mdPath, '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n'
       + '|---|------|---------|------|-------|--------|-----|--------|-------|\n'
       + '| 1 | 2026-07-01 | Acme | Senior Director of Compliance | 4.0/5 | Evaluated | ❌ | — | |\n'
-      + '| 2 | 2026-07-01 | Globex | Teller | 3.0/5 | Evaluated | ❌ | — | |\n');
+      + '| 2 | 2026-07-01 | Globex | Teller | 3.0/5 | Evaluated | ❌ | — | |\n'
+      + '| 3 | 2026-07-01 | Initech | Lead Generation Specialist | 3.0/5 | Evaluated | ❌ | — | |\n');
     process.env.CAREER_OPS_ROOT = root;
     const { runTracker } = await import('../tracker.mjs');
     const query = async () => {
@@ -49,12 +50,18 @@ test('the tracker index holds title_level, also when the index predates the colu
       assert.equal(code, 0);
       return JSON.parse(out.join('')).map((r) => [r.id, r.role, r.title_level]);
     };
-    const expected = [[2, 'Teller', null], [1, 'Senior Director of Compliance', 'Senior Director']];
+    const expected = [[3, 'Lead Generation Specialist', null], [2, 'Teller', null], [1, 'Senior Director of Compliance', 'Senior Director']];
     assert.deepEqual(await query(), expected);
 
     const db = new DatabaseSync(dbPath);
     db.exec('ALTER TABLE applications DROP COLUMN title_level');
     db.close();
+    assert.deepEqual(await query(), expected);
+
+    // An index stamped 8 can hold the level an older rule gave.
+    const older = new DatabaseSync(dbPath);
+    older.exec("UPDATE applications SET title_level = 'Lead' WHERE id = 3; UPDATE meta SET value = '8' WHERE key = 'schema_version'");
+    older.close();
     assert.deepEqual(await query(), expected);
   } finally {
     if (savedRoot === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = savedRoot;
