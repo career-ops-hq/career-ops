@@ -53,9 +53,9 @@ async function freePort() {
   return port;
 }
 
-async function launch(dir) {
+async function launch(dir, extraArgs = []) {
   const port = await freePort();
-  const run = spawnSync(process.execPath, [join(dir, 'scripts', 'ui-server.mjs'), '--no-open', `--port=${port}`], {
+  const run = spawnSync(process.execPath, [join(dir, 'scripts', 'ui-server.mjs'), '--no-open', `--port=${port}`, ...extraArgs], {
     cwd: dir,
     encoding: 'utf-8',
     timeout: 30_000,
@@ -124,5 +124,32 @@ test('an unknown or mistyped flag is rejected before anything starts', () => {
     assert.equal(run.status, 1, describeSpawn(run));
     assert.match(run.stderr, /Unknown argument/);
     assert.doesNotMatch(run.stdout, /Web UI:/);
+  }
+});
+
+test('--host localhost and ::1 are loopback and do not need the network opt-in', async () => {
+  for (const host of ['localhost', '::1', '[::1]', '127.0.0.2']) {
+    const dir = launcherTree();
+    try {
+      const run = await launch(dir, [`--host=${host}`]);
+      assert.equal(run.status, 3, `${host}: ${describeSpawn(run)}`);
+      assert.match(run.stdout, /Starting Career-ops Web Server/, host);
+      assert.doesNotMatch(run.stderr, /cannot open the UI to the network/, host);
+      assert.doesNotMatch(run.stderr, /CAREER_OPS_WEB_ALLOWED_HOSTS/, host);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a non-loopback --host still requires the allow-list opt-in', async () => {
+  const dir = launcherTree();
+  try {
+    const run = await launch(dir, ['--host=192.0.2.10']);
+    assert.equal(run.status, 1, describeSpawn(run));
+    assert.match(run.stderr, /cannot open the UI to the network/);
+    assert.match(run.stderr, /CAREER_OPS_WEB_ALLOWED_HOSTS="192\.0\.2\.10"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

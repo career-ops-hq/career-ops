@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { getCareerOpsRoot } from "../path-resolver.mjs";
 import { isWildcardAddress, planNextRun } from "../web/src/lib/bind-host.mjs";
+import { isLoopbackHost } from "../web/src/lib/origin-guard.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -175,7 +176,7 @@ if (!plan.ok) {
   console.error(`\x1b[31mError:\x1b[0m ${plan.error}`);
   process.exit(1);
 }
-if (host !== "127.0.0.1" && plan.grantsNoNewHost) {
+if (!isLoopbackHost(host) && plan.grantsNoNewHost) {
   console.error(`\x1b[31mError:\x1b[0m --host cannot open the UI to the network without CAREER_OPS_WEB_ALLOWED_HOSTS opt-in.`);
   console.error(`To allow network access, set CAREER_OPS_WEB_ALLOWED_HOSTS="${host}". See web/README.md.\n`);
   process.exit(1);
