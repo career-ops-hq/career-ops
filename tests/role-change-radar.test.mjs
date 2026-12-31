@@ -94,6 +94,12 @@ test('conflicting arrangements are shown for review', () => {
   const result = compareDescriptions(original, `${original}\nOn-site attendance is mandatory.`);
   assert.match(result.warnings.join(' '), /multiple work arrangements/);
 });
+test('one-word Onsite counts as a stated work arrangement', () => {
+  const next = original.replace('Work arrangement: Remote', 'Work arrangement: Onsite, 5 days a week in Austin, TX');
+  const change = compareDescriptions(original, next).changes.find(c => c.categories.includes('Work arrangement'));
+  assert.equal(change.summary, 'Passage changed');
+  assert.match(compareDescriptions(original, `${original}\nOnsite attendance is mandatory.`).warnings.join(' '), /Latest mentions multiple work arrangements/);
+});
 test('no baseline, unknown date, earliest dated archive and immutable baseline', async t => {
   const { root, application } = fixture(t, false);
   assert.equal((await radar(root, application, { action: 'load' })).baseline, null);
