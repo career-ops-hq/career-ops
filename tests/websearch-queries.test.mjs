@@ -348,7 +348,8 @@ experience_filter:
         check(retitled.length === 2, 'a location row between two title rows does not hide a returning title rejection', again.history || again.out);
       }
       const failed = runScan(['--search-queries'], '', { CO_TEST_CLAUDE_FAIL: 'ECONNREFUSED' });
-      check(failed.runs === 1 && /\tsearch: Lever Platform\t/.test(failed.health), 'a failed claude run is recorded and never relaunched by the transient retry pass', failed);
+      const failedRow = failed.health.split('\n').map((l) => l.split('\t')).find((c) => c[1] === 'search: Lever Platform');
+      check(failed.runs === 1 && failedRow?.[2] === 'unknown', 'a failed claude run is recorded as unknown and never relaunched by the transient retry pass', failed);
       const scoped = runScan(['--search-queries', '--company', 'Acme Co']);
       check(scoped.runs === 1 && urlsIn(scoped.pipeline).has(HIT) && !urlsIn(scoped.pipeline).has('https://careers.other.example/jobs/platform-fixture'),
         '--company runs a query whose label names no employer and keeps only that company', scoped);
