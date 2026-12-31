@@ -169,6 +169,8 @@ npm run dedup             # apply changes
 npm run dedup -- --dry-run  # preview without writing
 ```
 
+A row with a cell too many (an extra `|`) stays out of a merge when that would drop text, when its Status may be another cell, or when it may have a job link that is read as part of the note. The run names it: remove the extra `|` and run it again.
+
 Saves `applications.md` as `applications.md.pre-dedup.bak` before writing.
 
 **Exit codes:** `0` always.
@@ -184,7 +186,7 @@ npm run fix-report-links             # apply changes
 npm run fix-report-links -- --dry-run  # list the rows (#, company, role, dead link), write nothing
 ```
 
-A Report cell that is anything other than exactly one link (two links, or a link plus text) is never rewritten; it is listed under "skipped, please check by hand". Cells that are `—`, `N/A` or empty are left alone. Saves `applications.md` as `applications.md.pre-fix-links.bak` before writing, and writes through the shared tracker lock. It does not guess why a report is missing and does not regenerate it. A second run changes nothing.
+A Report cell that is anything other than exactly one link (two links, or a link plus text) is never rewritten; it is listed under "skipped, please check by hand", and so is a row with a cell too many when its Report cell may be another one. Cells that are `—`, `N/A` or empty are left alone. Saves `applications.md` as `applications.md.pre-fix-links.bak` before writing, and writes through the shared tracker lock. It does not guess why a report is missing and does not regenerate it. A second run changes nothing.
 
 **Exit codes:** `0` always (changes or no changes), `1` on an unknown flag or when the tracker lock cannot be acquired.
 
@@ -202,7 +204,7 @@ node merge-tracker.mjs --backfill-urls            # explicitly add/backfill the 
 node merge-tracker.mjs --backfill-urls --dry-run  # preview the schema migration and fills
 ```
 
-Processed TSVs are moved to `batch/tracker-additions/merged/`.
+Processed TSVs are moved to `batch/tracker-additions/merged/`. When that directory already holds the same file name for another report, the new one is archived as `<name>.2.tsv` (then `.3`, and so on), so neither is lost.
 
 `--backfill-urls` is an explicit, idempotent migration for legacy trackers. If
 the tracker has no `URL` header, it appends the column and empty cells first,
@@ -559,7 +561,7 @@ npm run career-profile -- verify-cv --payload base.json --selection selection.js
 
 ## salary-gap
 
-Folds compensation observations into per-application desired/advertised/actual values and gap aggregates. Sources: `reports/*.md` Machine Summary `advertised_comp` (advertised, source `jd` — historical reports backfill automatically), `data/salary-observations.tsv` (desired/actual/stated, append-only), and `config/profile.yml` `compensation.target_range` (desired default). Fold precedence: highest trust tier wins, then latest date (`actual`: contract > offer-letter > recruiter-verbal > user). Aggregates group by (company, role) and per currency — no FX conversion. Unparseable amounts, orphaned tracker numbers, mislabeled report links, sample sizes, and staleness are always reported.
+Folds compensation observations into per-application desired/advertised/actual values and gap aggregates. Sources: `reports/*.md` Machine Summary `advertised_comp` (advertised, source `jd` — historical reports backfill automatically), `data/salary-observations.tsv` (desired/actual/stated, append-only), and `config/profile.yml` `compensation.target_range` (desired default). Fold precedence: highest trust tier wins, then latest date (`actual`: contract > offer-letter > recruiter-verbal > user). Aggregates group by (company, role) and per currency — no FX conversion. Unparseable amounts, orphaned tracker numbers, mislabeled report links, sample sizes, and staleness are always reported. An `advertised_comp` that lists one range per location ("Springfield, IL: $150,000 - $170,000; New York, NY: $180,000 - $205,000") is read as the band for the candidate's location (`candidate.location`, then `location.city` in `config/profile.yml`): same city, else same state, else an "all other" or national tier. The note names the band used. The location needs its state ("San Francisco, CA"): a city alone matches no band. With no band for that location the amount stays unparseable and the posted bands are listed.
 
 ```bash
 node salary-gap.mjs             # JSON
@@ -1002,6 +1004,7 @@ A row is a candidate when its status resolves to `Applied` (aliases such as `Sen
 | `open-follow-up` | `data/follow-ups.md` has a follow-up logged for this row within the last `--days` days, or an uncleared `next #N` pin dated today or later (the pin `followup-seed.mjs` writes at apply time is long past on a stale row and does not count) |
 | `previously-auto-closed` | the note tag or a `close-stale` ledger line is already present: a row you reopened stays open |
 | `duplicate-num` | two rows share the tracker # (#1704), so the ledger cannot say which one a transition belongs to |
+| `extra-cell` | the row has a cell too many, and its Status cell may be another one: remove the extra `\|` from the row |
 
 Every other state (Evaluated, Responded, Assessment, Interview, Offer, Hired, Rejected, Discarded, SKIP) is never touched.
 
@@ -1176,14 +1179,14 @@ When confirming a session offer, pass the `target_ref` returned by `check`, for 
 
 Restores system-layer files from the most recent backup branch created during an update. Rollback prefers the newest timestamped branch matching `backup-pre-update-<version>-<YYYYMMDDTHHMMSSZ>` and still accepts legacy `backup-pre-update-<version>` branches for older installs.
 
-Rollback does not keep local edits the way `update` does. It checks the backup's version of each system file out over the one on disk, apart from paths it reports as unsafe and leaves alone. When a file it would overwrite or remove has uncommitted changes, rollback names those files and stops without changing anything. An update that `update` left staged off the default branch does not count: undoing it is what rollback is for, so a file still matching what the update staged goes through, while one edited since then blocks. Commit or stash them and run it again, or pass `--force` to roll back anyway: it first copies each of those files into a new directory, `.git/career-ops/rollback/<YYYYMMDDTHHMMSSZ>-<random>/`, at its repo-relative path, and prints where. Every forced run gets its own directory, so a later rollback never replaces an earlier one's copies. User-layer files are never touched.
+Rollback does not keep local edits the way `update` does. It checks the backup's version of each system file out over the one on disk, apart from paths it reports as unsafe and leaves alone, and files that `templates.lock` records for an installed template pack. When a file it would overwrite or remove has uncommitted changes, rollback names those files and stops without changing anything. An update that `update` left staged off the default branch does not count: undoing it is what rollback is for, so a file still matching what the update staged goes through, while one edited since then blocks. Commit or stash them and run it again, or pass `--force` to roll back anyway: it first copies each of those files into a new directory, `.git/career-ops/rollback/<YYYYMMDDTHHMMSSZ>-<random>/`, at its repo-relative path, and prints where. Every forced run gets its own directory, so a later rollback never replaces an earlier one's copies. User-layer files are never touched.
 
 ```bash
 npm run rollback
 node update-system.mjs rollback --force
 ```
 
-**Exit codes:** `0` success, `1` no backup branch found, uncommitted changes to files rollback would overwrite (without `--force`), git error, or a failed `npm install` after the files were restored (rollback reinstalls so `node_modules` matches the restored `package.json`; run `npm install`).
+**Exit codes:** `0` success, `1` no backup branch found, uncommitted changes to files rollback would overwrite (without `--force`), a `templates.lock` it cannot read, lock or find (a `path-resolver.mjs` that does not load, or a data root inside a plugin install), a template pack being installed, removed or backed up, git error, or a failed `npm install` after the files were restored (rollback reinstalls so `node_modules` matches the restored `package.json`; run `npm install`).
 
 ---
 
@@ -1614,6 +1617,8 @@ node tracker.mjs delete --num 42          # remove row 42 from applications.md (
 `delete` removes the row numbered `--num` from `applications.md` under the same lock as `merge-tracker.mjs`, after copying the tracker to `applications.md.pre-delete.bak`, and then rebuilds the index. `--dry-run` previews and writes nothing, the backup included. The row's report file is left on disk and named in the output.
 
 `query --csv` prints one row per application with a header row: `id,date,company,role,score,status,pdf,report,notes`. The score is a plain number (empty when the row has none), `pdf` is `yes` or `no`, and `report` is the report's path. A cell that starts with `=`, `+`, `-` or `@` gets a leading `'` so a spreadsheet does not run it as a formula. Every other `query` flag filters the rows the same way.
+
+`query --json` also prints `title_level`, the level word of the role title (`C-Level`, `EVP`, `SVP`, `VP`, `AVP`, `Head`, `Senior Director`, `Director`, `Principal`, `Staff`, `Senior Manager`, `Manager`, `Lead`, `Sr`, `III`, `II`, `I`, `Jr` or `Intern`), or `null` when the title names none. It is read from the English words and abbreviations on every sync and is only in the index.
 
 `export` is the inverse of `sync`. It writes to stdout by default and never touches `applications.md` unless you explicitly pass it as `--out`. Phase 2 of #918 (DB becomes source of truth, markdown becomes a rendered view) is a separate, explicit per-user opt-in — not part of this script yet.
 
@@ -2170,7 +2175,8 @@ These have no `npm run` binding — modes and agents call them with
 | `node install-latex-engine.mjs [--check] [--force] [--json] [--help]` | Opt-in local LaTeX engine: downloads a pinned tectonic release for this platform, verifies its SHA-256 before extracting, and places it in the repo root (gitignored) where `generate-latex.mjs` looks first. Downloads are bounded by a timeout and a size cap. No-op when tectonic is already available (a pdflatex-only host still gets tectonic, which the CJK template needs); `--check` never downloads |
 | `node warm-latex-cache.mjs [--check] [--json] [--help]` | Prepares the LaTeX engine before the template checks: builds a probe CV from `lib/latex-bundle.mjs` for each template the engine can render (standard, plus CJK for tectonic), compiles it through `generate-latex.mjs` with the setup budget (`LATEX_SETUP_TIMEOUT_MS`, 10 minutes), and leaves the engine's TeX bundle cache filled. A failure is reported as the template, the network, a timeout, or neither, so a stalled bundle download is not read as a broken template. `--check` reports the plan and compiles nothing. CI runs it in the `Browser and LaTeX suites` job before `test-all.mjs --needs browser,latex` (#8904) |
 | `node classify-tier.mjs` | Classify a job title into intern / entry / mid / senior |
-| `node validate-template-pack.mjs <pack-dir>` | Structural gate for a template pack: `pack.json` shape, declared files and previews inside the pack, placeholders, `renderLint` (any finding fails) and `atsLint` for a template that claims `ats: true` |
+| `node templates.mjs [list \| available \| add <id> [--force] \| add <owner/repo> --sha <commit> --confirm [--force] \| remove <id> [--force]]` | List, install and remove community template packs: a registered pack installs at its pinned SHA after `validate-template-pack.mjs` passes, into `templates/<id>/`, with a sha256 per file in `templates.lock`. The record is written before the files, so if `add` is killed partway, the same `add` with `--force` finishes it and `remove <id> --force` clears it; after such a kill, a file at one of the pack's names that is not the recorded one (half a copy, or one you put there since) is kept with a `.bak` ending. `add` and `remove` refuse a `templates.lock` that is a symlink; put the file itself in the data root (the folder may be reached through one). `add` refuses to run in a Claude Code plugin copy, whose `templates/` an update replaces |
+| `node validate-template-pack.mjs <pack-dir>` | Structural gate for a template pack: `pack.json` shape, declared files and previews inside the pack, placeholders, `renderLint` (any finding fails), no local file beside the template (the shipped fonts excepted), no section partials, and `atsLint` for a template that claims `ats: true` |
 | `node ats-payload.mjs <payload.json> [--summary]` | ATS payload transform: folds `competencies[]` into `skills[]` (one safe, idempotent transform) and reports three judgement calls it deliberately does not apply. Payload on stdout, findings on stderr |
 | `node evidence-freshness.mjs` | Opt-in. Before Block A in `oferta` and `auto-pipeline`, once per run in batch: says whether the GitHub evidence behind `cv.md` is stale (age of the newest `github-evidence-*.json` in `output/diagnostics/`, or in `output/` for scans written before #7006, plus PRs authored and merged since in repos the user does not own, from one metadata-only `gh search prs`). Read-only, always exit 0, JSON on stdout. See [evidence-freshness.mjs](#evidence-freshnessmjs) |
 | `node plugins.mjs list\|run <id> [hook]` | CLI host for non-provider plugin hooks (see [PLUGINS.md](PLUGINS.md)) |
@@ -2178,7 +2184,7 @@ These have no `npm run` binding — modes and agents call them with
 | `node plugin-audit.mjs` | Static safety scan for community/registry plugins |
 | `node validate-plugin-registry.mjs` | Shape gate for `plugins-registry/<id>.json` files |
 | `node validate-template-registry.mjs [--root <dir>]` | Shape gate for `templates-registry/<id>.json` files |
-| `node batch-evaluate-gemini.mjs [--model=NAME] [--limit=N] [--concurrency=N]` | Batch-evaluate pending `pipeline.md` rows with the Gemini SDK. Needs `GEMINI_API_KEY`. Writes reports and checks the rows off. `--limit` caps how many pending rows this run takes (default: all); `--concurrency` defaults to 2. Exits 0 when every started offer was handled, 75 when the daily Gemini quota stopped the run (the rest stays pending), 1 when any offer failed for another reason |
+| `node batch-evaluate-gemini.mjs [--model=NAME] [--limit=N] [--concurrency=N]` | Batch-evaluate pending `pipeline.md` rows with the Gemini SDK. Needs `GEMINI_API_KEY`. Writes reports and checks the rows off. `--limit` caps how many pending rows this run takes (default: all); `--concurrency` defaults to 2. Exits 0 when every started offer was handled, 75 when the daily Gemini quota stopped the run (the rest stays pending), 1 when any offer failed for another reason, even if the quota also ran out |
 | `node batch-tailor.mjs [--min-score N]` | Bulk-generate tailored CVs for batch jobs at or above the score (default 4.0). `--help` prints usage |
 
 ---
@@ -2395,7 +2401,7 @@ Exit codes (the shared `CLI_EXIT` contract in `tracker-utils.mjs`, so these valu
 - `0` success, including an idempotent no-op re-run that changed nothing.
 - `1` for an invalid or conflicting selector, or a non-canonical state.
 - `2` when the selector matches no tracker row.
-- `3` when a bare numeric selector triggers the report-number mismatch guard (`report-number-mismatch`), a company matches several rows, or a review guard refuses (`tracker-changed`, `row-changed`, `status-changed`).
+- `3` when a bare numeric selector triggers the report-number mismatch guard (`report-number-mismatch`), a company matches several rows, a row has a cell too many and its Status cell may be another one (`malformed-row`), or a review guard refuses (`tracker-changed`, `row-changed`, `status-changed`).
 - `4` when the shared tracker lock is busy — retryable, unlike the others.
 
 Nothing is written on any non-zero exit.
@@ -2420,8 +2426,8 @@ leaves an already-ready row unchanged. Writes use the same shared tracker lock
 and atomic replacement as `set-status.mjs`, so concurrent tracker updates do
 not overwrite one another. Exit status `0` covers a successful mark and an
 idempotent no-op; `1` is a usage, column, or write error; `2` means the tracker
-or report row was not found; `3` means the report matched more than one row;
-and `4` means the tracker lock timed out and the operation should be retried.
+or report row was not found; `3` means the report matched more than one row,
+or the row has a cell too many and its PDF cell may be another one; and `4` means the tracker lock timed out and the operation should be retried.
 
 ---
 
@@ -2444,9 +2450,9 @@ Exit status: `0` success, `1` invalid option or write error, `2` missing tracker
 
 ## backup.mjs
 
-Copies the User Layer to a backup folder. The file list is `USER_PATHS` in `update-system.mjs` (the updater's own list of what is yours: CV, profile, `portals.yml`, everything under `data/`, `reports/`, `output/`, `jds/`, `interview-prep/`, `documents/`, `writing-samples/`, the web app's `.career-ops-web/` stores and more), plus `config/benchmarks.yml`, plus any paths a fork declares in `config/local-paths.txt`, plus the files under `templates/` that are yours (generated per-application CVs and cover letters, and the template variant `config/profile.yml` selects; the shipped templates are not copied). It reads `CAREER_OPS_ROOT` / `.career-ops-data` like every other script. Files are copied whole, and nothing is ever deleted at the destination. Unchanged files (same size and modification time) are skipped, so a repeat run is cheap.
+Copies the User Layer to a backup folder. The file list is `USER_PATHS` in `update-system.mjs` (the updater's own list of what is yours: CV, profile, `portals.yml`, everything under `data/`, `reports/`, `output/`, `jds/`, `interview-prep/`, `documents/`, `writing-samples/`, the web app's `.career-ops-web/` stores and more), plus `config/benchmarks.yml`, plus any paths a fork declares in `config/local-paths.txt`, plus the files under `templates/` that are yours (generated per-application CVs and cover letters, the template variant `config/profile.yml` selects, and the files `templates.lock` records for installed template packs when they sit inside the data root; the shipped templates are not copied). Packs installed in a checkout outside the data root are not copied: the run warns, and that checkout's `templates/` needs its own backup. While it lists and copies, a run holds the same install lock a `templates.mjs` command holds (the data root's, and one for each checkout inside it that `templates.lock` names), so an add, replace or remove started meanwhile fails with "try again in a moment"; if one is already running, or another backup or an update that has the lock is, the backup copies nothing and fails the same way. A dry run takes no lock, and neither does a data root with no `templates.lock` yet. A run also fails if `templates.lock` changes while it copies without being held off (a hand edit, say, or a first install), since the lock and the pack files would no longer match; run it again. It fails too if `templates.lock` is a symlink: the link is not copied, and the packs could not be recognized after a restore. It reads `CAREER_OPS_ROOT` / `.career-ops-data` like every other script. Files are copied whole, and nothing is ever deleted at the destination. Unchanged files (same size and modification time) are skipped, so a repeat run is cheap.
 
-Never copied: `.env` files, `data/cache/`, lock and temp files (except `plugins.lock`, which is yours), editor swap and autosave files of any file (vim `.name.swp`/`.swo`/`.swn`, emacs `#name#` and `.#name`, and `name~`), `.git/` and `node_modules/` folders inside nested checkouts, symlinks and anything under a symlinked folder, and anything outside the User Layer. `data/Connections.csv` (a LinkedIn export), `data/contacts.tsv` and `data/reply-candidates.json` and `output/contacts.vcf` (and any other `.vcf` file) and their `.bak`/`.orig`/`.old`/`.save` copies such as `contacts.tsv.bak` (other people's contact details), are copied only with `--include-contacts` (their editor swap, autosave and lock files stay excluded even then), which is refused with `--provider` or with a `--dest` inside a provider folder at its default location, because a sync client would upload other people's contact details. Add `--allow-synced-contacts` to say they may be uploaded there; the run then still prints a warning. A synced folder moved elsewhere is not detected, so keep contact exports out of any synced folder.
+Never copied: `.env` files, `data/cache/`, lock and temp files (except `plugins.lock` and `templates.lock`, which are yours), editor swap and autosave files of any file (vim `.name.swp`/`.swo`/`.swn`, emacs `#name#` and `.#name`, and `name~`), `.git/` and `node_modules/` folders inside nested checkouts, symlinks and anything under a symlinked folder, and anything outside the User Layer. `data/Connections.csv` (a LinkedIn export), `data/contacts.tsv` and `data/reply-candidates.json` and `output/contacts.vcf` (and any other `.vcf` file) and their `.bak`/`.orig`/`.old`/`.save` copies such as `contacts.tsv.bak` (other people's contact details), are copied only with `--include-contacts` (their editor swap, autosave and lock files stay excluded even then), which is refused with `--provider` or with a `--dest` inside a provider folder at its default location, because a sync client would upload other people's contact details. Add `--allow-synced-contacts` to say they may be uploaded there; the run then still prints a warning. A synced folder moved elsewhere is not detected, so keep contact exports out of any synced folder.
 
 Claude Code's auto-memory for the checkout is outside the data root, in `<config dir>/projects/<slug>/memory/`: the config dir is `CLAUDE_CONFIG_DIR` or `~/.claude`, and the slug is the checkout path with every non-alphanumeric character replaced by `-`. `--include-claude-memory` copies it to `claude-memory/` at the destination by the same rules as every other file (unchanged files skipped, nothing deleted, `.env` files, editor leftovers and symlinks left out). It works with `--provider` and with a synced `--dest`. Memory files are compared byte for byte before being skipped as unchanged (the size and time check alone is not enough for them). When the folder does not exist the run says so and carries on; a folder that exists but cannot be read is a failure. An empty `--claude-memory-dir` value is a usage error (exit `2`). From a linked git worktree the main checkout's folder is used, because Claude Code shares one memory folder per repository. If Claude Code keeps the memory somewhere else (a session started in another folder, a plugin install, or a Claude Code setting that moves it), name the folder with `--claude-memory-dir <dir>`: it implies the copy, and a folder that does not exist is then a failure (exit `1`). A destination that holds the memory folder, or sits inside it, is refused. If a fork declares its own `claude-memory` path in `config/local-paths.txt`, that path is backed up as usual and the memory copy is reported as failed instead of writing over it. The `--json` result reports the number of memory files as `claudeMemory`; they do not count towards the "nothing to back up" check on the data root.
 

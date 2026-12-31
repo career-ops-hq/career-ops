@@ -642,6 +642,60 @@ function calledOff(body, index) {
   return false;
 }
 
+// The same in German: "abgesagt", "verschoben".
+// "Ein Verschieben des Termins" and "das Absagen" name the act without doing it, while
+// "Leider müssen wir das absagen" does it: after "das" the capital tells them apart.
+const GERMAN_CALL_OFF_TERM = String.raw`(?:[Aa]bgesagt|ABGESAGT|[Vv]erschoben|VERSCHOBEN|(?<!\b(?:[Ee]in|[Kk]ein|[Bb]eim|[Zz]um|[Dd]as)\s)(?:[Aa]bsagen|ABSAGEN|[Vv]erschieben|VERSCHIEBEN)|(?<=\b[Dd]as\s)(?:absagen|verschieben))`;
+const CALLED_OFF_GERMAN = new RegExp(String.raw`\b${GERMAN_CALL_OFF_TERM}\b`);
+const NOT_CALLED_OFF_GERMAN = /\bnicht\s+(?:abgesagt|verschoben)\b/gi;
+// "Falls Sie den Termin verschieben möchten, ..." calls nothing off.
+const CALL_OFF_CONDITION = /\b(?:if|unless|in case|falls|wenn|sollten?)\b[^.!?\n]*/gi;
+// "If you already arranged travel, please note that this interview has been
+// cancelled": what follows the condition states the call-off as done. "If you do
+// not confirm, your interview will be cancelled" does not.
+const DEFINITE_CALL_OFF = new RegExp([
+  String.raw`\b(?:has|have|had|was|were)\s+(?:\w+\s+){0,2}?${CALL_OFF_TERM}\b`,
+  String.raw`\b(?:note\s+that|unfortunately)\b[^,]{0,120}?\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b`,
+].join('|'), 'i');
+const DEFINITE_CALL_OFF_GERMAN = new RegExp(String.raw`\b(?:[Ww]urden?|[Hh]aben|[Mm]ussten?|WURDEN?|HABEN|MUSSTEN?)\b[^,]{0,120}?\b${GERMAN_CALL_OFF_TERM}\b`);
+// "If you have not heard, your interview is cancelled" tells the news, whatever the reader
+// knows. "If you have not heard from us by tomorrow, ..." sets a deadline instead.
+const NEWS_CONDITION = /^if\s+you\s+(?:have\s+not|haven['’]t|did\s+not|didn['’]t)\s+(?:yet\s+|already\s+)?(?:heard|seen|been\s+(?:told|informed|notified))\b(?![^,]*\b(?:by(?!\s+(?:now|e-?mail|phone)\b)|before|until|till|within)\b)/i;
+// "If you already booked, your interview is cancelled": the reader's step is behind them,
+// so "is cancelled" is the state of things, unless a condition of its own follows.
+const PAST_STEP_CONDITION = /^if\s+you(?:\s+have|['’]ve)?\s+already\b/i;
+const IS_CALLED_OFF = new RegExp(String.raw`\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b(?!\s+(?:if|unless)\b)`, 'i');
+const withoutCallOffCondition = (condition) => {
+  const comma = condition.indexOf(',');
+  const mainClause = comma === -1 ? '' : condition.slice(comma);
+  const callsOff = DEFINITE_CALL_OFF.test(mainClause) || DEFINITE_CALL_OFF_GERMAN.test(mainClause)
+    || NEWS_CONDITION.test(condition) || (PAST_STEP_CONDITION.test(condition) && IS_CALLED_OFF.test(mainClause));
+  return callsOff ? mainClause : ' ';
+};
+// "Rescheduled from 11.01.2027 at 14:00" names the date that no longer holds.
+const RESCHEDULED_FROM_DATE = /\brescheduled\s+from\b[^.!?\n]{0,30}\d/i;
+
+/**
+ * The interview date `--apply` writes to the tracker. The date in the interview
+ * wording comes first. Otherwise it is the day of the time the evidence pass
+ * found, which reads formats extractInterviewDate() does not ("11.01.2027 at
+ * 14:00"). That pass does not read call-offs, so an email that calls anything
+ * off gets no date from it.
+ *
+ * @param {{inviteEvidence?: {when?: string}}} result - analyzeInvite() output.
+ * @param {string} text - The email the result was read from.
+ * @returns {string|null} YYYY-MM-DD
+ */
+export function trackerInterviewDate(result, text) {
+  const date = extractInterviewDate(text);
+  if (date) return date;
+  const body = [NOT_CALLED_OFF, NOT_CALLED_OFF_GERMAN]
+    .reduce((rest, pattern) => rest.replace(pattern, ' '), String(text ?? ''))
+    .replace(CALL_OFF_CONDITION, withoutCallOffCondition);
+  if ([CALLED_OFF, CALLED_OFF_GERMAN, RESCHEDULED_FROM_DATE].some((pattern) => pattern.test(body))) return null;
+  return result.inviteEvidence?.when?.slice(0, 10) || null;
+}
+
 function scheduleDate(candidate) {
   // Keep a time abbreviation intact when it leads into a date.
   const schedule = candidate.replace(SCHEDULE_TIME_ABBREVIATION_RE, '$1m')
@@ -755,12 +809,17 @@ export function formatInviteNote(signals = {}) {
 // committed here is the distilled result: the guards in the self-test below pin
 // the colon- and hash-before-`id` shapes specifically, because an earlier draft
 // of this fix diverged on exactly those.
-const REQ_ID_LABELLED = /\b(?:req(?:uisition)?\.?(?:\s*id)?[\s:#]*|job\s*id[:\s#]*)((?:[A-Z]{1,3}[-_]?)?\d{3,10}(?:-\d{3,10})*)\b(?!-\d{3})/i;
+//
+// The label is also spelled "Number" or "No." ("Requisition Number: 48213"), the
+// way extractReqNumber (tracker-parse.mjs) reads it in the notes. "no" is a word
+// too, so it counts only with a `.`, `:` or `#` after it.
+// A calendar date after a label is not an id there either.
+const REQ_ID_LABELLED = /\b(?:req(?:uisition)?\.?(?:\s*(?:id|number|no(?=\s*[.:#])\.?))?[\s:#]*|job\s*(?:id|number|no(?=\s*[.:#])\.?)[:\s#]*)(?!\d{4}-\d{2}-\d{2}(?!\d))((?:[A-Z]{1,3}[-_]?)?\d{3,10}(?:-\d{3,10})*)\b(?!-\d{3})/i;
 const REQ_ID_PREFIXED = /\b([A-Z]{1,3}\d{5,10})\b/;
 
 /**
  * Best-effort extraction of a req/job-ID-looking token (e.g. "R260013984",
- * "Req 32807", "Job ID: 43683", "JR12352", "Req ID: R-12345",
+ * "Req 32807", "Requisition Number: 48213", "Job ID: 43683", "JR12352", "Req ID: R-12345",
  * "Job ID: 202606-116491") — present in a minority of
  * invites but a strong disambiguator when it is, since it can be cross-
  * checked against the tracker's notes column.
@@ -1794,7 +1853,7 @@ if (isMainModule(import.meta.url)) {
 
       let applyResult;
       if (result.classification === 'invite') {
-        applyResult = applyInviteStatus(target.appNumber, { ...result.signals, date: extractInterviewDate(text) }, {
+        applyResult = applyInviteStatus(target.appNumber, { ...result.signals, date: trackerInterviewDate(result, text) }, {
           expectStatus: target.status,
           expectRow: trackerRowIdentity(trackerRows.find(row => row.num === target.appNumber)),
         });
