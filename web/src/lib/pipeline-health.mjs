@@ -390,7 +390,7 @@ export function rowScoreState(browser, batch) {
  */
 export function scoresMayChange(byUrl, now = Date.now()) {
   return Object.values(byUrl ?? {}).some(({ state, startedAt, completedAt }) => ["scoring", "paused", "unconfirmed", "unknown"].includes(state)
-    || (["unscored", "skipped", "belowMinimum"].includes(state) && now - Date.parse(completedAt || startedAt) < 3_600_000));
+    || (["unscored", "skipped", "belowMinimum", "unrecorded"].includes(state) && now - Date.parse(completedAt || startedAt) < 3_600_000));
 }
 
 /**

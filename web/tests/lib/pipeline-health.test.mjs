@@ -431,7 +431,7 @@ test('the inbox is re-read while a row can still change on disk', () => {
   assert.equal(scoresMayChange({}), false);
   // The runner removes the posting in its last step, after the final row is finished.
   const now = Date.parse('2026-11-20T12:00:00Z');
-  for (const state of ['unscored', 'skipped', 'belowMinimum']) {
+  for (const state of ['unscored', 'skipped', 'belowMinimum', 'unrecorded']) {
     assert.equal(scoresMayChange({ u: { state, startedAt: '2026-11-20T11:30:00Z' } }, now), true, state);
     assert.equal(scoresMayChange({ u: { state, startedAt: '2026-11-20T08:00:00Z' } }, now), false, state);
   }
