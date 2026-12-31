@@ -158,3 +158,21 @@ ok('a row named after an offer with a finished state row too is not held', () =>
     assert.deepStrictEqual(r.pending, []);
   } finally { ws.close(); }
 });
+
+ok('a malformed finished report number does not clear the failed one', () => {
+  for (const num of ['7e0', '7.0', '0x7']) {
+    const ws = workspace();
+    try {
+      const r = ws.run(state('completed', num), state('failed'));
+      assert.strictEqual(r.rows.length, 0, `completed row numbered ${num} let the failed row merge:\n${r.out}`);
+    } finally { ws.close(); }
+  }
+});
+
+ok('a finished report number with leading zeros still matches', () => {
+  const ws = workspace();
+  try {
+    const r = ws.run(state('completed', '007'), state('failed'));
+    assert.strictEqual(r.rows.length, 1, r.out);
+  } finally { ws.close(); }
+});

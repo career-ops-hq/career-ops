@@ -231,7 +231,8 @@ function reportNumbersWithStatus(paths, wanted) {
   // An offer that finished under this number outweighs its own duplicate rows.
   const finished = new Set();
   for (const { id, status, reportNum } of batchStateRows(paths)) {
-    if (status === 'completed' || status === 'skipped') finished.add(`${id}\t${Number(reportNum)}`);
+    // Digits only, as below: Number() reads "7e0" as 7.
+    if ((status === 'completed' || status === 'skipped') && /^\d+$/.test(reportNum)) finished.add(`${id}\t${Number(reportNum)}`);
   }
   for (const { id, status, reportNum } of batchStateRows(paths)) {
     if (wanted !== 'completed' && finished.has(`${id}\t${Number(reportNum)}`)) continue;
