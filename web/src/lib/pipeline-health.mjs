@@ -43,14 +43,14 @@ const validTime = (cell) => {
  * mid-row, such a row keeps its date and status and its figures are null.
  *
  * @param {string | null | undefined} tsv
- * @returns {{timestamp: string, status: string, companies: number | null, found: number | null, newAdded: number | null, errors: number | null}[]}
+ * @returns {{timestamp: string, status: string, companies: number | null, boards: number | null, found: number | null, newAdded: number | null, errors: number | null}[]}
  */
 export function parseScanRuns(tsv) {
   const rows = lines(tsv);
   if (rows.length < 2) return [];
   const header = rows[0].split("\t").map((cell) => cell.trim());
   const at = (name) => header.indexOf(name);
-  const col = { timestamp: at("timestamp"), status: at("status"), companies: at("companies"), found: at("found"), newAdded: at("new_added"), errors: at("errors") };
+  const col = { timestamp: at("timestamp"), status: at("status"), companies: at("companies"), boards: at("boards"), found: at("found"), newAdded: at("new_added"), errors: at("errors") };
   if (col.timestamp < 0) return [];
   const shiftsWhenWider = at("filtered_posting_age") < 0;
   const out = [];
@@ -66,6 +66,7 @@ export function parseScanRuns(tsv) {
       timestamp,
       status: col.status < 0 ? "" : String(cells[col.status] ?? "").trim(),
       companies: figure(col.companies),
+      boards: figure(col.boards),
       found: figure(col.found),
       newAdded: figure(col.newAdded),
       errors: figure(col.errors),
@@ -549,7 +550,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  *   portals  how many watched boards failed their latest read
  *   scoring  how many found roles have no score, and why
  *
- * @param {{scanError?: boolean, portalLedgerError?: boolean, runnerError?: boolean, batchError?: boolean, portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number | null, newAdded: number | null, errors: number | null} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number, belowMinimum?: number, unrecorded?: number}}}} health
+ * @param {{scanError?: boolean, portalLedgerError?: boolean, runnerError?: boolean, batchError?: boolean, portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number | null, boards?: number | null, newAdded: number | null, errors: number | null} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number, belowMinimum?: number, unrecorded?: number}}}} health
  * @param {number} now epoch ms
  * @returns {{key: "scan" | "portals" | "scoring", tone: "ok" | "warn" | "bad" | "idle", text: string, href: string, at?: string}[]}
  */
@@ -565,7 +566,8 @@ export function healthLine(health, now) {
     const stale = scanIsStale(scan.timestamp, now);
     const what = scan.companies === null
       ? ""
-      : `: ${plural(scan.companies, "company", "companies")} checked, ${plural(scan.newAdded, "new role", "new roles")}`;
+      // A keyword scanner such as scan-seek.mjs checks no company: it runs searches.
+      : `: ${scan.companies === 0 && scan.boards > 0 ? `${plural(scan.boards, "search", "searches")} run` : `${plural(scan.companies, "company", "companies")} checked`}, ${plural(scan.newAdded, "new role", "new roles")}`;
     const errors = scan.errors === null
       ? ", error count unavailable"
       : scan.errors > 0 ? `, ${plural(scan.errors, "error", "errors")}` : "";

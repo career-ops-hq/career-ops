@@ -43,7 +43,7 @@ const RUNS = [
 test('scan runs are read by header name, so added columns do not shift the counts', () => {
   const runs = parseScanRuns(RUNS);
   assert.equal(runs.length, 2);
-  assert.deepEqual(runs[1], { timestamp: '2026-11-17T04:31:00.000Z', status: 'completed', companies: 161, found: 29574, newAdded: 2, errors: 3 });
+  assert.deepEqual(runs[1], { timestamp: '2026-11-17T04:31:00.000Z', status: 'completed', companies: 161, boards: 0, found: 29574, newAdded: 2, errors: 3 });
 });
 
 test('a CRLF ledger and a missing ledger both parse', () => {
@@ -495,7 +495,7 @@ test('a wider row under the 14-column header keeps its date and shows no figures
 
   assert.equal(runs[0].newAdded, 10);
   assert.equal(runs[0].errors, 2);
-  assert.deepEqual(runs[1], { timestamp: '2026-11-17T04:30:00.000Z', status: 'completed', companies: null, found: null, newAdded: null, errors: null });
+  assert.deepEqual(runs[1], { timestamp: '2026-11-17T04:30:00.000Z', status: 'completed', companies: null, boards: null, found: null, newAdded: null, errors: null });
   assert.equal(widerRecentScan(runs), null);
 
   const scoring = { counts: { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 } };
@@ -554,4 +554,13 @@ test('a score below the minimum is not counted as closed without a score', () =>
   assert.equal(byUrl['https://a.example/1'].state, 'belowMinimum');
   assert.deepEqual(counts, { ...zero, belowMinimum: 1 });
   assert.equal(healthLine({ lastScan: null, portals: null, scoring: { counts } }, NOW)[2].text, '1 scored below your minimum');
+});
+
+test('a keyword scan reports its searches, not 0 companies', () => {
+  const [run] = parseScanRuns([
+    'timestamp\tstatus\tcompanies\tboards\tfound\tnew_added\terrors\tfiltered_posting_age',
+    '2026-11-17T05:31:00.000Z\tcompleted\t0\t4\t30\t6\t0\t0',
+  ].join('\n'));
+  const facts = healthLine({ lastScan: run, portals: null, scoring: { counts: zero } }, NOW);
+  assert.equal(facts[0].text, 'Last scan 1 h ago: 4 searches run, 6 new roles');
 });
