@@ -17,12 +17,12 @@ import {
   summarizePortals,
 } from "@/lib/pipeline-health.mjs";
 
-export type ScoreStateName = "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "unrecorded" | "unknown";
+export type ScoreStateName = "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "belowMinimum" | "unrecorded" | "unknown";
 export type InboxScoreState = { state: ScoreStateName; detail: string; startedAt: string };
 
 export type PipelineHealth = {
   /** Most recent row of data/scan-runs.tsv. Null when no scan is recorded. */
-  lastScan: { timestamp: string; status: string; companies: number | null; found: number | null; newAdded: number | null; errors: number | null } | null;
+  lastScan: { timestamp: string; status: string; companies: number | null; boards: number | null; found: number | null; newAdded: number | null; errors: number | null } | null;
   /** The widest run of the past week, when the latest run checked fewer companies. */
   widerScan: { timestamp: string; companies: number; newAdded: number } | null;
   /** Latest check per company from data/portal-health.tsv. Null when that file is absent. */

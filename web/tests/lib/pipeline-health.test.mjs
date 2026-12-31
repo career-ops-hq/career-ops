@@ -43,7 +43,7 @@ const RUNS = [
 test('scan runs are read by header name, so added columns do not shift the counts', () => {
   const runs = parseScanRuns(RUNS);
   assert.equal(runs.length, 2);
-  assert.deepEqual(runs[1], { timestamp: '2026-11-17T04:31:00.000Z', status: 'completed', companies: 161, found: 29574, newAdded: 2, errors: 3 });
+  assert.deepEqual(runs[1], { timestamp: '2026-11-17T04:31:00.000Z', status: 'completed', companies: 161, boards: 0, found: 29574, newAdded: 2, errors: 3 });
 });
 
 test('a CRLF ledger and a missing ledger both parse', () => {
@@ -183,7 +183,7 @@ test('a batch state file without its header row still reports each skip and its 
   const batch = parseBatchState(HEADERLESS);
   assert.equal(batch.size, 3);
   const { counts, byUrl } = inboxScoreStates(['https://a.example/22', 'https://a.example/29', 'https://a.example/30'], batch);
-  assert.deepEqual(counts, { unscored: 0, scoring: 1, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 2, unrecorded: 0 });
+  assert.deepEqual(counts, { unscored: 0, scoring: 1, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 2, belowMinimum: 0, unrecorded: 0 });
   assert.equal(byUrl['https://a.example/22'].detail, 'dealbreaker: "compensation.minimum $55k"');
   assert.equal(byUrl['https://a.example/29'].detail, 'dealbreaker: "exclude roles with more than 25% travel"');
 });
@@ -205,7 +205,7 @@ test('a scan older than the stale limit is stale', () => {
   assert.equal(scanIsStale(null, NOW), false);
 });
 
-const zero = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0, unrecorded: 0 };
+const zero = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0, belowMinimum: 0, unrecorded: 0 };
 
 test('the health line names the scan, the portals and the scoring backlog', () => {
   const facts = healthLine({
@@ -431,7 +431,7 @@ test('the inbox is re-read while a row can still change on disk', () => {
   assert.equal(scoresMayChange({}), false);
   // The runner removes the posting in its last step, after the final row is finished.
   const now = Date.parse('2026-11-20T12:00:00Z');
-  for (const state of ['unscored', 'skipped']) {
+  for (const state of ['unscored', 'skipped', 'belowMinimum']) {
     assert.equal(scoresMayChange({ u: { state, startedAt: '2026-11-20T11:30:00Z' } }, now), true, state);
     assert.equal(scoresMayChange({ u: { state, startedAt: '2026-11-20T08:00:00Z' } }, now), false, state);
   }
@@ -539,7 +539,7 @@ test('a wider row under the 14-column header keeps its date and shows no figures
 
   assert.equal(runs[0].newAdded, 10);
   assert.equal(runs[0].errors, 2);
-  assert.deepEqual(runs[1], { timestamp: '2026-11-17T04:30:00.000Z', status: 'completed', companies: null, found: null, newAdded: null, errors: null });
+  assert.deepEqual(runs[1], { timestamp: '2026-11-17T04:30:00.000Z', status: 'completed', companies: null, boards: null, found: null, newAdded: null, errors: null });
   assert.equal(widerRecentScan(runs), null);
 
   const scoring = { counts: { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 } };
@@ -603,4 +603,24 @@ test('only a newer browser score clears a missing tracker warning', () => {
     const browser = browserEvaluations([{ kind: 'evaluate', input: 'u', status: 'done', startedAt, result: { score: 4 } }]);
     assert.equal(countsWithBrowser(counts, byUrl, ['u'], browser).unrecorded, remaining);
   }
+});
+
+test('a score below the minimum is not counted as closed without a score', () => {
+  const batch = parseBatchState([
+    'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries',
+    '1\thttps://a.example/1\tskipped\t2026-11-17T01:00:00Z\t2026-11-17T01:00:01Z\t7\t2.1\tbelow-min-score\t0',
+  ].join('\n'));
+  const { counts, byUrl } = inboxScoreStates(['https://a.example/1'], batch);
+  assert.equal(byUrl['https://a.example/1'].state, 'belowMinimum');
+  assert.deepEqual(counts, { ...zero, belowMinimum: 1 });
+  assert.equal(healthLine({ lastScan: null, portals: null, scoring: { counts } }, NOW)[2].text, '1 scored below your minimum');
+});
+
+test('a keyword scan reports its searches, not 0 companies', () => {
+  const [run] = parseScanRuns([
+    'timestamp\tstatus\tcompanies\tboards\tfound\tnew_added\terrors\tfiltered_posting_age',
+    '2026-11-17T05:31:00.000Z\tcompleted\t0\t4\t30\t6\t0\t0',
+  ].join('\n'));
+  const facts = healthLine({ lastScan: run, portals: null, scoring: { counts: zero } }, NOW);
+  assert.equal(facts[0].text, 'Last scan 1 h ago: 4 searches run, 6 new roles');
 });
