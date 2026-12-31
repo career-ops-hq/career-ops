@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  backtickFence, buildReport, classifyFailure, collectPendingJobs, evalArgs, evaluateJob, parseLimit, runReport,
+  backtickFence, buildReport, classifyFailure, collectPendingJobs, evalArgs, evaluateJob, failureLine, parseLimit, runReport,
 } from '../scripts/gemini-pipeline-eval-report.mjs';
 
 const PIPELINE = `# Pipeline
@@ -208,6 +208,57 @@ test('rate-limited retries wait, and a permanent failure stops after one attempt
   assert.equal(calls, 1);
   assert.match(permanent.error, /gemini-eval failed after 1 attempt: GEMINI_API_KEY not found/);
   assert.equal(classifyFailure('miss'), 'transient');
+});
+
+test('eval failure text prefers the API error line over an earlier warning', async (t) => {
+  const root = workspace(t);
+  const io = {
+    dataRoot: root,
+    sleep: async () => {},
+    makeTempDir: () => fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-report-jd-')),
+    fetchJd: async () => ({ status: 0, stdout: 'JD text', stderr: '' }),
+    evalGemini: async () => ({
+      status: 1,
+      stdout: '',
+      stderr: '⚠️   modes/_profile.md not found at: /tmp/modes/_profile.md\n❌  Gemini API error: 429 Too Many Requests\n    You may have hit the free-tier rate limit.',
+    }),
+  };
+  const res = await evaluateJob({ ref: 'https://acme.example/jobs/1', localRef: null }, io);
+  assert.equal(res.status, 'failed');
+  assert.match(res.error, /gemini-eval failed after 3 attempts: ❌  Gemini API error: 429 Too Many Requests/);
+  assert.equal(res.error.includes('_profile.md not found'), false);
+  assert.equal(failureLine('', 'gemini-eval exited 1'), 'gemini-eval exited 1');
+});
+
+test('report destinations under data/ or reports/ are rejected before any evaluation', async (t) => {
+  const root = workspace(t);
+  fs.mkdirSync(path.join(root, 'data'));
+  fs.mkdirSync(path.join(root, 'reports'));
+  let calls = 0;
+  const io = {
+    fetchJd: async () => { calls++; return { status: 0, stdout: 'JD text', stderr: '' }; },
+    evalGemini: async () => { calls++; return { status: 0, stdout: EVAL_OK, stderr: '' }; },
+  };
+  for (const rel of ['data/new-report.md', 'reports/new-report.md']) {
+    const outPath = path.join(root, rel);
+    await assert.rejects(
+      () => runReport({ dataRoot: root, pipelinePath: path.join(root, 'pipeline.md'), outPath, io }),
+      /refusing to write a report under protected (data|reports)\/ directory/,
+    );
+    assert.equal(fs.existsSync(outPath), false);
+  }
+  const link = path.join(root, 'data-link');
+  fs.symlinkSync(path.join(root, 'data'), link, 'dir');
+  await assert.rejects(
+    () => runReport({
+      dataRoot: root,
+      pipelinePath: path.join(root, 'pipeline.md'),
+      outPath: path.join(link, 'nested', 'report.md'),
+      io,
+    }),
+    /refusing to write a report under protected data\/ directory/,
+  );
+  assert.equal(calls, 0, 'no evaluation starts for a rejected destination');
 });
 
 test('--limit accepts only a nonnegative integer', () => {
