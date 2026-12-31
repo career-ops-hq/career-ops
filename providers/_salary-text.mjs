@@ -458,6 +458,11 @@ export function joinPcmWraps(text) {
   return joined.size ? value.replace(/[\r\n]/g, (char, offset) => (joined.has(offset) ? ' ' : char)) : value;
 }
 
+// A plural amount takes a plural adjective: "R$ 8.000 mensais", "2 500 € bruts
+// mensuels", "2.000 € lordi mensili". It counts only right after the figure: in
+// "60.000 €, buoni pasto mensili" the vouchers are monthly, not the pay.
+const MONTHLY_PLURAL_RE = /(?=mens)(?<=(?:\d|\p{Sc}|\beuros?|\breais)\s*(?:(?:brut[oi]?s?|nett?[oi]?s?|lordi|(?:il)?l[íi]quidos)\s+)?)(?:mensais|mensuels|mensili)(?![\p{L}\p{N}])/iu;
+
 /**
  * The pay period a compensation string names, or null when it names none.
  *
@@ -477,6 +482,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
   // UK postings write a monthly figure as "pcm" or "per calendar month".
   if (includePcm && pcmAfterMoneyIndex(withoutBonusInstallment) >= 0) return 'monthly';
+  if (MONTHLY_PLURAL_RE.test(withoutBonusInstallment)) return 'monthly';
   if (/(?:\/\s*(?:month|mo|monat|mon\.?|mois|m[êe]s|mes|mese|mnd|maand|mies(?:i[ąa]c|\.)?|m[ěe]s(?:[íi]c|\.)?|m[åa]n(?:ad|ed)|h[óo])(?![\p{L}\p{N}])|\bper\s+(?:month|mo|maand|mese|[åa]r\s*m[åa]nad|m[åa]nad|m[åa]ned(?:en)?)(?![\p{L}\p{N}])|\b(?:monthly|monatsgehalt|monatslohn|pro\s+monat|im\s+monat|monatlich|salaire\s+mensuel|par\s+mois|mensuel(?:le|lement)?|salario\s+mensual|sueldo\s+mensual|al\s+mes|por\s+mes|mensual(?:es|mente)?|sal[áa]rio\s+mensal|por\s+m[êe]s|ao\s+m[êe]s|mensal(?:mente)?|maandelijks|maandsalaris|al\s+mese|mensile|mensilmente|miesi[ęe]cznie|na\s+miesi[ąa]c|m[åa]nedsl[øo]nn?|m[åa]nadsl[öo]n|m[åa]natligen|m[åa]nedlig|m[ěe]s[íi][čc]n[ěe]|havonta|havi)\b)/iu.test(withoutBonusInstallment)) return 'monthly';
   if (/(?:\/\s*(?:week|wk|woche|semaine|semana|settimana|uke|uge|vecka|tydzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:week|wk|vecka)(?![\p{L}\p{N}])|\b(?:weekly|pro\s+woche|w[öo]chentlich|par\s+semaine|hebdomadaire|semanal(?:mente)?|por\s+semana|a\s+la\s+semana|alla\s+settimana|settimanale|wekelijks)\b)/iu.test(value)) return 'weekly';
   if (/(?:\/\s*(?:day|tag|jour|d[íi]a|dia|giorno|dag|dzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:day|dag)(?![\p{L}\p{N}])|\b(?:daily|tagess?atz|pro\s+tag|t[äa]glich|tjm|par\s+jour|journalier|journali[èe]re|diari[oa]|por\s+d[íi]a|al\s+d[íi]a|por\s+dia|al\s+giorno|giornalier[oa]|dagelijks|dziennie)\b)/iu.test(value)) return 'daily';

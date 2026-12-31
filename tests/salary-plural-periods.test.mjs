@@ -1,0 +1,50 @@
+// tests/salary-plural-periods.test.mjs — a plural amount takes a plural
+// adjective: "R$ 8.000 mensais", "2 500 € bruts mensuels", "2.000 € lordi
+// mensili". Only the Spanish "mensuales" was read, so the other three were kept
+// as yearly pay, twelve times too low.
+// Run: node --test tests/salary-plural-periods.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseCompText } from '../lib/comp-fields.mjs';
+import { compensationPeriod } from '../providers/_salary-text.mjs';
+
+const range = (text) => {
+  const p = parseCompText(text);
+  return p && [p.min, p.max, p.currency, p.period];
+};
+
+const MONTHLY = [
+  ['R$ 8.000 - R$ 10.000 mensais', [96000, 120000, 'BRL', 'year']],
+  ['R$ 8.000,00 brutos mensais', [96000, 96000, 'BRL', 'year']],
+  ['2 300 - 2 600 € bruts mensuels', [27600, 31200, 'EUR', 'year']],
+  ['1.800 - 2.200 € netti mensili', [21600, 26400, 'EUR', 'year']],
+  ['2.000 euro lordi mensili', [24000, 24000, 'EUR', 'year']],
+  ['1.500 € líquidos mensais', [18000, 18000, 'EUR', 'year']],
+  ['2.000 € brutos mensuales', [24000, 24000, 'EUR', 'year']],
+];
+
+for (const [text, expected] of MONTHLY) {
+  test(`"${text}" is monthly pay`, () => {
+    assert.equal(compensationPeriod(text), 'monthly');
+    assert.deepEqual(range(text), expected);
+    assert.equal(parseCompText(text).statedPeriod, 'month');
+  });
+}
+
+// The word belongs to the figure only right after it. A payroll note, a perk or
+// a day count is monthly without making the pay monthly.
+const YEARLY = [
+  ['R$ 120.000 anuais, pagamentos mensais', [120000, 120000, 'BRL', 'year']],
+  ['45 000 € bruts annuels, versements mensuels', [45000, 45000, 'EUR', 'year']],
+  ['60.000 € annui lordi in 14 rate mensili', [60000, 60000, 'EUR', 'year']],
+  ['60.000 €, buoni pasto mensili', [60000, 60000, 'EUR', 'year']],
+  ['60.000 €, 2 giorni mensili di smart working', [60000, 60000, 'EUR', 'year']],
+];
+
+for (const [text, expected] of YEARLY) {
+  test(`"${text}" stays yearly pay`, () => {
+    assert.deepEqual(range(text), expected);
+  });
+}
