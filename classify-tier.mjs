@@ -16,6 +16,18 @@
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
+// "CTO" and "Head," are the level only when they are the role itself, so both
+// must open the title (#10694). "EA - CEO", "Nurse, Hilton Head, SC" and "CFO
+// Advisory Consultant" only mention them.
+const ROLE_ENDS = '(?=\\s*(?:$|[,;:|/()\\[&+\\u2013\\u2014]|-\\s|and\\b|of\\b|at\\b|in\\b))';
+const NOT_FOR_ANOTHER_ROLE = '(?!.{0,80}\\b(?:assist\\w*|asist\\w*|secretary|intern|internship|trainee|working student|werkstudent(?:in)?|praktikant(?:in)?|analyst|consultant)\\s*(?:$|[,;|/()\\u2013\\u2014-]))';
+// Up to three words may qualify the role ("Interim CFO", "Group CTO").
+const QUALIFIERS = '(?:(?!(?:(?:assist|asist|secretar|advis[eo]r)\\w{0,8}|office|ea|pa|to|of|for|with|by|des|du|del|dem|der)\\s)[\\p{L}\\d][\\p{L}\\d.-]{0,29}\\s{1,3}){0,3}';
+const CO_TITLE = '(?:(?:(?:co-?)?founder|president|chair(?:man|woman)?)\\s{0,3}(?:[,/(&+\\u2013\\u2014-]|and\\b)\\s{0,3}){0,2}';
+// The acronyms of C-Level in lib/title-level.mjs.
+const CHIEF_ACRONYM = new RegExp(`^(\\s*${CO_TITLE}${QUALIFIERS}(?:co-)?)c[eftio]o\\b${ROLE_ENDS}${NOT_FOR_ANOTHER_ROLE}`, 'iu');
+const chiefAcronymAt = (text) => text.match(CHIEF_ACRONYM)?.[1].length ?? -1;
+
 /**
  * Classifies a job title into exactly one seniority tier.
  *
@@ -62,6 +74,11 @@ export function classifyTier(title) {
   const matchers = [
     // Senior Tier (weight 4)
     { pattern: /\bchief\b/i, tier: 'senior', weight: 4 },
+    {
+      pattern: { test: (t) => chiefAcronymAt(t) >= 0, levelWordIndex: chiefAcronymAt },
+      tier: 'senior',
+      weight: 4
+    },
     { pattern: /\bvp\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bvice\s+president\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bdirector\b/i, tier: 'senior', weight: 4 },
@@ -80,6 +97,8 @@ export function classifyTier(title) {
     // as "Jnr" below), as prescore.mjs already reads them.
     { pattern: /\bsnr\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bhead\s+of\b/i, tier: 'senior', weight: 4 },
+    // "Head, Data Science" is "Head of Data Science"; "Head, Neck ..." is anatomy.
+    { pattern: new RegExp(`^\\s*(?:(?:global|group|regional|deputy)\\s{1,3})?head\\s{0,3}(?:[,:(\\u2013\\u2014]|-\\s)(?!\\s*(?:and\\s+|&\\s*)?neck\\b)${NOT_FOR_ANOTHER_ROLE}`, 'i'), tier: 'senior', weight: 4 },
     { pattern: /\b[a-z]{2,}[\s-](iii|iv|v)\b/i, tier: 'senior', weight: 4 },
 
     // Mid Tier (weight 3)
@@ -192,7 +211,8 @@ export function classifyTier(title) {
       // is off the list because a firm's associate IS the junior lawyer, and
       // without the bound "Associate Counsel, Office of the General Counsel"
       // would match `general counsel` from the department name.
-      if (/^\s+(?:[a-z]+\s+){0,2}(director|vice[\s-]+president|vp|principal|partner|chief|head\s+of|professor|dean|provost|chancellor|superintendent|general\s+counsel)\b/i.test(afterAssociate)) {
+      if (/^\s+(?:[a-z]+\s+){0,2}(director|vice[\s-]+president|vp|principal|partner|chief|head\s+of|professor|dean|provost|chancellor|superintendent|general\s+counsel)\b/i.test(afterAssociate)
+        || (/^\s/.test(afterAssociate) && chiefAcronymAt(afterAssociate.trim()) === 0)) {
         return 'senior';
       }
     }
@@ -252,7 +272,8 @@ export function classifyTier(title) {
     // "Coordinator - Generation Director" still splits (#8990 review).
     const sep = rest.search(/[,;:|/\u2013\u2014]|(?<!\blead\s*)(?:\s+-|-\s+)/i);
     const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
-    if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|${STAFF_SENIOR_ROLE}|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|(?:sr|snr)\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
+    if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|${STAFF_SENIOR_ROLE}|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|(?:sr|snr)\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)
+      || chiefAcronymAt(roleClause) === 0) {
       return 'senior';
     }
   }
