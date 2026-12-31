@@ -24,6 +24,7 @@
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
+import { employmentTypeField } from './_employment-type.mjs';
 import { identityId } from './_ids.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
@@ -173,24 +174,25 @@ async function fetchMedium(medium, company, ctx, maxPages, warnOnCap) {
   const ids = new Set();
   const urls = new Set();
   let offset = 0;
-  let total;
+  let total = 0;
+  let totalChanged = false;
   for (let page = 1; page <= maxPages; page++) {
     if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
     const data = await fetchJsonWithRetry(ctx, `${api}?lang=en&offset=${offset}&limit=96`, { redirect: 'error' });
     if (data?.medium_id !== medium || data.offset !== offset || !Array.isArray(data.jobs) ||
-        !Number.isSafeInteger(data.total) || data.total < offset + data.jobs.length ||
-        (total !== undefined && data.total !== total)) {
+        !Number.isSafeInteger(data.total) || data.total < 0 ||
+        (data.jobs.length > 0 && data.total < offset + data.jobs.length)) {
       const got = data && typeof data === 'object' ? Object.keys(data).join(', ') : typeof data;
       throw new Error(`prospective: unexpected jobs response for medium ${medium} at offset ${offset}, got [${got}]`);
     }
-    total = data.total;
-    let hasPosting = false;
+    // Follow the current page's total, but report the largest board seen during the walk.
+    if (page > 1 && data.total !== total) totalChanged = true;
+    total = Math.max(total, data.total);
     for (const row of data.jobs) {
       const title = typeof row?.title === 'string' ? visibleText(row.title) : '';
       const url = postingUrl(row?.links?.directlink, false);
       const id = typeof row?.id === 'string' ? identityId(row.id) : null;
       if (!title || !url) continue;
-      hasPosting = true;
       if (urls.has(url) || (id && ids.has(id))) continue;
       urls.add(url);
       if (id) ids.add(id);
@@ -199,15 +201,20 @@ async function fetchMedium(medium, company, ctx, maxPages, warnOnCap) {
       const language = typeof row.language === 'string' ? row.language.trim() : '';
       jobs.push({
         title, url, company, location: tidyPlace(place),
+        ...employmentTypeField(row.szas?.sza_employment_type),
         ...(language && { language }),
         ...(id && { listingIdentity: { ats_provider: 'prospective', board_slug: medium, posting_id: id } }),
       });
     }
-    if (total > 0 && !hasPosting) {
-      throw new Error(`prospective: no valid postings for medium ${medium} at offset ${offset} of ${total}`);
+    if (data.total > 0 && !jobs.length) {
+      throw new Error(`prospective: no valid postings for medium ${medium} at offset ${offset} of ${data.total}`);
     }
     offset += data.jobs.length;
-    if (offset === total) return jobs;
+    if (!data.jobs.length || offset >= data.total) {
+      if (totalChanged) return markTruncated(jobs, 'total-changed', { fetched: jobs.length, total });
+      if (jobs.length < total) return markTruncated(jobs, 'short-read', { fetched: jobs.length, total });
+      return jobs;
+    }
   }
   if (warnOnCap) {
     console.warn(`prospective: ${company || medium}: stopped at max_pages (${maxPages}) with ${jobs.length} of ${total} postings; raise max_pages on this entry`);

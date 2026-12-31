@@ -377,6 +377,7 @@
 #   personio         employment_type_slug and schedule_slug (careers page),
 #                    <employmentType> and <schedule> (XML feed); trainee
 #                    (an apprenticeship) stays unknown
+#   prospective      szas.sza_employment_type (Career Center feed only)
 #   recruitee        employment_type_code (fixed term counts as temporary)
 #   remotive         job_type ("freelance" counts as contract)
 #   smartrecruiters  typeOfEmployment.label; an experienceLevel of
