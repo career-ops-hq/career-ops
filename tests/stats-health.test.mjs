@@ -148,3 +148,21 @@ test("stats --health matches a titled inbox link against the tracker by its URL"
   assert.match(out, /example.org\/open/);
   assert.doesNotMatch(out, /example.org\/linked/);
 });
+
+test('stats --health leaves indented sub-items out of the backlog', (t) => {
+  const { write, run } = fixture(t);
+  write('data/pipeline.md', '\uFEFF- [ ] https://example.org/top\n  - [ ] https://example.org/nested');
+  const out = run();
+  assert.match(out, /example.org\/top/);
+  assert.doesNotMatch(out, /example.org\/nested/);
+});
+
+test('stats --health names each failing portal and its failure', (t) => {
+  const { write, run } = fixture(t);
+  const now = new Date().toISOString();
+  write('data/portal-health.tsv', now + '\tAcme\tnetwork\n' + now + '\tGlobex\treachable\n');
+  const out = run();
+  assert.match(out, /1 of 2 portals failing/);
+  assert.match(out, /Acme \| Network error/);
+  assert.doesNotMatch(out, /Globex \|/);
+});
