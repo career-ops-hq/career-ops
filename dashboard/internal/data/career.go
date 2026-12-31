@@ -823,9 +823,9 @@ func NormalizeStatus(raw string) string {
 		return "applied"
 	case strings.Contains(s, "rejected") || strings.Contains(s, "rechazado") || s == "rechazada" || strings.Contains(s, "reddedildi") || s == "已拒绝" || s == "被拒" || s == "已拒絕" || s == "refusé" || s == "refusée" || s == "refuse" || s == "refusee" || s == "rejeté" || s == "rejetée" || s == "rejete" || s == "rejetee":
 		return "rejected"
-	case s == "timeout" || s == "timed_out" || s == "timed out" || s == "no_response" || s == "no response":
+	case s == "timeout" || s == "timed_out" || s == "timed out" || s == "no_response" || s == "no response" || s == "no_reply" || s == "no reply" || s == "sin respuesta" || s == "已超时" || s == "已超時" || s == "超时" || s == "超時" || s == "sans réponse" || s == "sans_reponse" || s == "yanıt yok" || s == "yanit_yok" || s == "yanit yok":
 		return "timeout"
-	case s == "offline" || s == "closed" || s == "expired" || s == "position closed":
+	case s == "offline" || s == "closed" || s == "expired" || s == "position closed" || s == "posting_closed" || s == "posting closed" || s == "已下线" || s == "已下線" || s == "下线" || s == "下線" || s == "offre fermée" || s == "offre_fermee":
 		return "offline"
 	case s == "lapsed" || strings.Contains(s, "discarded") || strings.Contains(s, "descartado") || s == "descartada" || s == "cerrada" || s == "cancelada" ||
 		strings.HasPrefix(s, "duplicado") || strings.HasPrefix(s, "dup") || strings.Contains(s, "iptal edildi") || strings.Contains(s, "iptal_edildi") || strings.Contains(s, "ıptal edildi") || strings.Contains(s, "ıptal_edildi") || s == "已放弃" || s == "放弃" || s == "已关闭" || s == "已放棄" || s == "放棄" || s == "已關閉" || s == "abandonné" || s == "abandonnée" || s == "abandonne" || s == "abandonnee":

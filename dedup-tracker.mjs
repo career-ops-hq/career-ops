@@ -35,7 +35,7 @@ import {
   statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import {
-  resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
+  resolveColumns, parseTrackerRow, splitTrackerRow, EXTRA_CELL_NOTICE, isUnsetUrlCell, normalizeVia, extractReqNumber,
   extractTrackerReportLinks, markedNotesReportLinks, splitNoteSegments, parseScore, normalizeTextKey,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
@@ -216,6 +216,11 @@ mkdirSync(dirname(APPS_FILE), { recursive: true });
 function statusRank(status) {
   const id = resolveCanonicalStateId(status, CANONICAL_STATES);
   return id !== null && Object.hasOwn(STATUS_RANK, id) ? STATUS_RANK[id] : 0;
+}
+
+/** A row's cells by column, or null when it has a cell too many and can't be merged safely. */
+function rowCells(row) {
+  return splitTrackerRow(row.raw, COLMAP, null);
 }
 
 /**
@@ -735,11 +740,23 @@ for (const [company, companyEntries] of groups) {
       }
     }
 
+    // Merging rewrites the kept row and deletes the others. A row with a cell too
+    // many stays out of it when that could drop text, which no column would carry
+    // over, when its Status may be another cell, or when it may have a job link that
+    // is read as part of the note.
+    if (cluster.length > 1) {
+      for (const row of cluster.filter(r => !rowCells(r))) {
+        console.warn(`⚠️  Not merging #${row.num}: it ${EXTRA_CELL_NOTICE}`);
+        cluster.splice(cluster.indexOf(row), 1);
+      }
+    }
     if (cluster.length < 2) continue;
 
     // Keep the one with highest score
     cluster.sort((a, b) => parseScore(b.score) - parseScore(a.score));
     const keeper = cluster[0];
+
+    const parts = rowCells(keeper).map(s => s.trim());
 
     // A second report belongs in Notes. Without that column, keep the group
     // intact before promoting status or redirecting the removed rows' history.
@@ -802,7 +819,6 @@ for (const [company, companyEntries] of groups) {
         // the row's last real transition, and the Applied/Interview hooks below
         // never ran.
         const promoted = stripStatusDecoration(bestStatus);
-        const parts = lines[lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.status] = promoted;
         lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
         const donorNum = cluster.find(e => e.status === bestStatus)?.num;
@@ -891,7 +907,6 @@ for (const [company, companyEntries] of groups) {
     if (mergedNotes !== originalNotes) {
       const lineIdx = keeper.lineIdx;
       if (lineIdx !== undefined) {
-        const parts = lines[lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.notes] = mergedNotes;
         lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
         keeper.notes = mergedNotes;
@@ -909,8 +924,7 @@ for (const [company, companyEntries] of groups) {
     if (COLMAP.url != null && !normalizeUrl(keeper.url) && keeper.lineIdx !== undefined) {
       const donor = cluster.slice(1).find(e => e.lineIdx !== undefined && normalizeUrl(e.url));
       if (donor) {
-        const parts = lines[keeper.lineIdx].split('|').map(s => s.trim());
-        parts[COLMAP.url] = lines[donor.lineIdx].split('|').map(s => s.trim())[COLMAP.url];
+        parts[COLMAP.url] = rowCells(donor)[COLMAP.url].trim();
         lines[keeper.lineIdx] = rebuildRow(parts) + (lines[keeper.lineIdx].endsWith('\r') ? '\r' : '');
         keeper.url = donor.url;
         console.log(`  🔗 #${keeper.num}: posting URL kept from #${donor.num}`);

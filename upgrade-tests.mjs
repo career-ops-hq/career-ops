@@ -749,9 +749,9 @@ function failedInstallLeg() {
     ok(rolledBack.exitCode === 0, `rollback succeeds (exit ${rolledBack.exitCode})`);
     ok(rolledBack.output.includes('Rollback complete'), 'rollback reports completion');
     // The oracle is whatever the update commit changed, since which managed
-    // files differ between the newest release and HEAD varies by PR. .gitignore is
-    // not one of them: apply appends upstream's missing rules to the user's file,
-    // and rollback leaves them there, so the files they cover stay ignored.
+    // files differ between the newest release and HEAD varies by PR. .gitignore
+    // is not a managed file: apply() only appends the rules it is missing, and
+    // rollback leaves them there.
     const updateFiles = git(install, 'diff-tree', '--no-commit-id', '--name-only', '-r', updateCommit).split('\n').filter((f) => f && f !== '.gitignore');
     const rollbackFiles = git(install, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').split('\n').filter(Boolean);
     ok(git(install, 'rev-parse', 'HEAD^') === updateCommit && updateFiles.length > 0 && updateFiles.every((f) => rollbackFiles.includes(f)),
