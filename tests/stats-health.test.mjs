@@ -135,3 +135,16 @@ test('stats --health works with only the files shipped by a core update', (t) =>
   });
   assert.match(out, /example.org\/a.*Scored, but missing from the tracker.*no valid tracker addition: missing row/);
 });
+
+test("stats --health matches a titled inbox link against the tracker by its URL", (t) => {
+  const { write, run } = fixture(t);
+  write("data/pipeline.md", "- [ ] [Job](https://example.org/linked) | Acme | Sales\n- [ ] [Other](https://example.org/open) | Acme | Sales");
+  write("data/applications.md", [
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |",
+    "|---|---|---|---|---|---|---|---|---|---|",
+    "| 1 | 2026-01-01 | Acme | Sales | 4/5 | Applied | - | - | - | https://example.org/linked |",
+  ].join("\n"));
+  const out = run();
+  assert.match(out, /example.org\/open/);
+  assert.doesNotMatch(out, /example.org\/linked/);
+});
