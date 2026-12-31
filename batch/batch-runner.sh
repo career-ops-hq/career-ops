@@ -1401,10 +1401,12 @@ recovery_record_is_superseded() {
 # it) · anything else is a real failure. 3 avoids colliding with the 1 that
 # acquire_state_lock returns when the lock itself is unreachable.
 # Two rows for one offer can leave an older finished row beside a newer attempt.
-# A record from that newer attempt holds a result the finished row does not.
+# A record from that newer attempt holds a result the finished row does not. An
+# unfinished record holds none, so it never replaces a finished row.
 recovery_record_is_newer_attempt() {
-  local id="$1" num="$2" highest
+  local id="$1" num="$2" status="$3" highest
   [[ "$num" =~ ^[0-9]+$ ]] || return 1
+  recovery_record_is_superseded "$status" || return 1
   highest=$(awk -F'\t' -v id="$id" '
     $1 "" == id "" && $3 ~ /^(completed|skipped|needs_confirmation)\r?$/ && $6 ~ /^[0-9]+$/ && $6 + 0 > max { max = $6 + 0 }
     END { if (max) print max }' "$STATE_FILE")
@@ -1415,7 +1417,7 @@ reconcile_one_unlocked() {
   local id="$1"
   local current
   current=$(get_status "$id")
-  if recovery_record_is_superseded "$current" && ! recovery_record_is_newer_attempt "$id" "${6:-}"; then
+  if recovery_record_is_superseded "$current" && ! recovery_record_is_newer_attempt "$id" "${6:-}" "${3:-}"; then
     echo "    Superseded: offer id=$id already '$current' in state — discarding stale recovery record (would have rolled it back to '$3')."
     return 3
   fi

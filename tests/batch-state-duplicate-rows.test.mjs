@@ -125,6 +125,15 @@ test('a recovery record of a newer report number is merged over an older finishe
   }
 });
 
+for (const status of ['failed', 'rate_limited', 'processing']) {
+  test(`a ${status} recovery record of a newer report number keeps the finished row`, (t) => {
+    const { rows, out } = run(t, numbered('completed', '005'), ['--retry-failed'],
+      { 'batch-state-recovery.d/rec-test01': record(status, '006') });
+    assert.match(out, /Superseded: offer id=1/);
+    assert.deepEqual(rows.map((r) => r.split('\t')).map((c) => [c[2], c[5]]), [['completed', '005']]);
+  });
+}
+
 test('a recovery record of an older report number does not replace a finished row', (t) => {
   const { rows, out } = run(t, numbered('completed', '006'), [], { 'batch-state-recovery.d/rec-test01': record('failed', '005') });
   assert.match(out, /Superseded: offer id=1/);
