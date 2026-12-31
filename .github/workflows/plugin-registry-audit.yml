@@ -1,0 +1,39 @@
+name: 'Plugin registry audit'
+
+# Deep-audits every entry in plugins-registry/ on main (clone at the pinned SHA
+# + static-validate + audit). The PR workflow only audits the entry a PR adds or
+# changes, so an entry already broken on main fails this scheduled run and is
+# raised with maintainers instead of with unrelated registry PRs (#10674).
+#
+# Read-only: nothing the plugin ships is executed, and the checkout keeps no
+# token. The job token is only a GitHub API rate-limit key.
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Weekly, Monday 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Deep-audit every registry entry
+    if: github.repository == 'career-ops-hq/career-ops'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Clone + audit each registry entry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node validate-plugin-registry.mjs --deep

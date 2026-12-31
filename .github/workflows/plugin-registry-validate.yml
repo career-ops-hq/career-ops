@@ -54,8 +54,28 @@ jobs:
 
       # Deep gate: clone each entry at its pinned SHA + static-validate + audit.
       # No secrets are present in this job; nothing the plugin ships is executed.
-      - name: Clone + audit each registry entry
-        run: node base/validate-plugin-registry.mjs --deep
+      # Only the entry this PR adds or bumps is deep-audited: a broken entry
+      # already on main should not turn every unrelated registry PR red (#10674).
+      # The whole registry is audited on main by plugin-registry-audit.yml.
+      - name: Clone + audit the changed registry entry
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags origin "$BASE_REF"
+          # One-time migration exemption: removing the legacy single file
+          # rewrites every entry, so audit the whole registry.
+          if git diff --name-only --diff-filter=D "origin/$BASE_REF"...HEAD -- plugins-registry.json | grep -q .; then
+            echo "Migration PR (removes legacy plugins-registry.json) — auditing every entry."
+            node base/validate-plugin-registry.mjs --deep
+            exit 0
+          fi
+          CHANGED_IDS=$(git diff --name-only "origin/$BASE_REF"...HEAD -- 'plugins-registry/*.json' \
+            | sed -e 's#^plugins-registry/##' -e 's#\.json$##' | paste -sd, -)
+          if [ -z "$CHANGED_IDS" ]; then
+            echo "No plugins-registry/<id>.json entry changed by this PR — skipping the deep audit."
+            exit 0
+          fi
+          node base/validate-plugin-registry.mjs --deep --only "$CHANGED_IDS"
 
       - name: One plugin per PR
         # base_ref goes through env, never ${{ }}-spliced into the script —

@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { loadRegistry, loadRegistryFiles, validateRegistryEntry } from './plugins/_registry.mjs';
 import { HOOK_KINDS, RESERVED_ENV } from './plugins/_engine.mjs';
-import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -265,32 +265,54 @@ export async function checkRegistryFreshness(root, { fetchRelease = fetchLatestR
   return out;
 }
 
-const USAGE = `Usage: node validate-plugin-registry.mjs [--deep] [--check-stale]
+const USAGE = `Usage: node validate-plugin-registry.mjs [--deep] [--only <ids>] [--check-stale]
 
 Checks the plugin registry (plugins-registry/<id>.json) for shape and uniqueness,
 without network access. Exits 1 when it finds a problem.
   --deep         also clone each entry at its pinned SHA (network) and audit it
+  --only <ids>   with --deep, audit only these comma-separated entry ids and
+                 report the others as skipped (PR runs, #10674)
   --check-stale  also compare each pin with the plugin's latest release (network)`;
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
   // Reject unexpected positionals before validateFlags can exit 0 on --help,
   // and let validateFlags catch typos like `--depp` or `--check-stlae`.
-  const positionals = args.filter(a => typeof a === 'string' && !a.startsWith('-'));
+  // The operand of --only is a value, not a positional.
+  const positionals = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (typeof a !== 'string') continue;
+    if (a === '--only') { i++; continue; }
+    if (!a.startsWith('-')) positionals.push(a);
+  }
   if (positionals.length > 0) {
     console.error(`Error: unexpected argument(s): ${positionals.join(', ')}. Run with --help for usage.`);
     process.exit(1);
   }
-  validateFlags(args, ['--deep', '--check-stale', '--help', '-h'], USAGE);
+  validateFlags(args, ['--deep', '--only', '--check-stale', '--help', '-h'], USAGE, { valueFlags: ['--only'], requireOperand: true });
   const root = process.cwd();
   const deep = hasFlag(args, '--deep');
   const checkStale = hasFlag(args, '--check-stale');
+  const onlyRaw = flagValue(args, '--only');
+  const only = onlyRaw === undefined ? null : new Set(String(onlyRaw).split(',').map(s => s.trim()).filter(Boolean));
+  if (only && only.size === 0) {
+    console.error('Error: --only requires at least one registry id');
+    process.exit(1);
+  }
   const problems = validateRegistry(root);
   // --deep: clone each entry at its pinned SHA + statically validate it (no
   // plugin code is executed). Used by the registry-validate CI in a sandbox.
+  // With --only, entries the PR did not add or change are reported as skipped
+  // instead of failing the run: a broken entry already on main belongs to the
+  // scheduled full audit, not to an unrelated PR (#10674).
   if (deep && problems.length === 0) {
     const { auditRegistryEntry } = await import('./plugin-install.mjs');
     for (const e of loadRegistry(root).plugins) {
+      if (only && !only.has(e.id)) {
+        console.log(`– ${e.name}: deep audit skipped (not changed by this PR)`);
+        continue;
+      }
       const warn = (w) => console.log(`⚠ ${e.name}: ${w}`);
       for (const p of auditRegistryEntry(e.repo, e.sha, e.id, warn)) problems.push(`${e.name}: ${p}`);
     }
@@ -318,5 +340,5 @@ if (isMainModule(import.meta.url)) {
     }
   }
   if (problems.length) { for (const p of problems) console.error(`✗ ${p}`); process.exit(1); }
-  console.log(`✓ plugin registry is valid${deep ? ' (deep: all entries cloned + audited)' : ''}`); process.exit(0);
+  console.log(`✓ plugin registry is valid${deep ? (only ? ` (deep: ${only.size} changed ${only.size === 1 ? 'entry' : 'entries'} cloned + audited)` : ' (deep: all entries cloned + audited)') : ''}`); process.exit(0);
 }
