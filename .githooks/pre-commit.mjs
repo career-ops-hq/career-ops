@@ -60,6 +60,7 @@ export const USER_PATHS = [
   /^article-digest\.md$/,
   /^opencode\.json$/,
   /^plugins\.lock$/,
+  /^templates\.lock$/,
   /^plugins\.local\//,
   /^\.career-ops-web\//,
   /^documents\//,
