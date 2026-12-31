@@ -184,9 +184,9 @@ Needs GEMINI_API_KEY in .env. Every evaluation spends Gemini quota.
   --help, -h       Print this help and exit
 
 An offer on your do-not-apply list (data/blocklist.md or data/blacklist.md) is
-not evaluated. It stays pending and does not count towards --limit. When only
-the posting itself shows that the company is listed, the offer is read first and
-does count; nothing is saved.`;
+not evaluated. It stays pending and does not count towards --limit. When the
+row does not show it, the offer is read first and does count; nothing is saved
+if the company named in the evaluation is listed.`;
 
 const VALUE_FLAGS = ['--limit', '--concurrency', '--model', '--mode'];
 
