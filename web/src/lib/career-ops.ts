@@ -338,8 +338,8 @@ export async function withAppliedDates(applications: Application[]): Promise<App
 }
 
 type PostingFactsModule = {
-  postingFactsIndex: (scanHistory: string, livenessLog: string, options?: { aggregators?: unknown }) => Map<string, unknown>;
-  loadAggregatorCompanies: (portalsPath: string) => unknown;
+  postingFactsIndex: (scanHistory: string, livenessLog: string, options?: { aggregators?: unknown; relisting?: boolean }) => Map<string, unknown>;
+  loadAggregatorCompanies: (portalsPath: string, options?: { strict?: boolean }) => unknown;
   postingFactsForUrl: (index: Map<string, unknown>, url: string) => unknown;
 };
 
@@ -362,6 +362,19 @@ async function loadPostingFactsModule(): Promise<PostingFactsModule | null> {
   }
 }
 
+/** Aggregator flags from portals.yml. A file that is there but broken leaves
+ *  them unknown, so the new-URL relisting marks are skipped rather than put on
+ *  aggregator listings. The Today page reports the broken file itself, see
+ *  readStaleThreshold. */
+function relistingOptions(mod: PostingFactsModule, portals: string): { aggregators?: unknown; relisting?: boolean } {
+  try {
+    return { aggregators: mod.loadAggregatorCompanies(portals, { strict: true }) };
+  } catch (error) {
+    console.warn(`[posting-facts] portals.yml unusable, relisting marks skipped: ${(error as Error).message}`);
+    return { relisting: false };
+  }
+}
+
 /** Posting-facts index over scan-history.tsv and liveness-checks.tsv, built
  *  once per version of the two files and portals.yml (its aggregator flags).
  *  A missing scan history is not cached:
@@ -374,7 +387,7 @@ function postingFacts(mod: PostingFactsModule): Map<string, unknown> {
   const index = cachedFileValue(
     path.join(data, "scan-history.tsv"),
     "posting-facts",
-    (text) => mod.postingFactsIndex(text, read("data/liveness-checks.tsv") ?? "", { aggregators: mod.loadAggregatorCompanies(portals) }),
+    (text) => mod.postingFactsIndex(text, read("data/liveness-checks.tsv") ?? "", relistingOptions(mod, portals)),
     [liveness, portals],
   );
   return index ?? mod.postingFactsIndex("", read("data/liveness-checks.tsv") ?? "");

@@ -237,11 +237,17 @@ export function companyKey(row) {
 // likelier to live under `job_boards` — that is what the section is for — so
 // reading only one collection would leave a flag the user can see in their own
 // config silently doing nothing.
-export function loadAggregatorCompanies(portalsPath = PORTALS_PATH) {
+// `strict` throws on a file that is there but cannot be read or parsed, for a
+// caller that must not treat that as "no aggregators". A missing, blank or
+// comments-only file is still no aggregators.
+export function loadAggregatorCompanies(portalsPath = PORTALS_PATH, { strict = false } = {}) {
   const found = new Map();
   try {
     if (!existsSync(portalsPath)) return found;
     const doc = loadYaml(readFileSync(portalsPath, 'utf-8'));
+    if (strict && doc != null && (typeof doc !== 'object' || Array.isArray(doc))) {
+      throw new Error('portals.yml must contain a YAML mapping');
+    }
     for (const entries of [doc?.tracked_companies, doc?.job_boards]) {
       if (!Array.isArray(entries)) continue;
       for (const entry of entries) {
@@ -255,7 +261,8 @@ export function loadAggregatorCompanies(portalsPath = PORTALS_PATH) {
         else found.set(key, [raw]);
       }
     }
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     // A malformed portals.yml is scan.mjs's problem to report, not this
     // script's problem to crash on.
     return found;

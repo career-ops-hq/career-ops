@@ -7,6 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SCAN_HISTORY_COLUMNS } from '../lib/scan-history-columns.mjs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadAggregatorCompanies } from '../detect-reposts.mjs';
 import { postingFactsIndex, postingFactsForUrl, mergeLivenessLog, parseLivenessLog } from '../lib/posting-facts.mjs';
 
 const row = (fields) => SCAN_HISTORY_COLUMNS.map((c) => fields[c] ?? '').join('\t');
@@ -359,4 +363,28 @@ test('no relisting mark outside detect-reposts rules', () => {
 test('an aggregator company is never marked as relisting', () => {
   const lines = [listing(FIRST, '2026-10-01'), listing(SECOND, '2026-11-05')];
   assert.equal(factsFor(lines, { aggregators: new Set(['acme']) })(SECOND).relisted, undefined);
+});
+
+test('relisting: false leaves new-URL listings unmarked', () => {
+  const lines = [listing(FIRST, '2026-10-01'), listing(SECOND, '2026-11-05')];
+  assert.equal(factsFor(lines, { relisting: false })(SECOND).relisted, undefined);
+});
+
+test('strict aggregator loading throws on a broken portals.yml only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'portals-'));
+  try {
+    const file = join(dir, 'portals.yml');
+    assert.equal(loadAggregatorCompanies(file, { strict: true }).size, 0);
+    for (const fine of ['', '# nothing yet\n']) {
+      writeFileSync(file, fine);
+      assert.equal(loadAggregatorCompanies(file, { strict: true }).size, 0);
+    }
+    for (const broken of ['tracked_companies: [', '- a list\n']) {
+      writeFileSync(file, broken);
+      assert.throws(() => loadAggregatorCompanies(file, { strict: true }));
+      assert.equal(loadAggregatorCompanies(file).size, 0);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
