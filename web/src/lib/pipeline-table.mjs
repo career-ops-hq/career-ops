@@ -35,6 +35,14 @@ const LABELED_SEGMENT = /^(posted|trust|yrs|note|rank):\s(.*)$/i;
  *  (`local:jds/…`, the row modes/scan.md writes for a pasted posting). */
 const ROW_TARGET = /^(?:https?:\/\/|local:\S)/i;
 
+/** The leading checkbox of an entry. `!` is a blocked row kept in Pending
+ *  (`- [!] {url} — JD unavailable; paste text or provide employer URL`). */
+const CHECKBOX = /^\s*-\s*\[([ xX!])\]\s*(.+)$/;
+
+/** A trailing ` — note` in one cell: what comes after the first spaced em
+ *  dash is the note, the rest is the value the cell held. */
+const TRAILING_NOTE = /^(.*?)\s+—\s+(.+)$/;
+
 /** Parse data/pipeline.md — `- [ ] URL | Company | Role [| Location [| Compensation]] [| label: …]*`.
  *  The http(s) or `local:` cell is the URL, so `#NNN | URL | …` and a bare
  *  checkbox URL both survive. Company and role are the first two cells after that URL and
@@ -44,15 +52,51 @@ const ROW_TARGET = /^(?:https?:\/\/|local:\S)/i;
  *  http(s) nor a `local:` cell is skipped. Further trailing columns are ignored.
  *  `url` is the posting's own address: the backslash scan.mjs stores before
  *  `[`, `]` and `\` is dropped, since a browser would open another page with it.
+ *  A blocked `- [!]` row is pending and marked `needsUser`. A struck-out
+ *  `~~…~~` entry is finished and marked `expired`; its cells come from inside
+ *  the wrapper and the reason after it is the row's note (#9162). A trailing
+ *  ` — note` is split off the last cell — always on finished and blocked rows,
+ *  and on a pending row only when it has columns beyond URL, company and role,
+ *  so an em dash inside a three-column role title stays put — and `posted:`
+ *  still parses (#9162).
  *  @param {string} md - content of data/pipeline.md.
- *  @returns {{url: string, company: string, role: string, location?: string, compensation?: string, done: boolean, postedAt?: string, rankStamp?: string}[]}
+ *  @returns {{url: string, company: string, role: string, location?: string, compensation?: string, done: boolean, postedAt?: string, rankStamp?: string, needsUser?: true, expired?: true, note?: string}[]}
  */
 export function parseInbox(md) {
   const jobs = [];
   for (const line of splitLines(md)) {
-    const m = line.match(/^\s*-\s*\[([ xX])\]\s*(.+)$/);
+    const m = line.match(CHECKBOX);
     if (!m) continue;
-    const all = m[2].split("|").map((s) => s.trim());
+    const needsUser = m[1] === "!";
+    let done = m[1].toLowerCase() === "x";
+    let body = m[2].trim();
+    let expired = false;
+    let note = "";
+    if (body.startsWith("~~")) {
+      // An expired entry wraps its cells in `~~…~~` and puts the reason after.
+      expired = true;
+      done = true;
+      const close = body.indexOf("~~", 2);
+      if (close < 0) {
+        body = body.slice(2);
+      } else {
+        note = body.slice(close + 2).trim().replace(/^[—–-]\s*/, "").trim();
+        body = body.slice(2, close);
+      }
+    }
+    const all = body.split("|").map((s) => s.trim());
+    const last = all.length - 1;
+    // `rank: 4.2/5 — Strong match` and `note: …` carry the dash inside their
+    // own value, so neither cell is split.
+    const lastLabel = all[last]?.match(LABELED_SEGMENT);
+    const keepsDash = lastLabel && (lastLabel[1].toLowerCase() === "rank" || lastLabel[1].toLowerCase() === "note");
+    if (!note && !keepsDash && last >= 0 && (done || needsUser || all.length >= 4)) {
+      const split = all[last].match(TRAILING_NOTE);
+      if (split) {
+        all[last] = split[1].trim();
+        note = split[2].trim();
+      }
+    }
     const urlIndex = all.findIndex((seg) => ROW_TARGET.test(seg));
     if (urlIndex < 0) continue;
     const labels = new Map();
@@ -68,7 +112,7 @@ export function parseInbox(md) {
     const posted = labels.get("posted");
     const rankStamp = labels.get("rank");
     jobs.push({
-      done: m[1].toLowerCase() === "x",
+      done,
       url: unescapeMarkdownField(all[urlIndex]),
       company: positional[0] ?? "",
       role: positional[1] ?? "",
@@ -80,6 +124,10 @@ export function parseInbox(md) {
       // Absent unless the row carries a rank label. A present-but-undefined
       // key fails deep equality on rows that were never ranked.
       ...(rankStamp ? { rankStamp } : {}),
+      // Same rule for the three row states below: absent unless the row has it.
+      ...(needsUser ? { needsUser: true } : {}),
+      ...(expired ? { expired: true } : {}),
+      ...(note ? { note } : {}),
     });
   }
   return jobs;

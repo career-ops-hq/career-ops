@@ -156,6 +156,16 @@ export function TriageRow({
           {reason ? <span className="text-muted">{reason}</span> : null}
           {!evaluated && <span className="italic text-muted">{t("not scored")}</span>}
         </p>
+        {(job.needsUser || job.note) && (
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px]">
+            {job.needsUser && (
+              <span data-testid="row-needs-you" className="rounded bg-amber-500/10 px-1 py-px font-medium text-amber-800 dark:text-amber-400">
+                {t("Needs you")}
+              </span>
+            )}
+            {job.note && <span data-testid="row-note" className="text-muted">{job.note}</span>}
+          </p>
+        )}
       </div>
 
       {/* EVALUADA state (right-aligned, visually distinct from raw rows) */}

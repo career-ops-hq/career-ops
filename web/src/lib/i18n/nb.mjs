@@ -567,6 +567,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "needs a CLI": "trenger en CLI",
   "needs review": "trenger gjennomgang",
   "Needs review": "Må gjennomgås",
+  "Needs you": "Trenger deg",
   "Needs review · view reason": "Må gjennomgås · se begrunnelse",
   "Never include": "Må aldri inkluderes",
   "Never submits — you click Submit yourself.": "Send inn sendes aldri inn — du klikker på Send inn selv.",
