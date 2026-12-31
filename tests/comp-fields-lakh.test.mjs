@@ -14,7 +14,7 @@ const read = (text) => {
 const LAKH = 100_000;
 
 test('LPA is lakh per annum, with or without the rupee sign', () => {
-  for (const text of ['₹18-24 LPA', '₹18 – ₹24 LPA', '18-24 LPA', '18 to 24 lpa', 'INR 18-24 LPA', 'Rs. 18-24 LPA', 'CTC: 18 LPA - 24 LPA', '₹18-24 LPA + ESOPs']) {
+  for (const text of ['₹18-24 LPA', '₹18 – ₹24 LPA', '18-24 LPA', '18 to 24 lpa', 'INR 18-24 LPA', 'Rs. 18-24 LPA', 'CTC: 18 LPA - 24 LPA', 'CTC 18-24 LPA', '₹18-24 LPA + ESOPs']) {
     assert.deepEqual(read(text), [18 * LAKH, 24 * LAKH, 'INR', 'year'], text);
   }
   assert.equal(parseCompText('₹18-24 LPA').statedPeriod, 'year');
@@ -40,6 +40,8 @@ test('the period, cap and floor words around the figure still count', () => {
   assert.deepEqual(read('₹50,000 - 1 lakh per month'), [6 * LAKH, 12 * LAKH, 'INR', 'year']);
   assert.deepEqual(read('Up to 30 LPA'), [null, 30 * LAKH, 'INR', 'year']);
   assert.deepEqual(read('18+ LPA'), [18 * LAKH, null, 'INR', 'year']);
+  assert.deepEqual(read('18 LPA+'), [18 * LAKH, null, 'INR', 'year']);
+  assert.deepEqual(read('MAX 30 LPA'), [null, 30 * LAKH, 'INR', 'year']);
 });
 
 test('"Rs." before a figure is the rupee sign', () => {
