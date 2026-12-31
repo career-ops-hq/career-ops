@@ -280,6 +280,26 @@ test('title matching ignores gender tags and Sr./Senior, and needs three words t
   assert.ok(!titleContains('Product Manager (Post-Sales)', 'Product Manager'), 'two words are too generic');
 });
 
+test('title matching treats Jnr/Jr as junior and Snr/Sr as senior', async () => {
+  assert.equal(titleSimilarity('Jnr Data Engineer', 'Junior Data Engineer'), 1);
+  assert.equal(titleSimilarity('Jnr. Data Engineer (m/w/d)', 'Junior Data Engineer (f/m/d)'), 1);
+  assert.equal(titleSimilarity('Jr. Data Engineer', 'Junior Data Engineer'), 1);
+  assert.equal(titleSimilarity('Snr Data Engineer', 'Senior Data Engineer'), 1);
+  assert.ok(titleSimilarity('Jnr Data Engineer', 'Senior Data Engineer') < 0.8);
+  assert.ok(titleContains('Jnr Data Engineer, Platform', 'Junior Data Engineer'));
+
+  const portalsText = 'tracked_companies:\n  - name: Acme\n    careers_url: https://jobs.ashbyhq.com/acme\n';
+  const { listBoard } = fakeBoards({ 'https://jobs.ashbyhq.com/acme': [
+    { title: 'Junior Data Engineer', url: 'https://jobs.ashbyhq.com/acme/12' },
+  ] });
+  const r = await confirmAtEmployer({ url: AGG, company: 'Acme', title: 'Jnr Data Engineer' }, {
+    portalsText, listBoard, checkLiveness: noLiveness, candidates: () => assert.fail('no probing when a board is known'),
+  });
+  assert.equal(r.verdict, 'found');
+  assert.equal(r.match, 'exact');
+  assert.equal(r.employerUrl, 'https://jobs.ashbyhq.com/acme/12');
+});
+
 test('boardOfPosting maps posting links to the board the providers read', () => {
   assert.equal(boardOfPosting('https://boards.greenhouse.io/grover/jobs/8042949003'), 'https://job-boards.greenhouse.io/grover');
   assert.equal(boardOfPosting('https://job-boards.eu.greenhouse.io/acme/jobs/123'), 'https://job-boards.eu.greenhouse.io/acme');

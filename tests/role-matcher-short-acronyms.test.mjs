@@ -55,6 +55,12 @@ try {
     'Backend Engineer, Payments (m/f/d)', 'Backend Engineer, Payments (w/m/x)');
   same('an all-capitals title carries no code signal',
     'SENIOR SOFTWARE ENGINEER, PAYMENTS', 'SENIOR SOFTWARE ENGINEER, PAYMENTS PLATFORM');
+  same('JNR is ignored as noise rather than treated as a requisition code',
+    'JNR Data Engineer', 'Junior Data Engineer - UK');
+  same('SNR is ignored as noise rather than treated as a requisition code',
+    'SNR Data Engineer', 'Senior Data Engineer - UK');
+  distinct('JNR still splits when titles carry different real codes',
+    'JNR Data Engineer - AWS', 'Junior Data Engineer - GCP');
 
   const codes = (t) => [...extractShortAcronyms(t)].sort().join(',');
   if (codes('Engineer (AWS/GCP), EMEA') === 'AWS,GCP') pass('acronyms are read from the raw title');
@@ -65,6 +71,8 @@ try {
   else fail(`extractShortAcronyms Greek capitals: ${codes('ΜΗΧΑΝΙΚΟΣ ΔΕΔΟΜΕΝΩΝ AWS')}`);
   if (codes('Engineer II (ALL GENDERS)') === '') pass('level and filler words are not codes');
   else fail(`extractShortAcronyms noise: ${codes('Engineer II (ALL GENDERS)')}`);
+  if (['SR', 'SNR', 'JR', 'JNR'].every((abbr) => codes(`${abbr} Data Engineer`) === '')) pass('SR, SNR, JR and JNR are not codes');
+  else fail(`extractShortAcronyms seniority noise: ${['SR', 'SNR', 'JR', 'JNR'].map((a) => `${a}=${codes(`${a} Data Engineer`)}`).join(', ')}`);
 } catch (error) {
   fail(`role-matcher short-acronym tests could not run: ${error.message}`);
 }

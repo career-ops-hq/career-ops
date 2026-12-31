@@ -68,7 +68,7 @@ export const TITLE_MATCH = 0.8;
 // there). On one employer's board that is exactly the match we need, so the
 // comparison here is a plain token Dice over the same title on both sides.
 const GENDER_TAG = /\((?:[^)]*\b(?:m|w|f|d|x|all|gn|div)\b[^)]*)\)/gi;
-const SYNONYMS = { sr: 'senior', snr: 'senior', jr: 'junior', mgr: 'manager' };
+const SYNONYMS = { sr: 'senior', snr: 'senior', jr: 'junior', jnr: 'junior', mgr: 'manager' };
 const STOP = new Set(['m', 'w', 'f', 'd', 'x', 'gn', 'all', 'genders', 'and', 'und', 'the', 'of', 'for', 'in', 'a', 'an', 'at', 'with', 'mit']);
 
 export function titleTokens(title) {

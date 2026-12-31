@@ -15,10 +15,16 @@ test('two particles in a row stay part of the name', () => {
 
 test('a period after a leading title abbreviation does not end the title', () => {
   assert.deepEqual(pairs('Wei Chen - Sr. Recruiter'), [['Wei Chen', 'Sr. Recruiter']]);
+  assert.deepEqual(pairs('Wei Chen - Jnr. Software Engineer'), [['Wei Chen', 'Jnr. Software Engineer']]);
   assert.equal(trimTitle('Asst. Director of Data. Please join at 3pm'), 'Asst. Director of Data');
+  assert.equal(trimTitle('Jr. Data Engineer. Please join at 3pm'), 'Jr. Data Engineer');
+  assert.equal(trimTitle('Jnr. Data Engineer. Please join at 3pm'), 'Jnr. Data Engineer');
+  assert.equal(trimTitle('Snr. Recruiter. Please join at 3pm'), 'Snr. Recruiter');
+  assert.equal(trimTitle('Jnr. Asst. Engineer'), 'Jnr. Asst. Engineer');
   // a period after the last word of a title still ends it
   assert.deepEqual(pairs('Jane Doe - VP. Please join us at 3pm'), [['Jane Doe', 'VP']]);
   assert.deepEqual(pairs('Jane Doe - Sr. Recruiter. Please join'), [['Jane Doe', 'Sr. Recruiter']]);
+  assert.deepEqual(pairs('Jane Doe - Jnr. Engineer. Please join'), [['Jane Doe', 'Jnr. Engineer']]);
 });
 
 test('a period after a completed abbreviated title ends the sentence', () => {
