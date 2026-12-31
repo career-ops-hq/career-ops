@@ -43,6 +43,15 @@ export function pipelinePath(root) {
   return isMissing(current) && fs.existsSync(legacy) ? legacy : current;
 }
 
+/** pipelinePath() as the page names it: relative to the data root when the
+ *  inbox is inside it ("data/pipeline.md"), else the absolute path. */
+export function pipelineLabel(root) {
+  const file = pipelinePath(root);
+  const rel = path.relative(root, file);
+  const outside = rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+  return outside ? file : rel.split(path.sep).join("/");
+}
+
 /** The scan history: CAREER_OPS_SCAN_HISTORY, else root/data/scan-history.tsv. */
 export function scanHistoryPath(root) {
   return laneOverride("CAREER_OPS_SCAN_HISTORY") ?? path.join(root, "data", "scan-history.tsv");

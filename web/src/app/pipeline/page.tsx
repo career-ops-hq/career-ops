@@ -9,6 +9,7 @@ import { pendingInbox } from "@/lib/inbox-pending.mjs";
 import { PipelineView } from "@/components/pipeline-view";
 import { pipelineTab } from "@/lib/pipeline-navigation.mjs";
 import { scorePosting } from "@/lib/core/inbox-rank.mjs";
+import { pipelineLabel } from "@/lib/core/lane-paths.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
 import { localDay } from "@/lib/home/awaiting.mjs";
 import { COMMUTE_FILE, commuteByRow, type CommuteCell } from "@/lib/pipeline-commute.mjs";
@@ -105,6 +106,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         inbox={inboxJobs}
         inboxCount={pending.length}
         inboxFitError={fitted?.error ?? null}
+        inboxPath={pipelineLabel(careerOpsRoot())}
         trackerShape={trackerShape}
         cvRows={cvRows}
         hiddenRows={hiddenRows}

@@ -115,6 +115,7 @@ export function PipelineView({
   inbox,
   inboxCount,
   inboxFitError = null,
+  inboxPath,
   trackerShape = "rows",
   cvRows = [],
   inboxAges = {},
@@ -130,6 +131,8 @@ export function PipelineView({
   inbox: InboxJob[] | null;
   inboxCount: number;
   inboxFitError?: string | null;
+  /** The file the inbox was read from, as shown to the user. */
+  inboxPath: string;
   trackerShape?: "missing" | "empty" | "malformed" | "rows";
   /** Tracker row numbers that have a tailored CV PDF on disk. */
   cvRows?: string[];
@@ -1423,7 +1426,7 @@ export function PipelineView({
                 <p role="alert" className="mt-2 whitespace-pre-wrap text-xs text-red-500">{inboxFitError}</p>
               )}
               <InboxTriage inbox={inbox} ages={inboxAges} triage={triage} />
-              {inbox.length === 0 && <InboxEmpty tracked={visibleApplications.length} />}
+              {inbox.length === 0 && <InboxEmpty tracked={visibleApplications.length} inboxPath={inboxPath} />}
             </>
           )}
         </>
@@ -1816,7 +1819,7 @@ function EmptyTracker({
 
 // Empty inbox. Self-sufficient for the mainstream user (a primary in-web action),
 // honest for devs (the CLI/file path stays, demoted to progressive transparency).
-function InboxEmpty({ tracked }: { tracked: number }) {
+function InboxEmpty({ tracked, inboxPath }: { tracked: number; inboxPath: string }) {
   const t = useT();
   return (
     <div className="dot-bg mt-4 overflow-hidden rounded-2xl border border-border bg-surface/50 bg-origin-border bg-gradient-to-tr from-brand/10 via-transparent to-transparent shadow-lg">
@@ -1858,7 +1861,8 @@ function InboxEmpty({ tracked }: { tracked: number }) {
         <p className="mx-auto mt-4 max-w-sm text-xs text-muted">
           {rich(t("Prefer the terminal? Run <code>career-ops scan</code>, or add job URLs to <code2>data/pipeline.md</code2>."), {
             code: (c) => <code className="rounded bg-surface-hover px-1 py-0.5 font-mono">{c}</code>,
-            code2: (c) => <code className="rounded bg-surface-hover px-1 py-0.5 font-mono">{c}</code>,
+            // Not the translated text: CAREER_OPS_PIPELINE can name another file.
+            code2: () => <code className="break-all rounded bg-surface-hover px-1 py-0.5 font-mono">{inboxPath}</code>,
           })}
         </p>
       </div>
