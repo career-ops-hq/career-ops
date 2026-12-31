@@ -95,10 +95,15 @@ if (!bash || !apiBlock) {
     const projectDir = join(work, 'project');
     execFileSync(bash, ['-c', 'mkdir -p "$1"', 'mk', projectDir]);
     writeFileSync(join(projectDir, 'fetch-jd.mjs'), [
-      "import { appendFileSync } from 'node:fs';",
+      "import { appendFileSync, writeFileSync } from 'node:fs';",
       "appendFileSync(process.env.STUB_TRACE, JSON.stringify(process.argv.slice(2)) + '\\n');",
       "const mode = process.env.STUB_MODE;",
+      `const stub = ${JSON.stringify(`Engineer\n\nLocation: Berlin\nAdditional locations: Madrid | New York City\nWork model: Remote\n\n${Array(76).fill('word').join(' ')}`)};`,
       "if (mode === 'miss') process.exitCode = 1;",
+      "else if (mode === 'header') {",
+      "  try { writeFileSync(process.env.CAREER_OPS_JD_WORDS_FILE, '77'); } catch {}",
+      "  process.stdout.write(stub);",
+      "}",
       "else if (mode === 'truncated') process.stdout.write(" + JSON.stringify(long + '\n\n[Job description truncated here: the posting is longer than 20000 characters. This text is NOT the complete job description.]') + ");",
       "else if (mode === 'closed') { process.stdout.write('CLOSED_POSTING page text: this job is closed'); process.exitCode = 3; }",
       `else process.stdout.write(mode === 'short' ? ${JSON.stringify(short)} : ${JSON.stringify(long)});`,
@@ -106,7 +111,7 @@ if (!bash || !apiBlock) {
     ].join('\n'));
 
     let n = 0;
-    const run = ({ mode, url, seed = '', withStub = true }) => {
+    const run = ({ mode, url, seed = '', withStub = true, failCountRm = false }) => {
       n += 1;
       const jd = join(work, `jd-${n}.txt`);
       const trace = join(work, `trace-${n}.txt`);
@@ -115,6 +120,8 @@ if (!bash || !apiBlock) {
       const script = join(work, `case-${n}.sh`);
       writeFileSync(script, [
         '#!/usr/bin/env bash',
+        'track_offer_file() { :; }',
+        ...(failCountRm ? ['set -euo pipefail', 'rm() { case "$*" in *batch-jd-count*) return 1 ;; *) command rm "$@" ;; esac; }'] : []),
         `jd_file=${JSON.stringify(jd)}`,
         `PROJECT_DIR=${JSON.stringify(withStub ? projectDir : join(work, 'no-such-project'))}`,
         'prefetch_min_words=80',
@@ -171,6 +178,14 @@ if (!bash || !apiBlock) {
     const thin = run({ mode: 'short', url: 'https://jobs.ashbyhq.com/acme/123' });
     if (thin.jd === '') pass('API text under the word threshold is not used as a JD');
     else fail('API text under the word threshold was written to the JD file');
+
+    const padded = run({ mode: 'header', url: 'https://jobs.ashbyhq.com/acme/123' });
+    if (padded.jd === '') pass('ATS header lines do not lift a short description over the threshold');
+    else fail('a 76-word description with an ATS header was written as the JD');
+
+    const stuck = run({ mode: 'hit', url: 'https://jobs.ashbyhq.com/acme/123', failCountRm: true });
+    if (stuck.jd === long && /Could not remove the word count file/.test(stuck.out)) pass('a count file that cannot be removed is reported and the offer goes on');
+    else fail(`unremovable count file: JD len=${stuck.jd.length}`);
 
     const kept = run({ mode: 'hit', url: 'https://boards.greenhouse.io/acme/jobs/1', seed: 'the curl prefetch already wrote a real JD' });
     if (kept.jd === 'the curl prefetch already wrote a real JD' && kept.trace === '') pass('non-empty JD file: fetch-jd.mjs is not called');

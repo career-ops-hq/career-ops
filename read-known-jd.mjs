@@ -265,6 +265,8 @@ async function readIsolated(request) {
     globalThis.fetch = nativeFetch;
     packet.transport.fetchCallCount = records.length;
   }
+  // The header is only for the batch runner's word floors, and can be large.
+  if (packet.result) delete packet.result.header;
   return packet;
 }
 
