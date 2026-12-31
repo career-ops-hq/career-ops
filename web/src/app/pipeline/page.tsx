@@ -104,8 +104,8 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
     <Suspense>
       <PipelineView
         health={healthLine(health, Date.now())}
-        scoreStates={onInbox ? health.scoring.byUrl : {}}
-        scoringHealth={{ counts: health.scoring.counts, batchError: health.batchError, runnerError: health.runnerError }}
+        scoreStates={health.scoring.byUrl}
+        scoringHealth={{ counts: health.scoring.counts, pendingUrls: [...new Set(pending.map((job) => job.url))], batchError: health.batchError, runnerError: health.runnerError }}
         applications={applications}
         inboxAges={inboxAges}
         inbox={inboxJobs}

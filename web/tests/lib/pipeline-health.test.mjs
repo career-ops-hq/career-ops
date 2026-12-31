@@ -19,10 +19,11 @@ import {
   healthLine,
   mergeBatchStates,
   rowScoreState,
-  browserHoldStands,
+  browserAttemptStands,
   scoringFact,
   countsWithBrowser,
   browserEvaluations,
+  healthWithBrowser,
   scoresMayChange,
   readBatchStates,
   readLedger,
@@ -182,7 +183,7 @@ test('a batch state file without its header row still reports each skip and its 
   const batch = parseBatchState(HEADERLESS);
   assert.equal(batch.size, 3);
   const { counts, byUrl } = inboxScoreStates(['https://a.example/22', 'https://a.example/29', 'https://a.example/30'], batch);
-  assert.deepEqual(counts, { unscored: 0, scoring: 1, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 2 });
+  assert.deepEqual(counts, { unscored: 0, scoring: 1, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 2, unrecorded: 0 });
   assert.equal(byUrl['https://a.example/22'].detail, 'dealbreaker: "compensation.minimum $55k"');
   assert.equal(byUrl['https://a.example/29'].detail, 'dealbreaker: "exclude roles with more than 25% travel"');
 });
@@ -204,7 +205,7 @@ test('a scan older than the stale limit is stale', () => {
   assert.equal(scanIsStale(null, NOW), false);
 });
 
-const zero = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0 };
+const zero = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0, unrecorded: 0 };
 
 test('the health line names the scan, the portals and the scoring backlog', () => {
   const facts = healthLine({
@@ -396,15 +397,13 @@ test('a completed batch attempt newer than the browser hold ends the hold', () =
 test('a newer batch attempt frees the row for scoring, not only its chip', () => {
   const held = { needsReview: true, startedAt: Date.parse('2026-12-02T00:00:00Z') };
   const at = (startedAt) => ({ state: 'failed', startedAt });
-  assert.equal(browserHoldStands(held, at('2026-12-03T00:00:00Z')), false);
-  assert.equal(browserHoldStands(held, at('2026-12-01T00:00:00Z')), true);
-  assert.equal(browserHoldStands(held, undefined), true);
-  assert.equal(browserHoldStands({ ...held, needsReview: false }, undefined), false);
+  assert.equal(browserAttemptStands(held.startedAt, at('2026-12-03T00:00:00Z')), false);
+  assert.equal(browserAttemptStands(held.startedAt, at('2026-12-01T00:00:00Z')), true);
+  assert.equal(browserAttemptStands(held.startedAt, undefined), true);
   const triage = readFileSync(new URL('../../src/components/inbox/inbox-triage.tsx', import.meta.url), 'utf8');
-  assert.match(triage, /needsReview: browserHoldStands\(/, 'the row and its Save button read the same hold');
   // The row's URL is normalized and the scoring states keep the inbox spelling.
   assert.match(triage, /batchStates = new PostingUrlMap\(Object\.entries\(scoreStates\)\)/);
-  assert.match(triage, /needsReview: browserHoldStands\([^\n]*, batchStates\.get\(url\)\)/);
+  assert.ok(triage.includes('!browserAttemptStands(j.startedAt, batchStates.get(url))'), 'the row and its actions ignore stale browser attempts');
 });
 
 test('the inbox re-reads scoring state on a timer and on return, only while visible', (t) => {
@@ -548,4 +547,60 @@ test('a wider row under the 14-column header keeps its date and shows no figures
   assert.equal(line(runs[1]).text, 'Last scan 2 h ago, error count unavailable');
   assert.equal(line(runs[1]).tone, 'warn');
   assert.equal(line({ ...runs[1], status: 'failed' }).text, 'Last scan 2 h ago failed before it finished, error count unavailable');
+});
+
+test('a browser evaluation adjusts the scoring fact from the pending URLs alone, on any tab', () => {
+  const url = 'https://example.org/a';
+  const { counts, byUrl } = inboxScoreStates([url], new Map());
+  const scoringHealth = { counts, pendingUrls: [url], batchError: false, runnerError: false };
+  const health = [{ key: 'scan', tone: 'ok', text: 'scan', href: '/portals' }, scoringFact({ scoring: { counts } })];
+  const browser = browserEvaluations([{ kind: 'evaluate', input: url, status: 'running', startedAt: 1 }]);
+  const { facts: out, skippedCount } = healthWithBrowser(health, scoringHealth, byUrl, browser);
+  assert.equal(skippedCount, 0);
+  assert.equal(out[0], health[0]);
+  assert.equal(out[1].text, '1 scoring now');
+});
+
+test('the header and health line agree when a batch skip supersedes a cached score', () => {
+  const url = 'https://example.org';
+  const row = { status: 'skipped', error: 'expired', startedAt: '2026-12-02T00:00:00Z' };
+  const { counts, byUrl } = inboxScoreStates([url], new Map([[url + "/", row]]));
+  const health = [scoringFact({ scoring: { counts } })];
+  const job = { kind: 'evaluate', input: url + '/', status: 'done', result: { score: 8 } };
+  const view = (startedAt) => healthWithBrowser(health, { counts, pendingUrls: [url] }, byUrl, browserEvaluations([{ ...job, startedAt }]));
+  const stale = view(Date.parse('2026-12-01T00:00:00Z'));
+  assert.equal(stale.skippedCount, 1);
+  assert.match(stale.facts[0].text, /1 closed without a score/);
+  const fresh = view(Date.parse('2026-12-03T00:00:00Z'));
+  assert.equal(fresh.skippedCount, 0);
+  assert.doesNotMatch(fresh.facts[0].text, /closed without a score/);
+});
+
+test('a finished score with no tracker row keeps its reason and is not "not scored"', () => {
+  const error = 'no valid tracker addition: file is missing';
+  const row = { status: 'completed', error, startedAt: '2026-01-01T00:00:00Z' };
+  assert.deepEqual(scoreState(row), { state: 'unrecorded', detail: error, startedAt: row.startedAt });
+  assert.equal(scoreState({ ...row, error: '-' }).state, 'unscored');
+  const url = 'https://example.org/a';
+  const { counts, byUrl } = inboxScoreStates([url], new Map([[url, row]]));
+  assert.equal(byUrl[url].state, 'unrecorded');
+  assert.equal(scoringFact({ scoring: { counts } }).text, '1 scored but missing from the tracker');
+});
+
+test('the shared pipeline view refreshes scoring even when inbox triage is unmounted', () => {
+  const view = readFileSync(new URL('../../src/components/pipeline-view.tsx', import.meta.url), 'utf8');
+  assert.ok(view.includes('scoresMayChange(scoreStates)'));
+  assert.ok(view.includes('refreshWhileVisible(document, () => router.refresh())'));
+  const triage = readFileSync(new URL('../../src/components/inbox/inbox-triage.tsx', import.meta.url), 'utf8');
+  assert.ok(!triage.includes('refreshWhileVisible('));
+});
+
+test('only a newer browser score clears a missing tracker warning', () => {
+  const counts = { unrecorded: 1 };
+  const byUrl = { u: { state: 'unrecorded', startedAt: '2026-12-02T00:00:00Z' } };
+  for (const [day, remaining] of [['01', 1], ['03', 0]]) {
+    const startedAt = Date.parse('2026-12-' + day + 'T00:00:00Z');
+    const browser = browserEvaluations([{ kind: 'evaluate', input: 'u', status: 'done', startedAt, result: { score: 4 } }]);
+    assert.equal(countsWithBrowser(counts, byUrl, ['u'], browser).unrecorded, remaining);
+  }
 });

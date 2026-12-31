@@ -355,14 +355,12 @@ export function readBatchStates(files, read) {
 }
 
 /**
- * A browser hold ends once a newer batch attempt exists. The row's chip and its
- * Save and score controls must agree on that.
- *
- * @param {{needsReview?: boolean, startedAt?: number} | null | undefined} browser
+ * Keep the browser attempt unless the ledger records a later start.
+ * @param {number | undefined} startedAt
  * @param {{startedAt?: string} | null | undefined} batch
  */
-export function browserHoldStands(browser, batch) {
-  return Boolean(browser?.needsReview) && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt);
+export function browserAttemptStands(startedAt, batch) {
+  return !(Date.parse(batch?.startedAt ?? "") > startedAt);
 }
 
 /**
@@ -376,7 +374,7 @@ export function browserHoldStands(browser, batch) {
  */
 export function rowScoreState(browser, batch) {
   if (browser?.running) return { state: "scoring", detail: "" };
-  if (browser && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt)) {
+  if (browser && browserAttemptStands(browser.startedAt, batch)) {
     if (browser.needsReview) return { state: "held", detail: browser.question ?? "" };
     if (browser.failed) return { state: "failed", detail: browser.error ?? "" };
   }
@@ -441,7 +439,7 @@ export function countsWithBrowser(counts, byUrl, pendingUrls, browser) {
   const out = { ...counts };
   for (const url of pendingUrls) {
     const job = browser.get(url);
-    if (!job) continue;
+    if (!job || (!job.running && !browserAttemptStands(job.startedAt, byUrl[url]))) continue;
     const before = byUrl[url]?.state ?? "unscored";
     // A finished evaluation shows its score on the row, so it waits on nothing.
     if (!job.running && inboxScoreTarget(job).evaluated) {
@@ -457,6 +455,22 @@ export function countsWithBrowser(counts, byUrl, pendingUrls, browser) {
 }
 
 /**
+ * The health line with its scoring fact moved by the browser's own evaluations.
+ * It reads the pending URLs from the server, not from the inbox rows, so every
+ * pipeline tab words the same posting the same way.
+ *
+ * @param {{key: string}[]} health
+ * @param {{counts: Record<string, number>, pendingUrls: string[], batchError?: boolean, runnerError?: boolean}} scoringHealth
+ * @param {Record<string, {state: string, startedAt?: string}>} byUrl
+ * @param {ReturnType<typeof browserEvaluations>} browser
+ */
+export function healthWithBrowser(health, scoringHealth, byUrl, browser) {
+  const counts = countsWithBrowser(scoringHealth.counts, byUrl, scoringHealth.pendingUrls, browser);
+  const facts = health.map((fact) => (fact.key === "scoring" ? scoringFact({ ...scoringHealth, scoring: { counts } }) : fact));
+  return { facts, skippedCount: counts.skipped };
+}
+
+/**
  * Where one unscored posting stands with the scorer.
  *
  *   unscored  no scoring run has taken it
@@ -466,14 +480,15 @@ export function countsWithBrowser(counts, byUrl, pendingUrls, browser) {
  *   held      the run stopped for a person to answer a question (batch status `needs_confirmation`)
  *   failed    the run ended in an error
  *   skipped   the run closed it without a score (dealbreaker, expired posting)
+ *   unrecorded  the run scored it, but wrote no usable tracker addition
  *   unknown   a batch state file could not be read
  *
- * A `completed` row is `unscored` here: the caller asks only about postings
+ * Any other `completed` row is `unscored` here: the caller asks only about postings
  * that are still pending, and a finished score is shown from the tracker. It
  * keeps its start time, so it can end an older browser hold.
  *
- * @param {{status: string, error: string, startedAt: string} | null | undefined} row
- * @returns {{state: "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "unknown", detail: string, startedAt: string, completedAt?: string}}
+ * @param {{status: string, error: string, startedAt: string, completedAt?: string} | null | undefined} row
+ * @returns {{state: "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "unrecorded" | "unknown", detail: string, startedAt: string, completedAt?: string}}
  */
 export function scoreState(row) {
   const status = String(row?.status ?? "").trim().toLowerCase();
@@ -486,6 +501,8 @@ export function scoreState(row) {
   if (status === "needs_confirmation") return { state: "held", detail, startedAt };
   if (status === "failed") return { state: "failed", detail, startedAt };
   if (status === "skipped") return { state: "skipped", detail, startedAt, ...finished };
+  // batch-runner.sh writes this reason on a completed row whose tracker row never comes.
+  if (status === "completed" && detail.startsWith("no valid tracker addition:")) return { state: "unrecorded", detail, startedAt, ...finished };
   return { state: "unscored", detail: "", startedAt: status === "completed" ? startedAt : "", ...(status === "completed" ? finished : {}) };
 }
 
@@ -498,10 +515,10 @@ export function scoreState(row) {
  *   to be alive. A `processing` row is then `unconfirmed`: a stopped run left it
  *   behind, or the workers of a killed runner are still finishing it.
  *   `batchError` marks every pending URL `unknown`.
- * @returns {{counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number}, byUrl: Record<string, {state: string, detail: string, startedAt: string, completedAt?: string}>}}
+ * @returns {{counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number, unrecorded: number}, byUrl: Record<string, {state: string, detail: string, startedAt: string, completedAt?: string}>}}
  */
 export function inboxScoreStates(pendingUrls, batch, { runnerActive = true, batchError = false } = {}) {
-  const counts = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0 };
+  const counts = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0, unrecorded: 0 };
   const byUrl = {};
   for (const url of Array.isArray(pendingUrls) ? pendingUrls : []) {
     if (batchError) {
@@ -559,7 +576,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  *   portals  how many watched boards failed their latest read
  *   scoring  how many found roles have no score, and why
  *
- * @param {{scanError?: boolean, portalLedgerError?: boolean, runnerError?: boolean, batchError?: boolean, portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number | null, newAdded: number | null, errors: number | null} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number}}}} health
+ * @param {{scanError?: boolean, portalLedgerError?: boolean, runnerError?: boolean, batchError?: boolean, portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number | null, newAdded: number | null, errors: number | null} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number, unrecorded?: number}}}} health
  * @param {number} now epoch ms
  * @returns {{key: "scan" | "portals" | "scoring", tone: "ok" | "warn" | "bad" | "idle", text: string, href: string, at?: string}[]}
  */
@@ -623,7 +640,7 @@ export function healthLine(health, now) {
 /** The health line's scoring fact. */
 export function scoringFact(health) {
   const c = health.scoring.counts;
-  const waiting = c.unscored + c.scoring + c.unconfirmed + c.paused + c.held + c.failed + c.skipped;
+  const waiting = c.unscored + c.scoring + c.unconfirmed + c.paused + c.held + c.failed + c.skipped + (c.unrecorded ?? 0);
   if (health.batchError) {
     return { key: "scoring", tone: "warn", text: "batch/batch-state.tsv could not be read, so scoring state is unknown", href: "/pipeline" };
   } else if (waiting === 0) {
@@ -637,6 +654,7 @@ export function scoringFact(health) {
     if (c.held > 0) parts.push(`${c.held} held for review`);
     if (c.failed > 0) parts.push(`${c.failed} scoring failed`);
     if (c.skipped > 0) parts.push(`${c.skipped} closed without a score`);
+    if (c.unrecorded > 0) parts.push(`${c.unrecorded} scored but missing from the tracker`);
     return { key: "scoring", tone: c.failed > 0 ? "bad" : "warn", text: parts.join(", "), href: "/pipeline" };
   }
 }

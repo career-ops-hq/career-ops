@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
 import { evaluationGateForJob, evaluationNeedsReview } from "@/lib/job-gate.mjs";
-import { browserEvaluations, browserFailure, browserHoldStands, PostingUrlMap, refreshWhileVisible, scoresMayChange } from "@/lib/pipeline-health.mjs";
+import { browserAttemptStands, browserFailure, PostingUrlMap } from "@/lib/pipeline-health.mjs";
 import { useJobs } from "@/components/jobs/job-store";
 import type { AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
@@ -156,11 +156,6 @@ export function InboxTriage({
     return () => clearTimeout(timer);
   }, [undo]);
 
-  // The batch runner writes its state from a terminal, so a row it has not
-  // finished with is re-read while the page is open.
-  const scoringNow = scoresMayChange(scoreStates);
-  useEffect(() => (scoringNow ? refreshWhileVisible(document, () => router.refresh()) : undefined), [scoringNow, router]);
-
   // stable "now" for freshness (per mount)
   const now = useMemo(() => Date.now(), []);
 
@@ -194,7 +189,8 @@ export function InboxTriage({
     const m = new PostingUrlMap() as Map<string, RowScore>;
     const batchStates = new PostingUrlMap(Object.entries(scoreStates)) as Map<string, (typeof scoreStates)[string]>;
     for (const [url, j] of best) {
-      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: browserHoldStands({ needsReview: evaluationNeedsReview(j), startedAt: j.startedAt }, batchStates.get(url)), startedAt: j.startedAt, question: evaluationGateForJob(j)?.message, ...browserFailure(j) });
+      if (j.status !== "running" && !browserAttemptStands(j.startedAt, batchStates.get(url))) continue;
+      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: evaluationNeedsReview(j), startedAt: j.startedAt, question: evaluationGateForJob(j)?.message, ...browserFailure(j) });
     }
     return m;
   }, [jobs, scoreStates]);

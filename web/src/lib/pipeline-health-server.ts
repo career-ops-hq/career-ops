@@ -17,7 +17,7 @@ import {
   summarizePortals,
 } from "@/lib/pipeline-health.mjs";
 
-export type ScoreStateName = "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "unknown";
+export type ScoreStateName = "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "unrecorded" | "unknown";
 export type InboxScoreState = { state: ScoreStateName; detail: string; startedAt: string };
 
 export type PipelineHealth = {
