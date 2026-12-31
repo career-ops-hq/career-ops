@@ -1544,3 +1544,12 @@ test('three scans of a 48-keyword list turn through it: 24, then the top, then 2
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('the next keyword and coverage use the same window after the list shrinks', () => {
+  const config = rotationConfig(30);
+  for (const saves of [false, true]) {
+    const report = (nextStartAt) => indexUnsearchedLine(config, { othersUseAll: true, saves, nextStartAt });
+    assert.equal(report(54), report(24));
+    assert.match(report(54), /"Keyword25"/);
+  }
+});
