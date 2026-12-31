@@ -404,7 +404,7 @@ try {
     model:    modelName,
     messages: [
       buildSystemMessage(systemPrompt, endpointHost),
-      { role: 'user',   content: `EVALUATION REPORT:\n\n${safeReportText}${untrustedInput(jdText, 'JOB DESCRIPTION')}\n\nNow, generate and output the fully filled HTML CV matching the rules above. Output ONLY raw HTML.` },
+      { role: 'user',   content: `EVALUATION REPORT:${untrustedInput(safeReportText, 'EVALUATION REPORT')}${untrustedInput(jdText, 'JOB DESCRIPTION')}\n\nNow, generate and output the fully filled HTML CV matching the rules above. Output ONLY raw HTML.` },
     ],
     stream:      false,
     ...buildSamplingOptions(0.2, endpointHost, modelName),
