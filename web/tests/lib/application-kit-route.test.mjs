@@ -1597,7 +1597,7 @@ test("date recovery does not query status-log when additions provide an applicat
   await mkdir(additionsDir, { recursive: true });
   await writeFile(
     join(additionsDir, "001-ledger-co-engineer.tsv"),
-    "num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n1\t2026-11-12\tLedger Co\tEngineer\tEvaluated\t4/5\t❌\t[001](reports/001.md)\tApplied via Workspace; kitMarker:kit-ledger\n"
+    `num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n1\t2026-11-12\tLedger Co\tEngineer\tEvaluated\t4/5\t❌\t[001](reports/001.md)\tApplied via Workspace; Application kit: ${kit.id}\n`
   );
   const statusLogPath = join(altRoot, "data", "status-log.tsv");
   await writeFile(statusLogPath, "INVALID_HEADER_LOG_CORRUPT");
