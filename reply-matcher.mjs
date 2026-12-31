@@ -3,7 +3,7 @@
  */
 
 import { inviteEvidence, refusedInviteSpans } from './lib/invite-evidence.mjs';
-import { germanReceipts, germanRejections } from './lib/german-replies.mjs';
+import { asksInGerman, germanReceipts, germanRejections } from './lib/german-replies.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -1266,7 +1266,9 @@ export function classifyReply(cand) {
   // as a French invitation does.
   const isAuto = (signal !== 'interview_invite' && check(autoKeywords))
     || (!frenchInvitation && signal !== 'interview_invite' && !isAction && (checkFrench(FRENCH_AUTO)
-      || (!invite.reasons.some((reason) => reason.endsWith('direct invitation'))
+      // A request in the body outranks a receipt in the subject.
+      || (![subject, body].some(asksInGerman)
+        && !invite.reasons.some((reason) => reason.endsWith('direct invitation'))
         && !interviewKeywords.some((keyword) => liveLower.includes(keyword.toLowerCase())) && checkGerman(germanReceipts))));
   if (isAuto && !invite.invite) {
     return {
