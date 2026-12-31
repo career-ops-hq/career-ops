@@ -5,9 +5,10 @@
 // tracker-utils.mjs but diverges: no { flush: true } (no fsync before the
 // rename) and no mode handling. A mirror of a durability contract is a second
 // implementation waiting to drift again. This suite pins what a run cannot show:
-// that no call site writes follow-ups.md past the canonical writer, and that the
-// writer flushes before it renames. tests/followups-symlink.test.mjs runs the
-// seed and checks that it writes through a symlink.
+// that followup-seed imports the canonical writer, that no call site writes
+// follow-ups.md past it, and that the writer flushes before it renames.
+// tests/followups-symlink.test.mjs runs the seed and checks that it writes
+// through a symlink.
 //
 // Run: node --test tests/followup-seed-atomic-write.test.mjs
 
@@ -19,6 +20,16 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const source = readFileSync(join(ROOT, 'followup-seed.mjs'), 'utf8');
+
+test('followup-seed imports the canonical replaceUserFile from tracker-utils', () => {
+  // follow-ups.md is a user file like cv.md: it may be a symlink, so the write
+  // goes through replaceUserFile, which follows the link and carries the mode.
+  assert.match(
+    source,
+    /import\s*\{[^}]*\breplaceUserFile\b[^}]*\}\s*from\s*'\.\/tracker-utils\.mjs'/,
+    'followup-seed must import replaceUserFile from tracker-utils.mjs (the canonical user-file writer)',
+  );
+});
 
 test('every follow-up write goes through the user-file writer', () => {
   // A replacement created with the umask default would relax a user's 0600
@@ -32,8 +43,8 @@ test('every follow-up write goes through the user-file writer', () => {
 });
 
 test('the canonical writer fsyncs before renaming', () => {
-  // Behavioural anchor for the contract the mirror dropped: the calls above
-  // only mean something while tracker-utils keeps flush-before-rename.
+  // Behavioural anchor for the contract the mirror dropped: the import above
+  // only means something while tracker-utils keeps flush-before-rename.
   const trackerUtils = readFileSync(join(ROOT, 'tracker-utils.mjs'), 'utf8');
   assert.match(trackerUtils, /writeFileSync\(tmpPath, content, \{ mode, flush: true \}\)/);
   assert.match(trackerUtils, /writeFileSync\(tmpPath, content, \{ flush: true \}\)/);
