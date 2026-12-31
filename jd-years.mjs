@@ -575,6 +575,7 @@ function mentionsIn(sentence, sectionKind) {
     const at = m.index ?? 0;
     // "and" joins a range only after "between"; otherwise "3 and 5 years" is two bars.
     if (b && joiner?.toLowerCase() === 'and' && !between) {
+      pending.push({ at, end: at + whole.length, floor: toNumber(a), ceiling: null, unit, order: 0 });
       pending.push({ at: at + whole.length - (unit.length), end: at + whole.length, floor: toNumber(b), ceiling: null, unit, order: 0 });
       continue;
     }
