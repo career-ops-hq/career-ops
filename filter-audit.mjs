@@ -299,7 +299,17 @@ function printSummary(result) {
 
   if (result.duplicates.length) {
     console.log(`  DUPLICATE (${result.duplicates.length}) — the same keyword listed again; audited once:`);
-    console.log(`    ${result.duplicates.join(', ')}\n`);
+    console.log(`    ${result.duplicates.join(', ')}`);
+    // Neither the spelling as written nor the fully spaced one is kept, so the
+    // kept one may not cover it (see dedupePositives).
+    const kept = new Set(result.rows.map((r) => foldTitle(r.keyword).trim()));
+    const uncovered = result.duplicates
+      .filter((k) => !kept.has(foldTitle(k).trim()) && !kept.has(keywordKey(k)));
+    if (uncovered.length) {
+      console.log('    Some can match titles the kept one misses. Before deleting any, add the spelling that covers both:');
+      console.log(`      ${[...new Set(uncovered.map(keywordKey))].join(', ')}`);
+    }
+    console.log('');
   }
   if (result.offers === 0 && result.titleRejected) {
     console.log(result.titleRejected === 1

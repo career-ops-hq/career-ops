@@ -164,6 +164,31 @@ test('the CLI reads the user layer under CAREER_OPS_ROOT', () => {
   }
 });
 
+test('the summary warns when deleting a duplicate can lose a title', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'filter-audit-warn-'));
+  try {
+    mkdirSync(join(dir, 'data'));
+    writeFileSync(join(dir, 'data', 'scan-history.tsv'), `${HEADER}\nhttps://x.example/1\t2026-10-01\tgh\tGo-to-Market Lead\tA\tadded\n`);
+    const env = { ...process.env, CAREER_OPS_ROOT: dir };
+    delete env.CAREER_OPS_PORTALS;
+    delete env.CAREER_OPS_SCAN_HISTORY;
+    const summary = (positive) => {
+      writeFileSync(join(dir, 'portals.yml'), JSON.stringify({ title_filter: { positive } }));
+      return execFileSync(process.execPath, [SCRIPT, '--summary'], { env, encoding: 'utf-8', timeout: 20000 });
+    };
+    // Neither spelling covers the other; the spaced one covers both.
+    assert.match(summary(['go-to market', 'go to-market']), /can match titles the kept one misses[^\n]*\n\s+go to market\n/);
+    // The kept spelling is the spaced one, or the same one: nothing to lose.
+    for (const positive of [['go-to market', 'go to market'], ['go-to market', 'Go-To Market']]) {
+      const text = summary(positive);
+      assert.match(text, /DUPLICATE \(1\)/);
+      assert.doesNotMatch(text, /the kept one misses/, JSON.stringify(positive));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a three-column history still counts', () => {
   // CodeRabbit on #2731: a headerless url / date / title row, read by the
   // current column order, had an empty title, so the audit saw zero offers.

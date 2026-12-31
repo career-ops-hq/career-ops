@@ -1969,7 +1969,9 @@ Rank keywords by `unique`, not `hits`. The audit reads only the positive list:
 offers that `title_filter.negative` or `location_filter` already drop still
 count. Duplicate entries, including two that differ only in a hyphen the title
 filter also reads as a space ("full-stack" and "full stack"), are audited once
-and listed. A `tracked_companies` entry
+and listed. When the kept spelling may miss titles a listed one matches ("go-to
+market" and "go to-market"), `--summary` names the spelling that covers both ("go
+to market"). A `tracked_companies` entry
 with its own `title_filter.positive` replaces the global list for that company,
 so its rows are replayed against that list and its keywords are reported in a
 separate `companyRows` / "company-level keywords" section instead of landing in
