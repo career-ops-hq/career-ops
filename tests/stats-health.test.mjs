@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { test } from 'node:test';
 import { ROOT } from './helpers.mjs';
 
@@ -71,4 +71,25 @@ test('stats --health reports pauses and skips without emitting terminal controls
   assert.match(out, /example.org\/a.*Scoring paused on a rate limit/);
   assert.match(out, /example.org\/b.*Closed without a score.*Expired/);
   assert.ok(!out.includes('\x1b'));
+});
+
+test('stats --health resolves a relative tracker override the way the tracker does', (t) => {
+  const { root, write } = fixture(t);
+  write('data/pipeline.md', '- [ ] https://example.org/alternate');
+  write('data/applications.md', [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
+    '|---|---|---|---|---|---|---|---|---|---|',
+    '| 1 | 2026-01-01 | Acme | Sales | 4/5 | Applied | - | [1](../reports/001.md) | - | https://example.org/saved |',
+  ].join('\n'));
+  write('reports/001.md', '**URL:** https://example.org/alternate');
+  // A relative override is read against the checkout, from any working folder.
+  // Deeper than the checkout, so extra `..` segments cannot clamp at / and hide a wrong base.
+  const cwd = join(root, ...Array(24).fill('d'));
+  mkdirSync(cwd, { recursive: true });
+  const out = execFileSync(process.execPath, [join(ROOT, 'stats.mjs'), '--health'], {
+    cwd, encoding: 'utf8',
+    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '', CAREER_OPS_CODE_ROOT: '',
+      CAREER_OPS_TRACKER: relative(ROOT, join(root, 'data', 'applications.md')) },
+  });
+  assert.doesNotMatch(out, /example.org\/alternate/);
 });
