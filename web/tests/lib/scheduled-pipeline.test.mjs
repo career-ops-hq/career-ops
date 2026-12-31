@@ -602,6 +602,9 @@ test("a scan history set only in the data root's .env reaches the scan and repos
   const temp = tempRoot("career-ops-history-dotenv-");
   const before = process.env.CAREER_OPS_SCAN_HISTORY;
   delete process.env.CAREER_OPS_SCAN_HISTORY;
+  // run(process.env) below must not take a lock configured on this machine.
+  const lockBefore = process.env.CAREER_OPS_SCAN_LOCK_FILE;
+  delete process.env.CAREER_OPS_SCAN_LOCK_FILE;
   const envFile = path.join(temp, ".env");
   try {
     const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({}) };
@@ -637,6 +640,7 @@ test("a scan history set only in the data root's .env reaches the scan and repos
     });
     assert.deepEqual(seen, [["scan.mjs", ""], ["detect-reposts.mjs", ""]]);
   } finally {
+    if (lockBefore !== undefined) process.env.CAREER_OPS_SCAN_LOCK_FILE = lockBefore;
     if (before === undefined) delete process.env.CAREER_OPS_SCAN_HISTORY;
     else process.env.CAREER_OPS_SCAN_HISTORY = before;
     fs.rmSync(temp, { recursive: true, force: true });
