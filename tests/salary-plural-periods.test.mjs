@@ -25,6 +25,9 @@ const MONTHLY = [
   ['2.000 € brutos mensuales', [24000, 24000, 'EUR', 'year']],
   ['40 ore settimanali, 2.000 € netti mensili', [24000, 24000, 'EUR', 'year']],
   ['Contratto 2027: 1.800 € - 2.200 € mensili', [21600, 26400, 'EUR', 'year']],
+  ['BRL 8.000 - BRL 10.000 mensais', [96000, 120000, 'BRL', 'year']],
+  ['EUR 1.800 - EUR 2.200 lordi mensili', [21600, 26400, 'EUR', 'year']],
+  ['Entreprise de 1000 salariés : 2 500 € bruts mensuels', [30000, 30000, 'EUR', 'year']],
 ];
 
 for (const [text, expected] of MONTHLY) {
@@ -46,6 +49,7 @@ const YEARLY = [
   ['60.000 - 70.000 €, buoni pasto da 150 € mensili', [60000, 70000, 'EUR', 'year']],
   ['45.000 - 60.000 € annui, buoni pasto: 150 € mensili', [45000, 60000, 'EUR', 'year']],
   ['45 000 €, prime de 200 € mensuels', [45000, 45000, 'EUR', 'year']],
+  ['EUR 60.000 - EUR 70.000, buoni pasto da EUR 150 mensili', [60000, 70000, 'EUR', 'year']],
 ];
 
 for (const [text, expected] of YEARLY) {
