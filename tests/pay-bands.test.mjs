@@ -21,6 +21,9 @@ const SPRINGFIELD = homePlace('Springfield, IL');
 const PEORIA = homePlace('Peoria, IL');
 const AUSTIN = homePlace('Austin, TX');
 check(show(homePlace('Austin, tx')) === show(AUSTIN), 'homePlace reads a lower-case state code');
+// In a label, lower-case "me" and "ok" are words.
+check(parsePayBands('Head office, 12 Main St, me: $150,000 - $170,000; ok: $180,000 - $205,000').every((b) => b.places.length === 0),
+  'a lower-case word in a label is not a state');
 
 check(show(SPRINGFIELD) === show({ city: 'Springfield', state: 'IL' }), 'homePlace reads "City, ST"');
 check(show(homePlace('Illinois')) === show({ state: 'IL' }), 'homePlace reads a state name');
