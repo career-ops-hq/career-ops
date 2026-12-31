@@ -7,10 +7,11 @@
  *   node plugins.mjs run <id> [hook] [args…]    # run one hook of one plugin
  *   node plugins.mjs run gmail                  # ingest (the plugin's only hook)
  *   node plugins.mjs run notion search "staff platform engineer"
+ *   node plugins.mjs run <id> enrich "<posting url>"
  *   node plugins.mjs run notion export [--dry-run]
  *
  * Provider plugins are NOT run here — they ride `node scan.mjs` via a
- * `provider: <id>` entry in portals.yml. Keeping ingest/search/notify/export
+ * `provider: <id>` entry in portals.yml. Keeping ingest/search/enrich/notify/export
  * behind this explicit CLI is deliberate: a plain `node scan.mjs` never silently
  * hits email/Notion/a paid API, and this file (not the plugin) OWNS every write
  * to the web-facing data files, so a plugin can't break their format.
@@ -252,7 +253,12 @@ async function cmdRun(args) {
   }
 
   // Pick the hook: explicit 2nd arg, else the single runnable hook.
-  let hook = positional[1] && HOOK_KINDS.includes(positional[1]) ? positional[1] : null;
+  // `enrich` is newer than the others, so `run <id> enrich` may be a query or a
+  // message for a plugin without that hook. Not for ingest or export: they take
+  // no text and would run on a mistyped hook name.
+  const enrichIsText = !manifest.hooks.includes('enrich') && runnable.length === 1 && ['search', 'notify'].includes(runnable[0]);
+  const namesHook = HOOK_KINDS.includes(positional[1]) && !(positional[1] === 'enrich' && enrichIsText);
+  let hook = namesHook ? positional[1] : null;
   const hookArgStart = hook ? 2 : 1;
   if (!hook) {
     if (runnable.length === 1) hook = runnable[0];
@@ -314,6 +320,31 @@ async function cmdRun(args) {
     return;
   }
 
+  if (hook === 'enrich') {
+    const urls = positional.slice(hookArgStart);
+    const [url] = urls;
+    if (urls.length !== 1 || !/^https?:\/\/\S+$/i.test(url) || !URL.canParse(url)) {
+      console.error(`enrich needs exactly one posting URL: node plugins.mjs run ${id} enrich "<url>"`);
+      process.exit(1);
+    }
+    const results = filterResultsForId(await runHook('enrich', url, { root: ROOT, dataRoot: DATA_ROOT, dryRun, pluginId: id }), id);
+    exitIfPluginDidNotRun(results, id, 'enrich');
+    let failed = false;
+    for (const r of results) {
+      try {
+        if (!r.ok) throw new Error(r.error);
+        const facts = formatFacts(r.result);
+        if (facts) console.log(`${r.id} enrich: ${facts}${dryRun ? ' (--dry-run)' : ''}`);
+        else console.log(dryRun ? `${r.id} enrich: no result (--dry-run).` : `${r.id} enrich: nothing known for this posting.`);
+      } catch (err) {
+        console.error(`${r.id} enrich failed: ${err.message}`);
+        failed = true;
+      }
+    }
+    if (failed) process.exit(1);
+    return;
+  }
+
   if (hook === 'export') {
     const snapshot = buildSnapshot();
     // Export upserts one-by-one over the network (query + create/update per
@@ -353,6 +384,18 @@ async function cmdRun(args) {
     if (failed) process.exit(1);
     return;
   }
+}
+
+/** An enrich result as one line of JSON, or null when the plugin knows nothing. Throws on anything else. */
+function formatFacts(result) {
+  if (result === null) return null;
+  // A Map or a class instance would print as {} or lose fields without a word.
+  const proto = typeof result === 'object' ? Object.getPrototypeOf(result) : undefined;
+  if (proto !== Object.prototype && proto !== null) throw new Error('expected an object of facts or null');
+  // Its own toJSON can still turn the facts into something else.
+  const text = JSON.stringify(result);
+  if (!text?.startsWith('{')) throw new Error('expected an object of facts or null');
+  return text;
 }
 
 // An empty result list means the selected plugin never ran. The integrity

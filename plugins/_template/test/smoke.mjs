@@ -9,7 +9,7 @@ import path from 'node:path';
 import hooks from '../index.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const KINDS = ['provider', 'ingest', 'search', 'notify', 'export'];
+const KINDS = ['provider', 'ingest', 'search', 'enrich', 'notify', 'export'];
 
 const manifest = JSON.parse(readFileSync(path.join(here, '..', 'manifest.json'), 'utf8'));
 // The literal import above no longer follows manifest.entry: catch a plugin

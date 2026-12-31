@@ -34,7 +34,7 @@ body:
     id: hooks
     attributes:
       label: Hooks + keys + hosts
-      description: Which hooks (provider/ingest/search/notify/export), which env keys it needs, which hosts it talks to.
+      description: Which hooks (provider/ingest/search/enrich/notify/export), which env keys it needs, which hosts it talks to.
     validations:
       required: true
   - type: checkboxes
