@@ -965,7 +965,7 @@ export function relatePostingLanguageKeys(a, b) {
   return a.language && b.language ? 'distinct' : 'one-sided-language';
 }
 
-export const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com|jobs\.jobvite\.com|[\w-]+\.teamtailor\.com|[\w-]+\.recruitee\.com)$/;
+export const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com|jobs\.jobvite\.com|[\w-]+\.teamtailor\.com|[\w-]+\.recruitee\.com|[\w-]+\.breezy\.hr|ats\.rippling\.com|[\w-]+\.pinpointhq\.com)$/;
 
 /**
  * Two normalizeUrl() keys that canonicalJobKey() reads as one posting: an id
@@ -1251,6 +1251,15 @@ export function canonicalJobKey(raw) {
   }
   if (/\.teamtailor\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/jobs\/\d+[^/]*)\/applications\/new$/, '$1');
+  }
+  if (/\.breezy\.hr$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^(\/p\/[^/]+)\/apply$/, '$1');
+  }
+  if (out.hostname === 'ats.rippling.com') {
+    out.pathname = out.pathname.replace(/^(\/[^/]+\/jobs\/[^/]+)\/apply$/, '$1');
+  }
+  if (/\.pinpointhq\.com$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/postings\/[^/]+)\/applications\/new$/, '$1');
   }
   return out.toString();
 }
