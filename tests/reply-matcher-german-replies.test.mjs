@@ -23,6 +23,8 @@ const REJECTED = [
   'Leider können wir Ihre Bewerbung ohne Angabe von Gründen nicht berücksichtigen.',
   'Vielen Dank für das nette Gespräch. Leider müssen wir Ihnen absagen.',
   'Leider haben wir keine positive Nachricht für Sie.',
+  'Betreffend Ihre Bewerbung müssen wir Ihnen leider absagen.',
+  'Die Stelle ist inzwischen besetzt. Wir wünschen Ihnen viel Erfolg bei weiteren Vorstellungsgesprächen.',
   'Wir bedauern, dass wir Sie im weiteren Auswahlverfahren nicht berücksichtigen können.',
   'Deine Bewerbung hat es leider nicht in die engere Auswahl geschafft.',
   'Wir müssen Ihnen leider absagen.',
@@ -76,6 +78,9 @@ const NEITHER = [
   'Wir haben uns für einen anderen Bewerber noch nicht entschieden.',
   'Bitte haben Sie Verständnis dafür dass wir unvollständige Unterlagen nicht berücksichtigen.',
   'Wir können Ihnen keine Absage erteilen.',
+  'Leider können Sie für einen früheren Gesprächstermin nicht berücksichtigt werden. Ihr vereinbarter Termin bleibt bestehen.',
+  'Leider können wir Sie für einen früheren Termin nicht berücksichtigen.',
+  'Wir haben noch keine positive Rückmeldung für Sie von der Fachabteilung erhalten und bitten Sie um Geduld.',
   'Bei fehlenden Unterlagen können wir Ihre Bewerbung nicht berücksichtigen.',
   'Ihre Bewerbung kann ohne Zeugnisse nicht berücksichtigt werden. Bitte senden Sie diese nach.',
   'Wir müssen Ihnen absagen, aber nur wenn Ihre Unterlagen fehlen.',
@@ -111,7 +116,15 @@ test('a receipt with an English invitation from an unnamed sender is an Intervie
 
 test('a German invitation from an unnamed sender is not filed away as a receipt', () => {
   const reply = classifyReply({ from: 'noreply@acme.example', subject: 'Ihre Bewerbung', body_snippet: 'Wir haben Ihre Bewerbung erhalten. Wir laden Sie herzlich zu einem Kennenlerngespräch ein.' });
-  assert.notEqual(reply.suggestedTrackerUpdate, 'none');
+  assert.equal(reply.type, 'Unknown');
+  assert.equal(reply.suggestedTrackerUpdate, 'Needs Review');
+});
+
+test('a request in the body outranks a receipt in the subject', () => {
+  for (const body_snippet of ['Bitte senden Sie uns Ihre Zeugnisse.', 'Wir haben Ihre Bewerbung erhalten. Bitte senden Sie uns Ihre Zeugnisse.']) {
+    const reply = classifyReply({ from: 'noreply@acme.example', subject: 'Eingangsbestätigung', body_snippet });
+    assert.equal(reply.suggestedTrackerUpdate, 'Needs Review', body_snippet);
+  }
 });
 
 test('a long hostile text stays fast', () => {
