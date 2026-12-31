@@ -22,8 +22,11 @@
 // from a tested core script is a follow-up once both call sites are stable).
 export const SKILL_TOKENS = [
   // Languages
-  'JavaScript', 'TypeScript', 'Python3', 'Python', 'Ruby', 'Java', 'Golang', 'Rust', 'PHP',
-  'Kotlin', 'Swift', 'Scala', 'Elixir', 'C\\+\\+', 'C#', 'C Sharp', '\\.NET', 'dotnet', 'SQL',
+  'JavaScript', 'TypeScript', 'Python3', 'Python', 'Ruby', 'Java', 'Golang', 'PHP',
+  'Kotlin', 'Elixir', 'C\\+\\+', 'C#', 'C Sharp', '\\.NET', 'dotnet', 'SQL',
+  // Rust, Swift and Scala are ordinary words too ("rust" calm, "a swift
+  // response", "breed scala"); they live in AMBIGUOUS_SKILL_PATTERN below and
+  // need the capital letter, like Go and Excel.
   // Frontend / frameworks
   // A bare "Vue" is also the French noun ("une vue d'ensemble", "vue sur la mer",
   // "point de vue"), so it does not match before d/de/des/du/sur or after a
@@ -38,8 +41,10 @@ export const SKILL_TOKENS = [
   // "Next JS", "Node JS", "React JS", "Vue JS" and a bare "Vue" are how many
   // postings write these frameworks. Unlisted, the space splits the name in
   // jd-skill-gap ("Next", "JS"), and a CV that writes "Next.js" then misses it.
-  'React Native', 'ReactJS', 'React JS', 'React', 'Angular', 'Vue\\.?js', 'Vue JS', '(?:Vue(?=\\s+\\d)|(?<!\\b(?:de|du|des|une|un|la|le|les|cette|ce|cet|mon|ma|ton|ta|son|sa|par|bon|bonne|beau|bel|belle|nouveau|nouvel|nouvelle|meilleur|meilleure|autre|tout|toute|m\\u00eame|meme|seul|seule|petit|petite|grand|grande|premier|premi\\u00e8re|premiere)\\s+)Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w))))', 'Svelte', 'Next\\.?js', 'Next JS',
-  'Django', 'Flask', 'FastAPI', 'Rails', 'Laravel', 'Symfony', 'Spring',
+  'React Native', 'ReactJS', 'React JS', 'Angular', 'Vue\\.?js', 'Vue JS', '(?:Vue(?=\\s+\\d)|(?<!\\b(?:de|du|des|une|un|la|le|les|cette|ce|cet|mon|ma|ton|ta|son|sa|par|bon|bonne|beau|bel|belle|nouveau|nouvel|nouvelle|meilleur|meilleure|autre|tout|toute|m\\u00eame|meme|seul|seule|petit|petite|grand|grande|premier|premi\\u00e8re|premiere)\\s+)Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w))))', 'Svelte', 'Next\\.?js', 'Next JS',
+  'Django', 'Flask', 'FastAPI', 'Laravel', 'Symfony',
+  // Rails, Spring and React are also common words ("payment rails", "spring
+  // into action", "react to incidents"); see AMBIGUOUS_SKILL_PATTERN below.
   'Node\\.?js', 'NodeJS', 'Node JS', 'ASP\\.NET',
   // Data stores
   'MongoDB', 'Mongo', 'MySQL', 'PostgreSQL', 'Postgres', 'Redis', 'Elasticsearch',
@@ -51,7 +56,9 @@ export const SKILL_TOKENS = [
   'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'Git', 'CI/CD', 'CICD',
   'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest', 'Linux',
   // Data / ML / AI
-  'PyTorch', 'TensorFlow', 'scikit-learn', 'Scikit Learn', 'Pandas', 'NumPy', 'Spark', 'PySpark',
+  'PyTorch', 'TensorFlow', 'scikit-learn', 'Scikit Learn', 'Pandas', 'NumPy', 'PySpark',
+  // Spark is the everyday verb and noun too ("spark your career"); see
+  // AMBIGUOUS_SKILL_PATTERN below.
   'Airflow', 'dbt', 'MLOps', 'MLflow', 'LangChain', 'LlamaIndex',
   'Hugging Face', 'RAG', 'LLMs?', 'Prompt Engineering',
   'Machine Learning', 'Computer Vision', 'NLP',
@@ -343,6 +350,78 @@ function isExcelProficiency(afterAt) {
   return !qualifier || hasExcelFeature(continuation.slice(qualifier[0].length));
 }
 
+// Rails, Swift, Rust, Scala, Spark, Spring and React are ordinary words as
+// often as they are skill names ("payment rails", "a swift response", "in alle
+// rust", "een breed scala", "spark your career", "spring into action", "react
+// to incidents"), so they cannot join the case-insensitive token list: a
+// posting that never asks for one of them still got the skill. Like 'Go' and
+// 'Excel' above they are matched in a CASE-SENSITIVE pass instead, and the
+// canonicalize() map still resolves the lowercase spelling of a listed skill
+// (a CV Skills list that writes "react") to its display name.
+const AMBIGUOUS_SKILL_PATTERN = /(?<!\w)(?:Rails|Swift|Rust|Scala|Spark|Spring|React)(?!\w)/g;
+
+// Clear pairs where a posting writes the skill in lowercase, and only that
+// skill fits ("ruby on rails", "apache spark", "swift language", "spring
+// boot"). These count in any case, the way the token list would have.
+const AMBIGUOUS_SKILL_PHRASES = [
+  [/ruby[ \t]+on[ \t]+rails/gi, 'Rails'],
+  [/apache[ \t]+spark/gi, 'Spark'],
+  [/spring[ \t]+boot/gi, 'Spring'],
+  [/spring[ \t]+framework/gi, 'Spring'],
+  [/swift[ \t]+language/gi, 'Swift'],
+  [/rust[ \t]+language/gi, 'Rust'],
+  [/scala[ \t]+language/gi, 'Scala'],
+];
+
+// Where grammar capitalizes the first word of a sentence or list item, the
+// capital says nothing about meaning ("Swift and friendly communication",
+// "Spark your career", "React to incidents quickly"), the same problem
+// GO_VERB_OPENER and EXCEL_VERB_OPENER handle. There the word counts as the
+// skill only when what follows names the technology: a list separator or the
+// end ("Swift, Rust", "React."), a capitalized continuation ("Spring Boot",
+// "React Native", "Rust language"), "is"/"are" ("Swift is a plus"), "and"/
+// "or" before another skill ("Swift and Python"), or a technical qualifier.
+const AMBIGUOUS_SKILL_OPENER = new RegExp(
+  String.raw`${SENTENCE_START}(Rails|Swift|Rust|Scala|Spark|Spring|React)(?!\w)`, 'gm'
+);
+const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|framework|frameworks|skills?|runtime|toolchain|compiler|library|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine)\b/i;
+
+function isProseAmbiguousOpener(text, wordEnd) {
+  const after = text.slice(wordEnd);
+  if (!after || /^[^\w\s]/.test(after)) return false; // end of text or a list separator
+  const first = /^[ \t]+(\S+)/.exec(after);
+  if (!first) return false; // end of line: a list entry
+  const next = first[1];
+  if (/^[A-Z]/.test(next)) return false; // Spring Boot, Rust language, Swift 5?
+  if (/^[0-9]/.test(next)) return true; // Spring 2026, not the framework
+  const word = next.toLowerCase().replace(/[^\p{L}\p{N}-]+$/u, '');
+  if (/^(?:is|are)$/.test(word)) return false;
+  if (/^(?:and|or)$/.test(word)) {
+    const rest = after.slice(first[0].length);
+    const second = /^[ \t]+(\S+)/.exec(rest);
+    return Boolean(second) && !/^[A-Z0-9]/.test(second[1]) && !/^[^\w\s]/.test(second[1]);
+  }
+  return !AMBIGUOUS_SKILL_QUALIFIER.test(word);
+}
+
+// The skill names from AMBIGUOUS_SKILL_PATTERN found in `text`, with the
+// sentence-opening prose uses left out.
+function ambiguousSkillsIn(text) {
+  const prose = new Set();
+  for (const m of text.matchAll(AMBIGUOUS_SKILL_OPENER)) {
+    const wordEnd = m.index + m[0].length;
+    if (isProseAmbiguousOpener(text, wordEnd)) prose.add(wordEnd - m[1].length);
+  }
+  const found = [];
+  for (const m of text.matchAll(AMBIGUOUS_SKILL_PATTERN)) {
+    if (prose.has(m.index)) continue;
+    // React Native is its own skill token; it must not also count as React.
+    if (m[0] === 'React' && /^[ \t]+Native\b/.test(text.slice(m.index + m[0].length))) continue;
+    found.push(m[0]);
+  }
+  return found;
+}
+
 // 'Fine-tuning' is not in the list either, and case can't separate it from
 // prose the way it does for 'Go': "fine-tuning LLMs" is the skill, while
 // "Fine-tuning the funnel" and "fine-tuning Postgres queries" are everyday
@@ -439,6 +518,11 @@ export const CANONICAL = {
   // PySpark is Spark's Python API, not a separate engine: a CV that lists it
   // knows Spark, so without this alias upskill reported Spark as a gap for it.
   'pyspark': 'Spark',
+  // Everyday-word skill names removed from SKILL_TOKENS: the extractor needs
+  // the capital letter (AMBIGUOUS_SKILL_PATTERN), but canonicalize() still
+  // resolves the lowercase spelling of a skill a CV or JD explicitly lists.
+  'rails': 'Rails', 'swift': 'Swift', 'rust': 'Rust', 'scala': 'Scala',
+  'spark': 'Spark', 'spring': 'Spring', 'react': 'React',
   'large language model': 'LLMs', 'large language models': 'LLMs',
   'retrieval-augmented generation': 'RAG', 'retrieval augmented generation': 'RAG',
   'natural language processing': 'NLP',
@@ -568,6 +652,11 @@ export function extractSkills(text) {
   const found = new Set();
   for (const m of text.matchAll(SKILL_PATTERN)) {
     found.add(canonicalize(m[0]));
+  }
+  for (const s of ambiguousSkillsIn(text)) found.add(s);
+  for (const [pattern, skill] of AMBIGUOUS_SKILL_PHRASES) {
+    if (pattern.test(text)) found.add(skill);
+    pattern.lastIndex = 0;
   }
   if (GO_SKILL_PATTERN.test(text.replace(GO_VERB_OPENER, ' '))) found.add('Go');
   if (SAFE_CERT_PATTERN.test(text)) found.add('SAFe');
