@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
-import { getBash, rmSync } from '../helpers.mjs';
+import { getBash, installHeadlessLaunch, rmSync } from '../helpers.mjs';
 
 export const SRC = readFileSync(new URL('../../batch/batch-runner.sh', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
@@ -30,6 +30,7 @@ export function runBatch({ offers, args = [], src = SRC, rateLimitFirst = true }
     const binDir = join(dir, 'bin');
     for (const d of [batchDir, binDir, join(dir, 'live'), join(dir, 'reports'), join(dir, 'data')]) mkdirSync(d, { recursive: true });
     writeFileSync(join(batchDir, 'batch-runner.sh'), src);
+    installHeadlessLaunch(dir);
     chmodSync(join(batchDir, 'batch-runner.sh'), 0o755);
     writeFileSync(join(batchDir, 'batch-prompt.md'), 'Fixture prompt for {{URL}}\n');
     writeFileSync(join(batchDir, 'batch-input.tsv'), ['id\turl\tsource\tnotes', ...Array.from({ length: offers }, (_, i) => `${i + 1}\thttps://example.com/${i + 1}\tfixture\t-`)].join('\n') + '\n');

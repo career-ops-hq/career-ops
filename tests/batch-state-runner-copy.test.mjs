@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ROOT, getBash, rmSync } from './helpers.mjs';
+import { ROOT, getBash, installHeadlessLaunch, rmSync } from './helpers.mjs';
 
 // reserve-report-num.mjs and merge-tracker.mjs read the file
 // CAREER_OPS_BATCH_STATE names. The runner wrote its state beside the script but
@@ -17,6 +17,7 @@ test('CAREER_OPS_BATCH_STATE names the state file the runner writes', () => {
     mkdirSync(runner);
     copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(runner, 'batch-runner.sh'));
     copyFileSync(join(ROOT, 'path-resolver.mjs'), join(root, 'path-resolver.mjs'));
+    installHeadlessLaunch(root);
     writeFileSync(join(runner, 'batch-prompt.md'), 'Test prompt');
     writeFileSync(join(runner, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/jobs/1\ttest\tfirst\n');
     const envDump = join(root, 'reserve-env');

@@ -1,6 +1,6 @@
 // tests/company-scope.test.mjs — batch/company-scope.mjs picks the rows of a
 // `--company` run, and batch-runner.sh --dry-run honours it before --limit.
-import { pass, fail, rmSync, getBash, linkNodeModules, ROOT, NODE } from './helpers.mjs';
+import { pass, fail, rmSync, getBash, linkNodeModules, ROOT, NODE, installHeadlessLaunch } from './helpers.mjs';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, cpSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join, delimiter } from 'node:path';
@@ -70,6 +70,7 @@ if (!bash) {
     const batch = join(work, 'batch');
     mkdirSync(batch, { recursive: true });
     for (const f of ['batch-runner.sh', 'company-scope.mjs', 'batch-prompt.md']) cpSync(join(ROOT, 'batch', f), join(batch, f));
+    installHeadlessLaunch(join(batch, '..'));
     chmodSync(join(batch, 'batch-runner.sh'), 0o755);
     for (const d of ['lib']) cpSync(join(ROOT, d), join(work, d), { recursive: true });
     // company-scope.mjs imports normalizeCompany from tracker-utils.mjs (and its siblings)

@@ -33,6 +33,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
+import { WORKERS } from '../lib/headless-launch.mjs';
 import { listTree } from '../lib/walk-tree.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -168,14 +169,10 @@ const csv = (text) => text.split(/,\s*|\s+or\s+/).map((s) => s.replace(/[`\s]|\(
 
 test('5. batch-runner.sh, its help and modes/batch.md list the same --cli values', () => {
   const runner = read('batch/batch-runner.sh');
-  const binaryCase = runner.match(/local cli_cmd\n\s*case "\$CLI" in\n([\s\S]*?)\n\s*esac/)?.[1];
-  assert.ok(binaryCase, 'could not find the cli_cmd case in batch/batch-runner.sh');
-  const dispatched = [...binaryCase.matchAll(/^\s*([a-z]+)\)/gm)].map((m) => m[1]).sort();
-  const supported = csv(runner.match(/Unknown --cli '\$CLI'\. Supported: ([^"]+)"/)?.[1] ?? '');
+  const dispatched = Object.keys(WORKERS.batch).sort();
   const help = csv(runner.match(/--cli NAME\s+Agent CLI to use: ([^\n]+)/)?.[1] ?? '');
   const documented = csv(read('modes/batch.md').match(/`--cli NAME` — worker CLI: ([^.]+)\./)?.[1] ?? '');
-  assert.ok(dispatched.length >= 2, `parsed ${dispatched.length} CLIs from the cli_cmd case`);
-  assert.deepEqual(supported, dispatched, 'the "Unknown --cli" error message');
+  assert.ok(dispatched.length >= 2, `lib/headless-launch.mjs lists ${dispatched.length} batch CLIs`);
   assert.deepEqual(help, dispatched, 'the --cli line in batch-runner.sh --help');
   assert.deepEqual(documented, dispatched, 'the --cli line in modes/batch.md');
 });

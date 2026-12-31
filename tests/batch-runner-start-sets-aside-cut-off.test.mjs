@@ -18,7 +18,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ROOT, getBash, ownRootEnv, rmSync } from './helpers.mjs';
+import { ROOT, getBash, installHeadlessLaunch, ownRootEnv, rmSync } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const noModes = (process.platform === 'win32' || process.getuid?.() === 0) && 'file modes do not apply';
@@ -39,6 +39,7 @@ function start(states, { leftovers = ['2', '002-globex'], reports = [REPORT], li
     const additions = join(batch, 'tracker-additions');
     for (const dir of [additions, bin, join(root, 'reports')]) mkdirSync(dir, { recursive: true });
     copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+    installHeadlessLaunch(root);
     writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
     writeFileSync(join(batch, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/1\ttest\t-\n');
     writeFileSync(join(batch, 'batch-state.tsv'), [HEADER, row('1', 'completed'), ...states, ''].join('\n'));

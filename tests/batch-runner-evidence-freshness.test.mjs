@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
-import { getBash, rmSync } from './helpers.mjs';
+import { getBash, rmSync, installHeadlessLaunch } from './helpers.mjs';
 
 const SRC = readFileSync(new URL('../batch/batch-runner.sh', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const SECTION = '## Runtime: GitHub evidence freshness';
@@ -34,6 +34,7 @@ function runBatch(status, { mode = 'full' } = {}) {
     for (const d of [batchDir, binDir, captureDir, join(dir, 'reports'), join(dir, 'data')]) mkdirSync(d, { recursive: true });
 
     writeFileSync(join(batchDir, 'batch-runner.sh'), SRC);
+    installHeadlessLaunch(join(batchDir, '..'));
     chmodSync(join(batchDir, 'batch-runner.sh'), 0o755);
     writeFileSync(join(batchDir, 'batch-prompt.md'), '# Fixture batch worker prompt\n\nURL: {{URL}}\nBatch ID: {{ID}}\n');
     writeFileSync(join(batchDir, 'batch-prompt-match.md'), '# Fixture match worker prompt\n\nURL: {{URL}}\nBatch ID: {{ID}}\n');

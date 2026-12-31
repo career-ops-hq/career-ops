@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { NODE, ROOT, fail, getBash, pass, rmSync } from './helpers.mjs';
+import { NODE, ROOT, fail, getBash, installHeadlessLaunch, pass, rmSync } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 console.log('\nmerge-tracker — the row of a failed batch offer is refused without a report link');
@@ -78,6 +78,7 @@ check('only the failed offer\'s own file is refused', (ws) => {
 
 check('the real batch runner: three ways to fail after writing a SKIP row leave the tracker alone', ({ dir, list, tracked }) => {
   writeFileSync(join(dir, 'batch/batch-runner.sh'), readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n'));
+  installHeadlessLaunch(dir);
   writeFileSync(join(dir, 'batch/batch-prompt.md'), 'Fixture prompt\n');
   writeFileSync(join(dir, 'batch/batch-input.tsv'), `id\turl\tsource\tnotes\n${[1, 2, 3, 4].map((id) => `${id}\thttps://jobs.example.test/${id}\ttest\tfixture\n`).join('')}`);
   writeFileSync(join(dir, 'reserve-report-num.mjs'), [

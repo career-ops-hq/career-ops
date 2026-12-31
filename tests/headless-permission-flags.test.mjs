@@ -39,10 +39,11 @@ const AUTO_APPROVE = [
  *  added to an allowed file must fail too. Changing a line here is a
  *  permission change: it needs the same review as the spawner itself. */
 const KNOWN = new Map([
-  // pdf worker under claude -p — the gap #2876 tracks; the fix is the harness rendering the PDF, not a flag.
-  ['batch-tailor.mjs', { '--dangerously-skip-permissions': 1 }],
-  // evaluate worker under claude -p and grok -p — tracked in #2876.
-  ['batch/batch-runner.sh', { '--dangerously-skip-permissions': 1, '--always-approve': 1 }],
+  // Both grants live in the per-CLI launch table that batch-tailor.mjs and
+  // batch/batch-runner.sh read. tailor (batch-tailor's pdf worker) under claude:
+  // the gap #2876 tracks, and the fix is the harness rendering the PDF, not a
+  // flag. batch (batch-runner's evaluate worker) under claude and grok: also #2876.
+  ['lib/headless-launch.mjs', { '--dangerously-skip-permissions': 2, '--always-approve': 1 }],
   // Not a spawner: names the Codex flags in order to refuse them.
   ['web/src/lib/cli-fencing.mjs', { '--dangerously-bypass-approvals-and-sandbox': 1, '--yolo': 1, '--full-auto': 1 }],
 ]);
@@ -115,8 +116,8 @@ const hits = discover();
 test('the scan sees the spawners it is meant to see', () => {
   // Without this, a walk that silently skipped batch/ (or a regex that stopped
   // matching) would pass by finding nothing at all.
-  assert.ok(hits.has('batch-tailor.mjs'),
-    `batch-tailor.mjs not discovered — found: ${[...hits.keys()].join(', ') || '(none)'}`);
+  assert.ok(hits.has('lib/headless-launch.mjs'),
+    `lib/headless-launch.mjs not discovered — found: ${[...hits.keys()].join(', ') || '(none)'}`);
 });
 
 test('no file outside KNOWN passes a blanket auto-approve flag', () => {

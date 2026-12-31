@@ -14,7 +14,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFi
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { ROOT, getBash, ownRootEnv, rmSync } from './helpers.mjs';
+import { ROOT, getBash, ownRootEnv, rmSync, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const STATE_HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n';
@@ -33,6 +33,7 @@ function fixture(edit, { offers = ['a', 'b'], state = '', recovery = '', editOn 
   const file = (name) => join(root, name);
   for (const dir of ['batch', 'bin', 'data', 'reports']) mkdirSync(file(dir));
   copyFileSync(join(ROOT, 'batch/batch-runner.sh'), file('batch/batch-runner.sh'));
+  installHeadlessLaunch(root);
   writeFileSync(file('batch/batch-prompt.md'), 'Test prompt');
   writeFileSync(file('batch/batch-input.tsv'), queue(...offers));
   if (state) writeFileSync(file('batch/batch-state.tsv'), STATE_HEADER + state);
@@ -43,7 +44,7 @@ function fixture(edit, { offers = ['a', 'b'], state = '', recovery = '', editOn 
   if (editOn === 'blacklist') {
     writeFileSync(file('data/blacklist.md'), '');
     // Without the resolver the runner has no list, and so no blacklist check.
-    mkdirSync(file('lib'));
+    mkdirSync(file('lib'), { recursive: true });
     writeFileSync(file('lib/blocklist-path.mjs'), `export * from ${JSON.stringify(pathToFileURL(join(ROOT, 'lib/blocklist-path.mjs')).href)};\n`);
     writeFileSync(file('batch/company-scope.mjs'), "export const companyOfNotes = () => '';\n");
     writeFileSync(file('scan.mjs'), [

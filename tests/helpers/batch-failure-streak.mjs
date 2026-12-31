@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { getBash, rmSync } from '../helpers.mjs';
+import { getBash, rmSync, installHeadlessLaunch } from '../helpers.mjs';
 import { SRC as source } from './batch-runner-fixture.mjs';
 
 // Fills `dir` and returns the function that runs the runner there.
@@ -20,6 +20,7 @@ function runnerIn(dir) {
   };
   mkdirSync(join(dir, 'batch'));
   writeFileSync(join(dir, 'batch/batch-runner.sh'), source);
+  installHeadlessLaunch(dir);
   writeFileSync(join(dir, 'batch/batch-prompt.md'), 'Fixture prompt');
   writeFileSync(join(dir, 'reserve-report-num.mjs'), [
     'import { readFileSync, writeFileSync } from "node:fs";',

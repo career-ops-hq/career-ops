@@ -10,6 +10,7 @@ import path from 'node:path';
 import { ROOT } from './helpers.mjs';
 import { startEvaluation } from '../capture-server.mjs';
 import { CAPTURE_EVAL_CLIS, runMergeTracker } from '../lib/capture-evaluation.mjs';
+import { WORKERS, cliBin, headlessCommand } from '../lib/headless-launch.mjs';
 import { EVALUATION_GATE_INSTRUCTION } from '../lib/evaluation-gate.mjs';
 import { AGENT_CLIS } from '../lib/agent-cli.mjs';
 import { JD_ARCHIVE_HEADING } from '../lib/jd-archive-section.mjs';
@@ -108,7 +109,7 @@ const log = (root) => readFileSync(path.join(root, 'data', 'capture-evals.log'),
 // --- no write power under Claude Code or Codex --------------------------------
 
 test('the Claude worker is denied every write-capable tool and loads no MCP server', () => {
-  const args = CAPTURE_EVAL_CLIS.claude.args({ prompt: 'p', dataRoot: '/d', codeRoot: '/d' });
+  const args = headlessCommand({ worker: 'evaluate', cli: 'claude', prompt: 'p' }).args;
   const value = (flag) => args[args.indexOf(flag) + 1].split(',');
   for (const tool of WRITE_TOOLS) {
     assert.ok(value('--disallowedTools').includes(tool), `${tool} is denied`);
@@ -125,18 +126,18 @@ test("the Claude worker's deny list covers the web's write-capable tools", async
     return;
   }
   const { WRITE_CAPABLE_TOOLS } = await import('../web/src/lib/claude-invocation.mjs');
-  const args = CAPTURE_EVAL_CLIS.claude.args({ prompt: 'p', dataRoot: '/d', codeRoot: '/d' });
+  const args = headlessCommand({ worker: 'evaluate', cli: 'claude', prompt: 'p' }).args;
   const denied = args[args.indexOf('--disallowedTools') + 1].split(',');
   for (const tool of WRITE_CAPABLE_TOOLS) assert.ok(denied.includes(tool), `${tool} is denied`);
 });
 
 test('the Claude worker can read the checkout in a split install', () => {
-  const args = CAPTURE_EVAL_CLIS.claude.args({ prompt: 'p', dataRoot: '/data', codeRoot: '/code' });
+  const args = headlessCommand({ worker: 'evaluate', cli: 'claude', prompt: 'p', addDir: '/code' }).args;
   assert.equal(args[args.indexOf('--add-dir') + 1], '/code');
 });
 
 test('the Codex worker runs in a read-only sandbox with approvals off', () => {
-  const args = CAPTURE_EVAL_CLIS.codex.args({ prompt: 'p', dataRoot: '/d', codeRoot: '/d' });
+  const args = headlessCommand({ worker: 'evaluate', cli: 'codex', prompt: 'p' }).args;
   const exec = args.indexOf('exec');
   assert.ok(exec > 0);
   assert.deepEqual(args.slice(args.indexOf('--ask-for-approval'), args.indexOf('--ask-for-approval') + 2), ['--ask-for-approval', 'never']);
@@ -181,14 +182,16 @@ test('the Claude worker starts in the data root', async () => {
 
 test('every CLI without a read-only fence still runs the detached auto-pipeline session', () => {
   const root = scratch();
-  const others = AGENT_CLIS.filter((c) => !Object.hasOwn(CAPTURE_EVAL_CLIS, c));
+  // The CLIs barred from a headless evaluation are refused
+  // (tests/capture-server-headless-argv.test.mjs).
+  const others = AGENT_CLIS.filter((c) => Object.hasOwn(WORKERS.evaluate, c) && !Object.hasOwn(CAPTURE_EVAL_CLIS, c));
   assert.ok(others.includes('opencode'));
   for (const cli of others) {
     const calls = [];
     // No jdText: these CLIs evaluate a URL-only capture too.
     const started = startEvaluation({ url: URL, dataRoot: root, cli, platform: 'linux', spawnFn: fakeSpawn(calls, { hang: true }) });
     assert.equal(started.started, true, `${cli}: ${started.reason}`);
-    assert.equal(calls[0].bin, cli);
+    assert.equal(calls[0].bin, cliBin(cli));
     assert.deepEqual(calls[0].args, [cli === 'opencode' ? 'run' : '-p', `career-ops auto-pipeline ${URL} - load the career-ops skill first`]);
     assert.equal(calls[0].options.detached, true);
     assert.equal(calls[0].options.cwd, root);

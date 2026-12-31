@@ -4,7 +4,7 @@
 // The detection block and the skip handler are extracted from the script and run
 // against a stub browser-extract.mjs, so the test and the implementation cannot
 // drift apart and no browser, network or model is involved.
-import { pass, fail, rmSync, getBash } from './helpers.mjs';
+import { pass, fail, rmSync, getBash, installHeadlessLaunch } from './helpers.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, chmodSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -274,6 +274,7 @@ if (!bash || !detect || !act) {
     const proj = join(work, 'cli');
     mkdirSync(join(proj, 'batch'), { recursive: true });
     writeFileSync(join(proj, 'batch', 'batch-runner.sh'), SRC);
+    installHeadlessLaunch(proj);
     chmodSync(join(proj, 'batch', 'batch-runner.sh'), 0o755);
     writeFileSync(join(proj, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n');
     writeFileSync(join(proj, 'batch', 'batch-prompt.md'), '# prompt\n');

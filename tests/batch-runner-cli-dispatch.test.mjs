@@ -16,7 +16,8 @@
 // on PATH, so the test and the implementation cannot drift apart. The static
 // check guards the idiom on platforms whose bash would not reproduce the bug.
 import { pass, fail, rmSync, getBash } from './helpers.mjs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { dispatchBlock, dispatchPrelude } from './helpers/batch-dispatch.mjs';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
 import { join, dirname, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -29,15 +30,10 @@ console.log('\nbatch-runner.sh — --cli worker dispatch (PR #738)');
 
 // ── static checks ───────────────────────────────────────────────────────────
 
-const dispatchBlock = (() => {
-  const m = SRC.match(/  local full_prompt=""\n  local -a model_args=\(\)\n[\s\S]*?\n    esac\n/);
-  return m ? m[0] : null;
-})();
-
 if (dispatchBlock) {
-  pass('found the non-claude dispatch block (full_prompt/model_args → case "$CLI")');
+  pass('found the worker dispatch block (task_file/model_args → headless-launch.mjs → run_worker)');
 } else {
-  fail('could not find the non-claude dispatch block in batch/batch-runner.sh — this test needs updating');
+  fail('could not find the worker dispatch block in batch/batch-runner.sh — this test needs updating');
 }
 
 // A bare expansion is one not wrapped by the `${arr[@]+...}` guard, i.e. not
@@ -50,10 +46,12 @@ if (/(^|[^+])"\$\{model_args\[@\]\}"/m.test(SRC)) {
   fail('model_args is not expanded at all — --model would be silently ignored for opencode');
 }
 
-if (/Unknown --cli/.test(SRC)) {
+// The supported list lives in lib/headless-launch.mjs (worker kind `batch`).
+const unknown = spawnSync(process.execPath, [join(ROOT, 'lib/headless-launch.mjs'), 'info', '--worker', 'batch', '--cli', 'pi'], { encoding: 'utf-8' });
+if (/Unknown --cli/.test(SRC) && unknown.status === 2 && /Supported: claude, opencode, gemini, qwen, grok/.test(unknown.stderr)) {
   pass('check_prerequisites rejects an unknown --cli value');
 } else {
-  fail('check_prerequisites does not reject an unknown --cli value');
+  fail(`check_prerequisites does not reject an unknown --cli value: ${unknown.status} ${unknown.stderr}`);
 }
 
 // ── execution checks ────────────────────────────────────────────────────────
@@ -87,20 +85,11 @@ if (dispatchBlock) {
 
     const buildScript = (model) => [
       'set -euo pipefail',
-      'CLI=opencode',
-      `MODEL=${JSON.stringify(model)}`,
-      'prompt="JOB PROMPT"',
-      'id=7',
-      `BATCH_DIR=${JSON.stringify(work)}`,
-      `resolved_prompt=${JSON.stringify(systemPrompt)}`,
-      `log_file=${JSON.stringify(logFile)}`,
-      // The runner declares these before the loop; mirror them so the
-      // extracted block runs in the same shape it has inside process_offer().
+      ...dispatchPrelude({ cli: 'opencode', model, batchDir: work, resolvedPrompt: systemPrompt, logFile }),
       // The block opens the retry loop (`while true; do`) and ends at the
-      // dispatch `esac`; close the loop here after a single attempt.
+      // worker launch; close the loop here after a single attempt.
       'run_worker() { "$@"; }',
       'local_wrapper() {',
-      '  local -a claude_args=(-p)',
       dispatchBlock,
       '    break',
       '  done',
