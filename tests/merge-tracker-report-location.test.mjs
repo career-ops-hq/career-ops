@@ -64,6 +64,14 @@ function merge(env, { postingLocation, tsvHead = TSV_HEAD, extra = '' } = {}) {
   assert.equal(run.status, 0, describeSpawn(run));
 }
 
+// Row 10 and the addition share one posting URL. Without it, two cities are two
+// openings (tests/tracker-same-title-other-city.test.mjs).
+function reevaluateSamePosting(env, postingLocation) {
+  const url = 'https://jobs.example.com/acme/1';
+  writeFileSync(join(env.reportsDir, '010-acme-2026-10-01.md'), `# Evaluation: Acme\n\n**URL:** ${url}\n**Score:** 3.5/5\n`);
+  merge(env, { postingLocation, tsvHead: `${TSV_HEAD}\turl`, extra: `\t${url}` });
+}
+
 const rows = (env) => readFileSync(env.tracker, 'utf-8').split('\n').filter((l) => /^\|\s*\d+\s*\|/.test(l));
 const withFixture = (header, row, fn) => {
   const env = fixture(header, row);
@@ -112,8 +120,7 @@ ok('a location in the addition wins over the report', () => {
 ok('a re-evaluation keeps a location already on the row', () => {
   const existing = '| 10 | 2026-10-01 | Acme | Solutions Engineer | Boston, MA | 3.5/5 | Applied | ❌ | [10](../reports/010-acme-2026-10-01.md) | first look |';
   withFixture(LOCATION_HEADER, existing, (env) => {
-    writeFileSync(join(env.reportsDir, '010-acme-2026-10-01.md'), '# Evaluation: Acme\n\n**Score:** 3.5/5\n');
-    merge(env, { postingLocation: '"Austin, TX"' });
+    reevaluateSamePosting(env, '"Austin, TX"');
     const all = rows(env);
     assert.strictEqual(all.length, 1);
     assert.match(all[0], /\| Solutions Engineer \| Boston, MA \|/);
@@ -162,7 +169,7 @@ for (const [yaml, expected] of [
 ok('re-evaluation terminates an existing location in Notes before its marker', () => {
   const existing = '| 10 | 2026-10-01 | Acme | Solutions Engineer | 3.5/5 | Applied | ❌ | [10](../reports/010-acme-2026-10-01.md) | first look; Location: Washington, D.C. |';
   withFixture(DEFAULT_HEADER, existing, (env) => {
-    merge(env, { postingLocation: '"Austin, TX"' });
+    reevaluateSamePosting(env, '"Austin, TX"');
     const all = rows(env);
     assert.strictEqual(all.length, 1);
     assert.match(all[0], /first look; Location: Washington, D\.C\.; Re-eval 2026-10-02 \(3\.5→4\): Strong fit/);
