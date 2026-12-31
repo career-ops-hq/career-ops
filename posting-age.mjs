@@ -23,7 +23,7 @@ const FORMS = [
   { re: new RegExp(`${LABEL}${SEP}(\\d{4})-(\\d{2})-(\\d{2})`, 'gi'), pick: (m) => [m[1], m[2], m[3]] },
   { re: new RegExp(`${LABEL}${SEP}${MONTH}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})`, 'gi'), pick: (m) => [m[3], MONTHS[m[1].slice(0, 3).toLowerCase()], m[2]] },
   { re: new RegExp(`${LABEL}${SEP}(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH}\\.?,?\\s+(\\d{4})`, 'gi'), pick: (m) => [m[3], MONTHS[m[2].slice(0, 3).toLowerCase()], m[1]] },
-  { re: new RegExp(`${LABEL}${SEP}(\\d{1,2})/(\\d{1,2})/(\\d{4})`, 'gi'), pick: (m) => [m[3], m[1], m[2]] },
+  { re: new RegExp(`${LABEL}${SEP}(\\d{1,2})/(\\d{1,2})/(\\d{4})`, 'gi'), pick: (m) => [m[3], m[1], m[2]], dayFirstFallback: true },
 ];
 
 const iso = (y, mo, d) => {
@@ -41,10 +41,10 @@ const iso = (y, mo, d) => {
 export function postingDate(text) {
   const body = String(text ?? '');
   let newest = null;
-  for (const { re, pick } of FORMS) {
+  for (const { re, pick, dayFirstFallback } of FORMS) {
     for (const m of body.matchAll(re)) {
       const [y, mo, d] = pick(m);
-      const date = iso(y, mo, d);
+      const date = iso(y, mo, d) ?? (dayFirstFallback ? iso(y, d, mo) : null);
       if (date && (!newest || date > newest)) newest = date;
     }
   }
