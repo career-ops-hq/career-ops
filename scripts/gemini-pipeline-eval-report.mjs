@@ -1,0 +1,214 @@
+#!/usr/bin/env node
+
+/**
+ * Read-only pipeline evaluation report: evaluates every pending, unchecked job
+ * in data/pipeline.md with the existing gemini-eval.mjs (--no-save) and writes
+ * a timestamped Markdown report.
+ *
+ * It reads pipeline.md, the local JD captures under jds/ and runs fetch-jd.mjs /
+ * gemini-eval.mjs; it never writes into the data root, the tracker, scan
+ * history or reports/, and never overwrites an existing report.
+ *
+ * Usage:
+ *   node scripts/gemini-pipeline-eval-report.mjs [--out <file.md>] [--limit N] [--model <id>]
+ */
+
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { isMainModule } from '../lib/is-main-module.mjs';
+import { entryLocalRef, entryPosting, entryPostingRef, pipelineEntries } from '../lib/pipeline-md.mjs';
+import { getCareerOpsRoot, resolvePipelinePath } from '../path-resolver.mjs';
+import { parseScoreSummary } from '../lib/tracker-addition.mjs';
+
+const CODE_ROOT = dirname(fileURLToPath(import.meta.url)) + '/..';
+const DEFAULT_ATTEMPTS = 3;
+const CLOSED_EXIT = 3;
+const AMBIGUOUS_EXIT = 4;
+
+/** Every pending, unchecked posting in pipeline.md, once per posting ref. */
+export function collectPendingJobs(pipelineText) {
+  const jobs = [];
+  const seen = new Set();
+  for (const entry of pipelineEntries(pipelineText)) {
+    if (entry.finished || entry.expired || entry.section === 'processed') continue;
+    const ref = entryPostingRef(entry);
+    if (!ref || seen.has(ref)) continue;
+    seen.add(ref);
+    const posting = entryPosting(entry);
+    jobs.push({
+      ref,
+      company: posting?.company || entry.cells[1] || '',
+      role: posting?.role || entry.cells[2] || '',
+      localRef: entryLocalRef(entry),
+    });
+  }
+  return jobs;
+}
+
+function firstLine(text, max = 200) {
+  const line = String(text ?? '').split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** Run a job's fetch and evaluation with bounded retries; never throws. */
+export async function evaluateJob(job, io) {
+  const attempts = io.attempts ?? DEFAULT_ATTEMPTS;
+  let jd = '';
+  if (job.localRef) {
+    const file = join(io.dataRoot, job.localRef.replace(/^local:/, ''));
+    if (!existsSync(file)) return { job, status: 'failed', stage: 'jd', error: `local JD not found: ${job.localRef}` };
+    jd = readFileSync(file, 'utf8').trim();
+    if (!jd) return { job, status: 'failed', stage: 'jd', error: `local JD is empty: ${job.localRef}` };
+  } else {
+    let last = '';
+    for (let n = 1; n <= attempts; n++) {
+      const r = await io.fetchJd(job.ref);
+      if (r.status === 0 && r.stdout.trim()) {
+        jd = r.stdout.trim();
+        break;
+      }
+      if (r.status === CLOSED_EXIT) return { job, status: 'closed', note: firstLine(r.stdout || 'posting is closed') };
+      if (r.status === AMBIGUOUS_EXIT) return { job, status: 'failed', stage: 'jd', error: 'page lists several postings' };
+      last = firstLine(r.stderr) || `fetch-jd exited ${r.status}`;
+    }
+    if (!jd) return { job, status: 'failed', stage: 'jd', error: `fetch failed after ${attempts} attempts: ${last}` };
+  }
+
+  const dir = io.makeTempDir();
+  const jdFile = join(dir, 'jd.txt');
+  writeFileSync(jdFile, jd, 'utf8');
+  try {
+    let last = '';
+    for (let n = 1; n <= attempts; n++) {
+      const r = await io.evalGemini(jdFile, job.ref);
+      if (r.status === 0) {
+        const summary = parseScoreSummary(r.stdout);
+        const score = summary?.score?.match(/^([0-9]+(?:\.[0-9]+)?)/)?.[1] ?? null;
+        if (score === null) return { job, status: 'failed', stage: 'eval', error: 'gemini-eval produced no SCORE_SUMMARY score' };
+        return { job, status: 'evaluated', score, archetype: summary.archetype || '', legitimacy: summary.legitimacy || '', report: r.stdout };
+      }
+      last = firstLine(r.stderr) || `gemini-eval exited ${r.status}`;
+    }
+    return { job, status: 'failed', stage: 'eval', error: `gemini-eval failed after ${attempts} attempts: ${last}` };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+const stamp = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+
+/** The report text. Deterministic for a given time and results. */
+export function buildReport(results, generatedAt) {
+  const counts = { evaluated: 0, failed: 0, closed: 0 };
+  for (const r of results) counts[r.status] = (counts[r.status] ?? 0) + 1;
+  const lines = [
+    '# Gemini pipeline evaluation report',
+    '',
+    `Generated: ${generatedAt.toISOString()}`,
+    `Pending jobs: ${results.length} (evaluated ${counts.evaluated}, failed ${counts.failed}, closed ${counts.closed})`,
+    '',
+    'Read-only run: pipeline data, scan history, application records and reports/ were not modified.',
+    '',
+    '| # | Company | Role | Posting | Status | Score | Notes |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+  ];
+  results.forEach((r, i) => {
+    const notes = r.status === 'evaluated' ? [r.archetype, r.legitimacy].filter(Boolean).join(' / ') : r.error || r.note || '';
+    const score = r.status === 'evaluated' ? `${r.score}/5` : '—';
+    lines.push(`| ${i + 1} | ${cell(r.job.company)} | ${cell(r.job.role)} | ${cell(r.job.ref)} | ${r.status} | ${score} | ${cell(notes)} |`);
+  });
+  const evaluated = results.filter((r) => r.status === 'evaluated');
+  if (evaluated.length) {
+    lines.push('', '## Evaluations', '');
+    for (const r of evaluated) {
+      lines.push(`### ${cell(r.job.company)} — ${cell(r.job.role)} (${r.score}/5)`, '', `Posting: ${r.job.ref}`, '', '```text', r.report.trim(), '```', '');
+    }
+  }
+  return `${lines.join('\n').trimEnd()}\n`;
+}
+
+/**
+ * Evaluate `limit` pending jobs (all when null) and write the report to a new
+ * path. Refuses to overwrite an existing file.
+ */
+export async function runReport({ dataRoot, pipelinePath, outPath, now = new Date(), limit = null, io, attempts = DEFAULT_ATTEMPTS }) {
+  if (existsSync(outPath)) throw new Error(`refusing to overwrite existing report: ${outPath}`);
+  const pipelineText = readFileSync(pipelinePath, 'utf8');
+  let jobs = collectPendingJobs(pipelineText);
+  if (Number.isInteger(limit) && limit >= 0) jobs = jobs.slice(0, limit);
+  const runIo = {
+    dataRoot,
+    attempts,
+    fetchJd: io.fetchJd,
+    evalGemini: io.evalGemini,
+    makeTempDir: io.makeTempDir ?? (() => mkdtempSync(join(tmpdir(), 'gemini-eval-report-'))),
+  };
+  const results = [];
+  for (const job of jobs) results.push(await evaluateJob(job, runIo));
+  const report = buildReport(results, now);
+  mkdirSync(dirname(outPath), { recursive: true });
+  if (existsSync(outPath)) throw new Error(`refusing to overwrite existing report: ${outPath}`);
+  writeFileSync(outPath, report, { encoding: 'utf8', flag: 'wx' });
+  return { outPath, results, report };
+}
+
+function cliRunner(cwd, model) {
+  const node = process.execPath;
+  return {
+    fetchJd: async (url) => {
+      const r = spawnSync(node, [join(CODE_ROOT, 'fetch-jd.mjs'), url], { cwd, encoding: 'utf8', timeout: 60_000 });
+      return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error?.message ?? '') };
+    },
+    evalGemini: async (file, url) => {
+      const args = [join(CODE_ROOT, 'gemini-eval.mjs'), '--no-save', '--file', file, '--posting-url', url];
+      if (model) args.push('--model', model);
+      const r = spawnSync(node, args, { cwd, encoding: 'utf8', timeout: 300_000 });
+      return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error?.message ?? '') };
+    },
+  };
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log(`Usage: node scripts/gemini-pipeline-eval-report.mjs [--out <file.md>] [--limit N] [--model <id>]
+
+Reads pending jobs from data/pipeline.md, checks their JD with fetch-jd.mjs (exit 3 = closed),
+evaluates with gemini-eval.mjs --no-save and writes a timestamped Markdown report.
+Nothing under data/, reports/, scan history or the applications tracker is written.`);
+    return;
+  }
+  const value = (flag) => {
+    const i = argv.indexOf(flag);
+    return i === -1 ? null : argv[i + 1];
+  };
+  const dataRoot = getCareerOpsRoot();
+  const pipelinePath = resolvePipelinePath(dataRoot);
+  const now = new Date();
+  const outPath = resolve(value('--out') ?? join(process.cwd(), 'results', `gemini-pipeline-eval-${stamp(now)}.md`));
+  const limitRaw = value('--limit');
+  const limit = limitRaw === null ? null : Number.parseInt(limitRaw, 10);
+  if (existsSync(outPath)) throw new Error(`refusing to overwrite existing report: ${outPath}`);
+  const { outPath: written, results } = await runReport({
+    dataRoot,
+    pipelinePath,
+    outPath,
+    now,
+    limit: Number.isInteger(limit) ? limit : null,
+    io: cliRunner(dataRoot, value('--model')),
+  });
+  const count = (s) => results.filter((r) => r.status === s).length;
+  console.log(`Report written: ${written}`);
+  console.log(`Evaluated ${count('evaluated')}, failed ${count('failed')}, closed ${count('closed')} of ${results.length} pending.`);
+}
+
+if (isMainModule(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`gemini-pipeline-eval-report: ${err?.message || err}`);
+    process.exitCode = 1;
+  });
+}
