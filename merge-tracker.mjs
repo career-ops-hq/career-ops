@@ -2541,7 +2541,15 @@ export async function mergeTracker(options = {}) {
         }
         if (!isAggregatorUrl(candPostingUrl) && !isAggregatorUrl(addition.url)
           && postingUrlRelation(candPostingUrl, addition.url) === 'one-sided-language') return true;
-        return Boolean(normalizeUrl(candPostingUrl)) && !addUrl;
+        // When only one side names the posting, a title or entry-number guess
+        // cannot say whether both describe the same job (#10606). An addition
+        // with no URL already stays out of a row whose posting is known; the
+        // mirror case — an addition with a URL against a row that has none —
+        // used to claim it, so the same two evaluations gave two rows when the
+        // keyed one was merged first and one row when it was merged second.
+        // Both directions stay out now, so the order no longer decides. The
+        // exact tiers above (URL, report file, report number) are unaffected.
+        return Boolean(normalizeUrl(candPostingUrl)) !== Boolean(addUrl);
       };
 
       // Two req IDs that are both present and differ prove two postings. A
