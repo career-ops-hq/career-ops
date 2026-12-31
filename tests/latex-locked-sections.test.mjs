@@ -230,12 +230,14 @@ test('a comment is hidden whole, and a code span keeps the comment it shows', as
 
 test('Markdown formatting in a bullet is read as shown', async (t) => {
   for (const [source, shown] of [['See [docs][ref] now', 'See docs now'], ['An un**believ**able *re*write', 'An unbelievable rewrite'],
-    ['See [docs][] and [Docs][REF]', 'See [docs][] and Docs'], ['Uses [red][blue] components', 'Uses [red][blue] components'],
+    ['See [docs][] and [Docs][REF]', 'See [docs][] and Docs'], ['Uses [docs][api\\_v2] now', 'Uses docs now'], ['Uses [docs][ API\\_V2 ] now', 'Uses docs now'],
+    ['Served 10**k** users in 40**ms**', 'Served 10k users in 40ms'], ['Cut **H**2O and ***Q***1 use', 'Cut H2O and Q1 use'], ['Ran 3*4*5 grids', 'Ran 3*4*5 grids'],
+    ['Uses [red][blue] components', 'Uses [red][blue] components'],
     ['Read <https://example.com/a*b*c> twice', 'Read https://example.com/a*b*c twice'], ['Read https://example.com/a*b*c?x=1&amp;y=2', 'Read https://example.com/a*b*c?x=1&y=2'],
     ['Grid 3\\*4*5 cells', 'Grid 3*4*5 cells'], ['Grid a\\*b*c cells', 'Grid a*b*c cells'], ['Read https://example.com/a\\_b now', 'Read https://example.com/a_b now'],
     ['Read `https://example.com/a*b` now', 'Read https://example.com/a*b now'], ['Cut H<sub>2</sub>O use', 'Cut H2O use'], ['![logo](a.png) Built it', 'Built it'], ['Used std::vector<int> daily', 'Used std::vector<int> daily'],
     ['Built `API`s and pre`fix`es', 'Built APIs and prefixes'], ['Ran 3*4 and 2 * 5 grids', 'Ran 3*4 and 2 * 5 grids'], ['One<br />Two <span class="x">three</span>', 'One Two three'], ['Kept a<b and c>d', 'Kept a<b and c>d']]) {
-    const cv = CV.replace('- Keeps books from the command line', `- ${source}\n\n[ref]: https://example.com/docs`);
+    const cv = CV.replace('- Keeps books from the command line', `- ${source}\n\n[ref]: https://example.com/docs\n[api\\_v2]: https://example.com/docs`);
     const root = workspace(t, { cv, locked: ['Projects'] });
     const bullet = (text) => build(root, (p) => { p.projects[0].bullets = [text]; });
     assert.equal(await runLatexLockedSections(bullet(shown), { root }), null, source);
