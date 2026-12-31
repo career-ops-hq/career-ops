@@ -42,7 +42,7 @@ import { useT } from "@/components/i18n-provider";
 import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
 import { useJobs } from "@/components/jobs/job-store";
-import { browserEvaluations, healthWithBrowser } from "@/lib/pipeline-health.mjs";
+import { browserEvaluations, healthWithBrowser, refreshWhileVisible, scoresMayChange } from "@/lib/pipeline-health.mjs";
 import { PipelineHealthLine, type HealthFact } from "@/components/pipeline-health-line";
 import type { InboxScoreState } from "@/lib/pipeline-health-server";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
@@ -178,6 +178,9 @@ export function PipelineView({
   const archivedSet = useMemo(() => new Set(archived), [archived]);
   const params = useSearchParams();
   const router = useRouter();
+  const scoringNow = scoresMayChange(scoreStates);
+  useEffect(() => (scoringNow ? refreshWhileVisible(document, () => router.refresh()) : undefined), [scoringNow, router]);
+
   const pathname = usePathname();
   const t = useT();
   const [isPending, startNavigation] = useTransition();
