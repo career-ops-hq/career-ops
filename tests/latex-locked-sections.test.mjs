@@ -263,11 +263,13 @@ test('a one-line project item passes, and its description may not be split', asy
 });
 
 test('a bold project name ends the heading, whatever punctuation it holds', async (t) => {
-  for (const [line, name] of [['**Ledger CLI:** Keeps books from the command line', 'Ledger CLI:'],
-    ['**Ledger CLI - Pro** -- Keeps books from the command line', 'Ledger CLI - Pro']]) {
+  for (const [line, name, context] of [['**Ledger CLI:** Keeps books from the command line', 'Ledger CLI:'],
+    ['**Ledger CLI - Pro** -- Keeps books from the command line', 'Ledger CLI - Pro'],
+    ['**Ledger CLI**, Go -- Keeps books from the command line', 'Ledger CLI', 'Go'],
+    ['**Ledger CLI** (Python (3.12)) -- Keeps books from the command line', 'Ledger CLI', 'Python (3.12)']]) {
     const cv = CV.replace('### [Ledger CLI](https://example.com/ledger)\n\n- Keeps books from the command line', `- ${line}`);
     const root = workspace(t, { cv, locked: ['Projects'] });
-    const project = (bullets) => build(root, (p) => { p.projects = [{ name, dates: '', bullets }]; });
+    const project = (bullets) => build(root, (p) => { p.projects = [{ name, context, dates: '', bullets }]; });
     assert.equal(await runLatexLockedSections(project(['Keeps books from the command line']), { root }), null, line);
     assert.match(await runLatexLockedSections(project(['Keeps books', 'from the command line']), { root }), /split, merged/, line);
   }
