@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildReport, collectPendingJobs, evalArgs, runReport } from '../scripts/gemini-pipeline-eval-report.mjs';
+import {
+  buildReport, classifyFailure, collectPendingJobs, evalArgs, evaluateJob, parseLimit, runReport,
+} from '../scripts/gemini-pipeline-eval-report.mjs';
 
 const PIPELINE = `# Pipeline
 
@@ -30,8 +32,9 @@ LEGITIMACY: High Confidence
 ---END_SUMMARY---
 body`;
 
-function workspace() {
+function workspace(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-report-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'jds'));
   fs.writeFileSync(path.join(root, 'jds', 'localco.md'), 'Local JD text');
   fs.writeFileSync(path.join(root, 'pipeline.md'), PIPELINE);
@@ -69,10 +72,11 @@ test('collectPendingJobs keeps unchecked pending postings once and skips process
   assert.equal(jobs[1].localRef, 'local:jds/localco.md');
 });
 
-test('a read-only run evaluates, records closed postings and failures without inventing scores', async () => {
-  const root = workspace();
+test('a read-only run evaluates, records closed postings and failures without inventing scores', async (t) => {
+  const root = workspace(t);
   const pipelineBefore = fs.readFileSync(path.join(root, 'pipeline.md'), 'utf8');
   const calls = { fetch: 0, eval: 0 };
+  const sleeps = [];
   const outPath = path.join(root, 'out', 'report.md');
   const { results, report } = await runReport({
     dataRoot: root,
@@ -80,6 +84,7 @@ test('a read-only run evaluates, records closed postings and failures without in
     outPath,
     now: new Date('2026-12-31T12:00:00Z'),
     io: {
+      sleep: async (ms) => { sleeps.push(ms); },
       fetchJd: async (url) => {
         calls.fetch++;
         if (url.endsWith('/3')) return { status: 3, stdout: 'CLOSED_POSTING canApply=false', stderr: '' };
@@ -104,10 +109,11 @@ test('a read-only run evaluates, records closed postings and failures without in
   assert.match(report, /closed/);
   assert.equal(calls.fetch, 2, 'one fetch each for the web posting and the closed posting');
   assert.equal(calls.eval, 1 + 3, 'local eval retried up to 3 times after a failure');
+  assert.deepEqual(sleeps, [60000, 60000], 'each rate-limited retry waits for the per-minute window');
 });
 
-test('a report is never overwritten', async () => {
-  const root = workspace();
+test('a report is never overwritten', async (t) => {
+  const root = workspace(t);
   const outPath = path.join(root, 'report.md');
   fs.writeFileSync(outPath, 'existing');
   await assert.rejects(
@@ -154,4 +160,61 @@ test('eval arguments pass --posting-url only for http(s) postings', () => {
   assert.deepEqual(local.slice(-2), ['--model', 'gemini-x']);
   const web = evalArgs('/tmp/jd.txt', 'https://acme.example/jobs/1', null);
   assert.equal(web[web.indexOf('--posting-url') + 1], 'https://acme.example/jobs/1');
+});
+
+test('an unreadable local JD becomes a failed row instead of aborting the report', async (t) => {
+  const root = workspace(t);
+  fs.rmSync(path.join(root, 'jds', 'localco.md'));
+  fs.mkdirSync(path.join(root, 'jds', 'localco.md')); // a directory, not a readable JD
+  const outPath = path.join(root, 'out', 'report.md');
+  const { results } = await runReport({
+    dataRoot: root,
+    pipelinePath: path.join(root, 'pipeline.md'),
+    outPath,
+    limit: 2,
+    io: {
+      fetchJd: async () => ({ status: 0, stdout: 'Acme JD text', stderr: '' }),
+      evalGemini: async () => ({ status: 0, stdout: EVAL_OK, stderr: '' }),
+    },
+  });
+  assert.equal(fs.existsSync(outPath), true);
+  assert.equal(results[0].status, 'evaluated');
+  assert.equal(results[1].status, 'failed');
+  assert.match(results[1].error, /local JD unreadable: local:jds\/localco\.md/);
+});
+
+test('rate-limited retries wait, and a permanent failure stops after one attempt', async (t) => {
+  const root = workspace(t);
+  const sleeps = [];
+  const io = {
+    dataRoot: root,
+    sleep: async (ms) => { sleeps.push(ms); },
+    makeTempDir: () => fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-report-jd-')),
+    fetchJd: async () => ({ status: 0, stdout: 'JD text', stderr: '' }),
+  };
+  const rate = await evaluateJob({ ref: 'https://acme.example/jobs/1', localRef: null }, {
+    ...io,
+    evalGemini: async () => ({ status: 1, stdout: '', stderr: 'Gemini API error: 429 Too Many Requests' }),
+  });
+  assert.equal(rate.status, 'failed');
+  assert.deepEqual(sleeps, [60000, 60000]);
+
+  let calls = 0;
+  const permanent = await evaluateJob({ ref: 'https://acme.example/jobs/1', localRef: null }, {
+    ...io,
+    sleep: async () => { throw new Error('must not wait on a permanent failure'); },
+    evalGemini: async () => { calls++; return { status: 1, stdout: '', stderr: 'GEMINI_API_KEY not found.' }; },
+  });
+  assert.equal(calls, 1);
+  assert.match(permanent.error, /gemini-eval failed after 1 attempt: GEMINI_API_KEY not found/);
+  assert.equal(classifyFailure('miss'), 'transient');
+});
+
+test('--limit accepts only a nonnegative integer', () => {
+  assert.equal(parseLimit(null), null);
+  assert.equal(parseLimit('3'), 3);
+  assert.equal(parseLimit('0'), 0);
+  assert.throws(() => parseLimit('nonsense'), /--limit must be a nonnegative integer/);
+  assert.throws(() => parseLimit('-1'), /--limit must be a nonnegative integer/);
+  assert.throws(() => parseLimit(''), /--limit must be a nonnegative integer/);
 });

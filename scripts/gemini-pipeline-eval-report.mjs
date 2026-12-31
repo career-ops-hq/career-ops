@@ -26,7 +26,10 @@ import { parseScoreSummary } from '../lib/tracker-addition.mjs';
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url)) + '/..';
 const DEFAULT_ATTEMPTS = 3;
 const CLOSED_EXIT = 3;
-const AMBIGUOUS_EXIT = 4;
+// gemini-eval.mjs tells users to wait 60s after the free-tier rate limit.
+export const RATE_LIMIT_WAIT_MS = 60_000;
+const RATE_LIMIT_PATTERN = /\b429\b|RESOURCE_EXHAUSTED|rate limit|too many requests|\bquota\b/i;
+const PERMANENT_PATTERN = /GEMINI_API_KEY not found|API key not valid|API_KEY_INVALID|must be a complete http\(s\) URL|No Job Description provided|File not found/i;
 
 /** Every pending, unchecked posting in pipeline.md, once per posting ref. */
 export function collectPendingJobs(pipelineText) {
@@ -53,28 +56,52 @@ function firstLine(text, max = 200) {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
+/**
+ * Sort a failed subprocess by what its stderr says: a permanent error cannot
+ * succeed on retry, a rate limit only after the per-minute window (60s).
+ */
+export function classifyFailure(stderr) {
+  const text = String(stderr ?? '');
+  if (PERMANENT_PATTERN.test(text)) return 'permanent';
+  if (RATE_LIMIT_PATTERN.test(text)) return 'rate-limit';
+  return 'transient';
+}
+
+const attemptsWord = (n) => `${n} attempt${n === 1 ? '' : 's'}`;
+
 /** Run a job's fetch and evaluation with bounded retries; never throws. */
 export async function evaluateJob(job, io) {
   const attempts = io.attempts ?? DEFAULT_ATTEMPTS;
+  const sleep = io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   let jd = '';
   if (job.localRef) {
     const file = join(io.dataRoot, job.localRef.replace(/^local:/, ''));
     if (!existsSync(file)) return { job, status: 'failed', stage: 'jd', error: `local JD not found: ${job.localRef}` };
-    jd = readFileSync(file, 'utf8').trim();
+    try {
+      jd = readFileSync(file, 'utf8').trim();
+    } catch (err) {
+      return { job, status: 'failed', stage: 'jd', error: `local JD unreadable: ${job.localRef}: ${firstLine(err?.message)}` };
+    }
     if (!jd) return { job, status: 'failed', stage: 'jd', error: `local JD is empty: ${job.localRef}` };
   } else {
     let last = '';
+    let tries = 0;
     for (let n = 1; n <= attempts; n++) {
+      tries = n;
       const r = await io.fetchJd(job.ref);
       if (r.status === 0 && r.stdout.trim()) {
         jd = r.stdout.trim();
         break;
       }
+      // fetch-jd runs without --visible, so a listing page (exit 4) cannot
+      // occur: a page without structured data is a plain miss (exit 1).
       if (r.status === CLOSED_EXIT) return { job, status: 'closed', note: firstLine(r.stdout || 'posting is closed') };
-      if (r.status === AMBIGUOUS_EXIT) return { job, status: 'failed', stage: 'jd', error: 'page lists several postings' };
       last = firstLine(r.stderr) || `fetch-jd exited ${r.status}`;
+      const kind = classifyFailure(r.stderr);
+      if (kind === 'permanent') break;
+      if (kind === 'rate-limit' && n < attempts) await sleep(RATE_LIMIT_WAIT_MS);
     }
-    if (!jd) return { job, status: 'failed', stage: 'jd', error: `fetch failed after ${attempts} attempts: ${last}` };
+    if (!jd) return { job, status: 'failed', stage: 'jd', error: `fetch failed after ${attemptsWord(tries)}: ${last}` };
   }
 
   const dir = io.makeTempDir();
@@ -82,7 +109,9 @@ export async function evaluateJob(job, io) {
   writeFileSync(jdFile, jd, 'utf8');
   try {
     let last = '';
+    let tries = 0;
     for (let n = 1; n <= attempts; n++) {
+      tries = n;
       const r = await io.evalGemini(jdFile, job.ref);
       if (r.status === 0) {
         const summary = parseScoreSummary(r.stdout);
@@ -91,8 +120,11 @@ export async function evaluateJob(job, io) {
         return { job, status: 'evaluated', score, archetype: summary.archetype || '', legitimacy: summary.legitimacy || '', report: r.stdout };
       }
       last = firstLine(r.stderr) || `gemini-eval exited ${r.status}`;
+      const kind = classifyFailure(r.stderr);
+      if (kind === 'permanent') break;
+      if (kind === 'rate-limit' && n < attempts) await sleep(RATE_LIMIT_WAIT_MS);
     }
-    return { job, status: 'failed', stage: 'eval', error: `gemini-eval failed after ${attempts} attempts: ${last}` };
+    return { job, status: 'failed', stage: 'eval', error: `gemini-eval failed after ${attemptsWord(tries)}: ${last}` };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -145,6 +177,7 @@ export async function runReport({ dataRoot, pipelinePath, outPath, now = new Dat
     attempts,
     fetchJd: io.fetchJd,
     evalGemini: io.evalGemini,
+    sleep: io.sleep,
     makeTempDir: io.makeTempDir ?? (() => mkdtempSync(join(tmpdir(), 'gemini-eval-report-'))),
   };
   const results = [];
@@ -163,18 +196,26 @@ export function evalArgs(file, url, model) {
   return args;
 }
 
+/** Keep a subprocess error's message when stderr is empty (e.g. a timeout). */
+function runResult(r) {
+  const stderr = r.stderr && r.stderr.trim() ? r.stderr : (r.error?.message ?? r.stderr ?? '');
+  return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr };
+}
+
 function cliRunner(cwd, model) {
   const node = process.execPath;
   return {
-    fetchJd: async (url) => {
-      const r = spawnSync(node, [join(CODE_ROOT, 'fetch-jd.mjs'), url], { cwd, encoding: 'utf8', timeout: 60_000 });
-      return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error?.message ?? '') };
-    },
-    evalGemini: async (file, url) => {
-      const r = spawnSync(node, evalArgs(file, url, model), { cwd, encoding: 'utf8', timeout: 300_000 });
-      return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error?.message ?? '') };
-    },
+    fetchJd: async (url) => runResult(spawnSync(node, [join(CODE_ROOT, 'fetch-jd.mjs'), url], { cwd, encoding: 'utf8', timeout: 60_000 })),
+    evalGemini: async (file, url) => runResult(spawnSync(node, evalArgs(file, url, model), { cwd, encoding: 'utf8', timeout: 300_000 })),
   };
+}
+
+/** Parse --limit: null when absent; a nonnegative integer; anything else throws. */
+export function parseLimit(raw) {
+  if (raw === null || raw === undefined) return null;
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) throw new Error(`--limit must be a nonnegative integer, got "${raw}"`);
+  return Number.parseInt(text, 10);
 }
 
 async function main() {
@@ -189,21 +230,23 @@ Nothing under data/, reports/, scan history or the applications tracker is writt
   }
   const value = (flag) => {
     const i = argv.indexOf(flag);
-    return i === -1 ? null : argv[i + 1];
+    if (i !== -1) return argv[i + 1];
+    const eq = argv.find((a) => a.startsWith(`${flag}=`));
+    return eq ? eq.slice(flag.length + 1) : null;
   };
   const dataRoot = getCareerOpsRoot();
   const pipelinePath = resolvePipelinePath(dataRoot);
   const now = new Date();
   const outPath = resolve(value('--out') ?? join(process.cwd(), 'results', `gemini-pipeline-eval-${stamp(now)}.md`));
-  const limitRaw = value('--limit');
-  const limit = limitRaw === null ? null : Number.parseInt(limitRaw, 10);
+  const limitGiven = argv.some((a) => a === '--limit' || a.startsWith('--limit='));
+  const limit = parseLimit(limitGiven ? (value('--limit') ?? '') : null);
   if (existsSync(outPath)) throw new Error(`refusing to overwrite existing report: ${outPath}`);
   const { outPath: written, results } = await runReport({
     dataRoot,
     pipelinePath,
     outPath,
     now,
-    limit: Number.isInteger(limit) ? limit : null,
+    limit,
     io: cliRunner(dataRoot, value('--model')),
   });
   const count = (s) => results.filter((r) => r.status === s).length;
