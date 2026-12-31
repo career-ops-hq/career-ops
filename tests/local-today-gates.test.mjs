@@ -108,6 +108,13 @@ test('localToday resolves the local day, not the UTC one', () => {
   assert.equal(out, `${NY_DAY} ${UTC_DAY}`);
 });
 
+test('posting age counts from the local day when --today is absent', () => {
+  const out = inFrozenTz('America/New_York',
+    `import {postingAgeDays} from '${spec('posting-age.mjs')}';` +
+    `process.stdout.write(String(postingAgeDays('Posted: ${NY_DAY}')));`);
+  assert.equal(out, '0');
+});
+
 // Explicit `today`, so this pins the FUNCTION's comparison rather than the
 // default. The default is covered separately below, under a frozen clock.
 test('scan: a cooldown compares against the day it is given', () => {
