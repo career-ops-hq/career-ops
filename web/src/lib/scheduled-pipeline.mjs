@@ -104,7 +104,7 @@ export function scanHistoryOverride(root, codeRoot, env = process.env) {
  * @param {object} job
  * @param {string} codeRoot
  * @param {string} [root] the user's data root; a saved-company scan reads the Dayforce boards its portals.yml lists
- * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean, repeat?: { whileOutput: string, maxPasses: number } }[]}
+ * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean, repeat?: { whileOutput: string, maxPasses: number }, dataRootCwd?: boolean }[]}
  */
 export function postScanSteps(job, codeRoot, root, lane = laneInbox(root, codeRoot)) {
   const pipeline = job.pipeline;
@@ -131,6 +131,7 @@ export function postScanSteps(job, codeRoot, root, lane = laneInbox(root, codeRo
       args: ["plugins.mjs", "run", "commute", "ingest"],
       optional: true,
       scanLock: false,
+      dataRootCwd: true,
       repeat: { whileOutput: "run again", maxPasses: COMMUTE_MAX_PASSES },
     });
   }

@@ -550,8 +550,11 @@ function runStep(root, job, step, spawnFn, lockFd) {
   try {
     // The job's own title and location filters, as the main scan read them.
     if (step.jobPortals) portals = writeJobPortals(root, job);
-    const spawnOnce = (timeout, capture) => spawnFn(step.command, step.args, {
-      cwd: CODE_ROOT,
+    // A plugin reads its data files from the working directory, so such a step
+    // starts in the data root and names its script in full.
+    const args = step.dataRootCwd ? [path.join(CODE_ROOT, step.args[0]), ...step.args.slice(1)] : step.args;
+    const spawnOnce = (timeout, capture) => spawnFn(step.command, args, {
+      cwd: step.dataRootCwd ? root : CODE_ROOT,
       env: { ...stepEnv(root), ...step.env, ...(portals ? { CAREER_OPS_PORTALS: portals } : {}) },
       encoding: "utf8",
       // Step output goes to the runner's stderr, which the scheduler logs.
