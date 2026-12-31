@@ -28,7 +28,8 @@ import { COMPARE_MAX } from "@/lib/pipeline-compare.mjs";
 import { postingHref, postingLabel } from "@/lib/posting-url.mjs";
 import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
-import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave } from "@/lib/status-save-hold.mjs";
+import { blockedStatusRows, clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "@/lib/status-save-hold.mjs";
+import type { RunningStatusSave } from "@/lib/status-save-hold.mjs";
 import { moveCursor, typingFromTarget } from "@/lib/inbox-keys.mjs";
 import { rangeKeys, selectionAfterFailedSave, trackerCommand, trackerCursorIndex } from "@/lib/tracker-keys.mjs";
 import { appliedPromptStale, appliedSelectionToken, appliedWriteAllowed } from "@/lib/applied-confirm.mjs";
@@ -42,6 +43,7 @@ import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
 import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, type CommuteCell } from "@/lib/pipeline-commute.mjs";
+import { shiftLabel, type ShiftFields } from "@/lib/shift.mjs";
 import { PipelineKanbanView, PipelineTimelineView } from "@/components/pipeline-board-views";
 
 type Tab = (typeof PIPELINE_TABS)[number];
@@ -101,6 +103,7 @@ const PHONE_SORTS = [
 ] as const;
 
 const NO_HIDDEN_ROWS: Record<string, string> = {};
+const NO_SHIFTS: Record<string, ShiftFields> = {};
 // The filter with no limit: every row passes. Used when the plugin is absent,
 // so a commute limit left in the URL cannot hide rows nobody can see a time for.
 const NO_COMMUTE_FILTER = { max: null, remote: true, unknown: true } as const;
@@ -116,6 +119,7 @@ export function PipelineView({
   hiddenRows = NO_HIDDEN_ROWS,
   commute = null,
   commuteError = null,
+  shifts = NO_SHIFTS,
   triage,
   archivedKeys = [],
   archiveError = null,
@@ -136,6 +140,8 @@ export function PipelineView({
   commute?: Record<string, CommuteCell> | null;
   /** Why data/commute.tsv could not be used, shown above the table. */
   commuteError?: string | null;
+  /** The shift a row's report records, by row number; a row whose report has no shift fields has no entry. */
+  shifts?: Record<string, ShiftFields>;
   /** The candidate's own triage config (config/profile.yml) for the inbox's warnings. */
   triage?: TriageProfile;
   /** applicationKey() of rows archived in data/pipeline-archive.json. */
@@ -185,7 +191,7 @@ export function PipelineView({
   const pendingWhileRejected = useRef(new Set<string>());
   const activeTab = useRef<HTMLButtonElement>(null);
   const anchor = useRef<string | null>(null);
-  const busyRef = useRef(false);
+  const runningSave = useRef<RunningStatusSave | null>(null);
 
   // The URL is the SINGLE source of truth for tab/min/sort/dir, so the home stat
   // tiles' deep links AND the assistant's filterPipeline/navigate actions drive
@@ -406,7 +412,7 @@ export function PipelineView({
   const onHeldSave = useCallback((
     key: string,
     n: string,
-    event: { type: "start"; status: string } | { type: "fail"; error: string } | { type: "clear" },
+    event: { type: "start"; status: string } | { type: "fail" | "refuse"; error: string } | { type: "clear" },
   ) => {
     // A clear event has no application number. Adding one
     // makes the object fail the event union.
@@ -671,12 +677,21 @@ export function PipelineView({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  // A key refused during the save is still not saved, so its line stays.
+  function showSaveError(running: RunningStatusSave, error: string) {
+    setBulkError(running.note ? `${error} ${running.note}` : error);
+  }
+
   async function commitStatus(rows: Application[], status: string) {
-    if (!status || rows.length === 0 || busyRef.current) return;
+    if (!status || rows.length === 0 || runningSave.current) return;
     const { write, inFlight } = excludeInFlightStatusRows(rows, heldSaves, applicationKey);
-    busyRef.current = true;
+    const running: RunningStatusSave = { status, keys: new Set(write.map((row) => applicationKey(row))), refusedKeys: new Set(), note: "" };
+    runningSave.current = running;
     setBulkBusy(true);
     setBulkError("");
+    // Nothing to save for a row that has the status already, so settle it now.
+    const settledKeys = write.filter((row) => row.status === status).map((row) => applicationKey(row));
+    setHeldSaves((prev) => clearHeldSaves(prev, settledKeys));
     try {
       const { saved, failed } = await saveStatuses(write, status);
       const notSaved = [
@@ -687,16 +702,18 @@ export function PipelineView({
       const savedNums = new Set(saved);
       setSelected((current) => new Set(selectionAfterFailedSave([...current], rows, failedNums, applicationKey)));
       if (notSaved.length > 0) {
-        setBulkError(t("{count} not saved: {details}", {
+        const failure = t("{count} not saved: {details}", {
           count: notSaved.length,
           details: notSaved.map((f) => `#${f.n} (${f.error})`).join(", "),
-        }));
+        });
+        showSaveError(running, failure);
       }
       if (saved.length > 0 || failed.length > 0) {
         setAnnouncement(t.n(saved.length, "{n} application set to {status}.", "{n} applications set to {status}.", { status: translateStatus(t, status) }));
       }
-      // A row saved here no longer has an older failure to show.
-      const savedKeys = write.filter((row) => savedNums.has(row.n)).map((row) => applicationKey(row));
+      // A row saved here no longer has an older failure to show. A key refused
+      // during this save is newer, so its message stays.
+      const savedKeys = write.filter((row) => savedNums.has(row.n)).map((row) => applicationKey(row)).filter((key) => !running.refusedKeys.has(key));
       setHeldSaves((prev) => clearHeldSaves(prev, savedKeys));
       startTransition(() => {
         for (const row of write) {
@@ -705,15 +722,47 @@ export function PipelineView({
         router.refresh();
       });
     } finally {
-      busyRef.current = false;
+      runningSave.current = null;
       setBulkBusy(false);
     }
   }
 
+  // The key is not kept for later: checked rows stay checked until their save
+  // ends, so it could change rows nobody meant.
+  function refuseStatus(rows: Application[], status: string, running: RunningStatusSave) {
+    const { write, inFlight } = excludeInFlightStatusRows(rows, heldSaves, applicationKey);
+    const blocked = blockedStatusRows(inFlight, status, heldSaves, applicationKey);
+    const refused = refusedStatusRows(write, status, running, applicationKey);
+    const error = t("Another save was still running, so {status} was not saved for {rows}. Set it again there.", {
+      status: translateStatus(t, status),
+      rows: refused.map((row) => `#${row.n}`).join(", "),
+    });
+    if (rows.length === 1 && refused.length === 1) {
+      const key = applicationKey(refused[0]);
+      running.refusedKeys.add(key);
+      onHeldSave(key, refused[0].n, { type: "refuse", error });
+      return;
+    }
+    // Several checked rows share one line, like their other errors. So does a
+    // row whose own picker is saving, because its hold must stay.
+    const notes = refused.length > 0 ? [error] : [];
+    if (blocked.length > 0) {
+      notes.push(t("{count} not saved: {details}", {
+        count: blocked.length,
+        details: blocked.map((row) => `#${row.n} (${t("a status save is already in progress")})`).join(", "),
+      }));
+    }
+    if (notes.length === 0) return;
+    running.note = notes.join(" ");
+    setBulkError(running.note);
+  }
+
   async function commitArchive(rows: Application[], archive: boolean, onlyDeselect = false) {
-    if (rows.length === 0 || busyRef.current) return;
+    if (rows.length === 0 || runningSave.current) return;
     const keys = rows.map((row) => applicationKey(row));
-    busyRef.current = true;
+    // It writes no status, so it has no rows a status key could agree with.
+    const running: RunningStatusSave = { status: "", keys: new Set(), refusedKeys: new Set(), note: "" };
+    runningSave.current = running;
     setBulkBusy(true);
     setBulkError("");
     // Batches the server confirmed. Declared outside the try so a request that
@@ -738,7 +787,7 @@ export function PipelineView({
         });
         const result = await response.json().catch(() => null);
         if (!response.ok || result?.ok !== true) {
-          setBulkError(typeof result?.error === "string" ? result.error : t("Could not save the archive. Please try again."));
+          showSaveError(running, typeof result?.error === "string" ? result.error : t("Could not save the archive. Please try again."));
           reconcileDone();
           return;
         }
@@ -764,16 +813,25 @@ export function PipelineView({
         router.refresh();
       });
     } catch {
-      setBulkError(t("Could not save the archive. Please try again."));
+      showSaveError(running, t("Could not save the archive. Please try again."));
       reconcileDone();
     } finally {
-      busyRef.current = false;
+      runningSave.current = null;
       setBulkBusy(false);
     }
   }
 
   function requestStatus(rows: Application[], status: string, confirmed = false) {
     const gate = appliedWriteAllowed({ status, confirmed });
+    const running = runningSave.current;
+    // Applied asks first, and its Yes button waits for the running save. For a
+    // row in that save the question would name a status it no longer has.
+    if (running && (gate.write || rows.some((row) => running.keys.has(applicationKey(row))))) {
+      appliedAskScope.current = null;
+      setAppliedAsk(null);
+      refuseStatus(rows, status, running);
+      return;
+    }
     if (!gate.write) {
       appliedAskScope.current = {
         selection: appliedSelectionToken(selectedRows.map((row) => applicationKey(row))),
@@ -1333,7 +1391,7 @@ export function PipelineView({
         <div className="mt-3 space-y-1">
           {offscreenFailures.map((failure) => (
             <p key={failure.key} role="alert" className="text-xs text-red-500">
-              {t("Application #{n} was not saved. {error}", { n: failure.n, error: failure.error })}
+              {failure.refused ? failure.error : t("Application #{n} was not saved. {error}", { n: failure.n, error: failure.error })}
             </p>
           ))}
         </div>
@@ -1465,6 +1523,7 @@ export function PipelineView({
                     archiveBusy={bulkBusy}
                     onArchive={archiveRow}
                     commute={commuteOn ? (commute[r.n] ?? null) : undefined}
+                    shift={shifts[r.n]}
                     detailQuery={detailQuery}
                     heldSave={heldSaves.get(key)}
                     onToggle={toggleRow}
@@ -1529,6 +1588,7 @@ const TrackerRow = memo(function TrackerRow({
   archiveBusy,
   onArchive,
   commute,
+  shift,
   detailQuery,
   heldSave,
   onToggle,
@@ -1547,6 +1607,7 @@ const TrackerRow = memo(function TrackerRow({
   onArchive: (r: Application, archive: boolean) => void;
   /** Drive time, or null when unknown. undefined: no commute plugin, so no cell. */
   commute?: CommuteCell | null;
+  shift?: ShiftFields;
   detailQuery: string;
   heldSave?: { phase: "pending"; status: string } | { phase: "failed"; error: string };
   onToggle: (key: string, shift: boolean) => void;
@@ -1564,6 +1625,7 @@ const TrackerRow = memo(function TrackerRow({
   const key = applicationKey(r);
   const detailHref = `/pipeline/${encodeURIComponent(r.n)}${detailQuery ? `?${detailQuery}` : ""}`;
   const posting = postingHref(r.url);
+  const shiftText = shiftLabel(t, shift);
   const open = (event: MouseEvent<HTMLAnchorElement>) => onOpen(event, r.n);
   const arm = (event: PointerEvent<HTMLAnchorElement>) => onArm(event, r.n);
   return (
@@ -1596,6 +1658,10 @@ const TrackerRow = memo(function TrackerRow({
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">{t("Closes {date}", { date: r.closesAt })}</span>
           ) : null}
+          {shiftText && (
+            // On the role's own line: the table window needs rows of one height.
+            <span data-shift className="max-w-44 truncate text-xs text-faint" title={shiftText}>{shiftText}</span>
+          )}
           {isReposted(r) && <Badge tone="info" title={t("Reposted {date}", { date: r.repostedAt ?? "" })}>{t("Reposted")}</Badge>}
           {posting && (
             <a

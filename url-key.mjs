@@ -182,6 +182,7 @@ const AGGREGATOR_SUPPLEMENT = [
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
   'builtinchicago.org',   // board (Built In city site)
+  'builtinchicago.com',   // board (the same site's .com host)
   'builtinnyc.com',       // board (Built In city site)
   'builtinseattle.com',   // board (Built In city site)
   'builtincharlotte.com', // board (Built In city site)
@@ -234,6 +235,11 @@ const AGGREGATOR_SUPPLEMENT = [
   // Public job banks run by a state.
   'illinoisjoblink.illinois.gov', // job bank
   'joblink.delaware.gov', // job bank
+  'passwp.com',           // board
+  'jobs.anitab.org',      // association board
+  'jobs4women.net',       // board
+  'randstadusa.com',      // staffing-agency board
+  'jobsinforex.com',      // board
   // Venture-capital portfolio boards.
   'jobs.airtree.vc',      // portfolio board
   'jobs.dawncapital.com', // portfolio board
@@ -400,7 +406,7 @@ const AGGREGATOR_POSTING_ID = {
   // number providers/builtin.mjs reads as the job id. Without it two requisitions
   // at one title read as UNKNOWN and could fold into one tracker row.
   ...Object.fromEntries(
-    ['builtin.com', 'builtinchicago.org', 'builtinnyc.com', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']
+    ['builtin.com', 'builtinchicago.org', 'builtinchicago.com', 'builtinnyc.com', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']
       .map((d) => [d, (u) => /^\/job\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null]),
   ),
   // jobicy.com/jobs/{id}-{slug}: the leading number is the feed's job `id`. A
@@ -416,6 +422,20 @@ const AGGREGATOR_POSTING_ID = {
   // answers a redirect to /jobs/{id}-{slug} and is never a posting URL
   // itself, so it is not read here.
   'wellfound.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // A Getro board on its own domain: the numeric job ID, as for getro.com.
+  'jobs.anitab.org': (u) => /^\/companies\/[a-z0-9_-]+\/jobs\/(\d+)(?:-[a-z0-9_-]+)?\/?$/i.exec(u.pathname)?.[1] ?? null,
+  // jobs4women.net/jobs/{title-and-place}-{id}-job.html
+  'jobs4women.net': (u) => /^\/jobs\/[^/]+-(\d+)-job\.html$/i.exec(u.pathname)?.[1] ?? null,
+  // randstadusa.com/jobs/{brand}/{id}/{title}_{place}/ and its apply page,
+  // /jobs/apply/{brand}/{id}/.
+  'randstadusa.com': (u) => /^\/jobs\/(?:apply\/)?\d+\/(\d+(?:-\d+)?)(?:\/|$)/.exec(u.pathname)?.[1] ?? null,
+  // No separate posting number is known for these two, so the posting path is
+  // the identity: two paths stay two postings.
+  'passwp.com': (u) => /^\/job-listing\/job\/([^/]+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  'jobsinforex.com': (u) => /^\/job\/(.+?)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // Google Jobs: htidocid names the focused posting. A jobs search without it
+  // is a results page and stays UNKNOWN.
+  'google.com': (u) => u.searchParams.get('htidocid') || null,
   // web3.career/{slug}/{id}: the trailing number names the posting; a wrong slug
   // with the same id answers a redirect to the canonical slug.
   'web3.career': (u) => /^\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null,
@@ -429,6 +449,12 @@ const AGGREGATOR_POSTING_ID = {
   'cryptojobslist.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
   'cryptocurrencyjobs.co': (u) => /^\/[^/]+\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
   'removiet.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  // remotehunter.com/apply-with-ai/{uuid}: the UUID names the listing. Any other
+  // path carries no posting id and stays UNKNOWN.
+  'remotehunter.com': (u) => /^\/apply-with-ai\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  // haystackapp.io/jobs/{uuid}, plus the flow pages under it (/auto-apply/trial):
+  // the UUID names the listing on every one of them.
+  'haystackapp.io': (u) => /^\/jobs\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/[^?#]*)?$/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
 };
 
 /**
@@ -453,8 +479,27 @@ function parseAggregator(raw) {
   if (!domain && /^jobs(\.eu)?\.lever\.co$/.test(host) && url.pathname.split('/')[1]?.toLowerCase() === 'jobgether') {
     domain = 'jobgether.com';
   }
+  // Google Jobs is a search-result vertical on google.com/search. Google's own
+  // careers pages sit on the same host under /about/careers, so only the
+  // search path with the jobs vertical marks it.
+  if (!domain && GOOGLE_SEARCH_HOSTS.has(host.replace(/^www\./, '')) && url.pathname === '/search'
+      && (url.searchParams.get('udm') === '8' || /(^|;)jobs\b/.test(url.searchParams.get('ibp') || '')
+        || url.searchParams.has('htidocid'))) {
+    domain = 'google.com';
+  }
   return domain ? { url, domain } : null;
 }
+
+// Google search domains whose /search can carry the Jobs vertical. An explicit
+// list: a pattern also admits hosts Google does not own (google.co.de, google.xyz).
+const GOOGLE_SEARCH_HOSTS = new Set([
+  'google.com', 'google.ca', 'google.co.uk', 'google.ie', 'google.de', 'google.at', 'google.ch',
+  'google.fr', 'google.be', 'google.nl', 'google.es', 'google.pt', 'google.it', 'google.pl',
+  'google.se', 'google.dk', 'google.no', 'google.fi', 'google.cz', 'google.gr', 'google.ro',
+  'google.hu', 'google.co.in', 'google.co.jp', 'google.co.kr', 'google.co.nz', 'google.co.za',
+  'google.co.il', 'google.com.au', 'google.com.br', 'google.com.mx', 'google.com.ar',
+  'google.com.sg', 'google.com.hk', 'google.co.id', 'google.com.tr', 'google.com.ph', 'google.com.my',
+]);
 
 /**
  * Is this posting URL hosted by a multi-employer aggregator?
@@ -519,6 +564,30 @@ export function fragmentPostingId(hash) {
   const match = FRAGMENT_POSTING_ROUTE.exec(hash);
   if (!match) return null;
   try { return decodeURIComponent(match[1]) || null; } catch { return null; }
+}
+
+/**
+ * normalizeUrl()'s key plus the query of a recognized posting route, which
+ * that key drops. Two URLs that share it are two spellings of one link: the
+ * query is folded the way normalizeUrl() folds a URL's own (tracking params,
+ * param order, encoding). Its language is left out: the key has that already.
+ * It tells `#/jobs/detail?id=101` and `?id=202` apart where isLossyPostingKey()
+ * says the plain key does not.
+ *
+ * @param {string} raw - A posting URL.
+ * @returns {string} '' when the URL has no key or no posting route.
+ */
+export function fragmentRouteKey(raw) {
+  const key = normalizeUrl(raw);
+  if (!key) return '';
+  const { hash } = new URL(raw.trim());
+  if (!fragmentPostingId(hash)) return '';
+  const query = FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? '';
+  const { searchParams } = new URL(normalizeUrl(`https://fragment.invalid/?${query}`));
+  for (const name of [...searchParams.keys()]) {
+    if (LANGUAGE_PARAMS.includes(name.toLowerCase())) searchParams.delete(name);
+  }
+  return `${key}#${searchParams}`;
 }
 
 /**
@@ -668,12 +737,33 @@ export function normalizeUrl(raw) {
 const INDEX_PATH = /^\/(?:index\.[a-z]+)?$/i;
 
 /**
+ * Whether normalizeUrl() drops a part of this fragment that may name the
+ * posting: a route it does not recognize (`#/position/101`), or a recognized
+ * one whose word after `job/` has no digit and whose query holds more than
+ * language and tracking params (`#/jobs/detail?id=101`). `detail` is a page
+ * there and the id is in the query. A word with a digit is read as the id, and
+ * its query (`?tab=a`) as a view of that posting.
+ *
+ * @param {string} hash - A URL's `hash`, leading `#` included.
+ * @returns {boolean}
+ */
+function dropsFragmentIdentity(hash) {
+  if (hash.length <= 1) return false;
+  const id = fragmentPostingId(hash);
+  if (!id) return true;
+  if (/\d/.test(id)) return false;
+  const query = new URLSearchParams(FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? '');
+  return [...query.keys()].some((name) => !LANGUAGE_PARAMS.includes(name.toLowerCase())
+    && !TRACKING_PARAMS.some((re) => re.test(name)));
+}
+
+/**
  * True when normalizeUrl(raw) is a key that may stand for more than one
- * posting. Two cases: normalizeUrl dropped a fragment that is not a recognized
- * posting route, which is how a hash-routed board (`/#/position/101`) names
- * its postings; or the key is an index page with no query. Two different
- * postings can share such a key, so an equal key alone does not prove one
- * posting.
+ * posting. Two cases: normalizeUrl dropped a part of the fragment that may
+ * name the posting (dropsFragmentIdentity()), which is how a hash-routed board
+ * (`/#/position/101`, `/#/jobs/detail?id=101`) names its postings; or the key
+ * is an index page with no query. Two different postings can share such a key,
+ * so an equal key alone does not prove one posting.
  *
  * @param {string} raw - A posting URL.
  * @returns {boolean} false when normalizeUrl yields no key.
@@ -682,7 +772,7 @@ export function isLossyPostingKey(raw) {
   const key = normalizeUrl(raw);
   if (!key) return false;
   const { hash } = new URL(raw.trim());
-  if (hash.length > 1 && !fragmentPostingId(hash)) return true;
+  if (dropsFragmentIdentity(hash)) return true;
   const keyed = new URL(key);
   return !keyed.search && INDEX_PATH.test(keyed.pathname);
 }

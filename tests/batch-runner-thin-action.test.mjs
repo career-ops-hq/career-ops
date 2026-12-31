@@ -52,9 +52,14 @@ if (!bash || !detect || !act) {
     const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
     // Stub browser-extract.mjs: records its argv, answers according to STUB_MODE.
     writeFileSync(join(projectDir, 'browser-extract.mjs'), [
-      "import { appendFileSync } from 'node:fs';",
+      "import { appendFileSync, writeFileSync } from 'node:fs';",
       "appendFileSync(process.env.STUB_TRACE, JSON.stringify(process.argv.slice(2)) + '\\n');",
       "const m = process.env.STUB_MODE;",
+      `const stub = ${JSON.stringify(`Location: Berlin\nAdditional locations: Madrid | New York City\nWork model: Remote\n\n${words(190)}`)};`,
+      "if (m === 'header') {",
+      "  try { writeFileSync(process.env.CAREER_OPS_JD_WORDS_FILE, '190'); } catch {}",
+      "  process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: stub }));",
+      "} else",
       `if (m === 'ok') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(words(250))} }));`,
       `else if (m === 'short') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(words(20))} }));`,
       `else if (m === 'invisible') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(Array(250).fill('\u200B').join(' '))} }));`,
@@ -67,7 +72,7 @@ if (!bash || !detect || !act) {
     ].join('\n'));
 
     let n = 0;
-    const run = ({ action, mode = 'ok', seed = '', curl = 0, withStub = true }) => {
+    const run = ({ action, mode = 'ok', seed = '', curl = 0, http = '', withStub = true, failCountFile = false, failCygpath = false, failCountRm = false }) => {
       n += 1;
       const jd = join(work, `jd-${n}.txt`);
       const trace = join(work, `trace-${n}.txt`);
@@ -76,12 +81,20 @@ if (!bash || !detect || !act) {
       const script = join(work, `case-${n}.sh`);
       writeFileSync(script, [
         '#!/usr/bin/env bash',
+        'track_offer_file() { :; }',
+        // As under the runner: errexit, and mktemp refusing only the count file.
+        // As on Git Bash with a cygpath that cannot convert the path.
+        ...(failCygpath ? ['set -euo pipefail', 'uname() { echo MINGW64_NT; }', 'cygpath() { return 1; }'] : []),
+        ...(failCountFile ? ['set -euo pipefail', 'mktemp() { case "$1" in *batch-jd-count*) return 1 ;; *) command mktemp "$@" ;; esac; }'] : []),
+        ...(failCountRm ? ['set -euo pipefail', 'rm() { case "$*" in *batch-jd-count*) return 1 ;; *) command rm "$@" ;; esac; }'] : []),
         `jd_file=${JSON.stringify(jd)}`,
         `PROJECT_DIR=${JSON.stringify(withStub ? projectDir : join(work, 'nope'))}`,
         `THIN_ACTION=${JSON.stringify(action)}`,
         `curl_status=${curl}`,
+        `jd_http_status=${JSON.stringify(http)}`,
         'url="https://jobs.example.com/acme/1"',
         'jd_prefetch_words=0',
+        'jd_closed_note=""',
         // The browser-extract branch asks the posting guard whether the text has anything visible (#46).
         `POSTING_GUARD_SCRIPT=${JSON.stringify(join(ROOT, 'posting-guard.mjs'))}`,
         visibleFn,
@@ -109,9 +122,19 @@ if (!bash || !detect || !act) {
     const retry = run({ action: 'skip', curl: 28 });
     if (/^skip=1 retryable=1 .*retryable/.test(retry.out)) pass('skip with no HTTP response (curl exit 28) stays retryable');
     else fail(`skip + curl timeout: ${retry.out}`);
-    const http = run({ action: 'skip', curl: 22 });
-    if (/^skip=1 retryable=0/.test(http.out)) pass('skip after an HTTP error (curl exit 22) is terminal');
-    else fail(`skip + HTTP error: ${http.out}`);
+    for (const http of ['403', '404', '410', '']) {
+      const r = run({ action: 'skip', curl: 22, http });
+      if (/^skip=1 retryable=0 .*needs-playwright/.test(r.out)) pass(`skip after HTTP ${http || 'error with no readable status'} is terminal`);
+      else fail(`skip + HTTP ${http || '(no status)'}: ${r.out}`);
+    }
+    for (const http of ['429', '500', '503']) {
+      const r = run({ action: 'skip', curl: 22, http });
+      if (/^skip=1 retryable=1 /.test(r.out) && r.out.includes(`HTTP ${http} — retryable`)) pass(`skip after HTTP ${http} stays retryable`);
+      else fail(`skip + HTTP ${http}: ${r.out}`);
+    }
+    const webHttp = run({ action: 'webfetch', curl: 22, http: '503' });
+    if (/^skip=0 retryable=0/.test(webHttp.out)) pass('webfetch after HTTP 503: the worker still runs');
+    else fail(`webfetch + HTTP 503: ${webHttp.out}`);
 
     const ok = run({ action: 'browser-extract' });
     if (/^skip=0 /.test(ok.out) && /words=250/.test(ok.out) && ok.jd.split(/\s+/).filter(Boolean).length === 250 && /"--mode","jd"/.test(ok.trace)) {
@@ -125,6 +148,19 @@ if (!bash || !detect || !act) {
     const thin = run({ action: 'browser-extract', mode: 'short' });
     if (/^skip=1 retryable=0/.test(thin.out) && thin.jd === '') pass('browser-extract: a near-empty page is not used and the offer is skipped');
     else fail(`browser-extract short: ${thin.out}`);
+    const padded = run({ action: 'browser-extract', mode: 'header' });
+    if (/^skip=1 /.test(padded.out) && padded.jd === '' && /no readable JD \(190 words\)/.test(padded.full)) pass('browser-extract: ATS header lines do not lift a short description over the threshold');
+    else fail(`browser-extract header padding: ${padded.out}`);
+    // A count file that cannot be made must not end the offer: the text is counted instead.
+    const noTmp = run({ action: 'browser-extract', failCountFile: true });
+    if (/^skip=0 /.test(noTmp.out) && /words=250/.test(noTmp.out)) pass('browser-extract: a count file that cannot be made leaves the read working');
+    else fail(`browser-extract without a count file: ${noTmp.out}`);
+    const noPath = run({ action: 'browser-extract', failCygpath: true });
+    if (/^skip=0 /.test(noPath.out) && /words=250/.test(noPath.out)) pass('browser-extract: a failing cygpath leaves the read working');
+    else fail(`browser-extract with a failing cygpath: ${noPath.out}`);
+    const stuck = run({ action: 'browser-extract', failCountRm: true });
+    if (/^skip=0 /.test(stuck.out) && /words=250/.test(stuck.out) && /Could not remove the word count file/.test(stuck.full)) pass('browser-extract: a count file that cannot be removed is reported and the offer goes on');
+    else fail(`browser-extract with an unremovable count file: ${stuck.out}`);
     const failed = run({ action: 'browser-extract', mode: 'fail' });
     if (/^skip=1 retryable=1 .*navigation_error/.test(failed.out) && failed.jd === '') pass('browser-extract: navigation_error is on the retry allowlist');
     else fail(`browser-extract navigation_error: ${failed.out}`);
@@ -152,6 +188,16 @@ if (!bash || !detect || !act) {
     } else {
       fail(`browser-extract sign_in_required + curl 28: ${signInAfterTimeout.out}`);
     }
+    // The same after a 503: a verdict from the browser is about the posting, a
+    // page it could not read a JD from is not.
+    for (const mode of ['signin', 'unavailable']) {
+      const r = run({ action: 'browser-extract', mode, curl: 22, http: '503' });
+      if (/^skip=1 retryable=0 /.test(r.out)) pass(`browser-extract: ${mode} stays terminal after HTTP 503`);
+      else fail(`browser-extract ${mode} + HTTP 503: ${r.out}`);
+    }
+    const thin503 = run({ action: 'browser-extract', mode: 'short', curl: 22, http: '503' });
+    if (/^skip=1 retryable=1 .*HTTP 503/.test(thin503.out)) pass('browser-extract: a near-empty page after HTTP 503 stays retryable');
+    else fail(`browser-extract short + HTTP 503: ${thin503.out}`);
     const nopw = run({ action: 'browser-extract', mode: 'noplaywright' });
     if (/^skip=1 retryable=1 .*Playwright is not installed/.test(nopw.out)) pass('browser-extract: Playwright missing keeps the offer retryable');
     else fail(`browser-extract no playwright: ${nopw.out}`);

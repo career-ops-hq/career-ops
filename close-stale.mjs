@@ -35,7 +35,9 @@
  *                          reopened since (the note tag or a `close-stale`
  *                          ledger line is present): the user's reopen wins;
  *   - `duplicate-num`      two rows share the tracker # (#1704), so the ledger
- *                          cannot say which one a transition belongs to.
+ *                          cannot say which one a transition belongs to;
+ *   - `extra-cell`         the row has a cell too many and the Status cell may be
+ *                          another one: remove the extra "|".
  *
  * Rows in any other state (Evaluated, Responded, Assessment, Interview, Offer,
  * Hired, Rejected, Discarded, SKIP) are never touched.
@@ -71,7 +73,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
 import {
-  resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowSeparator, normalizeTextKey,
+  resolveColumns, parseTrackerRow, splitTrackerRow, trackerRowSeparator, normalizeTextKey,
 } from './tracker-parse.mjs';
 import {
   loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, appendLedgerRows, cell,
@@ -81,7 +83,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
 import {
   parseFollowups, parseNextOverrides, resolveNextOverride, parseClearedDirectives, isRetired,
-  parseAppliedDate, isRealCalendarDate,
+  parseRedirects, resolveRedirect, carryFollowupDirectives, parseAppliedDate, isRealCalendarDate,
 } from './followup-cadence.mjs';
 import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { statusLogPath } from './lib/status-hooks.mjs';
@@ -205,14 +207,14 @@ function loadTimelines(logContent, states) {
  * @param {number} ctx.days
  * @param {object[]} ctx.states - loadCanonicalStates() output
  * @param {string[]} [ctx.interviewCompanies]
- * @param {{entries: object[], pins: Map, cleared: Map}} [ctx.followups]
+ * @param {{entries: object[], pins: Map, cleared: Map, redirects?: Map}} [ctx.followups]
  * @param {Map<number, object[]>} [ctx.timelines] - folded status-log
  * @returns {{appliedRows: number, candidates: object[], skipped: object[], recent: number, undated: number}}
  */
 export function classifyRows(trackerMd, ctx) {
   const { today, days, states } = ctx;
   const interviewNames = ctx.interviewCompanies ?? [];
-  const followups = ctx.followups ?? { entries: [], pins: new Map(), cleared: new Map() };
+  const raw = ctx.followups ?? { entries: [], pins: new Map(), cleared: new Map() };
   const timelines = ctx.timelines ?? new Map();
   const cutoff = isoMinusDays(today, days);
 
@@ -228,6 +230,14 @@ export function classifyRows(trackerMd, ctx) {
   const numCounts = new Map();
   for (const r of rows) numCounts.set(r.num, (numCounts.get(r.num) ?? 0) + 1);
 
+  // A reused number still owns its history, even when its row is no longer Applied.
+  const homeOf = (n) => resolveRedirect(n, raw.redirects, numCounts);
+  const followups = raw.redirects?.size ? {
+    entries: raw.entries.map(e => ({ ...e, appNum: homeOf(e.appNum) })),
+    pins: carryFollowupDirectives(raw.pins, homeOf),
+    cleared: carryFollowupDirectives(raw.cleared, homeOf),
+  } : raw;
+
   const out = { appliedRows: 0, candidates: [], skipped: [], recent: 0, undated: 0, colmap, lines };
   for (const row of rows) {
     // A legacy cell carries bold or a date (`Applied 2026-08-03`,
@@ -238,8 +248,8 @@ export function classifyRows(trackerMd, ctx) {
 
     const timeline = timelines.get(row.num) ?? [];
     const lastAppliedIdx = timeline.map((o) => o.to).lastIndexOf('Applied');
-    const loggedApplied = lastAppliedIdx === -1 ? null
-      : (timeline[lastAppliedIdx].dayMath && isRealCalendarDate(timeline[lastAppliedIdx].date) ? timeline[lastAppliedIdx].date : null);
+    // A dedup promotion anchors later transitions but cannot date the application.
+    const loggedApplied = timeline.findLast(o => o.to === 'Applied' && o.dayMath && isRealCalendarDate(o.date))?.date;
     const notesApplied = parseAppliedDate(row.notes, { requireValidCalendarDate: true });
     // The date in a dated Status cell is when the row became Applied, so it
     // counts toward the latest date like the Notes one does.
@@ -264,6 +274,7 @@ export function classifyRows(trackerMd, ctx) {
       : timeline.slice(lastAppliedIdx + 1).filter((o) => o.to !== 'Applied');
     if (later.length > 0) { skip('status-log'); continue; }
     if (hasOpenFollowup(row.num, followups, { today, cutoff })) { skip('open-follow-up'); continue; }
+    if (!splitTrackerRow(row.raw, colmap, ['status'], options)) { skip('extra-cell'); continue; }
 
     out.candidates.push(info);
   }
@@ -296,7 +307,7 @@ export function applyClosures(lines, colmap, candidates, { targetStatus, tag }) 
   for (const c of candidates) {
     const rawLine = lines[c.lineIdx];
     const separator = trackerRowSeparator(rawLine);
-    const parts = splitTrackerCells(rawLine);
+    const parts = splitTrackerRow(rawLine, colmap, ['status'], { allowTabs: true });
     while (parts.length <= Math.max(colmap.status, colmap.notes)) parts.push('');
     // A dated Status cell (`Applied 2026-08-03`, `Applied 2026-08-03 via
     // referral`) is often the only record of when the row was applied to, so
@@ -392,6 +403,7 @@ function loadContext({ dataRoot, trackerPath, today, days, states }) {
       entries: parseFollowups(followupsMd),
       pins: parseNextOverrides(followupsMd),
       cleared: parseClearedDirectives(followupsMd),
+      redirects: parseRedirects(followupsMd),
     },
     timelines: loadTimelines(readIfExists(statusLogPath(trackerPath)), states),
   };

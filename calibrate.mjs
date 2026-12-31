@@ -62,6 +62,9 @@ const DATA_ROOT = getCareerOpsRoot();
 // scoring picked a matchable role), and an offer is tier 2. `rejected` and
 // `no_response` are terminal negatives. `interview_only` means the process
 // ended after interviews with no offer — it still reached tier 1.
+// These are the stages each type proves ON ITS OWN. A journal that records an
+// interview and later a rejection also keeps the interview: see
+// parseOutcomeJournal().
 // Keyed by CANONICAL type only. outcome.mjs accepts fourteen spellings and
 // writes whichever one was typed straight into the journal, so every read goes
 // through canonicalOutcome() first — a private list of the seven canonical
@@ -101,14 +104,20 @@ const BANDS = [
  * the current truth — an application that went interview_progress and later
  * rejected must read as rejected, not as its happiest historical moment.
  *
+ * That is the outcome. The stage reached is separate and cumulative: the same
+ * application did get an interview, so `reachedInterview`/`reachedOffer` are
+ * true when any entry proves that stage.
+ *
  * @param {string} text
- * @returns {{ latestType: string|null, feedback: string[] }}
+ * @returns {{ latestType: string|null, reachedInterview: boolean, reachedOffer: boolean, feedback: string[] }}
  */
 export function parseOutcomeJournal(text) {
   // A journal saved with CRLF endings (a Windows editor) keeps its blockquote
   // lines intact only after the endings are normalized: `.` stops at the CR.
   const entries = String(text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split(/^## Entry: /m).slice(1);
   let latestType = null;
+  let reachedInterview = false;
+  let reachedOffer = false;
   const feedback = [];
   for (const entry of entries) {
     const typeMatch = entry.match(/^- \*\*Outcome Type\*\*: *(\S+)/m);
@@ -120,7 +129,13 @@ export function parseOutcomeJournal(text) {
     // tracker status, which is the honest answer for an outcome we cannot read;
     // keeping the earlier one is the happiest-historical-moment behaviour this
     // function's contract forbids.
-    if (typeMatch) latestType = canonicalOutcome(typeMatch[1]);
+    if (typeMatch) {
+      latestType = canonicalOutcome(typeMatch[1]);
+      if (latestType) {
+        reachedInterview ||= JOURNAL_OUTCOMES[latestType].reachedInterview;
+        reachedOffer ||= JOURNAL_OUTCOMES[latestType].reachedOffer;
+      }
+    }
     // Feedback is a blockquote under "Verbatim Feedback"; "None recorded" is
     // the explicit empty marker outcome.mjs writes, not user content.
     const fbMatch = entry.match(/- \*\*Verbatim Feedback\*\*:[ \t]*\n((?:> .*\n?)+)/);
@@ -129,7 +144,9 @@ export function parseOutcomeJournal(text) {
       if (fb && fb !== 'None recorded') feedback.push(fb);
     }
   }
-  return { latestType, feedback };
+  // An unreadable last entry clears the stages with the type, for the reason above.
+  if (!latestType) reachedInterview = reachedOffer = false;
+  return { latestType, reachedInterview, reachedOffer, feedback };
 }
 
 /**
@@ -137,7 +154,7 @@ export function parseOutcomeJournal(text) {
  * without touching a filesystem.
  *
  * @param {Array<{num:number, company:string, score:number|null, status:string}>} rows
- * @param {Map<number, {latestType:string|null, feedback:string[]}>} journals
+ * @param {Map<number, {latestType:string|null, reachedInterview?:boolean, reachedOffer?:boolean, feedback:string[]}>} journals
  * @param {{minBandN?: number, reached?: Map<number, {reachedInterview:boolean, reachedOffer:boolean}>, closedNoResponse?: Map<number, string>}} [opts]
  */
 export function computeCalibration(rows, journals, opts = {}) {
@@ -158,7 +175,14 @@ export function computeCalibration(rows, journals, opts = {}) {
     let verdict = null;
     const led = reached.get(row.num);
     if (journal?.latestType) {
-      verdict = { source: 'journal', type: journal.latestType, ...JOURNAL_OUTCOMES[journal.latestType] };
+      const own = JOURNAL_OUTCOMES[journal.latestType];
+      verdict = {
+        source: 'journal',
+        type: journal.latestType,
+        ...own,
+        reachedInterview: own.reachedInterview || !!journal.reachedInterview,
+        reachedOffer: own.reachedOffer || !!journal.reachedOffer,
+      };
     } else if (led && (led.reachedInterview || led.reachedOffer)) {
       // Ledger evidence: the row passed through interview/offer per its
       // transition history, so it resolves at that tier even though its current
@@ -391,6 +415,7 @@ function selfTest() {
     '- **Notes**: n',
   ].join('\n'));
   t('journal: last entry wins', journal.latestType === 'rejected');
+  t('journal: the earlier interview still counts as reached', journal.reachedInterview && !journal.reachedOffer);
   t('journal: feedback collected', journal.feedback.length === 1 && journal.feedback[0].includes('Go depth'));
 
   const mk = (num, score, status) => ({ num, company: `C${num}`, score, status });
