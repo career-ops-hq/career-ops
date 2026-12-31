@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { hasYamlContent, loadYaml } from "@/lib/core/yaml-document.mjs";
-import { atomicWrite } from "@/lib/core/safe-write";
+import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { resolveDataRoot } from "@/lib/core/data-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { portalsConfigPath as resolvePortalsPath } from "@/lib/portals-config.mjs";
@@ -20,6 +20,7 @@ import { appliedDatesByRow, lastStatusChangeByRow } from "@/lib/application-date
 // tracker-table.mjs: so `node --test` can exercise the real parser.
 import { parseInbox, splitLines } from "@/lib/pipeline-table.mjs";
 import { reconcileInbox, reportPostingUrls } from "@/lib/inbox-pending.mjs";
+import { reportShift } from "@/lib/report-shift.mjs";
 import { profileAuthorizedRegions, profileTargetSeniority } from "@/lib/profile-keywords.mjs";
 import type { Seniority } from "@/lib/inbox";
 // One definition of the `{n}-RESERVED.md` convention, shared with
@@ -153,9 +154,23 @@ const warnedReports = new Set<string>();
  *  So does one that cannot be read, with a warning: its posting stays in the
  *  inbox, and one bad file does not take the list down. */
 function linkedReportUrlReader(root: string): (app: { report?: string }) => string[] {
+  const read = linkedReportValueReader(root, "readInbox", "report-posting-urls", reportPostingUrls);
+  return (app) => read(app) ?? [];
+}
+
+/** The shift each tracker row's own linked report records (#8281), or null.
+ *  Read and cached per report as the posting URLs are, but from the link the
+ *  report page opens, so the row shows the shift that page shows. */
+export function linkedShiftReader(): (app: { report?: string }) => ReturnType<typeof reportShift> {
+  return linkedReportValueReader(careerOpsRoot(), "pipeline", "report-shift", reportShift, firstMarkdownLinkTarget, true);
+}
+
+/** One cached value per linked report; the reading rules are on
+ *  linkedReportUrlReader. `caller` names the reader in the warning. */
+function linkedReportValueReader<V>(root: string, caller: string, kind: string, parse: (markdown: string) => V, readTarget = soleMarkdownLinkTarget, stopOnReadError = false): (app: { report?: string }) => V | null {
   const dirs = [...trackerLinkDirs(root), root];
   return (app) => {
-    for (const file of linkedReportPaths(app, root, soleMarkdownLinkTarget, dirs)) {
+    for (const file of linkedReportPaths(app, root, readTarget, dirs)) {
       try {
         // containedRealpath's check, inline as in readLinkedReport: only a
         // missing report is "not found"; any other resolution failure (EACCES,
@@ -168,17 +183,22 @@ function linkedReportUrlReader(root: string): (app: { report?: string }) => stri
           throw err;
         }
         if (!real.startsWith(fs.realpathSync(root) + path.sep)) continue;
-        const urls = cachedFileValue(file, "report-posting-urls", reportPostingUrls);
-        if (urls) return urls;
+        const value = cachedFileValue(file, kind, parse);
+        // The first report read answers, as readLinkedReport does.
+        return value;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         // Keyed by the row's link: a symlinked folder gives one report two paths.
-        if (code === "ENOTDIR" || warnedReports.has(`${root}\0${app.report}`)) continue;
-        warnedReports.add(`${root}\0${app.report}`);
-        console.warn(`readInbox: report ${path.relative(root, file)} could not be read (${code})`);
+        if (code === "ENOTDIR") continue;
+        if (!warnedReports.has(`${root}\0${app.report}`)) {
+          warnedReports.add(`${root}\0${app.report}`);
+          console.warn(`${caller}: report ${path.relative(root, file)} could not be read (${code})`);
+        }
+        // The report page stops here too. ENOENT: gone between resolve and read.
+        if (stopOnReadError && code !== "ENOENT") return null;
       }
     }
-    return [];
+    return null;
   };
 }
 
@@ -959,8 +979,10 @@ export function rememberFact(fact: string): "ok" | "deduped" | "error" {
   const f = normalizeMemoryFact(fact);
   if (!f) return "deduped";
   const note = `- ${f}`;
-  const p = profilePath();
   try {
+    // The file a link leads to, so the save does not replace the link. Before the
+    // read, so a link that changes meanwhile cannot send this text to another file.
+    const p = resolveUserFileWriteTarget(profilePath());
     fs.mkdirSync(path.dirname(p), { recursive: true });
     let md = "";
     try {

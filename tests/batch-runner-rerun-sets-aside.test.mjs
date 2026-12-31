@@ -75,8 +75,11 @@ function rerun(status, { leftovers, report, linked = '', entry = ENTRY, unreadab
 
 for (const status of ['failed', 'processing']) {
   test(`rerunning a ${status} offer moves the old attempt's row and report aside first`, () => {
+    // A processing attempt was cut off with its runner, so it is set aside when
+    // the run starts, before the rerun reaches it.
+    const reason = status === 'processing' ? 'cut-off' : 'rerun';
     rerun(status, { leftovers: ['1'], report: true }, (now) => {
-      assert.deepEqual(now, { additions: [], reports: [], quarantine: ['1-rerun-001-001-acme-2026-01-31.md', '1-rerun-001-1.tsv'] });
+      assert.deepEqual(now, { additions: [], reports: [], quarantine: [`1-${reason}-001-001-acme-2026-01-31.md`, `1-${reason}-001-1.tsv`] });
     });
   });
 
