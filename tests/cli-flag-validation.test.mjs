@@ -694,9 +694,9 @@ test('validate-portals.mjs rejects an empty --file= as a missing operand', () =>
   assert.doesNotMatch(r.all, /unrecognized flag/i, '--file= must not read as an unrecognized flag');
 });
 
-// The two working paths test-all.mjs already depends on, pinned here so the
-// flag validation cannot regress them: --file must still accept its value in
-// both spellings and exit 0 on the shipped example.
+// The two working paths, pinned here so the flag validation cannot regress
+// them: --file must still accept its value in both spellings, and the shipped
+// example must validate with no errors (exit 0).
 for (const [form, args] of [
   ['--file <path>', ['--file', 'templates/portals.example.yml']],
   ['--file=<path>', ['--file=templates/portals.example.yml']],
