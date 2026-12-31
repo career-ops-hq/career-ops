@@ -88,3 +88,20 @@ test("a rank label keeps its own em dash", () => {
   assert.equal(row.rankStamp, "4.2/5 — Strong match");
   assert.equal(row.note, undefined);
 });
+
+test("a report-number prefix before the URL is not a column for the note split", () => {
+  const [row] = parseInbox("- [ ] #143 | https://example.com/x | Acme | Senior PM — Growth\n");
+  assert.equal(row.url, "https://example.com/x");
+  assert.equal(row.company, "Acme");
+  assert.equal(row.role, "Senior PM — Growth");
+  assert.equal(row.note, undefined);
+});
+
+test("a bare pending URL row splits its trailing note off the URL", () => {
+  const [row] = parseInbox("- [ ] https://p.co/job — unreadable: insufficient_content\n");
+  assert.equal(row.url, "https://p.co/job");
+  assert.equal(row.note, "unreadable: insufficient_content");
+  assert.equal(row.company, "");
+  assert.equal(row.role, "");
+  assert.equal(row.done, false);
+});

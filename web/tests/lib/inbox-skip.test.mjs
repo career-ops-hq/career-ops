@@ -229,3 +229,55 @@ test("setInboxSkip refuses an unmatched URL and leaves the file untouched", asyn
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// #9162: the inbox lists blocked `- [!]` rows in Pending, with the note the
+// reader splits off the URL cell.
+const BLOCKED = "https://p.co/job";
+const BLOCKED_BARE = `- [!] ${BLOCKED} — JD unavailable; paste text or provide employer URL`;
+
+test("Skip matches a blocked [!] row by its URL without the trailing note, and Undo restores [!]", () => {
+  const text = ["## Pending", "", BLOCKED_BARE, ""].join("\n");
+  const skipped = applyInboxSkip(text, BLOCKED, true);
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.matched, 1);
+  assert.equal(skipped.changed, 1);
+  assert.equal(skipped.text, ["## Pending", "", BLOCKED_BARE.replace("- [!]", "- [x]"), ""].join("\n"));
+
+  const undone = applyInboxSkip(skipped.text, BLOCKED, false);
+  assert.equal(undone.ok, true);
+  assert.equal(undone.changed, 1);
+  assert.equal(undone.text, text, "Undo must bring the blocked marker back so needsUser survives");
+});
+
+test("Skip and Undo work on a blocked row that has columns and a note", () => {
+  const row = `- [!] ${BLOCKED} | Acme | Product Lead | Remote — JD unavailable; paste text or provide employer URL`;
+  const text = ["## Pending", "", row, ""].join("\n");
+  const skipped = applyInboxSkip(text, BLOCKED, true);
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.changed, 1);
+  assert.equal(skipped.text, text.replace("- [!]", "- [x]"));
+  const undone = applyInboxSkip(skipped.text, BLOCKED, false);
+  assert.equal(undone.text, text);
+});
+
+test("Skip matches a bare pending URL row by its URL before the note, and Undo returns it to [ ]", () => {
+  const row = `- [ ] ${BLOCKED} — unreadable: insufficient_content`;
+  const text = ["## Pending", "", row, ""].join("\n");
+  const skipped = applyInboxSkip(text, BLOCKED, true);
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.matched, 1);
+  assert.equal(skipped.changed, 1);
+  assert.equal(skipped.text, text.replace("- [ ]", "- [x]"));
+  const undone = applyInboxSkip(skipped.text, BLOCKED, false);
+  assert.equal(undone.text, text, "the scan's unreadable hold stays [ ] — it is not a blocked row");
+});
+
+test("Undo on another row's pending note keeps that row's own parser state intact", () => {
+  const row = `- [ ] ${BLOCKED} | Zeta | Head of Product | Remote | posted: 2026-11-06 — needs_confirmation: agency`;
+  const text = ["## Pending", "", row, ""].join("\n");
+  const skipped = applyInboxSkip(text, BLOCKED, true);
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.text, text.replace("- [ ]", "- [x]"));
+  const undone = applyInboxSkip(skipped.text, BLOCKED, false);
+  assert.equal(undone.text, text);
+});
