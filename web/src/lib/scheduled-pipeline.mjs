@@ -58,6 +58,8 @@ function hasDayforceBoards(root) {
 // One plugin call fills about ten rows inside the plugin's hook time limit and
 // says "run again" while rows remain, so the step repeats it within a cap.
 const COMMUTE_MAX_PASSES = 30;
+// The plugin's line for a pass it cut short: "commute <url>: router 503".
+const COMMUTE_SERVICE_DOWN = /^commute \S+: .*(?:router|Nominatim 429)/m;
 
 function commutePluginEnabled(dataRoot) {
   if (!dataRoot) return false;
@@ -104,7 +106,7 @@ export function scanHistoryOverride(root, codeRoot, env = process.env) {
  * @param {object} job
  * @param {string} codeRoot
  * @param {string} [root] the user's data root; a saved-company scan reads the Dayforce boards its portals.yml lists
- * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean, repeat?: { whileOutput: string, maxPasses: number }, dataRootCwd?: boolean }[]}
+ * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean, repeat?: { whileOutput: string, maxPasses: number, failOn?: RegExp }, dataRootCwd?: boolean }[]}
  */
 export function postScanSteps(job, codeRoot, root, lane = laneInbox(root, codeRoot)) {
   const pipeline = job.pipeline;
@@ -132,7 +134,7 @@ export function postScanSteps(job, codeRoot, root, lane = laneInbox(root, codeRo
       optional: true,
       scanLock: false,
       dataRootCwd: true,
-      repeat: { whileOutput: "run again", maxPasses: COMMUTE_MAX_PASSES },
+      repeat: { whileOutput: "run again", maxPasses: COMMUTE_MAX_PASSES, failOn: COMMUTE_SERVICE_DOWN },
     });
   }
   if (pipeline.archivePostings) {

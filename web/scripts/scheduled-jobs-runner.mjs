@@ -586,6 +586,8 @@ function runStep(root, job, step, spawnFn, lockFd) {
       const output = typeof result.stdout === "string" ? result.stdout : "";
       if (output) process.stderr.write(output);
       if (result.status !== 0 || result.error) return { name: step.name, ok: false, optional: step.optional, added: 0 };
+      // The next pass would call the same failing service again at once.
+      if (step.repeat.failOn?.test(output)) return { name: step.name, ok: false, optional: step.optional, added: 0 };
       if (!output.includes(step.repeat.whileOutput) || Date.now() >= deadline) break;
     }
     return { name: step.name, ok: true, optional: step.optional, added: 0 };

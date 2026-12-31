@@ -1,4 +1,5 @@
-// The scheduled commute step runs the plugin from the data root.
+// The scheduled commute step runs the plugin from the data root, and stops
+// repeating it when the plugin reports that a service is down.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -40,3 +41,11 @@ test('the commute step runs from the data root', (t) => {
   assert.equal(calls[0].cwd, root);
   assert.ok(path.isAbsolute(calls[0].script));
 });
+
+for (const failure of ['Nominatim 429', 'router 503']) {
+  test(`a pass that reports ${failure} is not repeated`, (t) => {
+    const { calls, result } = run(t, `commute https://example.com/1: ${failure}`);
+    assert.equal(calls.length, 1);
+    assert.match(result.message || '', /commute/);
+  });
+}
