@@ -65,7 +65,7 @@ import {
   resolveColumns, detectColumns, isHeaderRow, isSeparatorRow, LEGACY_COLMAP, firstLinkTarget,
 } from './tracker-parse.mjs';
 import {
-  canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, backupFileAtomically, loadCanonicalStates,
+  canonicalizeTrackerPath, openTrackerTransaction, assertNotUtf16, readUserText, writeFileAtomic, backupFileAtomically, loadCanonicalStates,
   companiesMatchIgnoringCorporateForm, pathIsInsideCanonical, resolveWorkspaceRoot, resolveWorkspaceRootFor,
   resolveCanonicalState, stripStatusDecoration, statusDateInCell, statusTextAfterDate,
 } from './tracker-utils.mjs';
@@ -824,6 +824,13 @@ function parseTracker(states, content) {
   return { apps, diag, layout };
 }
 
+// Also before an index is reused: one made from a UTF-16 tracker holds no rows.
+function readTrackerBytes(ctx) {
+  const content = readFileSync(ctx.mdPath);
+  assertNotUtf16(ctx.mdPath, content);
+  return content;
+}
+
 function mdHash(content) {
   return createHash('sha256').update(content).digest('hex');
 }
@@ -1031,7 +1038,7 @@ function reportDiagnostics(diag, ctx) {
 // The rebuild itself, inside syncIndex()'s transaction. The tracker is read once,
 // so the rows and the hash that marks the index fresh come from the same bytes.
 function rebuildIndex(db, states, ctx) {
-  const content = readFileSync(ctx.mdPath);
+  const content = readTrackerBytes(ctx);
   const { apps, diag, layout } = parseTracker(states, content);
   const parsedAt = performance.now();
   const ledger = readLedger(states, ctx);
@@ -1140,7 +1147,7 @@ async function sync(args, ctx) {
   const states = loadStates(ctx);
 
   if (args.includes('--check')) {
-    const { apps, diag } = parseTracker(states, readFileSync(ctx.mdPath));
+    const { apps, diag } = parseTracker(states, readTrackerBytes(ctx));
     ctx.error(`Parsed ${apps.length} data rows from ${ctx.mdPath}`);
     const issues = reportDiagnostics(diag, ctx);
     ctx.error('(--check — no index written)');
@@ -1179,7 +1186,7 @@ function ensureFresh(db, states, ctx) {
   // The pay columns also depend on each linked report and the profile's FX
   // rates, which the tracker hash does not see.
   const payInputs = db.prepare('SELECT value FROM meta WHERE key = ?').get('pay_inputs_sha256');
-  if (synced && synced.value === mdHash(readFileSync(ctx.mdPath)) && version?.value === SCHEMA_VERSION
+  if (synced && synced.value === mdHash(readTrackerBytes(ctx)) && version?.value === SCHEMA_VERSION
       && ledger?.value === readLedger(states, ctx).hash
       && payInputs?.value === payInputsHash(db.prepare('SELECT report FROM applications').all().map((r) => r.report), ctx.mdPath)) return;
   ctx.error(`(index stale — resyncing from ${ctx.mdPath})`);
@@ -1580,7 +1587,8 @@ async function exportMd(args, ctx) {
       ctx.error(`Existing ${outPath} backed up to ${backupPath}`);
     }
     if (trackerTransaction) trackerTransaction.replace(out);
-    else writeFileAtomic(outPath, out);
+    // As bytes: the old file has its backup, so it is replaced in any encoding.
+    else writeFileAtomic(outPath, Buffer.from(out));
     ctx.error(`Exported ${body.length} applications to ${outPath}`);
     // Index the numbers just written, still under the tracker lock. Left to the
     // next sync, a date or company corrected before it would leave a renumbered
@@ -1713,7 +1721,7 @@ async function deleteApp(args, ctx) {
     throw new TrackerExit(1);
   }
   if (args.includes('--dry-run')) {
-    const before = readFileSync(ctx.mdPath, 'utf-8');
+    const before = readUserText(ctx.mdPath);
     const { removed, removedCount, report } = removeRowByNum(before, num);
     if (!removed) {
       ctx.error(`No application numbered ${num} in ${ctx.mdPath}.`);

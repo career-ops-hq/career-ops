@@ -4,8 +4,8 @@
  * reserve-report-num.mjs - shared atomic report-number allocator.
  *
  * The CLI and every evaluator use the exported API below. Reservations account
- * for report files, reservation sentinels, tracker row IDs, report links in
- * the tracker, numbers batch-state.tsv says an offer still holds, and tracker
+ * for report files, reservation sentinels, tracker row IDs, report numbers
+ * tracker rows name, numbers batch-state.tsv says an offer still holds, and tracker
  * numbers the ledgers still name after their row was deleted or merged away
  * (status-log.tsv, follow-ups.md, salary-observations.tsv, contacts.tsv). The tracker scan and sentinel
  * creation run under the same lock as tracker writers, while O_CREAT|O_EXCL
@@ -30,7 +30,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { contactsPath, followupsPath, getCareerOpsRoot, resolveBatchStatePaths } from './path-resolver.mjs';
 import {
-  extractTrackerReportNumbers, parseTrackerRow, resolveColumns,
+  extractTrackerReportNumbers, markedNotesReportLinks, parseMarkdownLinks, parseTrackerRow, resolveColumns,
 } from './tracker-parse.mjs';
 import {
   acquireTrackerLock, canonicalizeTrackerPath, resolveTrackerPath, trackerLockDirFor,
@@ -143,6 +143,27 @@ function occupiedFromReports(reportsDir) {
   return occupied;
 }
 
+// Every report number a row names, whether or not its report file still exists.
+// merge-tracker.mjs (extractReportNum) also reads a bare `[002]` in the Report
+// cell and a numbered report link in Notes, and an addition with the same number
+// at the same company updates that row even when the titles differ. A number
+// missed here goes to the next job there, and that job replaces this one.
+function reportNumbersInRow({ report, notes }) {
+  // A scan digest (`reports/2026-11-02.md`) is no report, as in occupiedFromReports.
+  const reportNotes = notes.replace(/(?<=[\\/(<])\d{4}-\d{2}-\d{2}\.md/gi, '');
+  // Nor is a web page: `[2026](https://…)` names no report.
+  const inReport = [...report.matchAll(/\[(\d+)\](?!\(\s*<?(?:https?:)?\/\/)/gi)].map(match => match[1]);
+  const inNotes = parseMarkdownLinks(reportNotes)
+    .filter(({ target }) => /reports[\\/][^?#]/i.test(target) && !/^(?:https?:)?\/\//i.test(target))
+    .map(({ label }) => label.trim())
+    .filter(label => /^\d+$/.test(label));
+  return [
+    ...extractTrackerReportNumbers(report, reportNotes),
+    ...markedNotesReportLinks(reportNotes).map(link => link.reportNumber),
+    ...[...inReport, ...inNotes].map(Number),
+  ].filter(num => Number.isSafeInteger(num) && num > 0);
+}
+
 function occupiedFromTracker(trackerPath) {
   const occupied = new Set();
   if (!existsSync(trackerPath)) return occupied;
@@ -157,9 +178,7 @@ function occupiedFromTracker(trackerPath) {
     const row = parseTrackerRow(line, colmap, parseOptions);
     if (!row) continue;
     if (row.num > 0) occupied.add(row.num);
-    for (const reportNum of extractTrackerReportNumbers(row.report)) {
-      if (reportNum > 0) occupied.add(reportNum);
-    }
+    for (const reportNum of reportNumbersInRow(row)) occupied.add(reportNum);
   }
   return occupied;
 }

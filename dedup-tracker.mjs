@@ -30,7 +30,7 @@ import { relatePostingLanguageKeys, postingLanguageKey, normalizeUrl } from './u
 import {
   openTrackerTransaction, rebuildRow, normalizeCompany, corporateFormTokensMatch,
   MIN_STEM_CHARS, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
-  stripStatusDecoration, appendLedgerRows, statusLogPath, writeFileAtomic, backupFileAtomically,
+  stripStatusDecoration, appendLedgerRows, statusLogPath, readUserText, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
   statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
@@ -139,7 +139,7 @@ function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file', { follow
       }
       chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
     }
-    return Buffer.concat(chunks, total).toString('utf-8');
+    return readUserText(filePath, Buffer.concat(chunks, total));
   } finally {
     closeSync(fd);
   }

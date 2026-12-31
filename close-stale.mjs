@@ -68,7 +68,7 @@
  * Paths follow CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / CAREER_OPS_TRACKER.
  */
 
-import { readFileSync, existsSync, statSync } from 'fs';
+import { existsSync, statSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -76,7 +76,7 @@ import {
   resolveColumns, parseTrackerRow, splitTrackerRow, trackerRowSeparator, normalizeTextKey,
 } from './tracker-parse.mjs';
 import {
-  loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, appendLedgerRows, cell,
+  loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, readUserText, appendLedgerRows, cell,
   companiesMatchIgnoringCorporateForm, stripStatusDecoration, statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import { followupsPath as resolveFollowupsPath, getCareerOpsRoot, resolveTrackerPath, strayLedgers } from './path-resolver.mjs';
@@ -379,7 +379,7 @@ function ledgerSize(path) {
  */
 function readIfExists(path) {
   try {
-    return readFileSync(path, 'utf-8');
+    return readUserText(path);
   } catch (err) {
     if (err.code === 'ENOENT') return '';
     // Thrown, not fail(): the caller holds the tracker lock and must release it.
@@ -516,7 +516,7 @@ if (isMainModule(import.meta.url)) {
     }
     try {
       // Read inside the try so a read failure still releases the lock.
-      content = confirm ? tx.read() : readFileSync(trackerPath, 'utf-8');
+      content = confirm ? tx.read() : readUserText(trackerPath);
       // Signals are read INSIDE the lock window on --confirm, so a status-log
       // line a concurrent set-status appends cannot be missed.
       const ctx = loadContext({ dataRoot, trackerPath, followupsPath, today, days, states });

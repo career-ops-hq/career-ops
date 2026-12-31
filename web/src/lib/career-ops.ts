@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { hasYamlContent, loadYaml } from "@/lib/core/yaml-document.mjs";
-import { atomicWrite } from "@/lib/core/safe-write";
+import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { resolveDataRoot } from "@/lib/core/data-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { portalsConfigPath as resolvePortalsPath } from "@/lib/portals-config.mjs";
@@ -981,8 +981,10 @@ export function rememberFact(fact: string): "ok" | "deduped" | "error" {
   const f = normalizeMemoryFact(fact);
   if (!f) return "deduped";
   const note = `- ${f}`;
-  const p = profilePath();
   try {
+    // The file a link leads to, so the save does not replace the link. Before the
+    // read, so a link that changes meanwhile cannot send this text to another file.
+    const p = resolveUserFileWriteTarget(profilePath());
     fs.mkdirSync(path.dirname(p), { recursive: true });
     let md = "";
     try {
