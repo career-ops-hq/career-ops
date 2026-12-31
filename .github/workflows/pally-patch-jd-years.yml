@@ -18,6 +18,8 @@ jobs:
           ref: fix/jd-years-and-joiner-two-bars
       - name: Apply the patch
         run: node pally-patch-jd-years.js
+      - name: Install js-yaml for the test import chain
+        run: npm install --no-save --no-audit --no-fund js-yaml
       - name: Run the new regression test
         run: node --test tests/jd-years-and-joiner.test.mjs
       - name: Commit and push
