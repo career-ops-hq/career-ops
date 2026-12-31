@@ -434,7 +434,11 @@ async function doImport(args) {
           const evidence = new Set(occurrence.facts.map(evidenceKey));
           // A saved subset can look exact when distinguishing facts were skipped.
           if (exact) return prior.facts.length > 0 && prior.facts.every(fact => evidence.has(evidenceKey(fact)))
-            && !sameHeading.some(other => other !== prior && entityEvidenceKey(other) === entityEvidenceKey(occurrence));
+            // An exact sibling alone cannot disambiguate nested saved subsets.
+            // Allow a repeat only when both occurrences retain their bindings.
+            && !(prior.id === original.id && evidenceKey(prior) === evidenceKey(original)
+              && sameHeading.some(other => other !== prior && other.id === occurrence.id
+                && evidenceKey(other) === evidenceKey(occurrence) && entityEvidenceKey(other) === entityEvidenceKey(occurrence)));
           return prior.facts.some((fact) => evidence.has(evidenceKey(fact)));
         });
         if (exactMatches.length > 1 || (!exact && overlapping.length > 1) || (prior && migratedIds.has(prior.id))

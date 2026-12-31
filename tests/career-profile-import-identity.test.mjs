@@ -201,3 +201,28 @@ scenario('legacy migration cannot claim a generated ID retained by another job',
   assert.ok(entries.find(e => e.id === alpha.id).facts.every(f => f.text.includes('alpha')));
   assert.ok(entries.find(e => e.id === 'legacy-beta').facts.every(f => f.text.includes('beta')));
 });
+
+scenario('a skipped exact sibling cannot give a saved subset to a third job', ({ importCv, file, profile }) => {
+  const first = '# Candidate\n## Experience\n### Example Co — Analyst\n- Shared result.\n- Built alpha.\n';
+  const original = first + '### Example Co — Analyst\n- Shared result.\n- Built alpha.\n- Built beta.\n';
+  const saved = importCv(original, 'y\ny\ny\nn\ny\ny\nn\n');
+  assert.equal(saved.status, 0, saved.stderr);
+  const before = readFileSync(file, 'utf8');
+  assert.deepEqual(profile().experiences.map(job => job.facts.map(fact => fact.text)).sort(),
+    [['Shared result.'], ['Shared result.', 'Built alpha.']]);
+  const changed = first + '#### Example Co — Analyst\n- Shared result.\n';
+  const result = importCv(changed, 'n\ne\nThird Job\ny\n');
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /ambiguous.*identity/i);
+  assert.equal(readFileSync(file, 'utf8'), before);
+});
+
+scenario('an unchanged subset and superset can be imported again', ({ importCv, profile }) => {
+  const cv = '# Candidate\n## Experience\n### Example Co — Analyst\n- Shared result.\n- Built alpha.\n### Example Co — Analyst\n- Shared result.\n';
+  const answers = 'y\ny\ny\ny\ny\n';
+  assert.equal(importCv(cv, answers).status, 0);
+  const before = profile().experiences;
+  const result = importCv(cv, answers);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(profile().experiences, before);
+});
