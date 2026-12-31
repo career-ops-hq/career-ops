@@ -16,6 +16,9 @@ import { existsSync, readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { createHash } from 'node:crypto';
 
+// Append-only follow-up redirects name both the former and current tracker rows.
+export const FOLLOWUP_REDIRECT_RE = /^-\s+moved\s+#(\d+)\s*(?:→|->)\s*#(\d+)(?:\s+\(\d{4}-\d{2}-\d{2}\))?(?:\s*[—–-].*)?\s*$/i;
+
 /** The original fixed 9-column layout (num … notes at indices 1 … 9). */
 export const LEGACY_COLMAP = {
   num: 1, date: 2, company: 3, role: 4, score: 5, status: 6, pdf: 7, report: 8, notes: 9,
