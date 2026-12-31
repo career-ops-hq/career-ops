@@ -406,6 +406,7 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`tracker`](modes/tracker.md) | Vue d'ensemble de l'état des candidatures |
 | [`followup`](modes/followup.md) | Cadence de relance : signaler les candidatures en retard, générer des brouillons |
 | [`reply-watch`](modes/reply-watch.md) | Classer les réponses de l'employeur et suggérer des mises à jour du tracker |
+| [`mailbox`](modes/mailbox.md) | Trier les e-mails de candidature dans Gmail, suggérer des mises à jour du tracker, lister les tâches du jour |
 | [`outcome`](modes/outcome.md) | Enregistrer le résultat d'une candidature et archiver ses artefacts |
 | [`offer-prep`](modes/offer-prep.md) | Lire avec toi une offre ou un contrat reçu : passage en revue des clauses et questions pour un avocat (pas un conseil juridique) |
 

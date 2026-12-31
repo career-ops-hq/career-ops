@@ -404,6 +404,7 @@ Hepsi tek bir yönlendiriciyi, `.agents/skills/career-ops/SKILL.md`, ve aynı `m
 | [`tracker`](modes/tracker.md) | Başvuru durumu özeti |
 | [`followup`](modes/followup.md) | Takip ritmi: gecikmiş başvuruları işaretler, taslaklar üretir |
 | [`reply-watch`](modes/reply-watch.md) | İşveren yanıtlarını sınıflandırır ve tracker güncellemeleri önerir |
+| [`mailbox`](modes/mailbox.md) | Gmail'deki başvuru e-postalarını sıralar, tracker güncellemeleri önerir, günün yapılacaklarını listeler |
 | [`outcome`](modes/outcome.md) | Bir başvurunun sonucunu kaydeder ve çıktılarını arşivler |
 | [`offer-prep`](modes/offer-prep.md) | Aldığın bir teklifi veya sözleşmeyi seninle birlikte okur: madde madde gözden geçirme ve avukata sorular (hukuki tavsiye değildir) |
 

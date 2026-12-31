@@ -404,6 +404,7 @@ De deler alle én router, `.agents/skills/career-ops/SKILL.md`, og de samme `mod
 | [`tracker`](modes/tracker.md) | Overblik over ansøgningsstatus |
 | [`followup`](modes/followup.md) | Opfølgningskadence: markér forfaldne ansøgninger, generér udkast |
 | [`reply-watch`](modes/reply-watch.md) | Klassificér arbejdsgiverens svar og foreslå tracker-opdateringer |
+| [`mailbox`](modes/mailbox.md) | Sortér ansøgningsmail i Gmail, foreslå tracker-opdateringer, list dagens opgaver |
 | [`outcome`](modes/outcome.md) | Registrér udfaldet af en ansøgning og arkivér dens artefakter |
 | [`offer-prep`](modes/offer-prep.md) | Læs et modtaget tilbud eller en kontrakt sammen med dig: gennemgang af klausuler og spørgsmål til en advokat (ikke juridisk rådgivning) |
 

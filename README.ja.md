@@ -404,6 +404,7 @@ npm i -g @santifer/career-ops
 | [`tracker`](modes/tracker.md) | 応募状況の概要 |
 | [`followup`](modes/followup.md) | フォローアップ間隔：期限超過の応募を表示し、下書きを生成 |
 | [`reply-watch`](modes/reply-watch.md) | 雇用主からの返信を分類し、トラッカーの更新を提案 |
+| [`mailbox`](modes/mailbox.md) | Gmail の応募メールを仕分けし、トラッカーの更新を提案し、その日の ToDo を一覧にする |
 | [`outcome`](modes/outcome.md) | 応募の結果を記録し、成果物をアーカイブ |
 | [`offer-prep`](modes/offer-prep.md) | 受け取ったオファーや契約書をあなたと一緒に読む：条項の確認と弁護士への質問（法的助言ではありません） |
 

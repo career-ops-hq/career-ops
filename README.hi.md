@@ -405,6 +405,7 @@ npm i -g @santifer/career-ops
 | [`tracker`](modes/tracker.md) | सभी आवेदनों के स्टेटस की झलक |
 | [`followup`](modes/followup.md) | Follow-up का शेड्यूल: जिन आवेदनों में देर हो गई उन्हें फ़्लैग करता है, ड्राफ़्ट बनाता है |
 | [`reply-watch`](modes/reply-watch.md) | कंपनियों से आए जवाबों को छाँटता है और tracker अपडेट सुझाता है |
+| [`mailbox`](modes/mailbox.md) | Gmail में आवेदनों से जुड़े ईमेल छाँटता है, tracker अपडेट सुझाता है, और दिन के काम की सूची बनाता है |
 | [`outcome`](modes/outcome.md) | किसी आवेदन का नतीजा दर्ज करता है और उससे जुड़ी फ़ाइलें आर्काइव करता है |
 | [`offer-prep`](modes/offer-prep.md) | मिला हुआ ऑफ़र या कॉन्ट्रैक्ट आपके साथ पढ़ता है: हर क्लॉज़ पर बात और वकील से पूछने के सवाल (कानूनी सलाह नहीं) |
 

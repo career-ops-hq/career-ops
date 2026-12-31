@@ -407,6 +407,7 @@ Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*
 | [`tracker`](modes/tracker.md) | Oversikt over status for søknadene |
 | [`followup`](modes/followup.md) | Oppfølgingskadens: marker søknader som er over tiden, lag utkast |
 | [`reply-watch`](modes/reply-watch.md) | Klassifiser svar fra arbeidsgivere og foreslå oppdateringer i trackeren |
+| [`mailbox`](modes/mailbox.md) | Sorter søknadsposten i Gmail, foreslå oppdateringer i trackeren, list opp dagens gjøremål |
 | [`outcome`](modes/outcome.md) | Registrer utfallet av en søknad og arkiver filene som hører til |
 | [`offer-prep`](modes/offer-prep.md) | Les et mottatt tilbud eller en kontrakt sammen med deg: gjennomgang av klausulene og spørsmål til en advokat (ikke juridisk rådgivning) |
 

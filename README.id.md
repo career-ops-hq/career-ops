@@ -407,6 +407,7 @@ Semuanya memakai satu router yang sama, `.agents/skills/career-ops/SKILL.md`, da
 | [`tracker`](modes/tracker.md) | Ringkasan status seluruh lamaran |
 | [`followup`](modes/followup.md) | Jadwal tindak lanjut: menandai lamaran yang lewat tenggat, membuatkan draf |
 | [`reply-watch`](modes/reply-watch.md) | Mengklasifikasikan balasan pemberi kerja dan menyarankan pembaruan tracker |
+| [`mailbox`](modes/mailbox.md) | Memilah email lamaran di Gmail, menyarankan pembaruan tracker, mendaftar tugas hari itu |
 | [`outcome`](modes/outcome.md) | Mencatat hasil sebuah lamaran dan mengarsipkan artefaknya |
 | [`offer-prep`](modes/offer-prep.md) | Membaca tawaran atau kontrak yang Anda terima bersama Anda: menelusuri klausul satu per satu dan menyusun pertanyaan untuk pengacara (bukan nasihat hukum) |
 

@@ -404,6 +404,7 @@ npm i -g @santifer/career-ops
 | [`tracker`](modes/tracker.md) | نظرة عامة على حالة الطلبات |
 | [`followup`](modes/followup.md) | إيقاع المتابعة: تمييز الطلبات المتأخرة وتوليد مسودات |
 | [`reply-watch`](modes/reply-watch.md) | تصنيف ردود جهات العمل واقتراح تحديثات للمتتبّع |
+| [`mailbox`](modes/mailbox.md) | فرز بريد الطلبات في Gmail واقتراح تحديثات للمتتبّع وسرد مهام اليوم |
 | [`outcome`](modes/outcome.md) | تسجيل نتيجة الطلب وأرشفة مخرجاته |
 | [`offer-prep`](modes/offer-prep.md) | قراءة عرض أو عقد وصلك معك: مرور على البنود وأسئلة للمحامي (ليست استشارة قانونية) |
 

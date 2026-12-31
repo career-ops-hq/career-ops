@@ -406,6 +406,7 @@ Todos comparten un único enrutador, `.agents/skills/career-ops/SKILL.md`, y los
 | [`tracker`](modes/tracker.md) | Resumen del estado de las candidaturas |
 | [`followup`](modes/followup.md) | Cadencia de seguimiento: marca las candidaturas vencidas, genera borradores |
 | [`reply-watch`](modes/reply-watch.md) | Clasifica las respuestas del empleador y sugiere actualizaciones del tracker |
+| [`mailbox`](modes/mailbox.md) | Ordena el correo de candidaturas en Gmail, sugiere actualizaciones del tracker y lista las tareas del día |
 | [`outcome`](modes/outcome.md) | Registra el resultado de una candidatura y archiva sus artefactos |
 | [`offer-prep`](modes/offer-prep.md) | Lee contigo una oferta o contrato recibido: recorrido por las cláusulas y preguntas para el abogado (no es asesoría legal) |
 

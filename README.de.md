@@ -406,6 +406,7 @@ Alle teilen sich einen Router, `.agents/skills/career-ops/SKILL.md`, und dieselb
 | [`tracker`](modes/tracker.md) | Übersicht über den Bewerbungsstatus |
 | [`followup`](modes/followup.md) | Follow-up-Kadenz: überfällige Bewerbungen markieren, Entwürfe erzeugen |
 | [`reply-watch`](modes/reply-watch.md) | Antworten von Arbeitgebern klassifizieren und Tracker-Updates vorschlagen |
+| [`mailbox`](modes/mailbox.md) | Bewerbungs-Mails in Gmail sortieren, Tracker-Updates vorschlagen, die Aufgaben des Tages auflisten |
 | [`outcome`](modes/outcome.md) | Das Ergebnis einer Bewerbung erfassen und ihre Artefakte archivieren |
 | [`offer-prep`](modes/offer-prep.md) | Ein erhaltenes Angebot oder einen Vertrag gemeinsam mit dir lesen: Klauseln durchgehen und Fragen für den Anwalt (keine Rechtsberatung) |
 

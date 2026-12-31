@@ -408,6 +408,7 @@ Tất cả đều dùng chung một router, `.agents/skills/career-ops/SKILL.md`
 | [`tracker`](modes/tracker.md) | Tổng quan trạng thái ứng tuyển |
 | [`followup`](modes/followup.md) | Nhịp follow-up: đánh dấu hồ sơ quá hạn, tạo bản nháp |
 | [`reply-watch`](modes/reply-watch.md) | Phân loại phản hồi của nhà tuyển dụng và đề xuất cập nhật tracker |
+| [`mailbox`](modes/mailbox.md) | Phân loại thư ứng tuyển trong Gmail, đề xuất cập nhật tracker, liệt kê việc cần làm trong ngày |
 | [`outcome`](modes/outcome.md) | Ghi lại kết quả của một hồ sơ ứng tuyển và lưu trữ các tài liệu liên quan |
 | [`offer-prep`](modes/offer-prep.md) | Cùng bạn đọc một offer hoặc hợp đồng đã nhận: duyệt từng điều khoản và các câu hỏi dành cho luật sư (không phải tư vấn pháp lý) |
 

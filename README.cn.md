@@ -406,6 +406,7 @@ npm i -g @santifer/career-ops
 | [`tracker`](modes/tracker.md) | 申请状态总览 |
 | [`followup`](modes/followup.md) | 跟进节奏：标记逾期的申请，生成草稿 |
 | [`reply-watch`](modes/reply-watch.md) | 对雇主的回复分类，并建议更新追踪表 |
+| [`mailbox`](modes/mailbox.md) | 在 Gmail 中整理求职邮件，建议更新追踪表，列出当天的待办事项 |
 | [`outcome`](modes/outcome.md) | 记录申请结果并归档相关产物 |
 | [`offer-prep`](modes/offer-prep.md) | 与你一起阅读收到的 offer 或合同：逐条梳理条款，并列出要问律师的问题（不构成法律建议） |
 

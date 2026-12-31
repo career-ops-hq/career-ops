@@ -404,6 +404,7 @@ Wszystkie korzystają z jednego routera, `.agents/skills/career-ops/SKILL.md`, i
 | [`tracker`](modes/tracker.md) | Przegląd statusów aplikacji |
 | [`followup`](modes/followup.md) | Rytm follow-upów: oznacza zaległe aplikacje, generuje szkice |
 | [`reply-watch`](modes/reply-watch.md) | Klasyfikuje odpowiedzi pracodawców i podpowiada aktualizacje trackera |
+| [`mailbox`](modes/mailbox.md) | Porządkuje maile aplikacyjne w Gmailu, podpowiada aktualizacje trackera i wypisuje zadania na dziś |
 | [`outcome`](modes/outcome.md) | Zapisuje wynik aplikacji i archiwizuje jej artefakty |
 | [`offer-prep`](modes/offer-prep.md) | Czyta z Tobą otrzymaną ofertę lub umowę: przejście po klauzulach i pytania do prawnika (to nie porada prawna) |
 

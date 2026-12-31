@@ -404,6 +404,7 @@ npm i -g @santifer/career-ops
 | [`tracker`](modes/tracker.md) | 지원 현황 개요 |
 | [`followup`](modes/followup.md) | 팔로업 주기: 기한이 지난 지원 표시, 초안 생성 |
 | [`reply-watch`](modes/reply-watch.md) | 고용주 회신을 분류하고 트래커 업데이트 제안 |
+| [`mailbox`](modes/mailbox.md) | Gmail의 지원 관련 메일을 분류하고 트래커 업데이트를 제안하며 그날의 할 일을 나열 |
 | [`outcome`](modes/outcome.md) | 지원 결과를 기록하고 산출물 보관 |
 | [`offer-prep`](modes/offer-prep.md) | 받은 오퍼나 계약서를 사용자와 함께 읽기: 조항 검토와 변호사에게 할 질문 (법률 자문이 아님) |
 
