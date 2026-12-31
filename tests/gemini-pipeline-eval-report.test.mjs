@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildReport, collectPendingJobs, runReport } from '../scripts/gemini-pipeline-eval-report.mjs';
+import { buildReport, collectPendingJobs, evalArgs, runReport } from '../scripts/gemini-pipeline-eval-report.mjs';
 
 const PIPELINE = `# Pipeline
 
@@ -36,6 +36,26 @@ function workspace() {
   fs.writeFileSync(path.join(root, 'jds', 'localco.md'), 'Local JD text');
   fs.writeFileSync(path.join(root, 'pipeline.md'), PIPELINE);
   return root;
+}
+
+/** Split a Markdown table row on pipes that are not escaped by an odd run of backslashes. */
+function splitRow(row) {
+  const inner = row.trim().replace(/^\|/, '').replace(/\|$/, '');
+  const cells = [];
+  let cur = '';
+  let backslashes = 0;
+  for (const ch of inner) {
+    if (ch === '|' && backslashes % 2 === 0) {
+      cells.push(cur.trim());
+      cur = '';
+      backslashes = 0;
+      continue;
+    }
+    cur += ch;
+    backslashes = ch === '\\' ? backslashes + 1 : 0;
+  }
+  cells.push(cur.trim());
+  return cells;
 }
 
 test('collectPendingJobs keeps unchecked pending postings once and skips processed rows', () => {
@@ -108,4 +128,30 @@ test('buildReport does not invent a score for a failure', () => {
   ], new Date('2026-12-31T00:00:00Z'));
   assert.match(report, /\| failed \| — \| fetch failed \|/);
   assert.equal(report.includes('/5 |'), false);
+});
+
+test('table cells escape backslashes before pipes and keep the column count', () => {
+  const report = buildReport([
+    {
+      job: { company: 'Acme \\| Corp', role: 'Trailing \\', ref: 'https://x.example/1' },
+      status: 'failed',
+      stage: 'jd',
+      error: 'line one\nline two',
+    },
+  ], new Date('2026-12-31T00:00:00Z'));
+  const row = report.split('\n').find((l) => l.startsWith('| 1 |'));
+  const cells = splitRow(row);
+  assert.equal(cells.length, 7, 'row keeps all seven table columns');
+  assert.equal(cells[1], `Acme ${'\\'.repeat(3)}| Corp`);
+  assert.equal(cells[2], `Trailing ${'\\'.repeat(2)}`);
+  assert.equal(cells[6], 'line one line two');
+});
+
+test('eval arguments pass --posting-url only for http(s) postings', () => {
+  const local = evalArgs('/tmp/jd.txt', 'local:jds/localco.md', 'gemini-x');
+  assert.equal(local.includes('--posting-url'), false);
+  assert.equal(local.includes('local:jds/localco.md'), false);
+  assert.deepEqual(local.slice(-2), ['--model', 'gemini-x']);
+  const web = evalArgs('/tmp/jd.txt', 'https://acme.example/jobs/1', null);
+  assert.equal(web[web.indexOf('--posting-url') + 1], 'https://acme.example/jobs/1');
 });

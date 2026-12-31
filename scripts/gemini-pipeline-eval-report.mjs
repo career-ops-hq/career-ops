@@ -98,7 +98,7 @@ export async function evaluateJob(job, io) {
   }
 }
 
-const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+const cell = (v) => String(v ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
 const stamp = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 
 /** The report text. Deterministic for a given time and results. */
@@ -156,6 +156,13 @@ export async function runReport({ dataRoot, pipelinePath, outPath, now = new Dat
   return { outPath, results, report };
 }
 
+export function evalArgs(file, url, model) {
+  const args = [join(CODE_ROOT, 'gemini-eval.mjs'), '--no-save', '--file', file];
+  if (/^https?:\/\//i.test(url)) args.push('--posting-url', url);
+  if (model) args.push('--model', model);
+  return args;
+}
+
 function cliRunner(cwd, model) {
   const node = process.execPath;
   return {
@@ -164,9 +171,7 @@ function cliRunner(cwd, model) {
       return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error?.message ?? '') };
     },
     evalGemini: async (file, url) => {
-      const args = [join(CODE_ROOT, 'gemini-eval.mjs'), '--no-save', '--file', file, '--posting-url', url];
-      if (model) args.push('--model', model);
-      const r = spawnSync(node, args, { cwd, encoding: 'utf8', timeout: 300_000 });
+      const r = spawnSync(node, evalArgs(file, url, model), { cwd, encoding: 'utf8', timeout: 300_000 });
       return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error?.message ?? '') };
     },
   };
