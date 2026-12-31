@@ -384,6 +384,9 @@ test('strict aggregator loading throws on a broken portals.yml only', () => {
       assert.throws(() => loadAggregatorCompanies(file, { strict: true }));
       assert.equal(loadAggregatorCompanies(file).size, 0);
     }
+    // A read failure other than "no such file" is not "no aggregators".
+    assert.throws(() => loadAggregatorCompanies(dir, { strict: true }), { code: 'EISDIR' });
+    assert.equal(loadAggregatorCompanies(dir).size, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

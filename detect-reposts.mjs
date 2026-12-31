@@ -243,8 +243,15 @@ export function companyKey(row) {
 export function loadAggregatorCompanies(portalsPath = PORTALS_PATH, { strict = false } = {}) {
   const found = new Map();
   try {
-    if (!existsSync(portalsPath)) return found;
-    const doc = loadYaml(readFileSync(portalsPath, 'utf-8'));
+    // No existsSync first: it answers false for a permission error too.
+    let text;
+    try {
+      text = readFileSync(portalsPath, 'utf-8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return found;
+      throw error;
+    }
+    const doc = loadYaml(text);
     if (strict && doc != null && (typeof doc !== 'object' || Array.isArray(doc))) {
       throw new Error('portals.yml must contain a YAML mapping');
     }
