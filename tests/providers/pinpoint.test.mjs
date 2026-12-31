@@ -348,6 +348,11 @@ try {
       posting('hourly', { ...yearly, compensation_frequency: 'hour', compensation_minimum: 20, compensation_maximum: 25 }),
       posting('max-only', { ...yearly, compensation_minimum: null }),
       posting('no-amounts', { ...yearly, compensation_minimum: null, compensation_maximum: null }),
+      posting('zero-min', { ...yearly, compensation_minimum: 0 }),
+      posting('text-amounts', { ...yearly, compensation_minimum: '55000', compensation_maximum: '70000' }),
+      posting('all-zero', { ...yearly, compensation_minimum: 0, compensation_maximum: 0 }),
+      posting('zero-only', { ...yearly, compensation_minimum: 0, compensation_maximum: null }),
+      posting('wrong-types', { ...yearly, compensation_minimum: true, compensation_maximum: [70000] }),
       posting('unstated', {}),
     ] }, 'Acme');
     const salaries = Object.fromEntries(rows.map((r) => [r.title, r.salary]));
@@ -359,9 +364,15 @@ try {
     if (is(salaries['max-only'], 70000, 70000)) pass('parsePinpointResponse fills a one-sided range from the bound it has');
     else fail(`max-only salary = ${JSON.stringify(salaries['max-only'])}`);
 
-    const without = ['hidden', 'hourly', 'no-amounts', 'unstated'];
+    if (is(salaries['zero-min'], 0, 70000)) pass('parsePinpointResponse keeps a 0 minimum beside a positive maximum');
+    else fail(`zero-min salary = ${JSON.stringify(salaries['zero-min'])}`);
+
+    if (is(salaries['text-amounts'], 55000, 70000)) pass('parsePinpointResponse reads amounts written as numeric text');
+    else fail(`text-amounts salary = ${JSON.stringify(salaries['text-amounts'])}`);
+
+    const without = ['hidden', 'hourly', 'no-amounts', 'all-zero', 'zero-only', 'wrong-types', 'unstated'];
     const wrong = without.filter((title) => !rows.some((r) => r.title === title) || salaries[title] !== undefined);
-    if (wrong.length === 0) pass('parsePinpointResponse gives no salary for hidden, non-yearly or missing pay');
+    if (wrong.length === 0) pass('parsePinpointResponse gives no salary for hidden, non-yearly, zero or unusable pay');
     else fail(`salary should be absent on: ${wrong.join(', ')}`);
   }
 

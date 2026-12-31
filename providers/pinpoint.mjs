@@ -131,15 +131,18 @@ function pinpointSalary(j) {
   if (j.compensation_visible !== true || j.compensation_frequency !== 'year') return undefined;
   /** @param {unknown} v */
   const toAmount = (v) => {
+    // Number() turns true into 1 and null or '' into 0, so only numbers and non-blank strings get through.
+    if (typeof v !== 'number' && !(typeof v === 'string' && v.trim() !== '')) return undefined;
     const n = Number(v);
-    return Number.isFinite(n) && n > 0 ? n : undefined;
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
   };
   const min = toAmount(j.compensation_minimum);
-  const max = toAmount(j.compensation_maximum);
-  // A board may give only one bound; salary_filter then compares that one.
-  const low = min ?? max;
-  const high = max ?? min;
-  if (low === undefined || high === undefined) return undefined;
+  // A 0 maximum states no pay, while a 0 minimum beside a real maximum is a lower bound.
+  const max = toAmount(j.compensation_maximum) || undefined;
+  // A single bound fills both. With no amount above 0 there is no pay to report.
+  const high = max ?? (min || undefined);
+  if (high === undefined) return undefined;
+  const low = min ?? high;
   const currency = typeof j.compensation_currency === 'string' ? j.compensation_currency.trim().toUpperCase() : '';
   return { min: Math.min(low, high), max: Math.max(low, high), currency };
 }
