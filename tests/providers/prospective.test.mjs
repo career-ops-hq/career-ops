@@ -188,17 +188,19 @@ const page = (offset, total, jobs) => ({ medium_id: '123', offset, total, jobs }
     [pageUrl(0), page(0, 4, [row, { ...row, id: '002', links: { directlink: 'http://jobs.exampleco.example/bad' } }])],
     [pageUrl(2), page(2, 4, [{ ...row, links: { directlink: 'https://jobs.exampleco.example/alias' } }])],
     [pageUrl(3), page(3, 4, [
-      { id: ' 002', title: 'Analyst', links: { directlink: 'https://jobs.exampleco.example/two' } },
+      { id: ' 002', title: 'Analyst', links: { directlink: 'https://jobs.exampleco.example/two' }, szas: { sza_employment_type: 'Unknown' } },
     ])],
   ]);
   const jobs = await prospective.fetch(entry, makeCtx(pages, log));
-  assert.deepEqual(jobs, [
+  assert.deepEqual([...jobs], [
     { title: 'Research & Development', company: 'ExampleCo', url: 'https://jobs.exampleco.example/one',
       location: 'Zürich, Schweiz', language: 'de',
       listingIdentity: { ats_provider: 'prospective', board_slug: '123', posting_id: '001' } },
     { title: 'Analyst', company: 'ExampleCo', url: 'https://jobs.exampleco.example/two', location: '' },
   ]);
   check(log.length === 4 && log.every(c => c.opts.redirect === 'error'), 'Career Center: a duplicate-only page still advances by the raw row count');
+  check(jobs.truncated?.reason === 'short-read' && jobs.truncated.fetched === 2 && jobs.truncated.total === 4,
+    'Career Center: discarded and repeated rows leave a partial board');
   const { markOfferSeen, isOfferSeen } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
   const seen = new Set();
   markOfferSeen({ ...jobs[0] }, seen);
@@ -247,8 +249,29 @@ const page = (offset, total, jobs) => ({ medium_id: '123', offset, total, jobs }
   await assert.rejects(prospective.fetch(entry, makeCtx(laterShell)), /no itemlist/);
   check(jobs[0]?.title === 'HTML', 'only an unambiguous script on a page without an itemlist selects the API');
   const read = body => prospective.fetch(branded, makeCtx(new Map([[pageUrl(0), body]])));
+  const typed = await read(page(0, 1, [{ ...row, szas: { sza_employment_type: 'Befristet' } }]));
+  check(typed[0]?.employmentType === 'temporary' && !typed.truncated, 'Career Center: a complete board preserves the employment type');
   assert.deepEqual(await read(page(0, 0, [])), []);
   await assert.rejects(read({ ...page(0, 1, [row]), medium_id: '456' }), /medium/);
   await assert.rejects(read(page(0, 1, [])), /no valid postings/);
   pass('a confirmed empty board succeeds, a wrong medium or premature empty page fails');
+}
+{
+  const second = { id: '002', title: 'Analyst', links: { directlink: 'https://jobs.exampleco.example/two' } };
+  const pages = new Map([
+    [pageUrl(0), page(0, 3, [row])],
+    [pageUrl(1), page(1, 2, [second])],
+  ]);
+  const jobs = await prospective.fetch(branded, makeCtx(pages));
+  assert.deepEqual(jobs.map(job => job.title), ['Research & Development', 'Analyst']);
+  assert.deepEqual(jobs.truncated, { reason: 'total-changed', fetched: 2, total: 3 });
+  pages.set(pageUrl(0), page(0, 3, [row, second]));
+  pages.set(pageUrl(2), page(2, 1, []));
+  const shrunk = await prospective.fetch(branded, makeCtx(pages));
+  check(shrunk.length === 2 && shrunk.truncated?.reason === 'total-changed',
+    'Career Center: a shrinking board keeps the last valid postings even when the next offset is past the end');
+  pages.set(pageUrl(2), page(2, 3, []));
+  const short = await prospective.fetch(branded, makeCtx(pages));
+  check(short.length === 2 && short.truncated?.reason === 'short-read',
+    'Career Center: an empty later page preserves the postings already read');
 }
