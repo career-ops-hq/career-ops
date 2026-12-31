@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,14 +13,14 @@ import { fileURLToPath } from 'node:url';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CLI = join(ROOT, 'agent-inbox.mjs');
 
-function sandbox(t) {
+function sandbox(t, env = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'co-inbox-json-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const inbox = join(dir, 'agent-inbox.md');
   const run = (...args) => spawnSync(process.execPath, [CLI, ...args], {
     encoding: 'utf8',
     timeout: 30_000,
-    env: { ...process.env, CAREER_OPS_INBOX: inbox },
+    env: { ...process.env, CAREER_OPS_INBOX: inbox, ...env },
   });
   return { inbox, run };
 }
@@ -84,4 +84,34 @@ test('add --json validation failures return a structured error', (t) => {
   const plain = run('add', '--supersede', 'prefix');
   assert.equal(plain.status, 1);
   assert.match(plain.stderr, /^agent-inbox\.mjs: add needs a request/);
+});
+
+test('get --json returns a structured error when the inbox cannot be read', (t) => {
+  const { inbox, run } = sandbox(t);
+  mkdirSync(inbox); // a directory: parseItems() throws EISDIR
+  const res = run('get', '1', '--json');
+  assert.equal(res.status, 1);
+  assert.equal(res.stdout, '', 'errors print nothing to stdout');
+  const parsed = JSON.parse(res.stderr);
+  assert.deepEqual(Object.keys(parsed), ['error']);
+  assert.match(parsed.error, /EISDIR/);
+  const plain = run('get', '1');
+  assert.equal(plain.status, 1);
+  assert.equal(plain.stdout, '');
+  assert.match(plain.stderr, /EISDIR/);
+});
+
+test('add --json returns a structured error when the lock stays busy', (t) => {
+  const { inbox, run } = sandbox(t, { CAREER_OPS_PIPELINE_LOCK_MAX_WAIT_MS: '1' });
+  mkdirSync(`${inbox}.lock`);
+  const res = run('add', 'queued while locked', '--json');
+  assert.equal(res.status, 1);
+  assert.equal(res.stdout, '', 'errors print nothing to stdout');
+  const parsed = JSON.parse(res.stderr);
+  assert.deepEqual(Object.keys(parsed), ['error']);
+  assert.match(parsed.error, /pipeline lock timeout/);
+  const plain = run('add', 'queued while locked');
+  assert.equal(plain.status, 1);
+  assert.equal(plain.stdout, '');
+  assert.match(plain.stderr, /pipeline lock timeout/);
 });
