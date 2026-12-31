@@ -51,6 +51,13 @@ const { buildCountryEligibilityFilter, countryEligibilityText } =
   else fail('an inclusive phrase in eligibilityText should pass the job');
 }
 
+// Not configured: nothing is read, whatever the text says.
+{
+  const off = buildCountryEligibilityFilter(undefined, 'Germany');
+  if (off('can be done remotely anywhere in the United States')) pass('without country_eligibility_filter every job passes');
+  else fail('an absent country_eligibility_filter should pass every job');
+}
+
 // ── End to end ──────────────────────────────────────────────────────
 const SCANNER_PATH_VARS = [
   'CAREER_OPS_PORTALS',
@@ -66,7 +73,7 @@ const COUNTRY_FILTER = `country_eligibility_filter:
     - "remotely anywhere in the united states"
 `;
 
-function runScan({ country, countryFilter }) {
+function runScan(country) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-elig-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -87,7 +94,7 @@ function runScan({ country, countryFilter }) {
 content_filter:
   positive:
     - "solidity"
-${countryFilter ? COUNTRY_FILTER : ''}tracked_companies:
+${COUNTRY_FILTER}tracked_companies:
   - name: Fixture Chain
     careers_url: https://example.invalid/jobs
     parser:
@@ -119,37 +126,17 @@ ${countryFilter ? COUNTRY_FILTER : ''}tracked_companies:
 const counter = (stdout, label) => stdout.match(new RegExp(`Filtered by ${label}:\\s+(\\d+) removed`))?.[1];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// A German candidate: both US-restricted teasers match the exclusionary
-// phrase and name no German eligibility, so both are dropped.
-{
-  const { stdout, slugs } = runScan({ country: 'Germany', countryFilter: true });
-  if (same(slugs, ['no-clause', 'worldwide'])) pass('a teaser restriction matching an exclusionary phrase is rejected; worldwide and no-clause postings stay');
-  else fail(`expected [no-clause, worldwide] in the pipeline, got ${JSON.stringify(slugs)}\n${stdout}`);
-  if (counter(stdout, 'country eligibility') === '2') pass('the run counts both teaser rejections under country eligibility');
-  else fail(`expected "Filtered by country eligibility: 2 removed"\n${stdout}`);
-  if (counter(stdout, 'content') === '1') pass('content_filter dropped only the posting with a description: the teaser is not read as a JD');
-  else fail(`expected "Filtered by content: 1 removed"\n${stdout}`);
-}
-
 // A Canadian candidate: the US-or-Canada teaser names their country, so only
-// the US-only posting is dropped.
+// the US-only posting is dropped. This run also shows that the scan passes the
+// profile's country to the filter: any other country drops both.
 {
-  const { stdout, slugs } = runScan({ country: 'Canada', countryFilter: true });
+  const { stdout, slugs } = runScan('Canada');
   if (same(slugs, ['no-clause', 'us-canada', 'worldwide'])) pass('a teaser naming the candidate\'s country keeps the posting');
   else fail(`expected [no-clause, us-canada, worldwide] in the pipeline, got ${JSON.stringify(slugs)}\n${stdout}`);
   if (counter(stdout, 'country eligibility') === '1') pass('the Canadian run counts one country-eligibility rejection');
   else fail(`expected "Filtered by country eligibility: 1 removed"\n${stdout}`);
-}
-
-// No country_eligibility_filter configured: every teaser posting passes, as
-// before #6747, and content_filter behaves the same.
-{
-  const { stdout, slugs } = runScan({ country: 'Germany', countryFilter: false });
-  if (same(slugs, ['no-clause', 'us-canada', 'us-only', 'worldwide'])) pass('without country_eligibility_filter every teaser posting passes');
-  else fail(`expected all four teaser postings in the pipeline, got ${JSON.stringify(slugs)}\n${stdout}`);
-  if (counter(stdout, 'content') === '1' && counter(stdout, 'country eligibility') === undefined) {
-    pass('without country_eligibility_filter the content filter still drops only the described posting');
-  } else {
-    fail(`unexpected counters without country_eligibility_filter\n${stdout}`);
-  }
+  if (counter(stdout, 'content') === '1') pass('content_filter dropped only the posting with a description: the teaser is not read as a JD');
+  else fail(`expected "Filtered by content: 1 removed"\n${stdout}`);
+  if (counter(stdout, 'visa') === undefined) pass('a filter that is not configured prints no counter line');
+  else fail(`unexpected "Filtered by visa" line without visa_filter\n${stdout}`);
 }

@@ -11,14 +11,12 @@
 // stats.mjs counts rows, so "jobs recorded" and the per-portal counts grew
 // with the number of runs.
 //
-// The writer runs in a child process because discovered suites share one
-// process (and one module cache) with the rest of test-all, so scan.mjs may
-// already be imported with its real SCAN_HISTORY_PATH baked in.
-import { pass, fail, NODE, ROOT } from './helpers.mjs';
-import { execFileSync } from 'child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+// The writer always writes to scan.mjs's own SCAN_HISTORY_PATH, so it comes from
+// a copy of the module bound to the fixture root (helpers/scan-instance.mjs).
+import { pass, fail, ROOT } from './helpers.mjs';
+import { importScanAt } from './helpers/scan-instance.mjs';
+import { mkdtempSync, readFileSync, rmSync } from 'fs';
 import { join, relative, sep } from 'path';
-import { pathToFileURL } from 'url';
 import { tmpdir } from 'os';
 import { trackedFiles } from '../lib/mjs-files.mjs';
 
@@ -26,42 +24,6 @@ console.log('\nscan-history skip rows — once per posting per status, not once 
 
 const root = mkdtempSync(join(tmpdir(), 'career-ops-skip-once-'));
 const historyPath = join(root, 'data', 'scan-history.tsv');
-
-// The offers and the status come from a JSON file read at run time, never
-// spliced into the evaluated source.
-const writerSource = `
-  const { readFileSync } = await import('node:fs');
-  const [scanUrl, jobFile] = process.argv.slice(-2);
-  const { appendUnrecordedToScanHistory } = await import(scanUrl);
-  const { offers, status } = JSON.parse(readFileSync(jobFile, 'utf8'));
-  process.stdout.write(String(await appendUnrecordedToScanHistory(offers, '2026-10-25', status)));
-`;
-
-let jobSeq = 0;
-function record(urls, status) {
-  const jobFile = join(root, `job-${++jobSeq}.json`);
-  const offers = urls.map((u) => ({ url: u, source: 'interamt', title: 'Referent', company: 'Stadt', location: 'Berlin' }));
-  writeFileSync(jobFile, JSON.stringify({ offers, status }));
-  const out = execFileSync(NODE, ['--input-type=module', '-e', writerSource, pathToFileURL(join(ROOT, 'scan.mjs')).href, jobFile], {
-    // An exported path override outranks CAREER_OPS_ROOT, and the history one
-    // would take these fixture rows into the developer's real file. So it is
-    // pinned to the fixture's, and every other override scan.mjs honours is
-    // blanked, which reads as unset.
-    env: {
-      ...process.env,
-      CAREER_OPS_ROOT: root,
-      CAREER_OPS_DATA_DIR: '',
-      CAREER_OPS_SCAN_HISTORY: historyPath,
-      CAREER_OPS_PIPELINE: '',
-      CAREER_OPS_PORTALS: '',
-      CAREER_OPS_PROFILE: '',
-      CAREER_OPS_TRACKER: '',
-      CAREER_OPS_AGGREGATOR_DOMAINS: '',
-    },
-    encoding: 'utf8',
-  });
-  return Number(out.trim());
-}
 
 /** Rows per `url status` pair. */
 function rowCounts() {
@@ -76,13 +38,20 @@ function rowCounts() {
 }
 
 try {
+  const { appendUnrecordedToScanHistory } = await importScanAt(root);
+  const record = (urls, status) => appendUnrecordedToScanHistory(
+    urls.map((url) => ({ url, source: 'interamt', title: 'Referent', company: 'Stadt', location: 'Berlin' })),
+    '2026-10-25',
+    status,
+  );
+
   const A = 'https://interamt.de/koop/app/stelle?id=1001';
   const B = 'https://interamt.de/koop/app/stelle?id=1002';
   const C = 'https://interamt.de/koop/app/stelle?id=1003';
 
   // Run 1, then run 2 with the same bucket: the second run adds nothing.
-  const first = record([A, B], 'skipped_title');
-  const second = record([A, B], 'skipped_title');
+  const first = await record([A, B], 'skipped_title');
+  const second = await record([A, B], 'skipped_title');
   const afterTwo = rowCounts();
   if (first === 2 && second === 0 && afterTwo.get(`${A} skipped_title`) === 1 && afterTwo.get(`${B} skipped_title`) === 1) {
     pass('a skip bucket handed back on the next run writes no second row');
@@ -91,7 +60,7 @@ try {
   }
 
   // A posting new to the bucket is still recorded, alongside the known one.
-  const third = record([A, C], 'skipped_title');
+  const third = await record([A, C], 'skipped_title');
   const afterThree = rowCounts();
   if (third === 1 && afterThree.get(`${A} skipped_title`) === 1 && afterThree.get(`${C} skipped_title`) === 1) {
     pass('a posting new to the bucket is recorded, the known one is not');
@@ -100,7 +69,7 @@ try {
   }
 
   // Each status is its own record: A skipped under another status gets a row.
-  const fourth = record([A, A], 'skipped_dup');
+  const fourth = await record([A, A], 'skipped_dup');
   const afterFour = rowCounts();
   if (fourth === 1 && afterFour.get(`${A} skipped_dup`) === 1 && afterFour.get(`${A} skipped_title`) === 1) {
     pass('another status gets its own row, once, even when the bucket repeats a URL');
@@ -108,7 +77,7 @@ try {
     fail(`per-status record wrong: wrote ${fourth}; rows ${JSON.stringify([...afterFour])}`);
   }
 
-  if (record([], 'skipped_title') === 0) {
+  if (await record([], 'skipped_title') === 0) {
     pass('an empty bucket writes nothing');
   } else {
     fail('an empty bucket wrote rows');
