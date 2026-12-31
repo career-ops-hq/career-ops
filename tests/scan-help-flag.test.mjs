@@ -74,14 +74,14 @@ test('a mistyped known flag (--dryrun for --dry-run) is rejected, not silently i
 test('no flags at all is a plain scan, with every option off', () => {
   assert.deepEqual(parse().value, {
     dryRun: false, jsonMode: false, verify: false, headedFallback: false, throttleBaseMs: 0,
-    rediscover: false, includeBlacklisted: false, filterCompanyRaw: null, postedBefore: null, effectiveAfter: null,
+    rediscover: false, includeBlacklisted: false, filterCompanyRaw: null, postedBefore: null, effectiveAfter: null, saveJd: false,
   });
 });
 
 test('each switch sets its own option', () => {
   for (const [flag, option] of [
     ['--dry-run', 'dryRun'], ['--json', 'jsonMode'], ['--verify', 'verify'], ['--headed-fallback', 'headedFallback'],
-    ['--rediscover-404', 'rediscover'], ['--include-blacklisted', 'includeBlacklisted'], ['--include-blocklisted', 'includeBlacklisted'],
+    ['--rediscover-404', 'rediscover'], ['--include-blacklisted', 'includeBlacklisted'], ['--include-blocklisted', 'includeBlacklisted'], ['--save-jd', 'saveJd'],
   ]) {
     const { value } = parse(flag);
     assert.deepEqual(Object.keys(value).filter((k) => value[k] === true), [option], flag);
