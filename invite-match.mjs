@@ -1015,7 +1015,35 @@ const REJECTION_PHRASES_STRONG = [
   'pursuing other candidates',
   'other candidates whose qualifications',
   'not able to offer you a position',
+  // The verbs alone are weak (see below). Naming the reader's own application
+  // is what makes them a rejection.
+  ...['your application', 'your candidacy'].flatMap(own => [
+    `not be moving forward with ${own}`,
+    `won't be moving forward with ${own}`,
+    `not be proceeding with ${own}`,
+    `won't be proceeding with ${own}`,
+  ]),
+  // Said by the employer: "if you decide not to proceed with your application" is no rejection.
+  ...['we have', "we've", 'we'].flatMap(we => [
+    `${we} decided to proceed with other candidates`,
+    ...['your application', 'your candidacy'].flatMap(own => [
+      `${we} decided not to proceed with ${own}`,
+      `${we} made the decision to not move forward with ${own}`,
+    ]),
+  ]),
 ];
+
+const REFUSED_APPLICATION = String.raw`(?:(?:(?:not|won't) be (?:moving forward|proceeding)|decided not to proceed|made the decision to not move forward) with your (?:application|candidacy)|decided to proceed with other candidates)`;
+const NO_REPLY = String.raw`(?!if you have(?: not|n't) (?:already |yet )?heard(?: already| yet)?,)if (?:we|you) (?:(?:do|have) not|(?:do|have)n't|can(?:not|'t))|should (?:we|you) not`;
+const clauseWithout = (stop) => String.raw`(?:(?!${stop}|\n\s*\n)[^.!?;])`;
+// "If you won't be proceeding with your application" refuses nothing yet. A later
+// "we" starts the employer's own statement: "if you wonder why we will not be ...".
+// A missing reply or document holds across that "we", and also after the refusal.
+const CONDITIONAL_REFUSAL = new RegExp([
+  String.raw`(?<=\b(?:if|in case|should you)\b(?: we\b)?${clauseWithout(String.raw`\bwe\b`)}{0,300})${REFUSED_APPLICATION}`,
+  String.raw`(?<=\b(?:unless|${NO_REPLY})\b${clauseWithout(String.raw`\b(?:why|but|and we)\b`)}{0,300})${REFUSED_APPLICATION}`,
+  String.raw`${REFUSED_APPLICATION}(?=${clauseWithout(String.raw`(?:,|\s[-\u2013\u2014])(?!\s*(?:(?:not )?until|unless|if|should)\b)|\((?!not until\b)(?=[^()]{1,100}\buntil\b)|\b(?:and|but|as|because|since|we)\b`)}{0,100}?\b(?:until|unless|${NO_REPLY})\b)`,
+].join('|'), 'g');
 
 // Corroborating-only: too generic to trigger a `rejection` classification by
 // itself (e.g. "Unfortunately we need to reschedule your interview" is a
@@ -1051,6 +1079,7 @@ const REJECTION_PHRASES_WEAK = [
   'regret to inform',
   'will not be proceeding',
   'unable to offer you',
+  'position has been filled',
 ];
 
 // Strong-tier interview invite phrasings: unambiguous ATS or recruiter
@@ -1130,8 +1159,9 @@ function invitePhrasesIn(text) {
  */
 export function classifyEmail(text) {
   if (!text) return { classification: 'unknown', matchedPhrases: [], phraseStrength: null };
-  const lower = text.toLowerCase();
-  const strongMatches = REJECTION_PHRASES_STRONG.filter(p => lower.includes(p));
+  const lower = text.toLowerCase().replaceAll('\u2019', "'");
+  const stated = lower.replace(CONDITIONAL_REFUSAL, '');
+  const strongMatches = REJECTION_PHRASES_STRONG.filter(p => stated.includes(p));
   const weakMatches = REJECTION_PHRASES_WEAK.filter(p => lower.includes(p));
   const isStrongRejection = strongMatches.length > 0;
   const isRejection = isStrongRejection || weakMatches.length >= 2;
@@ -1621,6 +1651,7 @@ export function applyInviteStatus(appNumber, signals = {}, options = {}) {
 }
 
 const CLOSED_STATUSES = new Set(['rejected', 'timeout', 'offline', 'discarded', 'skip']);
+const OFFER_STATUSES = new Set(['offer', 'hired']);
 
 /**
  * Decide which (if any) candidate `--apply` should act on, given an
@@ -1637,6 +1668,8 @@ const CLOSED_STATUSES = new Set(['rejected', 'timeout', 'offline', 'discarded', 
  *     invite phrase (`phraseStrength === 'strong'`) AND an actionable (non-closed)
  *     status — closed rows (`Rejected`, `Discarded`, `Skip`) must not be reopened
  *     automatically, requiring an explicit `--id` override (#5016).
+ *   - For both: a row at `Offer` or `Hired` keeps its status. The email may be
+ *     older than the offer, so changing it takes an explicit `--id`.
  *
  * An invite with a `refusedCall` warning is never applied without `--id`.
  *
@@ -1666,6 +1699,11 @@ export function selectApplyTarget(result, idArg) {
   if (result.candidates.length === 1) {
     const sole = result.candidates[0];
     const isExactCompanyMatch = sole.nameScore === 1;
+    const status = normalizeStatusKey(sole.status);
+    const hasOffer = OFFER_STATUSES.has(status);
+    const offerNote = hasOffer
+      ? `it is at ${sole.status} and would change to ${result.classification === 'invite' ? 'Interview' : 'Rejected'}; `
+      : '';
     if (result.classification === 'invite') {
       if (result.refusedCall) {
         return {
@@ -1676,27 +1714,26 @@ export function selectApplyTarget(result, idArg) {
         };
       }
       const isStrongInvite = result.phraseStrength === 'strong';
-      const status = normalizeStatusKey(sole.status);
-      const isActionable = Boolean(status && !CLOSED_STATUSES.has(status));
+      const isActionable = Boolean(status && !hasOffer && !CLOSED_STATUSES.has(status));
       if (isExactCompanyMatch && isStrongInvite && isActionable) {
         return { target: sole };
       }
       return {
         error: `invite-match: sole candidate #${sole.appNumber} did not meet the confidence bar for auto-apply `
           + `(exact company match: ${isExactCompanyMatch}, strong invite phrase: ${isStrongInvite}, actionable status: ${isActionable}) — `
-          + `re-run with --id ${sole.appNumber} to confirm explicitly.`,
+          + `${offerNote}re-run with --id ${sole.appNumber} to confirm explicitly.`,
         code: 2,
         candidate: sole,
       };
     }
     const isStrongRejection = result.phraseStrength === 'strong';
-    if (isExactCompanyMatch && isStrongRejection) {
+    if (isExactCompanyMatch && isStrongRejection && !hasOffer) {
       return { target: sole };
     }
     return {
       error: `invite-match: sole candidate #${sole.appNumber} did not meet the confidence bar for auto-apply `
         + `(exact company match: ${isExactCompanyMatch}, strong rejection phrase: ${isStrongRejection}) — `
-        + `re-run with --id ${sole.appNumber} to confirm explicitly.`,
+        + `${offerNote}re-run with --id ${sole.appNumber} to confirm explicitly.`,
       code: 2,
       candidate: sole,
     };
@@ -1860,7 +1897,11 @@ if (isMainModule(import.meta.url)) {
       } else {
         const matchingRows = trackerRows.filter(row => row.num === target.appNumber);
         applyResult = matchingRows.length === 1
-          ? applyRejectionStatus(target.appNumber, { expectRow: trackerRowIdentity(matchingRows[0]) })
+          ? applyRejectionStatus(target.appNumber, {
+            // set-status.mjs takes a value that starts with `--` for a missing one.
+            expectStatus: target.status.startsWith('--') ? undefined : target.status,
+            expectRow: trackerRowIdentity(matchingRows[0]),
+          })
           : { error: `#${target.appNumber} is shared by multiple tracker rows; resolve the duplicate before retrying`, code: 'ambiguous' };
       }
       const output = { ...result, applied: applyResult };

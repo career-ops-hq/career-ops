@@ -278,3 +278,4 @@ public commit with a stated reason.
 - @obeckman | 2026-12-29 | id:23051318 | src:https://github.com/career-ops-hq/career-ops/discussions/10494 | n:230
 - @pegasuspect | Osman Sekerlen | 2026-12-30 | "Job search is a tedious chore, this tool helps alleviate some of the weight. Thanks." | id:1279406 | src:https://github.com/career-ops-hq/career-ops/discussions/10564 | n:231
 - @rasecoiac03 | Caio Cesar da Silva | 2026-12-30 | "Looking forward and enjoying the tool" | id:364440 | src:https://github.com/career-ops-hq/career-ops/discussions/10617 | n:232
+- @jvoliveirafinancasdados | João Victor Oliveira | 2026-12-31 | id:211419037 | src:https://github.com/career-ops-hq/career-ops/discussions/10683 | n:233

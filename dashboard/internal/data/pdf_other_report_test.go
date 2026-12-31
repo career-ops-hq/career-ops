@@ -26,9 +26,11 @@ func TestResolvePDFsKeepsAnotherReportsCVOut(t *testing.T) {
 		web1015     = "output/cv-jane-doe-1015-acme-2026-12-21.pdf"
 		web1012     = "output/cv-jane-doe-1012-acme-2026-12-20.pdf"
 		batch1015   = "output/cv-candidate-1015-acme-2026-12-21.pdf"
+		globex015   = "output/cv-candidate-015-globex-2026-12-21.pdf"
 	)
 	job12 := model.CareerApplication{Number: 3, Company: "Acme", ReportNumber: "012"}
 	job1012 := model.CareerApplication{Number: 3, Company: "Acme", ReportNumber: "1012"}
+	row15 := model.CareerApplication{Number: 15, Company: "Acme", ReportNumber: "012"}
 	index := func(key, pdf string) string {
 		return key + "\t" + pdf + "\toutput/cv.html\tletter\t2026-12-21\tcv\n"
 	}
@@ -56,6 +58,10 @@ func TestResolvePDFsKeepsAnotherReportsCVOut(t *testing.T) {
 		// attach-pdf.mjs indexes a CV for a row without a report as tracker:<#>.
 		{"a CV attached to another row", job12, index("tracker:7", unnumbered), []string{unnumbered}, nil},
 		{"a row without a report, even when its tracker number matches", model.CareerApplication{Number: 12, Company: "Acme"}, "", []string{batch012, standard012, older}, []string{older}},
+		// Row #15 is on report 12, so the CV indexed under 15 is another job's.
+		{"the tracker number does not claim another company's indexed CV", row15, index("015", globex015), []string{globex015}, nil},
+		{"nor another job's at the same company", row15, index("015", unnumbered), []string{unnumbered}, nil},
+		{"nor does it hide the row's own unnumbered CV", row15, index("015", globex015), []string{globex015, older}, []string{older}},
 		{"the Canva export of its own CV", job12, "", []string{canva012, unnumbered}, []string{canva012}},
 		{"the plain CV comes before its Canva export", job12, "", []string{standard012, canva012}, []string{standard012, canva012}},
 		{"a newer Canva export comes before an older plain CV", job12, "", []string{canva012, oldStd012}, []string{canva012, oldStd012}},

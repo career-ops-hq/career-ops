@@ -537,6 +537,36 @@ test('index: with the state file locked by a running process, a no is not report
   }
 });
 
+test('index: a state file that is not valid stays as it is, the message says what to do, and a scan still finishes', () => {
+  const state = ['not', 'the', 'state'];
+  const why = '\\.career-ops-index\\.json is not a JSON object, so it was left as it is\\. Fix or delete it ';
+  const said = runScan({ state, args: ['--index-consent', 'yes'] });
+  assert.equal(said.result.status, 1, describeSpawn(said.result));
+  assert.match(said.result.stderr, new RegExp(`^Error: your yes was not saved, run this again: .*${why}`, 'm'));
+  assert.ok(!said.result.stderr.includes(INDEX_ON_LINE), said.result.stderr);
+  assert.deepEqual(said.savedState, state);
+  // A no is saved all the same, and the old file is kept: with the command and at the question.
+  for (const opts of [{ args: ['--index-consent', 'no'] }, { index: 'ask', args: [], input: 'n\n', extraEnv: { FAKE_TTY: '1' } }]) {
+    const no = runScan({ state, ...opts });
+    assert.equal(no.result.status, 0, describeSpawn(no.result));
+    assert.equal(no.savedState.consent, 'no');
+    assert.ok(no.result.stderr.includes(INDEX_OFF_LINE), no.result.stderr);
+    assert.match(no.result.stderr, /could not be read\. It was kept as .*\.career-ops-index\.json\.bak-\d+; delete it if you don't need it\.$/m);
+    assert.deepEqual(no.indexRequests, []);
+  }
+  const scan = runScan({ state, index: 'on', args: ['--json'] });
+  assert.equal(scan.result.status, 0, describeSpawn(scan.result));
+  assert.match(scan.result.stderr, new RegExp(`could not save the career-ops index state: .*${why}`));
+  assert.ok(scan.pipeline.includes(` ${NEW_URL} `), scan.pipeline);
+  assert.deepEqual(scan.savedState, state);
+  // Repaired while the scan ran: it never saw this place, so it does not move it.
+  const repaired = { consent: 'no', searches: { '[["query","Engineer*"]]': { since: '2026-11-02T00:00:00Z', cursor: 'k', cursor_built_at: '2026-11-20T00:00:00Z' } } };
+  const during = runScan({ state, index: 'on', args: ['--json'], extraEnv: { FAKE_AT_STATE_LOCK: JSON.stringify(repaired) } });
+  assert.equal(during.result.status, 0, describeSpawn(during.result));
+  assert.match(during.result.stderr, /searches keep their place: data\/\.career-ops-index\.json could not be read when this scan started\./);
+  assert.deepEqual(during.savedState, repaired);
+});
+
 test('index: the summary says the next scan goes on from where this one stopped only when that place was saved', () => {
   const results = Array.from({ length: 50 }, (_, i) => card(`jc_${String(100 + i).padStart(24, '0')}`, 'Platform Engineer', `Company ${i}`, `https://jobs.example.com/c${i}/1`));
   const page = { ...INDEX, result: { ...INDEX.result, structuredContent: { ...INDEX.result.structuredContent, results, next_cursor: 'go-on-here' } } };
@@ -1103,4 +1133,27 @@ test('index: a dry run reports the rotation another scan saved during the search
   assert.deepEqual(savedState, theirs);
   assert.match(result.stdout, /The next window would cover 24 more keywords/);
   assert.match(result.stdout, /the next scan would start at "Role1 Lead"/);
+});
+
+test('index: with more title keywords than one scan sends, a state file that is not valid keeps the turn another scan saved', () => {
+  const keywords = Array.from({ length: 30 }, (_, i) => `Role${i} Lead`);
+  const state = ['not', 'the', 'state'];
+  const extraEnv = { FAKE_INDEX_429_AFTER: '1' };
+  // Not valid from start to end: nothing is saved over it, and the scan says where the next one starts.
+  const stays = runScan({ state, index: 'on', args: [], keywords, extraEnv });
+  assert.equal(stays.result.status, 0, describeSpawn(stays.result));
+  assert.deepEqual(stays.savedState, state);
+  assert.match(stays.result.stderr, /could not save the career-ops index state: .*is not a JSON object, so it was left as it is/);
+  // Repaired while the scan ran: the turn in the repaired file stands, and so
+  // does the place of a search this scan sent and read to its end.
+  const place = { since: '2026-11-02T00:00:00Z', cursor: 'c-0', cursor_built_at: '2026-11-02T00:00:00Z' };
+  const repaired = { consent: 'no', rotation_start_at: 12, rotation_generation: 3, searches: { '[["query","Role0* Lead*"]]': place } };
+  const during = runScan({ state, index: 'on', args: [], keywords, extraEnv: { ...extraEnv, FAKE_AT_STATE_LOCK: JSON.stringify(repaired) } });
+  assert.equal(during.result.status, 0, describeSpawn(during.result));
+  assert.match(during.result.stderr, /searches keep their place: data\/\.career-ops-index\.json could not be read when this scan started\./);
+  assert.equal(during.savedState.consent, 'no');
+  assert.equal(during.savedState.rotation_start_at, 12);
+  assert.equal(during.savedState.rotation_generation, 3);
+  assert.deepEqual(during.savedState.searches['[["query","Role0* Lead*"]]'], place);
+  assert.match(during.result.stdout, /and the next scan starts at "Role12 Lead"/);
 });
