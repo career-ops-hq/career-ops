@@ -131,7 +131,7 @@ test("the drive never submits, and the human still can", { skip: liveServerSkip(
 
   cases.push(t.test("a page that cannot be blocked is not clicked, and the human can still submit", async () => {
     const { page, seen, act } = await open(`Object.freeze(HTMLFormElement.prototype); pager.onclick = () => form.submit();`);
-    assert.equal((await act("pager", { action: "click" })).refusal, "gone");
+    assert.equal((await act("pager", { action: "click" })).refusal, "unblockable");
     assert.equal(seen.posts, 0);
     await releaseSubmitBlock(page.mainFrame());
     await Promise.all([page.waitForResponse("**/__fixture-submit"), page.click("#pager")]);
