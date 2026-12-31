@@ -169,6 +169,10 @@ const SANDBOX_FILES = [
   'lib/cli-flags.mjs', 'lib/linkedin-url.mjs', 'lib/dir-lock.mjs', 'lib/rename-retry.mjs', 'lib/lock-path.mjs', 'lib/yaml-document.mjs',
   // url-key.mjs reads Himalayas posting ids through the URL-only resolver (#8906).
   'lib/himalayas-url.mjs',
+  // One title in two cities is two openings: the city reader and its tables.
+  'lib/location-normalize.mjs', 'lib/us-metros.mjs', 'lib/ascii-fold.mjs',
+  'lib/machine-summary.mjs', 'lib/machine-summary-section.mjs',
+  'providers/_country.mjs', 'providers/_location-names.mjs',
   // lib/jd-parse.mjs decodes entities with the shared provider decoder.
   'lib/is-main-module.mjs', 'lib/jd-parse.mjs',
   'providers/_html-entities.mjs', 'providers/_html-entity-table.mjs',
