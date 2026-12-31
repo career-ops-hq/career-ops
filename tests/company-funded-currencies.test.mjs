@@ -31,8 +31,14 @@ test('currency symbols work in the other funding headline forms', () => {
   }
 });
 
-test('skip valuations, revenue and venture funds in any supported currency', () => {
+test('skip valuations and revenue when looking for the amount raised', () => {
   assert.equal(extractFundingDetails('Acme valued at €1B adds over £12M in funding').amount, '£12M');
   assert.equal(extractFundingDetails('Acme hits £5M ARR and raises €3M').amount, '€3M');
-  assert.equal(candidate('Acme raises €50M fund for startups'), undefined);
+});
+
+test('a fund for startups is not a funding round for the fund manager', () => {
+  for (const phrase of ['raises €50M', 'raised €50M', 'closes £50M', 'secured over $50M']) {
+    assert.equal(candidate(`Acme ${phrase} fund for startups`), undefined, phrase);
+    assert.equal(candidate(`Acme ${phrase} funding round`)?.company, 'Acme', phrase);
+  }
 });

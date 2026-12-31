@@ -388,16 +388,22 @@ function leadInLeft(words, verb) {
 const dropLeadIn = (title) => title.replace(NAME_TO_VERB_RE, (words, offset) => leadInLeft(words, title[offset + words.length]));
 const dropOtherRaise = (title) => title.replace(OTHER_RAISE_RE, (words) => leadInLeft(words, /raise/i.exec(words)[0]));
 
+// Match the same verbs and amounts when excluding a fund as when finding a round.
+const PRICED_RAISE = /(?:raises?|raised|lands|landed|secures?|secured|closes?|closed|nabs?|nabbed|bags?|bagged)\s+(?:an?\s+|over\s+|more\s+than\s+|up\s+to\s+)?[$€£][\d.,]+\s*(?:billion|million|bn|[bkmt])?/.source;
+const RAISE_FOR_STARTUP_RE = new RegExp(String.raw`\b${PRICED_RAISE}\s+for\s+(?:an?\s+)?(?:ai\s+)?startup\s+(.+?)$`, 'i');
+const COMPANY_RAISE_RE = new RegExp(String.raw`^(.+?)\s+${PRICED_RAISE}\b`, 'i');
+const RAISES_FUND_RE = new RegExp(String.raw`\b${PRICED_RAISE}\s+fund\b`, 'i');
+
 export function extractCompanyFromFundingTitle(title) {
   const headline = dropOtherRaise(stripPublisher(xmlText(title)));
   const t = dropLeadIn(headline);
   if (/^(ask hn|tell hn|who is hiring|launch hn)\b/i.test(t)) return '';
 
   const patterns = [
-    /\b(?:raises?|raised|lands|landed|secures?|secured|closes?|closed|nabs?|nabbed|bags?|bagged)\s+(?:an?\s+|over\s+|more\s+than\s+|up\s+to\s+)?[$€£][\d.,]+\s*(?:billion|million|bn|[bkmt])?\s+for\s+(?:an?\s+)?(?:ai\s+)?startup\s+(.+?)$/i,
+    RAISE_FOR_STARTUP_RE,
     /\bstartup\s+(.+?)\s+(?:reportedly\s+)?(?:raises?|raised|lands|landed|secures?|secured|closes?|closed|nabs?|nabbed|bags?|bagged)\b/i,
     /(?:startup|company|agency|platform)\s+(.+?)\s+hits\s+unicorn\s+status\b.*\braises?\b/i,
-    /^(.+?)\s+(?:raises?|raised|lands|landed|secures?|secured|closes?|closed|nabs?|nabbed|bags?|bagged)\s+(?:an?\s+|over\s+|more\s+than\s+|up\s+to\s+)?[$€£][\d.,]+\s*(?:billion|million|bn|[bkmt])?\b/i,
+    COMPANY_RAISE_RE,
     /^(.+?)\s+(?:raises?|raised|lands|landed|secures?|secured|closes?|closed|nabs?|nabbed|bags?|bagged)\s+(?:an?\s+)?(?:\w+\s+){0,4}(?:funding|round|series\s+[a-h]|seed|pre-seed|investment|financing|valuation)\b/i,
     /^(.+?)\s+(?:announces?|announced)\s+(?:[$€£][\d.,]+\s*(?:billion|million|bn|[bkmt])?\s+)?(?:\w+\s+){0,4}(?:funding|round|series\s+[a-h]|seed|pre-seed|financing)\b/i,
     /^(.+?)\s+(?:gets|got|receives?|received)\s+(?:[$€£][\d.,]+\s*(?:billion|million|bn|[bkmt])?\s+)?(?:in\s+)?(?:funding|investment|financing)\b/i,
@@ -703,7 +709,7 @@ function isExcludedFundingItem(item) {
     // Plural too: "amid workforce reductions" bypassed the singular-only form.
     /\b(lays?\s+off|laying\s+off|laid\s+off|job\s+cuts|workforce\s+reductions?|headcount\s+reductions?|staff\s+reductions?)\b/i,
     /\b(public offering|registered direct offering|private placement|atm offering|offering of common stock)\b/i,
-    /\braises?\s+[$€£][\d,.]+(?:\.\d+)?\s*(?:billion|million|bn|m|b|k)?\s+fund\b/i,
+    RAISES_FUND_RE,
     /\b(venture fund|vc fund|investment fund|private equity fund|capital fund|fund ii|fund iii|fund iv|new fund)\b/i,
     /\b(grant|grants|scholarship|scholarships|award|awards|donation|donates?)\b/i,
     /\b(how to raise|ways to raise|guide to fundraising|startup valuations|bubble fears)\b/i,
