@@ -23,7 +23,7 @@ import { cleanMessages } from "@/lib/assistant-history.mjs";
 import { readAssistantStream } from "@/lib/assistant-stream.mjs";
 import { StatusConfirmationCard, type StatusConfirmationPart } from "@/components/assistant-status-confirmation";
 import { StatusWriteError, writeAssistantStatus } from "@/lib/assistant-status-write.mjs";
-import { postAssistantWrite } from "@/lib/assistant-file-write.mjs";
+import { postAssistantWrite, requestAssistantWrite } from "@/lib/assistant-file-write.mjs";
 import { cn } from "@/lib/cn";
 import { CONFIG_KEY, subscribeConfig } from "@/lib/config-events.mjs";
 import { useT } from "@/components/i18n-provider";
@@ -649,6 +649,14 @@ export function AssistantConsole() {
         postAssistantWrite("/api/portals", { roles, location }).then((failure) =>
           failure ? t("Your scan targets were NOT saved: {failure}.", { failure }) : null,
         ),
+      fillPortals: (roles, location) =>
+        requestAssistantWrite("/api/portals", { roles, location, onlyIfUnset: true }).then((reply) =>
+          reply.failure !== null
+            ? { failure: t("Your scan targets were NOT saved: {failure}.", { failure: reply.failure }) }
+            : reply.data.filled
+              ? { failure: null, filled: reply.data.filled }
+              : { failure: t("It could not be confirmed whether your scan targets were saved.") },
+        ),
       writePersonalization: (patch) =>
         postAssistantWrite("/api/personalization", patch).then((failure) => {
           if (failure) return t("Your personalization was NOT saved: {failure}", { failure });
@@ -727,7 +735,8 @@ export function AssistantConsole() {
           if (!m.parts.some((p) => p.type === "confirm" && !p.statusChange && p.cid === cid)) return m;
           const parts: Part[] = m.parts.map((p) => p.type === "confirm" && !p.statusChange && p.cid === cid
             ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", saved: true }) : p);
-          if (!message && info.note) parts.push({ type: "note", text: info.note });
+          const note = info.savedNote?.() ?? info.note;
+          if (!message && note) parts.push({ type: "note", text: note });
           return { ...m, parts };
         }));
       });
