@@ -1,0 +1,92 @@
+// parseCompText reads the units Indian postings count pay in: lakh (100,000),
+// crore (10,000,000) and LPA, lakh per annum. "₹18-24 LPA" was stored as 18 to
+// 24 rupees an hour, and "12-18 LPA" or "₹12L - ₹18L" as no pay at all.
+//
+// Run: node test-all.mjs --only comp-fields-lakh
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { compFromAts, compFromReport, parseCompText } from '../lib/comp-fields.mjs';
+
+const read = (text) => {
+  const p = parseCompText(text);
+  return p && [p.min, p.max, p.currency, p.period];
+};
+const LAKH = 100_000;
+
+test('LPA is lakh per annum, with or without the rupee sign', () => {
+  for (const text of ['₹18-24 LPA', '₹18 – ₹24 LPA', '18-24 LPA', '18 to 24 lpa', 'INR 18-24 LPA', 'Rs. 18-24 LPA', 'CTC: 18 LPA - 24 LPA', '₹18-24 LPA + ESOPs']) {
+    assert.deepEqual(read(text), [18 * LAKH, 24 * LAKH, 'INR', 'year'], text);
+  }
+  assert.equal(parseCompText('₹18-24 LPA').statedPeriod, 'year');
+  assert.equal(parseCompText('₹18-24 LPA').periodInferred, false);
+  assert.deepEqual(read('3.5 LPA - 5 LPA'), [350_000, 500_000, 'INR', 'year']);
+});
+
+test('lakh and crore figures, each bound with its own unit', () => {
+  for (const [text, min, max] of [
+    ['₹12L - ₹18L', 12 * LAKH, 18 * LAKH],
+    ['₹12 - 18 Lakhs', 12 * LAKH, 18 * LAKH],
+    ['12-15 lakhs per annum', 12 * LAKH, 15 * LAKH],
+    ['INR 8-12 lacs p.a.', 8 * LAKH, 12 * LAKH],
+    ['₹80 lakh - ₹1.2 crore', 80 * LAKH, 120 * LAKH],
+    ['₹1.2 Cr - ₹1.6 Cr', 120 * LAKH, 160 * LAKH],
+    ['Salary: 25 lakh', 25 * LAKH, 25 * LAKH],
+    ['₹2.15 lakh', 215_000, 215_000],
+  ]) assert.deepEqual(read(text), [min, max, 'INR', 'year'], text);
+});
+
+test('the period, cap and floor words around the figure still count', () => {
+  assert.deepEqual(read('₹1.5 - 2 lakh per month'), [18 * LAKH, 24 * LAKH, 'INR', 'year']);
+  assert.deepEqual(read('₹50,000 - 1 lakh per month'), [6 * LAKH, 12 * LAKH, 'INR', 'year']);
+  assert.deepEqual(read('Up to 30 LPA'), [null, 30 * LAKH, 'INR', 'year']);
+  assert.deepEqual(read('18+ LPA'), [18 * LAKH, null, 'INR', 'year']);
+});
+
+test('"Rs." before a figure is the rupee sign', () => {
+  assert.deepEqual(read('Rs. 12,00,000 - 18,00,000 per annum'), [12 * LAKH, 18 * LAKH, 'INR', 'year']);
+  assert.deepEqual(read('Rs 50K/month'), [6 * LAKH, 6 * LAKH, 'INR', 'year']);
+  assert.equal(read('RS485 and RS232 interfaces'), null);
+});
+
+test('a joining bonus in lakh is not the pay', () => {
+  assert.deepEqual(read('₹20-25 LPA, ₹2 lakh joining bonus'), [20 * LAKH, 25 * LAKH, 'INR', 'year']);
+});
+
+test('a lakh of another currency keeps that currency', () => {
+  assert.deepEqual(read('USD 2 lakh per annum'), [200_000, 200_000, 'USD', 'year']);
+  assert.deepEqual(read('2 lakh AED per annum'), [200_000, 200_000, 'AED', 'year']);
+  assert.equal(read('PKR 2 lakh per month'), null);
+});
+
+test('people and other units are not pay', () => {
+  for (const text of ['50 lakh users', '10 crore downloads', 'a team of 12 L2 engineers', '20 l tank', '12 cr']) {
+    assert.equal(read(text), null, text);
+  }
+});
+
+test('other pay text reads as before', () => {
+  assert.deepEqual(read('₹12,00,000 - ₹18,00,000'), [12 * LAKH, 18 * LAKH, 'INR', 'year']);
+  assert.deepEqual(read('₹400 - ₹600 per hour'), [400, 600, 'INR', 'hour']);
+  assert.deepEqual(read('$120,000 - $150,000 per year, 8 hrs 5 days'), [120_000, 150_000, 'USD', 'year']);
+});
+
+test('a report and a pipeline cell store the yearly figure', () => {
+  const report = '# Acme\n\n## D) Comp\n\n- Posted range: ₹18 LPA – ₹24 LPA.\n\n## E) Plan\n';
+  const parsed = compFromReport(report);
+  assert.equal(parsed.status, 'parsed');
+  assert.deepEqual([parsed.fields.comp_min, parsed.fields.comp_max, parsed.fields.comp_currency, parsed.fields.comp_period], [18 * LAKH, 24 * LAKH, 'INR', 'year']);
+  assert.deepEqual(parsed.evidence, ['- Posted range: ₹18 LPA – ₹24 LPA.']);
+  assert.equal(compFromAts('18-24 LPA').comp_max, 24 * LAKH);
+});
+
+test('a company figure in crore does not hide the posted range', () => {
+  const report = '# Acme\n\n## D) Comp\n\n- Raised ₹50 crore in 2025. Posted range: ₹18-24 LPA.\n\n## E) Plan\n';
+  assert.equal(compFromReport(report).fields.comp_min, 18 * LAKH);
+});
+
+test('long text without a figure stays linear', () => {
+  const started = Date.now();
+  parseCompText(`₹18 lakh ${'1 '.repeat(30_000)}`);
+  parseCompText(`${'12 - '.repeat(20_000)}LPA`);
+  assert.ok(Date.now() - started < 3000);
+});
