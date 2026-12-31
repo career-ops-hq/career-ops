@@ -41,7 +41,7 @@ export const SKILL_TOKENS = [
   // "Next JS", "Node JS", "React JS", "Vue JS" and a bare "Vue" are how many
   // postings write these frameworks. Unlisted, the space splits the name in
   // jd-skill-gap ("Next", "JS"), and a CV that writes "Next.js" then misses it.
-  'React Native', 'ReactJS', 'React JS', 'Angular', 'Vue\\.?js', 'Vue JS', '(?:Vue(?=\\s+\\d)|(?<!\\b(?:de|du|des|une|un|la|le|les|cette|ce|cet|mon|ma|ton|ta|son|sa|par|bon|bonne|beau|bel|belle|nouveau|nouvel|nouvelle|meilleur|meilleure|autre|tout|toute|m\\u00eame|meme|seul|seule|petit|petite|grand|grande|premier|premi\\u00e8re|premiere)\\s+)Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w))))', 'Svelte', 'Next\\.?js', 'Next JS',
+  'React Native', 'ReactJS', 'React JS', 'Angular', 'Vue\\.?js', 'Vue JS', '(?:Vue(?=\\s+\\d)|(?<!\\b(?:de|du|des|une|un|la|le|les|cette|ce|cet|mon|ma|ton|ta|son|sa|par|bon|bonne|beau|bel|belle|nouveau|nouvel|nouvelle|meilleur|meilleure|autre|tout|toute|m\\u00eame|meme|seul|seule|petit|petite|grand|grande|premier|premi\\u00e8re|premiere)\\s+)Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w))))', 'Svelte', 'Next\\.?js', 'Next JS',
   'Django', 'Flask', 'FastAPI', 'Laravel', 'Symfony',
   // Rails, Spring and React are also common words ("payment rails", "spring
   // into action", "react to incidents"); see AMBIGUOUS_SKILL_PATTERN below.
@@ -359,18 +359,21 @@ function isExcelProficiency(afterAt) {
 // canonicalize() map still resolves the lowercase spelling of a listed skill
 // (a CV Skills list that writes "react") to its display name.
 const AMBIGUOUS_SKILL_PATTERN = /(?<!\w)(?:Rails|Swift|Rust|Scala|Spark|Spring|React)(?!\w)/g;
+const AMBIGUOUS_SKILL_NAMES = new Set(['rails', 'swift', 'rust', 'scala', 'spark', 'spring', 'react']);
 
 // Clear pairs where a posting writes the skill in lowercase, and only that
 // skill fits ("ruby on rails", "apache spark", "swift language", "spring
-// boot"). These count in any case, the way the token list would have.
+// boot"). These count in any case, the way the token list would have. Word
+// boundaries keep them from firing inside another word ("Trust language",
+// "offspring framework").
 const AMBIGUOUS_SKILL_PHRASES = [
-  [/ruby[ \t]+on[ \t]+rails/gi, 'Rails'],
-  [/apache[ \t]+spark/gi, 'Spark'],
-  [/spring[ \t]+boot/gi, 'Spring'],
-  [/spring[ \t]+framework/gi, 'Spring'],
-  [/swift[ \t]+language/gi, 'Swift'],
-  [/rust[ \t]+language/gi, 'Rust'],
-  [/scala[ \t]+language/gi, 'Scala'],
+  [/(?<!\w)ruby[ \t]+on[ \t]+rails(?!\w)/gi, 'Rails'],
+  [/(?<!\w)apache[ \t]+spark(?!\w)/gi, 'Spark'],
+  [/(?<!\w)spring[ \t]+boot(?!\w)/gi, 'Spring'],
+  [/(?<!\w)spring[ \t]+framework(?!\w)/gi, 'Spring'],
+  [/(?<!\w)swift[ \t]+language(?!\w)/gi, 'Swift'],
+  [/(?<!\w)rust[ \t]+language(?!\w)/gi, 'Rust'],
+  [/(?<!\w)scala[ \t]+language(?!\w)/gi, 'Scala'],
 ];
 
 // Where grammar capitalizes the first word of a sentence or list item, the
@@ -384,7 +387,21 @@ const AMBIGUOUS_SKILL_PHRASES = [
 const AMBIGUOUS_SKILL_OPENER = new RegExp(
   String.raw`${SENTENCE_START}(Rails|Swift|Rust|Scala|Spark|Spring|React)(?!\w)`, 'gm'
 );
-const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|framework|frameworks|skills?|runtime|toolchain|compiler|library|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine)\b/i;
+const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|for|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|framework|frameworks|skills?|runtime|toolchain|compiler|library|libraries|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine|hooks?|components?|states?|props|contexts?|jobs?|clusters?|streams?|dataframes?|pipelines?|modules?|plugins?|extensions?|packages?|tools?|queries|query|templates?|functions?|classes?|scripts?|projects?|deployments?|containers?|endpoints?|models?|agents?|workflows?|integrations?|implementations?|configurations?|config|setups?|patterns?|concepts?|fundamentals?|basics?|internals?|sdks?|cli|tests?|testing|dashboards?|interfaces?|systems?|platforms?|architectures?|solutions?|ios|macos|watchos|tvos|swiftui|uikit)\b/i;
+
+// A function word from French, Spanish or Portuguese after the name means the
+// line is a non-English requirement ("React de préférence"), not English prose.
+const ROMANCE_FUNCTION_WORD = /^(?:de|du|des|la|le|les|un|une|et|ou|en|au|aux|avec|pour|sur|dans|par|sans|à|del|el|los|las|y|o|con|para|por|sobre|sin|do|da|dos|das|em|com|sem)$/i;
+
+function isKnownSkillWord(token) {
+  const clean = token.replace(/^[(\["']+/, '').replace(/[),;:.!?"']+$/, '');
+  if (!clean) return false;
+  if (AMBIGUOUS_SKILL_NAMES.has(clean.toLowerCase())) return true;
+  SKILL_PATTERN.lastIndex = 0;
+  const matched = SKILL_PATTERN.exec(clean);
+  SKILL_PATTERN.lastIndex = 0;
+  return Boolean(matched && matched.index === 0 && matched[0].length === clean.length);
+}
 
 function isProseAmbiguousOpener(text, wordEnd) {
   const after = text.slice(wordEnd);
@@ -393,15 +410,40 @@ function isProseAmbiguousOpener(text, wordEnd) {
   if (!first) return false; // end of line: a list entry
   const next = first[1];
   if (/^[A-Z]/.test(next)) return false; // Spring Boot, Rust language, Swift 5?
-  if (/^[0-9]/.test(next)) return true; // Spring 2026, not the framework
+  if (/^[0-9]/.test(next)) {
+    // A version number names the technology ("React 18", "Swift 5", "Rust
+    // 1.80"); a four-digit year is a date ("Spring 2026").
+    return /^(?:19|20)\d{2}(?!\d)/.test(next);
+  }
   const word = next.toLowerCase().replace(/[^\p{L}\p{N}-]+$/u, '');
   if (/^(?:is|are)$/.test(word)) return false;
+  if (ROMANCE_FUNCTION_WORD.test(word)) return false;
   if (/^(?:and|or)$/.test(word)) {
     const rest = after.slice(first[0].length);
     const second = /^[ \t]+(\S+)/.exec(rest);
-    return Boolean(second) && !/^[A-Z0-9]/.test(second[1]) && !/^[^\w\s]/.test(second[1]);
+    return Boolean(second) && !/^[A-Z0-9]/.test(second[1]) && !/^[^\w\s]/.test(second[1])
+      && !isKnownSkillWord(second[1]);
   }
   return !AMBIGUOUS_SKILL_QUALIFIER.test(word);
+}
+
+// A lowercase everyday-word skill name still names the skill when it stands as
+// a list entry of its own ("react, rust", "- rust", "Skills: react"). Ordinary
+// prose ("payment rails", "react to incidents") has no such entry.
+function listEntryAmbiguousSkills(text) {
+  const found = [];
+  for (const line of text.split(/\r\n|[\r\n\u2028\u2029]/)) {
+    for (const part of line.split(/[,;|:]+/)) {
+      const entry = part.trim()
+        .replace(/^[-*+•·]\s*/, '')
+        .replace(/^[*_]+|[*_]+$/g, '')
+        .trim()
+        .replace(/[.,;:)]+$/, '')
+        .toLowerCase();
+      if (AMBIGUOUS_SKILL_NAMES.has(entry)) found.push(canonicalize(entry));
+    }
+  }
+  return found;
 }
 
 // The skill names from AMBIGUOUS_SKILL_PATTERN found in `text`, with the
@@ -416,7 +458,7 @@ function ambiguousSkillsIn(text) {
   for (const m of text.matchAll(AMBIGUOUS_SKILL_PATTERN)) {
     if (prose.has(m.index)) continue;
     // React Native is its own skill token; it must not also count as React.
-    if (m[0] === 'React' && /^[ \t]+Native\b/.test(text.slice(m.index + m[0].length))) continue;
+    if (m[0] === 'React' && /^[ \t]+Native\b/i.test(text.slice(m.index + m[0].length))) continue;
     found.push(m[0]);
   }
   return found;
@@ -654,6 +696,7 @@ export function extractSkills(text) {
     found.add(canonicalize(m[0]));
   }
   for (const s of ambiguousSkillsIn(text)) found.add(s);
+  for (const s of listEntryAmbiguousSkills(text)) found.add(s);
   for (const [pattern, skill] of AMBIGUOUS_SKILL_PHRASES) {
     if (pattern.test(text)) found.add(skill);
     pattern.lastIndex = 0;
