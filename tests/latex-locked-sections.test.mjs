@@ -228,6 +228,18 @@ test('a comment is hidden whole, and a code span keeps the comment it shows', as
   assert.match(await runLatexLockedSections(bullet('Keeps books from the command line'), { root }), /Missing words: raw/);
 });
 
+test('Markdown formatting in a bullet is read as shown', async (t) => {
+  for (const [source, shown] of [['See [docs][ref] now', 'See docs now'], ['An un**believ**able *re*write', 'An unbelievable rewrite'],
+    ['Cut H<sub>2</sub>O use', 'Cut H2O use'], ['![logo](a.png) Built it', 'Built it'], ['Used std::vector<int> daily', 'Used std::vector<int> daily'],
+    ['Built `API`s and pre`fix`es', 'Built APIs and prefixes'], ['Ran 3*4 and 2 * 5 grids', 'Ran 3*4 and 2 * 5 grids'], ['One<br />Two <span class="x">three</span>', 'One Two three'], ['Kept a<b and c>d', 'Kept a<b and c>d']]) {
+    const cv = CV.replace('- Keeps books from the command line', `- ${source}\n\n[ref]: https://example.com/docs`);
+    const root = workspace(t, { cv, locked: ['Projects'] });
+    const bullet = (text) => build(root, (p) => { p.projects[0].bullets = [text]; });
+    assert.equal(await runLatexLockedSections(bullet(shown), { root }), null, source);
+    assert.match(await runLatexLockedSections(bullet(`${shown} fast`), { root }), /Added words: fast/, source);
+  }
+});
+
 test('a URL shown in cv.md must stay visible or become a link', async (t) => {
   const url = 'https://example.com/ledger';
   const root = workspace(t, { cv: CV.replace('[Ledger CLI](https://example.com/ledger)', `Ledger CLI ${url}`), locked: ['Projects'] });
@@ -290,15 +302,16 @@ test('a linked, italic or code project name may hold a separator', async (t) => 
 
 test('a separator inside the description does not move the end of the heading', async (t) => {
   for (const [head, name] of [['**Ledger CLI:**', 'Ledger CLI:'], ['**Ledger CLI**:', 'Ledger CLI'],
-    ['**Ledger CLI** --', 'Ledger CLI'], ['Ledger CLI:', 'Ledger CLI'], ['**Ledger CLI**', 'Ledger CLI']]) {
+    ['**Ledger CLI** --', 'Ledger CLI'], ['Ledger CLI:', 'Ledger CLI'], ['Ledger CLI -', 'Ledger CLI'], ['**Ledger CLI**', 'Ledger CLI']]) {
     const cv = CV.replace('### [Ledger CLI](https://example.com/ledger)\n\n- Keeps books from the command line',
       `- ${head} Keeps books -- from the command line`);
     const root = workspace(t, { cv, locked: ['Projects'] });
     const project = (title, bullet) => build(root, (p) => { p.projects = [{ name: title, dates: '', bullets: [bullet] }]; });
     assert.equal(await runLatexLockedSections(project(name, 'Keeps books -- from the command line'), { root }), null, head);
     assert.match(await runLatexLockedSections(project(`${name} Keeps`, 'books -- from the command line'), { root }), /split, merged/, head);
-    // With no separator after the name, "Keeps books" could be its context.
-    if (head === '**Ledger CLI**') continue;
+    // After a plain name, or with no separator, "Keeps books" could be part of
+    // the name or its context.
+    if (head === '**Ledger CLI**' || !head.startsWith('**')) continue;
     assert.match(await runLatexLockedSections(project(`${name} Keeps books`, 'from the command line'), { root }), /split, merged/, head);
   }
 });
