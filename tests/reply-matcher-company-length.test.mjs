@@ -42,8 +42,9 @@ for (const [company, text, why] of MUST_MATCH) {
 //
 // Two Bengali names, one script, one grammatical construction. Before the fix
 // the longer one matched and the shorter one did not, because mark-stripping
-// pushed only the shorter one under SHORT_NAME_MAX. And the Latin spelling of
-// the same company never met the rule at all. After the fix all three agree.
+// pushed only the shorter one under SHORT_NAME_MAX. A grammatical suffix
+// attached to a Devanagari name is allowed, but a Latin word merely containing
+// the name is refused.
 {
   const bengaliLong = checkCompanyMatch('উইপ্রোতে আপনার আবেদন গৃহীত হয়েছে।', 'উইপ্রো');
   const bengaliShort = checkCompanyMatch('টাটাতে আপনার আবেদনের জন্য ধন্যবাদ।', 'টাটা');
@@ -56,8 +57,8 @@ for (const [company, text, why] of MUST_MATCH) {
 
   const latin = checkCompanyMatch('Thanks for applying to Tatawards.', 'Tata');
   const devanagari = checkCompanyMatch('टाटामध्ये अर्ज केल्याबद्दल आभार.', 'टाटा');
-  if (latin === devanagari) pass('a company spelled in Latin and in Devanagari is treated alike');
-  else fail(`Tata matches (${latin}) but टाटा does not (${devanagari}) — same name, same length`);
+  if (!latin && devanagari) pass('a grammatical suffix matches, an unrelated Latin word does not');
+  else fail(`unexpected match for Tatawards (${latin}) or टाटामध्ये (${devanagari})`);
 }
 
 // ── guards: every short-name behaviour the fix must NOT weaken ───────────────
@@ -85,7 +86,7 @@ for (const [company, text, why] of MUST_MATCH) {
     ['HP', 'Thank you for applying to HP.', 'a real short-name mention, on a boundary'],
     ['IBM', 'Your IBM application is progressing.', 'three-letter name on a boundary'],
     ['3M', 'We received your 3M application.', 'digit-initial short name'],
-    // Han, Hiragana and Katakana keep the substring path (NO_WORD_SEPARATOR_RE):
+    // Han, Hiragana and Katakana keep the substring path (CJK_NAME_RE):
     // those scripts run without separators, so a boundary could never hold.
     ['腾讯', '我们是腾讯的招聘团队', 'Han name inside unseparated text'],
     ['ソニー', 'ソニーの採用担当です', 'Katakana name inside unseparated text'],

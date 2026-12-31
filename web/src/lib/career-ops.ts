@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import * as yaml from "js-yaml";
+import { hasYamlContent, loadYaml } from "@/lib/core/yaml-document.mjs";
 import { atomicWrite } from "@/lib/core/safe-write";
 import { resolveDataRoot } from "@/lib/core/data-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
@@ -11,14 +11,16 @@ import { readTrackerFile, resolveTrackerPath, trackerLinkDirs } from "@/lib/core
 import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
+import { carriesSampleEmail } from "@/lib/sample-profile.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
-import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
+import { awaitingAge, agesByUrl, staleAfterDays, DEFAULT_STALE_AFTER_DAYS } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
-import { appliedDatesByRow } from "@/lib/application-dates.mjs";
+import { appliedDatesByRow, lastStatusChangeByRow } from "@/lib/application-dates.mjs";
 // Pipeline rows are parsed in a plain .mjs for the same reason as
 // tracker-table.mjs: so `node --test` can exercise the real parser.
 import { parseInbox, splitLines } from "@/lib/pipeline-table.mjs";
-import { reconcileInbox } from "@/lib/inbox-pending.mjs";
+import { reconcileInbox, reportPostingUrls } from "@/lib/inbox-pending.mjs";
+import { reportShift } from "@/lib/report-shift.mjs";
 import { profileAuthorizedRegions, profileTargetSeniority } from "@/lib/profile-keywords.mjs";
 import type { Seniority } from "@/lib/inbox";
 // One definition of the `{n}-RESERVED.md` convention, shared with
@@ -34,7 +36,7 @@ import { pdfIndexEntriesByReport, readyReportNumbers } from "@/lib/apply/cv-sele
 // The managed-block markers and the profile read live together in one plain
 // module, so rememberFact() (the block's only WRITER) and readMemory() (its
 // reader) cannot drift apart, and so the read rule is testable from web/tests.
-import { NOTES_START, NOTES_END, profilePath as profileMemoryPath, readProfileMemory } from "@/lib/profile-memory.mjs";
+import { NOTES_START, NOTES_END, findNotesBlock, profilePath as profileMemoryPath, readProfileMemory } from "@/lib/profile-memory.mjs";
 import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
 
 /**
@@ -118,11 +120,13 @@ function read(rel: string): string | null {
 }
 
 export type InboxFit = { score: number; reason: string };
-export type InboxJob = { url: string; company: string; role: string; location?: string; compensation?: string; done: boolean; postedAt?: string; rankStamp?: string; fit?: InboxFit | null };
+export type InboxJob = { url: string; company: string; role: string; location?: string; compensation?: string; done: boolean; postedAt?: string; postedFromScan?: boolean; rankStamp?: string; fit?: InboxFit | null; eligibility?: "ok" | "warn" | null };
 
 /** Parse data/pipeline.md. The row grammar and its labeled-segment handling
  *  live in pipeline-table.mjs — see there for the column rules (#1015, #1017). */
-export function readInbox(applications: Pick<Application, "url">[] = readApplications()): InboxJob[] {
+export function readInbox(
+  applications: (Pick<Application, "url"> & Partial<Pick<Application, "report">>)[] = readApplications(),
+): InboxJob[] {
   const file = path.join(careerOpsRoot(), "data", "pipeline.md");
   // A missing pipeline.md is null here. Any other read error throws, so an
   // unreadable inbox does not show up as an empty one (web/AGENTS.md).
@@ -130,7 +134,72 @@ export function readInbox(applications: Pick<Application, "url">[] = readApplica
   if (!jobs) return [];
   // Copy each cached row before reconcile. reconcileInbox passes unmatched
   // jobs through as-is, so a caller editing one would edit the cache.
-  return reconcileInbox(jobs.map((job) => ({ ...job })), applications);
+  const root = careerOpsRoot();
+  const reportUrls = linkedReportUrlReader(root);
+  return reconcileInbox(
+    jobs.map((job) => ({ ...job })),
+    applications.map((app) => ({ url: app.url, reportUrls: reportUrls(app) })),
+  );
+}
+
+const warnedReports = new Set<string>();
+
+/** Reads the posting URLs in the report a tracker row links to. Sole link
+ *  only, as readLinkedReport: with two, which was evaluated is a guess.
+ *  readInbox runs on several pages over every tracker row, so the link folders
+ *  are resolved once and each report is cached: an unchanged one costs a stat.
+ *  Containment is checked before the file is read, as readLinkedReport does:
+ *  a link that resolves outside the project is never opened. A missing report
+ *  adds no URL.
+ *  So does one that cannot be read, with a warning: its posting stays in the
+ *  inbox, and one bad file does not take the list down. */
+function linkedReportUrlReader(root: string): (app: { report?: string }) => string[] {
+  const read = linkedReportValueReader(root, "readInbox", "report-posting-urls", reportPostingUrls);
+  return (app) => read(app) ?? [];
+}
+
+/** The shift each tracker row's own linked report records (#8281), or null.
+ *  Read and cached per report as the posting URLs are, but from the link the
+ *  report page opens, so the row shows the shift that page shows. */
+export function linkedShiftReader(): (app: { report?: string }) => ReturnType<typeof reportShift> {
+  return linkedReportValueReader(careerOpsRoot(), "pipeline", "report-shift", reportShift, firstMarkdownLinkTarget, true);
+}
+
+/** One cached value per linked report; the reading rules are on
+ *  linkedReportUrlReader. `caller` names the reader in the warning. */
+function linkedReportValueReader<V>(root: string, caller: string, kind: string, parse: (markdown: string) => V, readTarget = soleMarkdownLinkTarget, stopOnReadError = false): (app: { report?: string }) => V | null {
+  const dirs = [...trackerLinkDirs(root), root];
+  return (app) => {
+    for (const file of linkedReportPaths(app, root, readTarget, dirs)) {
+      try {
+        // containedRealpath's check, inline as in readLinkedReport: only a
+        // missing report is "not found"; any other resolution failure (EACCES,
+        // ELOOP) reaches the warning below.
+        let real: string;
+        try {
+          real = fs.realpathSync(file);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw err;
+        }
+        if (!real.startsWith(fs.realpathSync(root) + path.sep)) continue;
+        const value = cachedFileValue(file, kind, parse);
+        // The first report read answers, as readLinkedReport does.
+        return value;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        // Keyed by the row's link: a symlinked folder gives one report two paths.
+        if (code === "ENOTDIR") continue;
+        if (!warnedReports.has(`${root}\0${app.report}`)) {
+          warnedReports.add(`${root}\0${app.report}`);
+          console.warn(`${caller}: report ${path.relative(root, file)} could not be read (${code})`);
+        }
+        // The report page stops here too. ENOENT: gone between resolve and read.
+        if (stopOnReadError && code !== "ENOENT") return null;
+      }
+    }
+    return null;
+  };
 }
 
 /**
@@ -168,6 +237,14 @@ export function readScanDates(): Map<string, string> {
 export function readScanHistoryLines(): string[] | null {
   const file = path.join(careerOpsRoot(), "data", "scan-history.tsv");
   return cachedFileValue(file, "scan-lines", (text) => text.split("\n"));
+}
+
+/** data/pipeline.md text, reused until the file's mtime or size changes.
+ *  null when the file is absent (nothing was triaged here yet). Other read
+ *  errors throw, so a broken pipeline cannot read as "no processed rows". */
+export function readPipelineText(): string | null {
+  const file = path.join(careerOpsRoot(), "data", "pipeline.md");
+  return cachedFileValue(file, "pipeline-text", (text) => text);
 }
 
 /** The commute plugin's data/commute.tsv, parsed (pipeline-commute.mjs).
@@ -224,6 +301,7 @@ export async function withCloseDates(applications: Application[]): Promise<Appli
 
 type AppliedDateModule = {
   statusLogAppliedDates: (text: string) => Map<number, string>;
+  statusLogLastChanges: (text: string) => Map<number, string>;
   resolveAppliedDate: (app: Application, statusLogDate: string | null) => { appliedDate: string | null; appDateSource: string };
 };
 
@@ -237,7 +315,7 @@ async function loadAppliedDateModule(): Promise<AppliedDateModule | null> {
   );
   try {
     const mod = (await import(/* webpackIgnore: true */ pathToFileURL(file).href)) as Partial<AppliedDateModule>;
-    if (typeof mod.statusLogAppliedDates !== "function" || typeof mod.resolveAppliedDate !== "function") return null;
+    if (typeof mod.statusLogAppliedDates !== "function" || typeof mod.statusLogLastChanges !== "function" || typeof mod.resolveAppliedDate !== "function") return null;
     appliedDateModule = mod as AppliedDateModule;
     return appliedDateModule;
   } catch {
@@ -252,9 +330,11 @@ async function loadAppliedDateModule(): Promise<AppliedDateModule | null> {
  *  Success is cached. A failed import is not. */
 export async function withAppliedDates(applications: Application[]): Promise<Application[]> {
   const mod = await loadAppliedDateModule();
+  const log = readApplicationStatusLog();
   if (!mod) return applications;
-  const dates = appliedDatesByRow(applications, readApplicationStatusLog(), mod);
-  return applications.map((app) => ({ ...app, appliedDate: dates.get(app.n) ?? "" }));
+  const dates = appliedDatesByRow(applications, log, mod);
+  const changed = lastStatusChangeByRow(applications, log, mod);
+  return applications.map((app) => ({ ...app, appliedDate: dates.get(app.n) ?? "", lastStatusChange: changed.get(app.n) ?? "" }));
 }
 
 type PostingFactsModule = {
@@ -324,15 +404,57 @@ export async function withPostingDates(
 
 export type AwaitingAge = ReturnType<typeof awaitingAge>;
 
+export type StaleThreshold = {
+  /** Days after which an open or unchecked posting reads "Stale"; 0 means never. */
+  days: number;
+  /** Why portals.yml could not be used, for the user to fix; null when it was read or is absent. */
+  error: string | null;
+};
+
+/** Days after which a card reads "Stale": `max_posting_age_days` from
+ *  portals.yml, or the default when the file or the key is absent or the
+ *  value is not a positive whole number. A missing file is a valid setup and
+ *  is not reported. A file that cannot be read or parsed is not the same as a
+ *  missing one: the default still applies, so the page renders, and `error`
+ *  says what is wrong so the page can show it. */
+export function readStaleThreshold(): StaleThreshold {
+  let read: StaleThreshold | null;
+  try {
+    read = cachedFileValue(portalsConfigPath(), "stale-after-days", (text): StaleThreshold => {
+      // loadYaml reads a blank or comments-only file as null: not configured
+      // yet, which onboarding reports, so it is not an error here.
+      let doc: unknown;
+      try {
+        doc = loadYaml(text);
+      } catch {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: "portals.yml contains invalid YAML" };
+      }
+      if (doc === undefined || doc === null) return { days: DEFAULT_STALE_AFTER_DAYS, error: null };
+      if (typeof doc !== "object" || Array.isArray(doc)) {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: "portals.yml must contain a YAML mapping" };
+      }
+      return { days: staleAfterDays((doc as Record<string, unknown>).max_posting_age_days), error: null };
+    });
+  } catch (error) {
+    // cachedFileValue returns null for ENOENT and rethrows every other failure.
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return { days: DEFAULT_STALE_AFTER_DAYS, error: `could not read portals.yml${code ? ` (${code})` : ""}` };
+  }
+  return read ?? { days: DEFAULT_STALE_AFTER_DAYS, error: null };
+}
+
 /** Per tracker row: days since the scan first saw the posting, days since the
- *  board's posting date, and the last conclusive still-open check, keyed by row
- *  number. `fallbackUrl` supplies the posting URL when the tracker cell has none.
- *  Reads scan-history.tsv and liveness-checks.tsv only; never fetches. A
- *  missing file or module leaves every fact unknown ("unchecked"), never guessed. */
+ *  board's posting date, the last still-open check (conclusive, or uncertain
+ *  when no check could tell), and whether the posting is older than
+ *  `max_posting_age_days`, keyed by row number. `fallbackUrl` supplies the
+ *  posting URL when the tracker cell has none. Reads scan-history.tsv,
+ *  liveness-checks.tsv and portals.yml only; never fetches. A missing file or
+ *  module leaves every fact unknown ("unchecked"), never guessed. */
 export async function readAwaitingAges(
   applications: Application[],
   today: string,
   fallbackUrl: (app: Application) => string = () => "",
+  staleAfter: number = readStaleThreshold().days,
 ): Promise<Record<string, AwaitingAge>> {
   const mod = await loadPostingFactsModule();
   const index = mod ? postingFacts(mod) : null;
@@ -340,7 +462,7 @@ export async function readAwaitingAges(
   for (const app of applications) {
     const href = postingHref(app.url) || fallbackUrl(app);
     const facts = mod && index && href ? mod.postingFactsForUrl(index, href) : null;
-    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "");
+    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "", staleAfter);
   }
   return ages;
 }
@@ -353,6 +475,7 @@ export async function readInboxAges(urls: string[], today: string): Promise<Reco
     urls,
     (url) => (mod && index ? (mod.postingFactsForUrl(index, url) as Parameters<typeof awaitingAge>[0]) : null),
     today,
+    readStaleThreshold().days,
   );
 }
 
@@ -362,6 +485,8 @@ export type Application = {
   date: string;
   /** Day the application was sent, from the status log or an `applied` note. "" when none is recorded. Absent until `withAppliedDates()` runs. */
   appliedDate?: string;
+  /** Day the status last moved, from the status log. "" when the log has no entry. Absent until `withAppliedDates()` runs. */
+  lastStatusChange?: string;
   company: string;
   /** Intermediary channel (#1596): agency/recruiter firm, "—" for direct, "" when the tracker has no Via column. */
   via: string;
@@ -577,6 +702,8 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
   phase: LifecyclePhase;
   onboardingNeeded: boolean;
   missing: string[];
+  /** config/profile.yml still carries the example's sample email (doctor's reason). */
+  sampleProfile: boolean;
   hasCv: boolean;
   hasData: boolean;
 } {
@@ -592,6 +719,7 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
   ];
   const missing: string[] = [];
   let emptyYaml = false;
+  let sampleProfile = false;
   for (const [rel, label] of prereqs) {
     let file: string;
     try {
@@ -608,15 +736,17 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
     }
     if (rel === "config/profile.yml" || rel === "portals.yml") {
       try {
-        // Mirror core's hasYamlContent. Malformed or unreadable files are
-        // diagnosed elsewhere and must not be offered for replacement.
+        // Malformed or unreadable files are diagnosed elsewhere and must not
+        // be offered for replacement.
         const source = fs.readFileSync(file, "utf8");
-        const hasContent = source.split("\n").some((line) => {
-          const trimmed = line.trim();
-          return trimmed !== "" && !trimmed.startsWith("#");
-        });
-        const value = hasContent ? yaml.load(source) : null;
+        const hasContent = hasYamlContent(source);
+        const value = loadYaml(source);
         emptyYaml ||= value == null || (Object.prototype.toString.call(value) === "[object Object]" && Object.keys(value as object).length === 0);
+        // Mirror doctor's sample-profile check: still the example's email.
+        if (rel === "config/profile.yml" && hasContent) {
+          const example = path.join(resolveCodeRoot(process.cwd(), process.env), "config", "profile.example.yml");
+          if (fs.existsSync(example)) sampleProfile = carriesSampleEmail(source, fs.readFileSync(example, "utf8"));
+        }
       } catch {
         // Match doctor.mjs when a file exists but cannot be read.
       }
@@ -627,9 +757,9 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
   // neither parses the tracker twice nor disagrees with the rendered queue.
   const hasData = (snapshot?.applications ?? readApplications()).length > 0 ||
     (snapshot?.inbox ?? readInbox()).some((j) => !j.done);
-  const onboardingNeeded = missing.length > 0 || emptyYaml;
+  const onboardingNeeded = missing.length > 0 || emptyYaml || sampleProfile;
   const phase: LifecyclePhase = !hasCv && !hasData ? "first-run" : onboardingNeeded ? "in-between" : "established";
-  return { phase, onboardingNeeded, missing, hasCv, hasData };
+  return { phase, onboardingNeeded, missing, sampleProfile, hasCv, hasData };
 }
 
 export type PipelineSummary = {
@@ -648,7 +778,7 @@ export function pipelineSummary(): PipelineSummary {
     rootExists: fs.existsSync(root),
     // join the freshness date (first_seen) onto each raw posting — the inbox's
     // triage view orders/faceted-filters on it entirely client-side.
-    inbox: readInbox(applications).map((j) => ({ ...j, postedAt: j.postedAt ?? scanDates.get(j.url) })),
+    inbox: readInbox(applications).map((j) => (j.postedAt ? j : { ...j, postedAt: scanDates.get(j.url), postedFromScan: scanDates.has(j.url) })),
     applications,
   };
 }
@@ -732,10 +862,11 @@ function linkedReportPaths(
   app: { report?: string } | undefined,
   root: string,
   readTarget: (cell: string | undefined) => string | null = firstMarkdownLinkTarget,
+  dirs: string[] = [...trackerLinkDirs(root), root],
 ): string[] {
   const linked = readTarget(app?.report);
   if (!linked) return [];
-  const paths = [...trackerLinkDirs(root), root].map((dir) => path.resolve(dir, linked));
+  const paths = dirs.map((dir) => path.resolve(dir, linked));
   return [...new Set(paths)].filter((p) => p.endsWith(".md") && !isReservedReportFile(p));
 }
 
@@ -839,10 +970,15 @@ export function readMemory(): string {
 }
 
 /** Append a durable fact to the canonical modes/_profile.md (creating the file +
- *  managed block if needed), PRESERVING existing user content. */
+ *  managed block if needed), PRESERVING existing user content.
+ *
+ *  "deduped" only when a line of the managed block is exactly this fact (or the
+ *  fact is empty). One that is merely part of another note can mean the opposite:
+ *  "I do not prefer remote work" contains "prefer remote work". */
 export function rememberFact(fact: string): "ok" | "deduped" | "error" {
   const f = normalizeMemoryFact(fact);
   if (!f) return "deduped";
+  const note = `- ${f}`;
   const p = profilePath();
   try {
     fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -866,15 +1002,14 @@ export function rememberFact(fact: string): "ok" | "deduped" | "error" {
       // is not ENOENT refuses the write.
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return "error";
     }
-    const i = md.indexOf(NOTES_START);
-    const j = md.indexOf(NOTES_END);
-    if (i !== -1 && j !== -1 && j > i) {
-      if (md.slice(i, j).includes(f)) return "deduped";
-      atomicWrite(p, md.slice(0, j) + `- ${f}\n` + md.slice(j));
+    const block = findNotesBlock(md);
+    if (block) {
+      // Trimmed on both sides: a CRLF file or an editor may change line ends.
+      if (md.slice(block.start, block.end).split("\n").some((line) => line.trim() === note.trim())) return "deduped";
+      atomicWrite(p, md.slice(0, block.end) + `${note}\n` + md.slice(block.end));
       return "ok";
     }
-    if (md.includes(f)) return "deduped";
-    const section = `\n\n## Notes from the web assistant\n${NOTES_START}\n- ${f}\n${NOTES_END}\n`;
+    const section = `\n\n## Notes from the web assistant\n${NOTES_START}\n${note}\n${NOTES_END}\n`;
     const base = md.trim() ? md.replace(/\n*$/, "\n") : "# Profile customization\n";
     atomicWrite(p, base + section);
     return "ok";
@@ -912,6 +1047,10 @@ export type LanguageConfig = {
   modesDirs: string[];
   /** The primary market's evaluation-mode file, repo-root-relative. Default "modes/oferta.md". */
   evalModeFile: string;
+  /** modes/_shared.md, then each declared market's `_shared.md`, primary first. */
+  sharedFiles: string[];
+  /** modes/oferta.md, then the primary market's evaluation mode when it is not oferta.md. */
+  evaluationFiles: string[];
 };
 
 /**
@@ -931,7 +1070,7 @@ export function readLanguageConfig(): LanguageConfig {
   let modesDir: unknown;
   let output = "en";
   try {
-    const parsed = yaml.load(fs.readFileSync(getProfilePath(root), "utf8"));
+    const parsed = loadYaml(fs.readFileSync(getProfilePath(root), "utf8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const language = (parsed as Record<string, unknown>).language;
       if (language && typeof language === "object" && !Array.isArray(language)) {
@@ -943,10 +1082,10 @@ export function readLanguageConfig(): LanguageConfig {
   } catch {
     /* no profile yet, or malformed — defaults are correct */
   }
-  const { markets, evalModeFile, warnings } = resolveEvalModeFiles(codeRoot, modesDir);
+  const { markets, evalModeFile, sharedFiles, evaluationFiles, warnings } = resolveEvalModeFiles(codeRoot, modesDir);
   // A skipped modes_dir entry falls back to English; the server log says why.
   for (const warning of warnings) console.warn(`readLanguageConfig: language.${warning}`);
-  return { output, modesDir: markets[0], modesDirs: markets, evalModeFile };
+  return { output, modesDir: markets[0], modesDirs: markets, evalModeFile, sharedFiles, evaluationFiles };
 }
 
 export type TriageProfile = {
@@ -964,7 +1103,7 @@ export type TriageProfile = {
  *  profile yields no warnings (inbox fit reports profile errors already). */
 export function readTriageProfile(): TriageProfile {
   try {
-    const parsed = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
+    const parsed = loadYaml(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
     return {
       authorizedRegions: profileAuthorizedRegions(parsed),
       targetSeniority: profileTargetSeniority(parsed),

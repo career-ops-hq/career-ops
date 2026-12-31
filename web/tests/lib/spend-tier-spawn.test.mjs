@@ -82,5 +82,5 @@ test("a broken profile stops the run before anything is spawned", { skip }, () =
 });
 
 test("another CLI gets no model from the tier", { skip }, async () => {
-  assert.equal(await modelSeenBy("gemini", dataRoot("spend_tier: economy\n")), "<unset>");
+  assert.equal(await modelSeenBy("qwen", dataRoot("spend_tier: economy\n")), "<unset>");
 });

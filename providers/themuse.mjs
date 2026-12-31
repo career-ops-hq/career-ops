@@ -1,89 +1,37 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-// The Muse provider — server-rendered search page.
+// The Muse provider — RETIRED (#8269, 2026-12-08).
 //
 // The public JSON jobs API (https://www.themuse.com/api/public/jobs) was
-// closed ~2026-11-09 (it now 404s), so this reads the server-rendered
-// /search HTML instead: 20 job cards per page, no auth, the scanner's
-// DEFAULT_USER_AGENT (no browser user agent needed). The page's own RSC
-// flight payload duplicates the markup as JSON strings inside <script> —
-// the parser anchors on literal <article> tags, which only the visible
-// HTML carries, so a card can never be counted twice.
+// closed ~2026-11-09, so this provider switched to the server-rendered
+// /search HTML (#6887). Re-verified on 2026-12-04 from outside the original
+// reporter's egress range: both /search (with either career-ops' default UA
+// or a desktop browser UA) and /api/public/jobs answer HTTP 403 with
+// Cloudflare's "Just a moment" managed challenge.
 //
-// Wire in via a `job_boards:` entry with `provider: themuse`. Optional
-// entry fields narrow the search (all become URL parameters): `location`,
-// `query` (-> q), `category`, `remote` (-> remote=1), `posted` (1, 7 or 30).
-// Without them the provider reads the global feed, like the old API version
-// did. Example stanza (see templates/portals.example.yml):
-//
-//   - name: The Muse
-//     provider: themuse
-//     location: Germany
-//     posted: 30
-//     enabled: true
-//
-// Availability note: Cloudflare challenges this provider's requests
-// (measured 2026-11-15). The scanner's DEFAULT_USER_AGENT got HTTP 200 on
-// 2026-11-12 (#6887). On 2026-11-15, from a US egress and a Canadian VPN
-// egress (several Cloudflare POPs between them), every page (/, /search,
-// /jobs, a location-scoped /search) answered HTTP 403 with
-// `cf-mitigated: challenge` and a "Just a moment..." managed-challenge page.
-// Only /robots.txt still answered 200. It is not known whether a
-// residential egress outside North America is challenged too.
-//
-// career-ops does not solve or route around a challenge (CONTRIBUTING,
-// Source Indexing Policy rule 6), so a challenged page 1 THROWS with an
-// error that names the challenge. It never returns [], which would read
-// downstream as a healthy board with no jobs. The error keeps the HTTP
-// status, so verify-portals still classifies it from the status code. Its
-// message must not contain "network", in its own words or in the entry's
-// search terms, so the request URL stays out of it: classifyFetchError
-// matches that word before it reads the status (pinned in
-// tests/providers/themuse.test.mjs).
+// career-ops does not solve or route around challenges (CONTRIBUTING,
+// Source Indexing Policy rule 6). fetch() now throws an explanation without
+// making a request. detect() still matches `provider: themuse` so an old
+// entry gets that message instead of silently going unclaimed, and the
+// parsing helpers below stay as they were in case the board opens up again
+// (linear-tag-strip.test.mjs and url-encoding-surrogate.test.mjs also
+// exercise parseSearchPage directly).
 
-import { sleep, fetchTextWithRetry } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { stripHtmlComments } from './_html-to-text.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
 
 const SEARCH_BASE = 'https://www.themuse.com/search';
 const TRUSTED_HOST = 'www.themuse.com';
 
-// 20 cards per page, as the live page renders them.
-const PAGE_SIZE = 20;
+// The retirement message thrown by fetch() below — also asserted in
+// tests/providers/themuse.test.mjs, so update both together.
+const RETIRED_MESSAGE =
+  'themuse: www.themuse.com now blocks automated fetches behind a Cloudflare challenge ' +
+  '(HTTP 403 on /search and /api/public/jobs, #8269), and career-ops does not solve ' +
+  'challenges. Remove `provider: themuse` from portals.yml, or set `enabled: false`, ' +
+  'until the board opens up again. See docs/SUPPORTED_JOB_BOARDS.md.';
 
-// Pagination ceiling (ADDING_A_PROVIDER.md §2: the page count must never
-// come from the source-reported total alone). The feed carries ~122,000
-// jobs; this board only ever samples the first slice of it. An entry may
-// raise the ceiling with `max_pages`, hard-capped at 1500.
-const DEFAULT_MAX_PAGES = 100; // when the entry sets no max_pages
-const MAX_PAGES_CAP = 1500; // hard ceiling even for a user override
-
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
-// Retry policy for transient page failures (429 rate-limit, 5xx,
-// timeouts/aborts). The Muse sits behind Cloudflare, so this keeps the
-// previous provider's 3-retry cadence (workday.mjs / oraclecloud.mjs use
-// the same override for the same reason).
-const RETRY_POLICY = { retries: 3, baseDelayMs: 500, maxDelayMs: 8_000 };
-
-// Delay between successive pages so a 100-page walk doesn't fire as a burst
-// against the same host (mirrors workday.mjs / oraclecloud.mjs).
-const INTER_PAGE_DELAY_MS = 250;
-
-// Markers only a Cloudflare challenge page carries, for a response whose
-// `cf-mitigated` header was not seen (a test stub, a cached error). Seen
-// live 2026-11-15: <title>Just a moment...</title> and window._cf_chl_opt.
-const CHALLENGE_BODY_RE = /<title[^>]*>\s*Just a moment\.\.\.|_cf_chl_opt|cf-browser-verification/i;
-
-const POSTED_VALUES = new Set([1, 7, 30]);
-// The site's category values are slugs (e.g. software-engineering).
-const CATEGORY_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 // A job link is exactly /jobs/{company}/{slug}; anything else is not a
 // posting link and the card is dropped, not followed.
 const JOB_HREF_RE = /^\/jobs\/[^/?#\s]+\/[^/?#\s]+$/;
@@ -109,21 +57,6 @@ const MONTH_INDEX = {
   may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7, sep: 8, sept: 8,
   september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11,
 };
-
-/** @param {string} url */
-function assertMuseUrl(url) {
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error(`themuse: invalid URL: ${url}`);
-  }
-  if (parsed.protocol !== 'https:') throw new Error(`themuse: URL must use HTTPS: ${url}`);
-  if (parsed.hostname !== TRUSTED_HOST) {
-    throw new Error(`themuse: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_HOST}`);
-  }
-  return url;
-}
 
 /**
  * Plain text of an HTML fragment: React comment markers and tags out,
@@ -275,194 +208,19 @@ export function parseSearchPage(html, { location = '', now = Date.now() } = {}) 
   return { total, jobs, layoutError, cardCount: starts.length };
 }
 
-/**
- * Read the optional search fields off a portals.yml entry and build the
- * /search query string. Throws with a clear message on an invalid value —
- * before any network call — so a typo in config fails loud instead of
- * silently returning the wrong board (or the whole unfiltered feed).
- *
- * @param {any} entry
- * @returns {{ params: URLSearchParams, location: string }}
- */
-function readSearchParams(entry) {
-  const params = new URLSearchParams();
-  let location = '';
-
-  const rawLocation = entry?.location;
-  if (rawLocation !== undefined) {
-    if (typeof rawLocation !== 'string' || !rawLocation.trim()) {
-      throw new Error('themuse: `location` must be a non-empty string');
-    }
-    location = rawLocation.trim();
-    params.set('location', location);
-  }
-  const rawQuery = entry?.query;
-  if (rawQuery !== undefined) {
-    if (typeof rawQuery !== 'string' || !rawQuery.trim()) {
-      throw new Error('themuse: `query` must be a non-empty string');
-    }
-    params.set('q', rawQuery.trim());
-  }
-  const rawCategory = entry?.category;
-  if (rawCategory !== undefined) {
-    if (typeof rawCategory !== 'string' || !CATEGORY_RE.test(rawCategory)) {
-      throw new Error('themuse: `category` must be a lowercase slug like `software-engineering`');
-    }
-    params.set('category', rawCategory);
-  }
-  const rawRemote = entry?.remote;
-  if (rawRemote !== undefined) {
-    if (typeof rawRemote !== 'boolean') {
-      throw new Error('themuse: `remote` must be true or false');
-    }
-    if (rawRemote) params.set('remote', '1');
-  }
-  const rawPosted = entry?.posted;
-  if (rawPosted !== undefined) {
-    const n = typeof rawPosted === 'string' ? Number(rawPosted) : rawPosted;
-    if (!POSTED_VALUES.has(n)) {
-      throw new Error('themuse: `posted` must be 1, 7 or 30');
-    }
-    params.set('posted', String(n));
-  }
-  return { params, location };
-}
-
-/**
- * @param {URLSearchParams} params
- * @param {number} page 1-based; page 1 carries no `page` parameter (the
- *   site treats page=0, page=1 and no page identically, so sending one
- *   would re-read page 1).
- */
-function buildSearchUrl(params, page) {
-  const qs = new URLSearchParams(params);
-  if (page > 1) qs.set('page', String(page));
-  const q = qs.toString();
-  return q ? `${SEARCH_BASE}?${q}` : SEARCH_BASE;
-}
-
-/**
- * Fetch one /search page. A Cloudflare challenge is rethrown as an error that
- * names it, because the bare "HTTP 403" fetchInContext throws says nothing
- * about the cause. The challenge is
- * recognised from the response's `cf-mitigated: challenge` header (read
- * through opts.onResponse, which fires before the non-2xx throw), or else
- * from the challenge page's own markers in err.body. Any other error is
- * rethrown as is, so a probe's own rejection still propagates by identity.
- *
- * @param {any} ctx
- * @param {string} url
- * @param {object} retryPolicy
- * @returns {Promise<string>}
- */
-async function fetchSearchPage(ctx, url, retryPolicy) {
-  /** @type {string|null} */
-  let cfMitigated = null;
-  try {
-    return await fetchTextWithRetry(ctx, url, {
-      // redirect:'error' prevents SSRF via server-side redirects
-      redirect: 'error',
-      onResponse: (res) => { cfMitigated = res?.headers?.get?.('cf-mitigated') ?? null; },
-    }, retryPolicy);
-  } catch (err) {
-    const status = err?.status;
-    if (typeof status !== 'number') throw err;
-    const byHeader = /\bchallenge\b/i.test(cfMitigated ?? '');
-    const byBody = CHALLENGE_BODY_RE.test(typeof err.body === 'string' ? err.body : '');
-    if (!byHeader && !byBody) throw err;
-    const signal = byHeader ? `cf-mitigated: ${cfMitigated}` : 'challenge page';
-    const named = new Error(
-      `themuse: Cloudflare challenge (HTTP ${status}, ${signal}) on the /search page. The Muse is challenging non-browser requests from this IP address, and career-ops does not solve challenges. See the availability note for The Muse in docs/SUPPORTED_JOB_BOARDS.md.`,
-      { cause: err },
-    );
-    // The URL goes on its own field, not in the message: it carries the
-    // entry's search terms, and a query such as "network engineer" would make
-    // classifyFetchError read the message as a network failure.
-    Object.assign(named, { status, challenge: true, url });
-    if (Number.isInteger(err.attempts)) Object.assign(named, { attempts: err.attempts });
-    throw named;
-  }
-}
-
 /** @type {Provider} */
 export default {
   id: 'themuse',
 
-  async fetch(entry, ctx) {
-    const { params, location } = readSearchParams(entry);
+  detect(entry) {
+    return entry?.provider === 'themuse' ? { url: SEARCH_BASE } : null;
+  },
 
-    // verify-portals' health probe sets ctx.maxPages: one page, no retries,
-    // and a fetch rejection propagates unwrapped (mirrors computrabajo.mjs).
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const retryPolicy = probing ? { retries: 0 } : RETRY_POLICY;
-
-    // Page 1 is fetched outside the tolerant loop below and its failure is
-    // NOT caught: a completely dead board must throw, not return []. A
-    // caught page-1 failure would return an empty array indistinguishable
-    // from a healthy "0 jobs today" result -- scan.mjs's consecutive-failure
-    // detector resets its streak on any non-throwing fetch, so a themuse
-    // outage would silently reset the very detector meant to catch it.
-    // A Cloudflare challenge on page 1 throws with the challenge named (see
-    // fetchSearchPage and the availability note at the top of this file).
-    const firstUrl = assertMuseUrl(buildSearchUrl(params, 1));
-    const firstHtml = await fetchSearchPage(ctx, firstUrl, retryPolicy);
-    const first = parseSearchPage(firstHtml, { location });
-    if (first.layoutError) throw new Error(first.layoutError);
-    const jobs = [...first.jobs];
-    // The source-reported total enters only through Math.min with the
-    // provider's own ceiling — it can never drive an unbounded walk.
-    const rawPageCount = Math.max(1, Math.ceil(first.total / PAGE_SIZE));
-    const ceiling = resolveMaxPages(entry);
-    const pageCount = Math.min(rawPageCount, ceiling);
-    const pagesToFetch = probing ? Math.min(pageCount, ctx.maxPages) : pageCount;
-    /** @type {'complete'|'cap'|'fetch-error'|'layout-change'} */
-    let stopReason = 'complete';
-    // A page that returns fewer cards than PAGE_SIZE is the board ending
-    // on its own (the h1 total can run stale) — not a page-cap stop, and
-    // no further pages need fetching. Checked for page 1 here and for
-    // later pages inside the loop. (CodeRabbit review on PR #7011.)
-    let endedShort = first.cardCount < PAGE_SIZE;
-
-    // Pages 2+ stay tolerant: a page that exhausts retries, OR comes back
-    // with a changed layout, truncates with a warning and returns whatever
-    // was already gathered instead of discarding it.
-    for (let page = 2; page <= pagesToFetch && !endedShort; page++) {
-      await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const url = assertMuseUrl(buildSearchUrl(params, page));
-      let html;
-      try {
-        html = await fetchSearchPage(ctx, url, retryPolicy);
-      } catch (err) {
-        if (probing) throw err;
-        const attempts = Number.isInteger(err?.attempts) ? err.attempts : 1;
-        console.error(`⚠️  themuse: truncated at page ${page} of ${pageCount} after ${attempts} attempt${attempts === 1 ? '' : 's'} (${jobs.length} jobs gathered so far): ${err.message}`);
-        stopReason = 'fetch-error';
-        break;
-      }
-      const parsed = parseSearchPage(html, { location });
-      if (parsed.layoutError) {
-        if (probing) throw new Error(parsed.layoutError);
-        jobs.push(...parsed.jobs);
-        console.error(`⚠️  themuse: ${parsed.layoutError} on page ${page} — keeping the ${jobs.length} jobs gathered so far`);
-        stopReason = 'layout-change';
-        break;
-      }
-      jobs.push(...parsed.jobs);
-      if (parsed.cardCount < PAGE_SIZE) {
-        // Short page: the source ended here, even if the h1 total implied
-        // more pages. Stop with 'complete' — do not mark it a cap stop.
-        endedShort = true;
-        break;
-      }
-    }
-
-    if (stopReason === 'complete' && !probing && !endedShort && rawPageCount > ceiling) {
-      stopReason = 'cap';
-      console.error(`⚠️  themuse: stopped at the ${ceiling}-page cap (${jobs.length} of ${first.total} jobs) — raise max_pages on this entry to fetch more, or narrow the search with location, query or posted`);
-    }
-    if (stopReason !== 'complete') {
-      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : stopReason, { fetched: jobs.length, total: first.total });
-    }
-    return jobs;
+  async fetch() {
+    // No request on purpose: both /search and /api/public/jobs answer 403
+    // with a Cloudflare managed challenge, and career-ops does not solve
+    // challenges. Throwing here names the cause instead of making a doomed
+    // request on every scan.
+    throw new Error(RETIRED_MESSAGE);
   },
 };

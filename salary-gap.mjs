@@ -78,12 +78,17 @@ import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-res
 import { resolveColumns, parseTrackerRow, extractTrackerReportLinks, extractTrackerReportNumbers } from './tracker-parse.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
+import { appendLedgerRows } from './tracker-utils.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { summaryText } from './lib/machine-summary-section.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { parseAmount, parseAnnualCompensation, compensationPeriod, compensationCurrency } from './providers/_salary-text.mjs';
+import { homePlace, locationBanded, parsePayBands, pickPayBand } from './lib/pay-bands.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
-const OBS_PATH = join(CAREER_OPS, 'data/salary-observations.tsv');
+/** The observation log of the workspace a tracker belongs to. */
+export const observationsPath = (workspaceRoot) => join(workspaceRoot, 'data/salary-observations.tsv');
+const OBS_PATH = observationsPath(CAREER_OPS);
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 // templates/ is SYSTEM layer (Data Contract) — resolved relative to this
 // script's own directory, never the (possibly different) user data root.
@@ -215,6 +220,46 @@ export function parseObservations(content) {
   return out;
 }
 
+/**
+ * Give a merged row's observations to the row that kept its place
+ * (dedup-tracker). The log is append-only, so the removed row's lines stay as
+ * written and copies go under the kept number, with `moved from #N` in front of
+ * the note. A copy the kept row already has (same date, type, amount, currency,
+ * source, round and interviewer) is not written again. A move whose source
+ * number is a live row is skipped. Moves are applied in order, so a chain
+ * carries on. The copies are appended, so a line another session adds after the
+ * read here is kept, and a failed append is not cut back: that could remove such
+ * a line, and a retry skips the copies that did land.
+ *
+ * @param {string} path - salary-observations.tsv.
+ * @param {Array<{from:number,to:number}>} moves
+ * @param {{live?: Set<number>}} [options]
+ * @returns {{moved: number}}
+ */
+export function copySalaryObservations(path, moves, { live } = {}) {
+  if (!existsSync(path)) return { moved: 0 };
+  const content = readFileSync(path, 'utf-8');
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const rows = content.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('#')).map(l => l.split('\t'));
+  // Every column but the number and the note, which the copy rewrites.
+  const sameFact = (a, b) => [1, 2, 3, 4, 5, 7, 8].every(i => String(a[i] ?? '').trim() === String(b[i] ?? '').trim());
+  const added = [];
+  for (const { from, to } of moves) {
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to || live?.has(from)) continue;
+    for (const cells of rows.filter(c => c.length >= 6 && normalizeId(c[0]) === String(from))) {
+      const copy = [String(to), ...cells.slice(1)];
+      const note = String(copy[6] ?? '').trim();
+      copy[6] = note ? `moved from #${from}; ${note}` : `moved from #${from}`;
+      if (rows.some(c => c.length >= 6 && normalizeId(c[0]) === String(to) && sameFact(c, copy))) continue;
+      rows.push(copy);
+      added.push(copy.join('\t'));
+    }
+  }
+  if (added.length === 0) return { moved: 0 };
+  appendLedgerRows(path, `${added.join(eol)}${eol}`, { rollback: false });
+  return { moved: added.length };
+}
+
 // --- Stated-comp lookup ---
 // Returns prior `stated` observations for a tracker#, oldest first, so a later
 // round can be reminded of exactly what was already said and to whom. Deliberately
@@ -227,34 +272,23 @@ export function getStatedObservations(observations, num) {
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
-// Like analyze-patterns.mjs:110 but WITHOUT `json`: analyze-patterns feeds the fence
-// body to a real YAML parser (JSON is a YAML subset, so json fences parse fine there),
-// while yamlStr below only extracts `key: value` lines — a json fence would "match"
-// and silently yield null company/role/advertised_comp. Rejecting it outright means
-// the report falls back to the legacy no-Machine-Summary path instead.
-const FENCE_RE = /^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i;
-const yamlStr = (body, key) => {
-  const m = body.match(new RegExp(`^${key}:\\s*(.*)$`, 'm'));
-  if (!m) return null;
-  const v = m[1].trim().replace(/^["']|["']$/g, '');
-  return v === 'null' || v === '' ? null : v;
-};
-
 // --- Report-derived advertised observations ---
 // Extracts advertised_comp + company + role from one report's Machine Summary.
 // num/date come from the filename ({###}-{slug}-{YYYY-MM-DD}.md).
-export function reportToObservation(content, num, date) {
-  const fence = machineSummarySection(content).match(FENCE_RE);
-  if (!fence) return null;
-  const body = fence[1];
-  const company = yamlStr(body, 'company');
-  const role = yamlStr(body, 'role');
-  const adv = yamlStr(body, 'advertised_comp');
+// `home` is the candidate's place ({city?, state}, from homePlace()). A
+// posting that lists one range per location is read as the home band; with
+// no band for home, the amount stays unparseable and the bands are listed.
+export function reportToObservation(content, num, date, home = null) {
+  const summary = loadMachineSummary(content);
+  if (!summary) return null;
+  const company = summaryText(summary.company);
+  const role = summaryText(summary.role);
+  const adv = summaryText(summary.advertised_comp);
   // posting_location (#4694): the JD's own stated work location, verbatim,
   // when it requires relocation — feeds the relocation purchasing-power
   // comparison (see computeRelocationAdjustment below). null when the JD
   // states no location, same no-invented-data posture as advertised_comp.
-  const postingLocation = yamlStr(body, 'posting_location');
+  const postingLocation = summaryText(summary.posting_location);
   // Currency = the one ISO-4217 code the value names, upper-case only on
   // purpose: lowercase 3-letter English words in sloppy values ("per", "and")
   // must not register as currencies. Tradeoff: a lowercase "100k eur" yields
@@ -266,12 +300,37 @@ export function reportToObservation(content, num, date) {
   // codes ("USD equivalent: 100k CAD", "USD 60-80 万人民币") are UNKNOWN too:
   // which one the parsed amount is in cannot be told from the text.
   const currencyGuess = adv ? (compensationCurrency(adv) || 'UNKNOWN') : null;
+  let parsed = parseAnnualCompensation(adv);
+  let note = 'from report Machine Summary';
+  let bands = null;
+  // parsed is also null for hourly or monthly pay, which no band may replace.
+  // The currency is read from the whole text, so a band in another one ("£80k - £90k;
+  // ... USD 150k") would get the wrong code.
+  // compensationCurrency() gives '' for two different codes and undefined for none; a
+  // code hides a sign, so the signs are read again with the codes taken out.
+  const stated = adv ? compensationCurrency(adv) : undefined;
+  const signed = adv ? compensationCurrency(adv.replace(/(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])/g, ' ')) : undefined;
+  const oneCurrency = stated !== '' && signed !== '' && (!signed || signed === stated)
+    && !(stated && /(?<![A-Za-z])\$/.test(adv) && !/D$/.test(stated));
+  if (adv && parsed === null && oneCurrency && ['annual', null].includes(compensationPeriod(adv) ?? null)) {
+    const found = parsePayBands(adv);
+    if (locationBanded(found)) {
+      const pick = pickPayBand(found, home);
+      if (pick) {
+        parsed = { min: pick.min, max: pick.max, mid: (pick.min + pick.max) / 2 };
+        note += `, band: ${pick.label}`;
+      } else {
+        bands = found.map((b) => ({ label: b.label, min: b.min, max: b.max }));
+      }
+    }
+  }
   return {
     company, role, postingLocation,
     observation: adv === null ? null : {
       num, date, type: 'advertised', amount: adv, currency: currencyGuess,
-      source: 'jd', note: 'from report Machine Summary', parsed: parseAnnualCompensation(adv),
+      source: 'jd', note, parsed,
       period: compensationPeriod(adv), postingLocation,
+      ...(bands ? { bands, ...(home ? {} : { homeUnread: true }) } : {}),
     },
   };
 }
@@ -598,7 +657,7 @@ export function fold(observations, apps, profileDesired) {
   const currencyMismatches = [];
   const unparseable = observations
     .filter(o => o.parsed === null && o.amount && o.amount !== '?')
-    .map(o => ({ num: normalizeId(o.num), type: o.type, raw: o.amount }));
+    .map(o => ({ num: normalizeId(o.num), type: o.type, raw: o.amount, ...(o.bands ? { bands: o.bands } : {}), ...(o.homeUnread ? { homeUnread: true } : {}) }));
   // pickEffective only trusts sources in TRUST[type]'s vocabulary — anything else
   // (e.g. the `recruiter_verbal` underscore typo) must be reported, not silently
   // dropped. Report-derived obs are always `jd` and profile obs `profile`, so in
@@ -1503,13 +1562,14 @@ export function mapTrackerToApps(rows, reportsByNum) {
 function readReportsByNum() {
   const reportsByNum = new Map();
   if (!existsSync(REPORTS_DIR)) return reportsByNum;
+  const home = homePlace(loadProfileLocation());
   for (const file of readdirSync(REPORTS_DIR)) {
     const m = file.match(REPORT_FILE_RE);
     if (!m) continue;
     const [, num, date] = m;
     let content;
     try { content = readFileSync(join(REPORTS_DIR, file), 'utf-8'); } catch { continue; }
-    const r = reportToObservation(content, num, date);
+    const r = reportToObservation(content, num, date, home);
     // A report with no Machine Summary is still a real application, so it
     // registers with null company/role rather than being dropped.
     reportsByNum.set(normalizeId(num), r ?? { company: null, role: null, observation: null });
@@ -1654,7 +1714,10 @@ function printSummary(result) {
   console.log('\n  Data quality:');
   if (quality.unparseable.length) {
     console.log(`  ⚠ ${quality.unparseable.length} unparseable amount${quality.unparseable.length === 1 ? '' : 's'} (excluded from all math):`);
-    for (const u of quality.unparseable) console.log(`      #${u.num} ${u.type}: "${u.raw}"`);
+    for (const u of quality.unparseable) {
+      console.log(`      #${u.num} ${u.type}: "${u.raw}"`);
+      if (u.bands) console.log(`        ${u.homeUnread ? 'your profile location names no US state' : 'no band for your location'}; posted bands: ${u.bands.map((b) => `${b.label ?? 'unlabelled'} ${fmtVal(b.min)}-${fmtVal(b.max)}`).join('; ')}`);
+    }
   } else {
     console.log('  unparseable amounts: none');
   }
@@ -1861,6 +1924,6 @@ if (isMainModule(import.meta.url)) {
   // (`--sumary`) printed the full JSON report at exit 0, and a value flag with
   // no operand took the next flag as its value (`--posting-location
   // --home-location X` compared against a city named "--home-location").
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true, rejectPositionals: true });
   main();
 }

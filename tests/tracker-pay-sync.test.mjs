@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { runTracker, payForReport, SALARY_COLUMNS } from '../tracker.mjs';
 import { COMP_FIELDS } from '../lib/comp-fields.mjs';
+import { SHIFT_FIELDS } from '../lib/shift-fields.mjs';
 
 const ENV_KEYS = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER', 'CAREER_OPS_TRACKER_DB'];
 const saved = {};
@@ -68,6 +69,22 @@ test('an index stamped by the previous release is rebuilt on the next query', as
   assert.equal(r[0].pay_min, 150000);
 });
 
+test('an index stamped before the shared Machine Summary reader rereads a four-backtick report', async () => {
+  // Schema 4 indexes were synced by a reader that skipped four-backtick
+  // fences, so this report's pay was stored null.
+  const report = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n')
+    .replace('```yaml\n', '````yaml\n').replace('```\n\n## D)', '````\n\n## D)');
+  const ws = workspace('fourtick', { reports: { '001-acme.md': report } });
+  assert.equal((await run(ws, 'sync')).code, 0);
+  const db = new DatabaseSync(ws.dbPath);
+  db.prepare("UPDATE meta SET value = '4' WHERE key = 'schema_version'").run();
+  db.exec('UPDATE applications SET comp_min = NULL, comp_max = NULL, pay_min = NULL, pay_max = NULL, salary_min = NULL');
+  db.close();
+  const { rows: r, err } = await rows(ws);
+  assert.match(err, /index stale/);
+  assert.deepEqual([r[0].comp_min, r[0].pay_min], [150000, 150000]);
+});
+
 const payOf = (cells, ws) => Object.fromEntries([...COMP_FIELDS, ...SALARY_COLUMNS].map((k, i) => [k, cells[i]]));
 
 test('report links with angle brackets or parentheses resolve to the report', () => {
@@ -86,17 +103,27 @@ test('report links with angle brackets or parentheses resolve to the report', ()
   assert.equal(payOf(payForReport('[2](../reports/missing.md)', { mdPath: ws.mdPath })).comp_min, null);
 });
 
-test('a report link that leaves the workspace is not read', () => {
+test('a report link that leaves the workspace is not read', (t) => {
   const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
   const ws = workspace('escape', { reports: { '001-inside.md': body } });
   writeFileSync(join(tmp, 'outside.md'), body);
-  symlinkSync(join(tmp, 'outside.md'), join(ws.root, 'reports', '002-link.md'));
+  // A file symlink needs SeCreateSymbolicLinkPrivilege on Windows, which a
+  // non-elevated account without Developer Mode lacks. The lexical cases below
+  // need no link, so an EPERM drops only the symlink assertion.
+  let canSymlink = true;
+  try {
+    symlinkSync(join(tmp, 'outside.md'), join(ws.root, 'reports', '002-link.md'));
+  } catch (err) {
+    if (err?.code !== 'EPERM') throw err;
+    canSymlink = false;
+  }
   process.env.CAREER_OPS_ROOT = ws.root;
   const comp = (cell) => payOf(payForReport(cell, { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } })).comp_min;
   assert.equal(comp('[1](../reports/001-inside.md)'), 150000);
   assert.equal(comp('[1](reports/001-inside.md)'), 150000);
   assert.equal(comp('[9](../../outside.md)'), null);
-  assert.equal(comp('[2](../reports/002-link.md)'), null);
+  if (canSymlink) assert.equal(comp('[2](../reports/002-link.md)'), null);
+  else t.diagnostic('not checked here: a symlink out of the workspace (no symlink privilege, EPERM)');
 });
 
 test('a report with only advertised_comp is read by the report parser', () => {
@@ -113,6 +140,15 @@ test('a report with only advertised_comp is read by the report parser', () => {
   assert.deepEqual([market.comp_min, market.salary_min, market.pay_source], [null, null, 'none']);
   const blockD = pay('003-block-d.md');
   assert.deepEqual([blockD.comp_min, blockD.comp_max, blockD.pay_source], [130000, 160000, 'posted range in the JD']);
+});
+
+test('a Block D line keeps the period of the range it was read from', () => {
+  const ws = workspace('period', { reports: {
+    '001-month.md': summary('null').replace('Nothing posted beyond the summary.', 'JD salary: Annual bonus plus base $4,000-$5,000 per month'),
+  } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const p = payOf(payForReport('[1](../reports/001-month.md)', { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+  assert.deepEqual([p.pay_min, p.pay_max, p.period_original], [48000, 60000, 'month']);
 });
 
 test('sync honours the CAREER_OPS_PROFILE override', async () => {
@@ -178,4 +214,22 @@ test('sync reads the profile once, so the fingerprint and the salary rows share 
   assert.match(sync, /payInputsHash\(apps\.map\(\(a\) => a\.report\), ctx\.mdPath, payProfile\)/);
   assert.match(sync, /const payCtx = \{ profile: payProfile,/);
   assert.equal(sync.slice(0, sync.indexOf('payCtx')).split('readProfileTarget()').length, 2);
+});
+
+const SHIFT_YAML = 'shift_class: "night"\nshift_start: "23:00"\nshift_end: "07:00"\nshift_weekend: "every 3rd"\nshift_employment: "FT"\nshift_fte: 0.9\nshift_raw: "Nights 11p-7a"\n';
+
+test('the shift fields of a report are in the index, and a report without them gives nulls (#8281)', async () => {
+  const ws = workspace('shift', { reports: { '001-a.md': summary('null', SHIFT_YAML), '002-b.md': summary('null') } });
+  const { rows: r } = await rows(ws);
+  const shiftOf = (row) => SHIFT_FIELDS.map((k) => row[k]);
+  assert.deepEqual(shiftOf(r.find((row) => row.id === 1)), ['night', '23:00', '07:00', 'every 3rd', 'FT', 0.9, 'Nights 11p-7a']);
+  assert.deepEqual(shiftOf(r.find((row) => row.id === 2)), SHIFT_FIELDS.map(() => null));
+  writeFileSync(join(ws.root, 'reports', '002-b.md'), summary('null', SHIFT_YAML.replace('"night"', '"evening"')));
+  assert.equal((await rows(ws)).rows.find((row) => row.id === 2).shift_class, 'evening');
+});
+
+test('a hand-edited shift value that is not a string or a number does not stop the sync', async () => {
+  const ws = workspace('shift-odd', { reports: { '001-a.md': summary('null', 'shift_class: [day, night]\nshift_fte: true\n') } });
+  const { rows: r } = await rows(ws);
+  assert.deepEqual([r[0].shift_class, r[0].shift_fte, r[0].shift_weekend], [null, null, 'not stated']);
 });

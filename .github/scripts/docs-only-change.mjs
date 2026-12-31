@@ -9,7 +9,8 @@
 // could not read, and it reports a failure to decide as docs_only=false.
 //
 // Env: GITHUB_OUTPUT (the step's output file; absent when run by hand)
-//      MERGE_GROUP_BASE_SHA (github.event.merge_group.base_sha; empty on a pull_request)
+//      BASE_SHA (merge_group: github.event.merge_group.base_sha; push: github.event.before;
+//                empty on a pull_request)
 
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
@@ -69,12 +70,16 @@ export function changedFiles(base, head, cwd) {
  * several commits, under a merge method other than squash) fails the diff, which
  * answers false.
  *
+ * push (tests-on-main.yml): HEAD is the pushed commit and the base is main before
+ * the push. A push of one commit has that base on disk; a push of several does
+ * not, and answers false.
+ *
  * Never throws: failing to decide is reported as not docs-only.
  *
  * @returns {{ docsOnly: boolean, reason: string }}
  */
-export function classifyCheckout(cwd = process.cwd(), mergeGroupBase = process.env.MERGE_GROUP_BASE_SHA) {
-  if (!mergeGroupBase) {
+export function classifyCheckout(cwd = process.cwd(), base = process.env.BASE_SHA) {
+  if (!base) {
     try {
       git(['rev-parse', '--verify', '--quiet', 'HEAD^2'], cwd);
     } catch {
@@ -83,7 +88,7 @@ export function classifyCheckout(cwd = process.cwd(), mergeGroupBase = process.e
     }
   }
   try {
-    const files = changedFiles(mergeGroupBase || 'HEAD^1', 'HEAD', cwd);
+    const files = changedFiles(base || 'HEAD^1', 'HEAD', cwd);
     if (isDocsOnly(files)) return { docsOnly: true, reason: `${files.length} docs file(s) changed` };
     const other = files.find((file) => !isDocsPath(file));
     // The name comes from the PR, so it is quoted: a raw name could start a
@@ -97,7 +102,7 @@ export function classifyCheckout(cwd = process.cwd(), mergeGroupBase = process.e
 function main() {
   if (process.argv.includes('--help') || process.argv.includes('-h')) {
     console.log('Usage: node .github/scripts/docs-only-change.mjs\n\n'
-      + 'Run from a CI checkout of a pull_request or merge_group event. Prints why, and writes docs_only=true|false to $GITHUB_OUTPUT.');
+      + 'Run from a CI checkout of a pull_request, merge_group or push event. Prints why, and writes docs_only=true|false to $GITHUB_OUTPUT.');
     return;
   }
   const { docsOnly, reason } = classifyCheckout();

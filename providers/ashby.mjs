@@ -11,7 +11,7 @@
 // Ashby a longer timeout plus a backoff+jitter retry (the backoff spaces
 // requests out to dodge rate-limiting).
 // Diagnosis: https://github.com/career-ops-hq/career-ops/pull/755
-import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry, providerInfo } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { departmentTeamFields } from './_department-team.mjs';
@@ -264,7 +264,17 @@ const EMBED_HOST = 'jobs.ashbyhq.com';
 function resolveBoardSlug(entry) {
   const explicit = /** @type {any} */ (entry).ashby?.board;
   if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
-  return boardSlugFromCareersUrl(entry.careers_url || '');
+  // The careers_url segment is still percent-encoded (jobs.ashbyhq.com/
+  // hippocratic%20ai), while every caller encodes the slug it gets back. Decode
+  // it here, as the oversize fallback in fetch() does, or the embed page is
+  // asked for the board "hippocratic%20ai" and answers that none exists.
+  const segment = boardSlugFromCareersUrl(entry.careers_url || '');
+  if (!segment) return null;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -609,7 +619,7 @@ export default {
       );
     } catch (err) {
       if (/** @type {any} */ (err)?.code !== 'response_too_large') throw err;
-      console.error(`ℹ️  ashby: ${entry.name} posting API body over ${Math.round((/** @type {any} */ (err).maxBytes || ASHBY_MAX_BYTES) / 1048576)} MB — read the embed listing instead (no descriptions or dates)`);
+      providerInfo(ctx, `ℹ️  ashby: ${entry.name} posting API body over ${Math.round((/** @type {any} */ (err).maxBytes || ASHBY_MAX_BYTES) / 1048576)} MB — read the embed listing instead (no descriptions or dates)`);
       // The fallback must read the SAME board the posting API was asked for.
       // That board is named in the validated apiUrl (from `api:` or derived
       // from careers_url), which may differ from careers_url when `api:` pins

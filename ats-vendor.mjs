@@ -83,11 +83,17 @@ export const ATS_HOST_PATTERNS = [
     test: (h) => /^[a-z0-9][a-z0-9-]*\.intervieweb\.it$/.test(h) && h !== 'inrecruiting.intervieweb.it' && h !== 'www.intervieweb.it',
   },
   { id: 'paycom', test: (h) => h === 'www.paycomonline.net' },
+  {
+    id: 'peopleforce',
+    test: (h) => /^[a-z0-9][a-z0-9-]*\.peopleforce\.io$/.test(h) && h !== 'app.peopleforce.io',
+  },
   { id: 'velorahr', test: (h) => /^[a-z0-9][a-z0-9-]*\.career\.velorahr\.com$/.test(h) },
   {
     id: 'zoho-recruit',
     test: (h) => /(^|\.)zohorecruit\.(?:com|ca|eu|in|com\.au|jp|sa|com\.cn)$/.test(h),
   },
+  { id: 'varbi', test: (h) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.varbi\.com$/.test(h) && h !== 'www.varbi.com' },
+  { id: 'adp-myjobs', test: (h) => h === 'myjobs.adp.com' },
 ];
 
 export const KNOWN_ATS_VENDORS = Object.freeze(ATS_HOST_PATTERNS.map(({ id }) => id));

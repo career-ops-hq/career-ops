@@ -206,11 +206,13 @@ export async function tryApplyTrigger(page: Page, handoffHosts?: string[]): Prom
       // A link that fails to load can leave the posting in place, and then
       // the Apply control below is still the way in. A marker on the posting's
       // window tells that apart from an error page that replaced it: Chrome's
-      // error page still reports the posting's URL.
+      // error page still reports the posting's URL. The marker is read whether
+      // goto rejected or resolved: a 204 answer can resolve it with no
+      // navigation, and the posting is then still the page.
       const mark = `co-${Date.now()}-${Math.random()}`;
       await page.evaluate((m) => { (window as unknown as { __coPosting?: string }).__coPosting = m; }, mark).catch(() => {});
-      const failed = await page.goto(href, { waitUntil: "domcontentloaded", timeout: 30_000 }).then(() => false, () => true);
-      const stayed = failed && (await page.evaluate(() => (window as unknown as { __coPosting?: string }).__coPosting).catch(() => null)) === mark;
+      await page.goto(href, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => null);
+      const stayed = (await page.evaluate(() => (window as unknown as { __coPosting?: string }).__coPosting).catch(() => null)) === mark;
       if (!stayed) {
         const landed = await blockedAfterAction(page, before, false, handoffHosts);
         if (landed) return { blocked: landed };

@@ -30,6 +30,8 @@
 // first scan, or pinned with `applicantpro: { domainId }`) and one for the
 // list. The same JSON shape is what `providers/prevueaps.mjs` reads on a
 // white-label sibling of this platform.
+// A response with fewer rows than its `jobCount` is marked truncated, so a
+// role missing from it is not read as gone from the board.
 //
 // Opt-in `applicantpro: { fetchDetails: true, detailLimit: N }` additionally
 // fetches each posting's server-rendered page (capped at `detailLimit`,
@@ -53,6 +55,7 @@
 //     `requisitionId` is set (the payload has no employer requisition field);
 //     the posting id goes to `externalId`.
 
+import { markTruncated } from '../lib/board-truncation.mjs';
 import { closesAtIso } from '../lib/posting-close.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
 import { intInRange } from './_config-utils.mjs';
@@ -293,8 +296,10 @@ export default {
     const jobs = parseListResponse(json, origin, String(entry?.name || ''));
 
     const reported = Number(json?.data?.jobCount);
-    if (Number.isFinite(reported) && reported > (json?.data?.jobs?.length ?? 0)) {
-      console.error(`⚠️  applicantpro: ${entry?.name} returned ${json.data.jobs.length} of ${reported} postings — the list may be incomplete`);
+    const returned = json.data.jobs.length;
+    if (Number.isFinite(reported) && reported > returned) {
+      console.error(`⚠️  applicantpro: ${entry?.name} returned ${returned} of ${reported} postings — the list may be incomplete`);
+      markTruncated(jobs, 'unread-postings', { fetched: returned, total: reported });
     }
 
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;

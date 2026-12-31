@@ -15,9 +15,13 @@
 import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { closesAtIso } from '../lib/posting-close.mjs';
+import { resolvePageBound } from './_page-bound.mjs';
 
 // ~20 postings/page → 30 pages covers 600 postings; tenants bigger than that
 // are rare on iCIMS and a reverse scan only needs the fresh slice anyway.
+// Also the absolute ceiling: an entry asking for more still reads 30 pages, as
+// it always did, because providers/ADDING_A_PROVIDER.md asks every provider for
+// a ceiling and a five-thousand-page walk would be a crawl.
 const ICIMS_MAX_PAGES = 30;
 // Same per-tenant courtesy delay as workday.mjs — only multi-page tenants pay it.
 const INTER_PAGE_DELAY_MS = 250;
@@ -100,24 +104,80 @@ export function parseIcimsSearchPage(html, origin, companyName) {
   return jobs;
 }
 
+// A first-page 3xx from an iCIMS host comes in three shapes (sampled
+// 2026-12-08 against the 578 boards a full directory sweep reported as a bare
+// "fetch failed"):
+//   - another https *.icims.com host, same /jobs/search path (about half): the
+//     tenant moved (careers-acme -> uscareers-acme, careers-ads-pipe ->
+//     careers-adspipe). The board is live on the new host.
+//   - the same host's /icims2/servlet/icims2 login root (the bare-host
+//     fallback of nearly every dead tenant): no public board there.
+//   - a host off iCIMS (the employer's own site, Workday): the board left iCIMS.
+// Only the first shape is followed, for one hop, and only onto https
+// *.icims.com: the same gate resolveOrigin() puts on every host this provider
+// requests. The other two are reported as a first-page 404, so fetch() tries
+// the next host and dead-board tracking can retire a tenant that is gone.
+// Before, all three surfaced as a refused redirect with no status: the moved
+// boards were never scanned, and the dead ones were never retired.
+const MAX_MOVED_HOPS = 1;
+
+/**
+ * Where a first-page redirect leads: a moved tenant's new origin, or null when
+ * the redirect means there is no board on this host. Exported for unit tests.
+ *
+ * @param {string} origin   The host that answered the 3xx.
+ * @param {string | null | undefined} location   Its Location header.
+ * @returns {string | null}
+ */
+export function movedIcimsOrigin(origin, location) {
+  if (typeof location !== 'string' || !location) return null;
+  let to;
+  try { to = new URL(location, origin); } catch { return null; }
+  if (to.protocol !== 'https:' || !to.hostname.endsWith('.icims.com')) return null;
+  if (to.origin === origin || !to.pathname.startsWith('/jobs')) return null;
+  return to.origin;
+}
+
 /**
  * Walk one host's search pages for `entry`. Split out of fetch() so a
  * fallback host runs exactly the same pagination and truncation rules.
  */
-async function fetchPortal(origin, entry, ctx) {
+async function fetchPortal(origin, entry, ctx, hops = 0) {
   const all = [];
+  // The entry's own max_pages and a caller's bound both narrow the walk, and
+  // the constant is both the default and the ceiling: neither can widen it.
+  const maxPages = resolvePageBound(entry, ctx, { defaultMax: ICIMS_MAX_PAGES, cap: ICIMS_MAX_PAGES });
   let prevFirstUrl = null;
   // Distinguishes "walked the whole board" from "stopped at the page cap".
   // Exhausting the cap silently would drop every later posting and look
   // identical to a complete board — the same failure mode the Workday
   // truncation tag exists to prevent.
   let reachedEnd = false;
-  for (let pageNum = 0; pageNum < ICIMS_MAX_PAGES; pageNum++) {
+  for (let pageNum = 0; pageNum < maxPages; pageNum++) {
     if (pageNum > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
     let html;
     try {
-      html = await ctx.fetchText(searchUrl(origin, pageNum), { headers: HEADERS, redirect: 'error' });
+      // redirect:'manual' on the first page only: it never follows, like
+      // 'error', but a 3xx arrives with err.status and err.location, so a
+      // moved tenant can be told apart from a missing one (see
+      // movedIcimsOrigin). A later page has already proved the board exists.
+      html = await ctx.fetchText(searchUrl(origin, pageNum), { headers: HEADERS, redirect: pageNum === 0 ? 'manual' : 'error' });
     } catch (err) {
+      const status = /** @type {any} */ (err)?.status;
+      if (pageNum === 0 && typeof status === 'number' && status >= 300 && status < 400) {
+        const location = /** @type {any} */ (err).location;
+        const moved = movedIcimsOrigin(origin, location);
+        if (moved && hops < MAX_MOVED_HOPS) return fetchPortal(moved, entry, ctx, hops + 1);
+        // Another move past the cap: the board may well be live further on, so
+        // no status. A 404 here would count as a dead-board miss.
+        if (moved) throw new Error(`icims: more than ${MAX_MOVED_HOPS} moved-host redirect (${status} -> ${location}) — board not checked`);
+        const absent = /** @type {Error & { status?: number, firstPage?: boolean, location?: string }} */ (
+          new Error(`icims: first page redirected (${status} -> ${location || 'no Location'}) — no board on ${new URL(origin).hostname}`));
+        absent.status = 404;
+        absent.firstPage = true;
+        absent.location = location;
+        throw absent;
+      }
       // Only a first-page failure says anything about whether this host
       // has a board at all; fetch() uses the mark to decide on a fallback.
       // Later pages are marked too, explicitly false: an error with no mark

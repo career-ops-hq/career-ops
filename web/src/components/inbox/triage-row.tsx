@@ -1,5 +1,6 @@
 "use client";
 
+import { ageChipText } from "@/lib/inbox-age-chip.mjs";
 import Link from "next/link";
 import { AlertTriangle, Bookmark, BookmarkCheck, Loader2, X, CirclePause } from "lucide-react";
 import type { AwaitingAge, InboxJob } from "@/lib/career-ops";
@@ -14,6 +15,7 @@ import { ageLabels } from "@/lib/home/awaiting-age.mjs";
 import { inboxScoreTarget } from "@/lib/inbox-score-target.mjs";
 import { useT } from "@/components/i18n-provider";
 import type { T } from "@/lib/i18n";
+import { inboxName } from "@/lib/inbox-name.mjs";
 
 const ELIGIBILITY_WARNING = "Location may not be eligible from where you can work: verify";
 
@@ -70,13 +72,15 @@ export function TriageRow({
   const t = useT();
   const ago = agoLabel(t, age);
   const labels = postingAge ? ageLabels(postingAge) : null;
+  const ageChip = ageChipText(t, ago, job.postedFromScan, postingAge?.foundDays != null);
   const target = inboxScoreTarget(scored);
   const evaluated = target.evaluated;
   const postingHref = unscoredInboxHref(job.url, evaluated);
+  const name = inboxName(job);
   const title = (
     <>
-      <span className="font-medium text-foreground">{job.company}</span>
-      <span className="text-muted"> · {job.role}</span>
+      <span className="font-medium text-foreground">{name.company}</span>
+      {name.role ? <span className="text-muted"> · {name.role}</span> : null}
     </>
   );
   // Zero-token warnings (never from an evaluation), complementing the fit reason:
@@ -99,7 +103,7 @@ export function TriageRow({
         type="checkbox"
         checked={selected}
         onChange={onToggleSelect}
-        aria-label={t("Select {company} {role}", { company: job.company, role: job.role })}
+        aria-label={t("Select {company} {role}", { company: name.company, role: name.role })}
         className="size-4 shrink-0 accent-brand max-sm:min-h-[44px] max-sm:min-w-[24px]"
       />
 
@@ -126,6 +130,12 @@ export function TriageRow({
               {job.location}
             </span>
           )}
+          {/* Pay exactly as the scan recorded it. No estimate, and nothing when it is absent. */}
+          {job.compensation && (
+            <span data-testid="row-pay" title={t("Pay from the posting: {pay}", { pay: job.compensation })} className="max-w-full truncate rounded border border-border px-1 py-px font-medium text-muted sm:max-w-[16rem]">
+              {job.compensation}
+            </span>
+          )}
           {seniorityMismatch && targetSeniority && seniority && (
             <span
               className="rounded bg-amber-500/10 px-1 py-px font-medium text-amber-800 dark:text-amber-400"
@@ -135,12 +145,12 @@ export function TriageRow({
             </span>
           )}
           {source && <span className="rounded bg-surface-hover px-1 py-px font-medium text-muted">{ATS_LABEL[source]}</span>}
-          {ago && <span>{ago}</span>}
+          {ageChip && <span>{ageChip}</span>}
           {labels && (
             <span data-testid="row-age" className="flex flex-wrap gap-x-2 tabular-nums">
               <span>{labels.found}</span>
               <span>{labels.posted}</span>
-              <span className={cn("font-medium", postingAge?.open.state === "closed" ? "text-red-700 dark:text-red-400" : postingAge?.open.state === "open" ? "text-emerald-800 dark:text-emerald-400" : undefined)}>{labels.open}</span>
+              <span className={cn("font-medium", postingAge?.open.state === "closed" ? "text-red-700 dark:text-red-400" : postingAge?.open.state === "open" ? "text-emerald-800 dark:text-emerald-400" : postingAge?.open.state === "uncertain" ? "text-amber-800 dark:text-amber-400" : undefined)}>{labels.open}</span>
             </span>
           )}
           {reason ? <span className="text-muted">{reason}</span> : null}
@@ -158,7 +168,7 @@ export function TriageRow({
             type="button"
             onClick={onSkip}
             title={t("Skip — hide from the inbox")}
-            aria-label={t("Skip {company} {role}", { company: job.company, role: job.role })}
+            aria-label={t("Skip {company} {role}", { company: name.company, role: name.role })}
             className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
           >
             <X className="size-4" />
@@ -196,6 +206,7 @@ export function TriageRow({
             type="button"
             onClick={onSkip}
             title={t("Skip — hide from the inbox")}
+            aria-label={t("Skip {company} {role}", { company: name.company, role: name.role })}
             className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
           >
             <X className="size-4" />

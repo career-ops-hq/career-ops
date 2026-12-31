@@ -15,7 +15,7 @@
 // and regex literals cannot hide or fake a load, and specifiers and identifiers
 // are checked at the value Node reads, after escapes and line continuations.
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -51,6 +51,12 @@ const SCAN_ISSUES = {
 // Reaching the Function constructor, or calling code, by a route that does not
 // read as eval( or Function( . Harmless uses look the same, so these warn.
 const dynamicIssue = (what) => `${what} — can reach the Function constructor or call code by a route the audit cannot follow; it warns because a harmless use looks the same. A future release may make it an error unless the plugin declares the need.`;
+// What a finding becomes in a file manifest.entry never loads. The file is still
+// installed, so egress says what running it by hand does.
+const notLoadedIssue = (issue) => {
+  if (issue === SCAN_ISSUES.fetch || issue === SCAN_ISSUES.xhr) return `${issue.split(' — ')[0]} in a file manifest.entry never loads — the engine does not run it, but running it by hand reaches the network without the list of allowed hosts`;
+  return `${issue} (a warning because manifest.entry never loads this file)`;
+};
 const loaderHookIssue = (what) => `${what} — reaches the module loader's own hooks, which load or run files by a path the audit cannot read`;
 // Extensions Node's loader runs as code. An extensionless file runs too: Node
 // imports it as a module, and require() loads any extension as CommonJS.
@@ -80,14 +86,27 @@ const isDot = (t) => isP(t, '.') || isP(t, '?.');
 /**
  * The property read right after tokens[i]: `.name`, `?.name` or `['name']`.
  * `name` is null for an index the scan cannot read, undefined result for no
- * property access at all.
+ * property access at all; `end` is the closing token index of that access.
  */
-function memberAfter(T, i) {
+function memberSpanAfter(T, i) {
   let j = i + 1;
   if (isP(T[j], '?.') && isP(T[j + 1], '[')) j++;
-  if (isDot(T[j])) return T[j + 1]?.t === 'ident' ? { name: T[j + 1].v } : { name: null };
-  if (isP(T[j], '[')) return isStr(T[j + 1]) && isP(T[j + 2], ']') ? { name: T[j + 1].v } : { name: null };
+  if (isDot(T[j])) return T[j + 1]?.t === 'ident' ? { name: T[j + 1].v, end: j + 1 } : { name: null, end: j + 1 };
+  if (isP(T[j], '[')) return isStr(T[j + 1]) && isP(T[j + 2], ']') ? { name: T[j + 1].v, end: j + 2 } : { name: null, end: j };
   return undefined;
+}
+
+function memberAfter(T, i) {
+  const span = memberSpanAfter(T, i);
+  return span ? { name: span.name } : undefined;
+}
+
+/** Resolve property access after an identifier, unwrapping balanced parentheses like `(globalThis).fetch`. */
+function memberSpanAfterExpr(T, i) {
+  let left = i - 1;
+  let right = i;
+  while (isP(T[left], '(') && isP(T[right + 1], ')')) { left--; right++; }
+  return memberSpanAfter(T, right);
 }
 
 /** The module specifier of `import <clause> from 'x'`, or undefined. T[i] is `import`. */
@@ -127,7 +146,7 @@ function exportFromSpec(T, i) {
 // false finding and never a hidden call.
 const NOT_A_METHOD = new Set(['if', 'for', 'while', 'switch', 'with', 'catch', 'function', 'do', 'else', 'try', 'finally', 'return', 'typeof', 'new', 'await', 'yield']);
 const BEFORE_A_METHOD = new Set(['{', '}', ',', ';', '*']);
-function localFetchIndex(T, lineOf) {
+function localBindingIndex(T, lineOf, targetName) {
   const n = T.length;
   const match = new Int32Array(n).fill(-1);
   const open = { '(': [], '{': [], '[': [] };
@@ -198,7 +217,7 @@ function localFetchIndex(T, lineOf) {
     }
     return out;
   };
-  const binds = (idx) => idx.some((k) => T[k].v === 'fetch');
+  const binds = (idx) => idx.some((k) => T[k].v === targetName);
   // The end of an arrow's body, which starts at k.
   const arrowEnd = (k) => (isP(T[k], '{') ? end(match[k]) : skipExpr(k, true) - 1);
 
@@ -229,7 +248,7 @@ function localFetchIndex(T, lineOf) {
     }
     if (t.t !== 'ident') continue;
     if (isDot(prev) || isP(prev, '#')) continue;
-    if (t.v === 'fetch' && isP(T[k + 1], '=>')) { shadow(k, arrowEnd(k + 2)); continue; }
+    if (t.v === targetName && isP(T[k + 1], '=>')) { shadow(k, arrowEnd(k + 2)); continue; }
     if (t.v === 'const' || t.v === 'let' || t.v === 'var') {
       const names = [];
       for (let j = k + 1; j < n;) {
@@ -252,7 +271,7 @@ function localFetchIndex(T, lineOf) {
       let b = k - 1;
       if (isId(T[b], 'async')) b--;
       const declaration = b < 0 || isP(T[b], ';') || isP(T[b], '{') || isP(T[b], '}') || isId(T[b], 'export') || isId(T[b], 'default');
-      if (declaration && isId(T[j], 'fetch')) {
+      if (declaration && isId(T[j], targetName)) {
         if (braces.length) shadow(braces[braces.length - 1], end(match[braces[braces.length - 1]]));
         else shadow(0, n - 1);
       }
@@ -272,6 +291,55 @@ function localFetchIndex(T, lineOf) {
   return (i) => cover[i] === 0 && !isMethodName(i);
 }
 
+const localFetchIndex = (T, lineOf) => localBindingIndex(T, lineOf, 'fetch');
+
+const PROCESS_SENSITIVE = new Set(['binding', 'dlopen', 'mainModule', 'getBuiltinModule']);
+const GLOBAL_CONTAINERS = new Set(['globalThis', 'global', 'window', 'self']);
+const GLOBAL_MEMBER_FLAGS = new Map([
+  ['fetch', 'fetch'],
+  ['XMLHttpRequest', 'xhr'],
+  ['WebSocket', 'xhr'],
+  ['eval', 'eval'],
+  ['Function', 'eval'],
+  ['getBuiltinModule', 'getBuiltinModule'],
+]);
+
+/** Collect destructured top-level property keys from `{ a, b: alias, 'c': d, ['e']: f } = container`. */
+function scanDestructuredGlobalKeys(T, eqIdx) {
+  if (!isP(T[eqIdx], '=') || !isP(T[eqIdx - 1], '}')) return null;
+  const keys = [];
+  let hasComputed = false;
+  let depth = 1;
+  for (let j = eqIdx - 2; j >= 0 && depth > 0; j--) {
+    if (isP(T[j], '}')) depth++;
+    else if (isP(T[j], '{')) { depth--; if (depth === 0) break; }
+    else if (depth === 1) {
+      const beforeKey = T[j - 1];
+      const afterKey = T[j + 1];
+      if (T[j].t === 'ident' && (isP(beforeKey, '{') || isP(beforeKey, ',')) && (isP(afterKey, ':') || isP(afterKey, ',') || isP(afterKey, '}') || isP(afterKey, '='))) {
+        keys.push(T[j].v);
+      } else if (isStr(T[j]) && ((isP(beforeKey, '{') || isP(beforeKey, ',')) && isP(afterKey, ':') || (isP(beforeKey, '[') && isP(afterKey, ']') && isP(T[j + 2], ':')))) {
+        keys.push(T[j].v);
+      } else if (isP(T[j], ']') && isP(afterKey, ':')) {
+        if (!(isStr(beforeKey) && isP(T[j - 2], '['))) hasComputed = true;
+      }
+    }
+  }
+  return depth === 0 ? { keys, hasComputed } : null;
+}
+
+// Apart from a readable import, an ES module can only load a file through the
+// Function constructor or `process`. A loaded file that names a way to either, in
+// code or in a string, makes the load graph unknown, whatever it does with it.
+const LOADER_NAME = /constructor|getBuiltinModule|mainModule|getOwnProperty(?:Descriptors?|Names)|ownKeys|execve|dlopen/;
+
+// Members of `process` that cannot load or run a file, nor hand back `process`
+// itself as on() does. Any other use of it makes the load graph unknown.
+const SAFE_PROCESS_MEMBERS = new Set([
+  'arch', 'argv', 'cwd', 'emitWarning', 'env', 'exit', 'exitCode', 'hrtime', 'memoryUsage', 'nextTick',
+  'pid', 'platform', 'stderr', 'stdin', 'stdout', 'uptime', 'version', 'versions',
+]);
+
 /**
  * Everything a source file loads, read from tokens: the module specifiers it
  * names (already decoded to the value Node loads), the loads whose target the
@@ -281,31 +349,81 @@ function scanLoads(T, lineOf) {
   const specs = [];
   const computed = [];
   const dynamic = [];
-  const flags = new Set();
-  const hooks = new Set();
+  // Loads named by neither a specifier nor a warning, so only the graph needs to know.
+  let opaque = false;
+  // The end of all string text so far, so a name split over several strings is still seen.
+  let text = '';
+  // Finding name -> source position of the first token that raised it.
+  const flags = new Map();
+  const hooks = new Map();
+  let at = 0;
+  const flag = (name) => { if (!flags.has(name)) flags.set(name, at); };
+  const hook = (name) => { if (!hooks.has(name)) hooks.set(name, at); };
   // Is T[i] called, `x(` or `x?.(`? Returns the index of the `(`, or -1.
   const callAt = (i) => (isP(T[i + 1], '(') ? i + 1 : isP(T[i + 1], '?.') && isP(T[i + 2], '(') ? i + 2 : -1);
   let fetchIsGlobal = null;
+  let selfIsGlobal = null;
   const indexes = (x) => x !== undefined && (x.t === 'ident' || x.t === 'string' || x.t === 'tpl' || x.t === 'num' || isP(x, ')') || isP(x, ']'));
   const literalArg = (open) => isStr(T[open + 1]) && (isP(T[open + 2], ',') || isP(T[open + 2], ')'));
+  const recordProcessMember = (m, pos) => {
+    if (!m) return;
+    if (m.name === 'binding' || m.name === 'dlopen') flag('binding');
+    else if (m.name === 'mainModule') hook('process.mainModule');
+    else if (m.name === 'getBuiltinModule') flag('getBuiltinModule');
+    else if (m.name === null) dynamic.push({ pos, what: 'process[...]' });
+  };
+  // Reading a safe member of `process` keeps the graph known; any other use, or none, does not.
+  const recordProcessUse = (m, pos) => {
+    if (!m || !SAFE_PROCESS_MEMBERS.has(m.name)) opaque = true;
+    recordProcessMember(m, pos);
+  };
+  const recordGlobalMember = (name, pos, spanEnd, containerName) => {
+    if (GLOBAL_MEMBER_FLAGS.has(name)) flag(GLOBAL_MEMBER_FLAGS.get(name));
+    else if (name === 'require') {
+      computed.push({ pos, what: 'through an alias of require' });
+      if (spanEnd !== undefined && T[spanEnd]?.t !== 'ident') {
+        const open = callAt(spanEnd);
+        if (open >= 0 && literalArg(open)) specs.push(T[open + 1]);
+      }
+    } else if (name === 'process') {
+      if (spanEnd !== undefined) recordProcessUse(memberSpanAfter(T, spanEnd), pos);
+      else dynamic.push({ pos, what: `${containerName}.process destructure` });
+    } else if (name === null) {
+      dynamic.push({ pos, what: `${containerName}[...]` });
+    }
+  };
   for (let i = 0; i < T.length; i++) {
     const t = T[i];
+    at = t.pos;
     const prev = T[i - 1];
     const next = T[i + 1];
+    if (t.t === 'string' || t.t === 'tpl') {
+      text += t.v;
+      if (LOADER_NAME.test(text)) opaque = true;
+      text = text.slice(-40); // longer than any name in LOADER_NAME
+    }
+    // Two exceptions: a class's own constructor(), and reading x.constructor.name.
+    if ((t.t === 'ident' || t.t === 'regex') && LOADER_NAME.test(t.v)
+      && !(isId(t, 'constructor') && ((isP(next, '(') && !isDot(prev)) || (isDot(prev) && isDot(next) && isId(T[i + 2], 'name'))))) opaque = true;
     if (t.t === 'string') {
-      if (t.v === 'getBuiltinModule') flags.add('getBuiltinModule');
-      if (t.v === '_load' && isP(prev, '[')) hooks.add('Module._load');
+      if (t.v === 'getBuiltinModule') flag('getBuiltinModule');
+      if (t.v === '_load' && isP(prev, '[')) hook('Module._load');
+      if (t.v === 'mainModule' && isP(prev, '[') && indexes(T[i - 2])) hook('process.mainModule');
       // x['constructor'], where the bracket indexes a value and does not open an array or a computed key.
       if (t.v === 'constructor' && isP(prev, '[') && indexes(T[i - 2]) && !isId(T[i - 2], 'module')) dynamic.push({ pos: t.pos, what: "['constructor']" });
+      if ((t.v === 'eval' || t.v === 'Function') && isP(prev, '[') && indexes(T[i - 2])) dynamic.push({ pos: t.pos, what: `['${t.v}']` });
       continue;
     }
     if (t.t !== 'ident') continue;
     switch (t.v) {
       case 'import':
         if (isP(next, '(')) { if (literalArg(i + 1)) specs.push(T[i + 2]); else computed.push({ pos: t.pos, what: 'specifier' }); }
-        else if (isDot(prev) || isP(next, '.')) break; // x.import, import.meta
+        else if (isDot(prev) || isP(next, '.')) { // x.import, import.meta
+          if (!isDot(prev) && !isId(T[i + 2], 'meta')) opaque = true; // import.defer(), import.source()
+          break;
+        }
         else if (isStr(next)) specs.push(next);
-        else { const s = importClauseSpec(T, i); if (s) specs.push(s); }
+        else { const s = importClauseSpec(T, i); if (s) specs.push(s); else if (!isP(next, ':')) opaque = true; }
         break;
       case 'export': {
         const s = isDot(prev) ? undefined : exportFromSpec(T, i);
@@ -314,31 +432,64 @@ function scanLoads(T, lineOf) {
       }
       case 'require': {
         const member = memberAfter(T, i);
-        if (member && member.name === 'extensions') hooks.add('require.extensions');
+        if (member && member.name === 'extensions') hook('require.extensions');
         if (isId(prev, 'typeof')) break;
         const open = callAt(i);
         if (open >= 0) { if (literalArg(open)) specs.push(T[open + 1]); else computed.push({ pos: t.pos, what: 'specifier' }); }
         else if (member) { if (member.name === null || member.name === 'call' || member.name === 'apply' || member.name === 'bind') computed.push({ pos: t.pos, what: 'through an alias of require' }); }
-        else if (isDot(prev)) { if (isId(T[i - 2], 'module')) computed.push({ pos: t.pos, what: 'through an alias of require' }); }
+        else if (isDot(prev)) { if (isId(T[i - 2], 'module') || isId(T[i - 2], 'mainModule') || GLOBAL_CONTAINERS.has(T[i - 2]?.v)) computed.push({ pos: t.pos, what: 'through an alias of require' }); }
         else if (isP(next, ':') && (isP(prev, '{') || isP(prev, ','))) break; // an object key
         else computed.push({ pos: t.pos, what: 'through an alias of require' });
         break;
       }
       case 'createRequire': computed.push({ pos: t.pos, what: 'through createRequire()' }); break;
       case 'arguments': if (isP(next, '[')) computed.push({ pos: t.pos, what: 'through arguments[]' }); break;
-      case 'module': { const m = memberAfter(T, i); if (m && m.name === 'constructor') hooks.add('module.constructor'); break; }
-      case '_load': if (isDot(prev)) hooks.add('Module._load'); break;
-      case 'process': { const m = memberAfter(T, i); if (m && (m.name === 'binding' || m.name === 'dlopen')) flags.add('binding'); break; }
-      case 'getBuiltinModule': flags.add('getBuiltinModule'); break;
+      case 'module': { const m = memberAfter(T, i); if (m && m.name === 'constructor') hook('module.constructor'); break; }
+      case '_load': if (isDot(prev)) hook('Module._load'); break;
+      case 'process': {
+        if (isDot(prev) && !GLOBAL_CONTAINERS.has(T[i - 2]?.v)) {
+          // A non-global receiver is not the process object, unless the member is one only it has.
+          const member = memberAfter(T, i);
+          if (!member || !PROCESS_SENSITIVE.has(member.name)) break;
+        }
+        if (isP(prev, '#') || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
+        if (!isId(prev, 'typeof') || memberSpanAfterExpr(T, i)) recordProcessUse(memberSpanAfterExpr(T, i), t.pos);
+        break;
+      }
+      case 'globalThis':
+      case 'global':
+      case 'window':
+      case 'self': {
+        if (isDot(prev) || isP(prev, '#') || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
+        if (t.v === 'self') {
+          selfIsGlobal ??= localBindingIndex(T, lineOf, 'self');
+          if (!selfIsGlobal(i)) break;
+        }
+        let span = memberSpanAfterExpr(T, i);
+        while (span && GLOBAL_CONTAINERS.has(span.name)) span = memberSpanAfter(T, span.end);
+        if (span) {
+          recordGlobalMember(span.name, t.pos, span.end, t.v);
+        } else if (!isId(prev, 'typeof') && !isId(prev, 'instanceof')) {
+          const destr = scanDestructuredGlobalKeys(T, i - 1);
+          if (destr) {
+            if (destr.hasComputed) dynamic.push({ pos: t.pos, what: `computed destructuring of ${t.v}` });
+            for (const k of destr.keys) recordGlobalMember(k, t.pos, undefined, t.v);
+          } else {
+            dynamic.push({ pos: t.pos, what: `${t.v} reference` });
+          }
+        }
+        break;
+      }
+      case 'getBuiltinModule': flag('getBuiltinModule'); break;
       case 'fetch':
         if (callAt(i) >= 0 && !isDot(prev) && !isP(prev, '#')) {
           fetchIsGlobal ??= localFetchIndex(T, lineOf);
-          if (fetchIsGlobal(i)) flags.add('fetch');
+          if (fetchIsGlobal(i)) flag('fetch');
         }
         break;
-      case 'XMLHttpRequest': case 'WebSocket': flags.add('xhr'); break;
+      case 'XMLHttpRequest': case 'WebSocket': flag('xhr'); break;
       case 'Function': {
-        if (callAt(i) >= 0) { flags.add('eval'); break; }
+        if (callAt(i) >= 0) { flag('eval'); break; }
         if (isDot(prev) || isP(prev, '#') || isId(prev, 'instanceof') || isId(prev, 'typeof') || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
         const m = memberAfter(T, i);
         if (m && m.name === 'prototype') break;
@@ -355,11 +506,11 @@ function scanLoads(T, lineOf) {
         if (isDot(prev) && !isId(T[i - 2], 'module') && !(isDot(next) && T[i + 2]?.t === 'ident' && T[i + 2].v === 'name')) dynamic.push({ pos: t.pos, what: '.constructor' });
         break;
       // eval used as a value ((0, eval)(x), const e = eval) is an indirect call.
-      case 'eval': if (callAt(i) >= 0 || !(isDot(prev) || (isP(next, ':') && (isP(prev, '{') || isP(prev, ','))))) flags.add('eval'); break;
+      case 'eval': if (callAt(i) >= 0 || !(isDot(prev) || (isP(next, ':') && (isP(prev, '{') || isP(prev, ','))))) flag('eval'); break;
       default: break;
     }
   }
-  return { specs: specs.map((s) => s.v), computed, dynamic, flags, hooks };
+  return { specs, computed, dynamic, flags, hooks, opaque };
 }
 
 // Where a relative specifier lands, resolved the way an ES module resolves it
@@ -372,7 +523,7 @@ function relativeReach(fromRel, spec) {
   const base = 'file:///plugin/' + (dir === '.' ? '' : dir.split('/').map(encodeURIComponent).join('/') + '/');
   let url;
   try { url = new URL(spec, base); } catch { return 'outside'; }
-  if (!url.pathname.startsWith('/plugin/')) return 'outside';
+  if (url.protocol !== 'file:' || !url.pathname.startsWith('/plugin/')) return 'outside';
   const decode = (seg) => { try { return decodeURIComponent(seg).toLowerCase(); } catch { return seg.toLowerCase(); } };
   return url.pathname.slice('/plugin/'.length).split('/').some((seg) => SKIPPED_BY_LOCK.has(decode(seg))) ? 'unpinned' : null;
 }
@@ -382,7 +533,7 @@ function relativeReach(fromRel, spec) {
 function packageJsonTargets(pkg) {
   const out = [];
   const walk = (value, key, isPath) => {
-    if (typeof value === 'string') { if (isPath || /^\.{0,2}\//.test(value)) out.push({ key, value }); }
+    if (typeof value === 'string') { if (isPath || /^\.{0,2}[/\\]/.test(value) || /^[a-zA-Z]:/.test(value)) out.push({ key, value }); }
     else if (Array.isArray(value)) value.forEach((v) => walk(v, key, isPath));
     else if (value && typeof value === 'object') Object.values(value).forEach((v) => walk(v, key, isPath));
   };
@@ -428,7 +579,73 @@ function listCode(dir) {
   // Node reads package.json by exact name, which a case-insensitive filesystem
   // matches in any case.
   const packages = all.filter((abs) => path.basename(abs).toLowerCase() === 'package.json').map((abs) => ({ abs, rel: rel(abs) }));
-  return { files, packages, nodeModules, natives };
+  return { files, packages, nodeModules, natives, tree: all.map(rel) };
+}
+
+// The entry the engine imports, chosen as validateManifest() in plugins/_engine.mjs does.
+function manifestEntry(dir) {
+  try {
+    const { entry } = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+    const abs = path.resolve(dir, typeof entry === 'string' && entry.trim() ? entry : 'index.mjs');
+    return path.relative(dir, abs).split(path.sep).join('/');
+  } catch { return null; }
+}
+
+/**
+ * The files manifest.entry loads, following the imports the audit read. Null
+ * means it cannot tell, and then every file counts as loaded: there is no
+ * readable manifest or entry, or a loaded file is not a plain .mjs module, has a
+ * load the audit cannot read, or imports something that is not a file in the tree.
+ *
+ * CommonJS is not followed: `module`, `arguments` and `require` itself give it too
+ * many ways to load a file. Like the rest of the audit this reads names, so a name
+ * computed at run time or read from data gets past it, as it does in a single file.
+ * @param {string} dir
+ * @param {string[]} tree every file in the plugin
+ * @param {Map<string, { specs: Set<string>, opaque: boolean }>} loadsOf by code file
+ * @returns {Set<string> | null}
+ */
+function loadedFiles(dir, tree, loadsOf) {
+  const entry = manifestEntry(dir);
+  if (entry === null || !loadsOf.has(entry)) return null;
+  // macOS and Windows open lib.mjs for ./LIB.mjs, so names match in any case.
+  const fold = (rel) => rel.normalize('NFC').toLowerCase();
+  /** @type {Map<string, string[]>} */
+  const byName = new Map();
+  for (const rel of tree) {
+    const name = fold(rel);
+    const same = byName.get(name);
+    if (same) same.push(rel); else byName.set(name, [rel]);
+  }
+  const root = realpathSync(dir);
+  const loaded = new Set([entry]);
+  for (const rel of loaded) { // a Set also visits what is added while it is walked
+    // Node loads what a symlink points to, whatever the link is called.
+    if (realpathSync(path.join(dir, rel)) !== path.join(root, rel)) return null;
+    if (path.extname(rel) === '.json') continue;
+    const loads = loadsOf.get(rel);
+    if (!loads || loads.opaque || path.extname(rel) !== '.mjs') return null;
+    const from = rel.split('/').map(encodeURIComponent).join('/');
+    // An import that climbs out of the plugin and back in by its folder's name lands
+    // where that name says, and the name is not known here. Two roots tell it apart.
+    const within = (root, spec) => {
+      const { pathname } = new URL(spec, `file:///${root}/${from}`);
+      return pathname.startsWith(`/${root}/`) ? decodeURIComponent(pathname.slice(root.length + 2)) : null;
+    };
+    for (const spec of loads.specs) {
+      if (ALLOWED_NODE.has(spec) || ALLOWED_NODE.has('node:' + spec)) continue;
+      // A package.json "imports" name can map to any file, and a builtin off the allowlist can run one.
+      if (!spec.startsWith('./') && !spec.startsWith('../')) return null;
+      let hit;
+      try {
+        const target = within('a', spec);
+        if (target !== null && target === within('b', spec)) hit = byName.get(fold(target));
+      } catch { /* not a URL Node can import */ }
+      if (!hit) return null;
+      for (const file of hit) loaded.add(file);
+    }
+  }
+  return loaded;
 }
 
 const UNREADABLE_ISSUE = {
@@ -444,28 +661,39 @@ const UNREADABLE_ISSUE = {
  * @param {Array<{file:string, line:number, issue:string}>} warnings
  * @param {Set<string>} warned
  * @param {(spec: string) => boolean} nativeFor whether a relative specifier resolves to a native or WebAssembly file
+ * @param {{ specs: Set<string>, opaque: boolean }} loads what the file loads, for loadedFiles()
  */
-function auditTokens(rel, tokens, lineOf, warnings, warned, nativeFor) {
+function auditTokens(rel, tokens, lineOf, warnings, warned, nativeFor, loads) {
+  /** @type {Array<{file:string, issue:string, line:number}>} */
   const findings = [];
-  const { specs, computed, dynamic, flags, hooks } = scanLoads(tokens, lineOf);
-  for (const spec of specs) {
+  const { specs, computed, dynamic, flags, hooks, opaque } = scanLoads(tokens, lineOf);
+  // Code built by eval or the Function constructor can import any file, and the
+  // loader's own hooks and native bindings can load one.
+  if (opaque || computed.length || dynamic.length || hooks.size || ['eval', 'getBuiltinModule', 'binding'].some((name) => flags.has(name))) loads.opaque = true;
+  for (const { v: spec, pos } of specs) {
+    loads.specs.add(spec);
+    const line = lineOf(pos);
     const isRelative = spec.startsWith('./') || spec.startsWith('../');
-    const ext = path.extname(spec);
+    const cleanSpec = spec.split(/[?#]/)[0];
+    // require() reads "?" and "#" as file name characters and import reads them as
+    // URL syntax, so judge both spellings: the raw one and the one with the
+    // query or fragment stripped.
+    const exts = [...new Set([path.extname(spec), path.extname(cleanSpec)])].filter(Boolean);
     // Judged on the raw name, never lower-cased: whether an import is safe is
     // what Node does with that exact spelling.
-    if (isRelative && ext && ext !== ext.toLowerCase()) findings.push({ file: rel, issue: `relative import "${spec}" uses a non-canonical extension` });
-    else if (isRelative && ext && ext !== '.json' && !CODE_EXTS.has(ext)) findings.push({ file: rel, issue: `relative import "${spec}" loads a file type the audit does not read` });
-    if (isRelative && nativeFor(spec)) findings.push({ file: rel, issue: `relative import "${spec}" ${NATIVE_TARGET_ISSUE}` });
+    if (isRelative && exts.some((ext) => ext !== ext.toLowerCase())) findings.push({ file: rel, issue: `relative import "${spec}" uses a non-canonical extension`, line });
+    else if (isRelative && exts.some((ext) => ext !== '.json' && !CODE_EXTS.has(ext))) findings.push({ file: rel, issue: `relative import "${spec}" loads a file type the audit does not read`, line });
+    if (isRelative && nativeFor(spec)) findings.push({ file: rel, issue: `relative import "${spec}" ${NATIVE_TARGET_ISSUE}`, line });
     const reach = isRelative ? relativeReach(rel, spec) : null;
-    if (reach === 'outside') findings.push({ file: rel, issue: `relative import "${spec}" leaves the plugin directory — it reaches code the integrity lock does not pin` });
-    else if (reach === 'unpinned') findings.push({ file: rel, issue: `relative import "${spec}" goes through node_modules or .git — the integrity lock does not hash them, so a file that appears there after install would run unnoticed` });
+    if (reach === 'outside') findings.push({ file: rel, issue: `relative import "${spec}" leaves the plugin directory — it reaches code the integrity lock does not pin`, line });
+    else if (reach === 'unpinned') findings.push({ file: rel, issue: `relative import "${spec}" goes through node_modules or .git — the integrity lock does not hash them, so a file that appears there after install would run unnoticed`, line });
     const isNode = spec.startsWith('node:') || ['crypto', 'url', 'path', 'buffer', 'util', 'fs', 'os', 'zlib', 'stream', 'events', 'assert', 'querystring'].includes(spec);
-    if (FORBIDDEN_MODULES.has(spec)) findings.push({ file: rel, issue: `forbidden import "${spec}" — community plugins egress only through ctx.fetch and may not spawn/raw-socket` });
-    else if (isNode && !ALLOWED_NODE.has(spec) && !ALLOWED_NODE.has('node:' + spec)) findings.push({ file: rel, issue: `node builtin "${spec}" is not on the plugin allowlist` });
-    else if (!isRelative && !isNode) findings.push({ file: rel, issue: `bare-specifier import "${spec}" — registry plugins must be dependency-free (relative + allowlisted node: builtins only)` });
+    if (FORBIDDEN_MODULES.has(spec)) findings.push({ file: rel, issue: `forbidden import "${spec}" — community plugins egress only through ctx.fetch and may not spawn/raw-socket`, line });
+    else if (isNode && !ALLOWED_NODE.has(spec) && !ALLOWED_NODE.has('node:' + spec)) findings.push({ file: rel, issue: `node builtin "${spec}" is not on the plugin allowlist`, line });
+    else if (!isRelative && !isNode) findings.push({ file: rel, issue: `bare-specifier import "${spec}" — registry plugins must be dependency-free (relative + allowlisted node: builtins only)`, line });
   }
   // Direct egress / code-exec primitives (ctx.fetch / x.fetch are fine).
-  for (const flag of ['fetch', 'xhr', 'eval']) if (flags.has(flag)) findings.push({ file: rel, issue: SCAN_ISSUES[flag] });
+  for (const flag of ['fetch', 'xhr', 'eval']) if (flags.has(flag)) findings.push({ file: rel, issue: SCAN_ISSUES[flag], line: lineOf(flags.get(flag)) });
   for (const [list, describe] of [[computed, computedIssue], [dynamic, dynamicIssue]]) {
     for (const { pos, what } of list) {
       const line = lineOf(pos);
@@ -473,15 +701,16 @@ function auditTokens(rel, tokens, lineOf, warnings, warned, nativeFor) {
       if (!warned.has(`${line}:${issue}`)) { warned.add(`${line}:${issue}`); warnings.push({ file: rel, line, issue }); }
     }
   }
-  for (const what of hooks) findings.push({ file: rel, issue: loaderHookIssue(what) });
-  for (const flag of ['getBuiltinModule', 'binding']) if (flags.has(flag)) findings.push({ file: rel, issue: SCAN_ISSUES[flag] });
+  for (const [what, pos] of hooks) findings.push({ file: rel, issue: loaderHookIssue(what), line: lineOf(pos) });
+  for (const flag of ['getBuiltinModule', 'binding']) if (flags.has(flag)) findings.push({ file: rel, issue: SCAN_ISSUES[flag], line: lineOf(flags.get(flag)) });
   return findings;
 }
 
 /**
  * `warnings` never fail the audit. They name patterns approved plugins still
- * use that the audit cannot see through, so a reviewer and the installing user
- * are told rather than shown a clean result.
+ * use that the audit cannot see through, and what would be a finding in a file
+ * manifest.entry never loads, so a reviewer and the installing user are told
+ * rather than shown a clean result.
  *
  * @param {string} dir absolute plugin directory
  * @returns {{ ok: boolean, findings: Array<{file:string, issue:string}>, warnings: Array<{file:string, line:number, issue:string}> }}
@@ -489,7 +718,11 @@ function auditTokens(rel, tokens, lineOf, warnings, warned, nativeFor) {
 export function auditPlugin(dir) {
   const findings = [];
   const warnings = [];
-  const { files, packages, nodeModules, natives } = listCode(dir);
+  const { files, packages, nodeModules, natives, tree } = listCode(dir);
+  /** Findings that only count in a file the entry loads. @type {Array<{file:string, issue:string, line:number}>} */
+  const inFiles = [];
+  /** @type {Map<string, { specs: Set<string>, opaque: boolean }>} */
+  const loadsOf = new Map();
   for (const rel of natives) findings.push({ file: rel, issue: 'native addon (.node) — compiled code the audit cannot read, and no registry plugin needs one' });
   for (const rel of nodeModules) findings.push({ file: rel, issue: 'node_modules directory — registry plugins must be dependency-free, and the audit and integrity lock do not read it' });
   for (const { abs, rel } of packages) {
@@ -500,9 +733,20 @@ export function auditPlugin(dir) {
       continue;
     }
     for (const { key, value } of packageJsonTargets(pkg)) {
-      const ext = path.extname(value);
-      if (ext && ext !== '.json' && !CODE_EXTS.has(ext)) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", a file type the audit does not read` });
-      else if (resolvesToNative(path.resolve(path.dirname(abs), value))) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which ${NATIVE_TARGET_ISSUE}` });
+      const reach = relativeReach(rel, value);
+      if (reach === 'outside') findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which leaves the plugin directory — it reaches code the integrity lock does not pin` });
+      else if (reach === 'unpinned') findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which goes through node_modules or .git — the integrity lock does not hash them, so a file that appears there after install would run unnoticed` });
+      const cleanValue = value.split(/[?#]/)[0];
+      const exts = [...new Set([path.extname(value), path.extname(cleanValue)])].filter(Boolean);
+      if (exts.some((ext) => ext !== '.json' && !CODE_EXTS.has(ext))) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", a file type the audit does not read` });
+      else if (!reach) {
+        const native = [value, cleanValue].some((candidate) => {
+          let decoded = candidate;
+          try { decoded = decodeURIComponent(candidate); } catch { /* keep the raw spelling */ }
+          return resolvesToNative(path.resolve(path.dirname(abs), decoded));
+        });
+        if (native) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which ${NATIVE_TARGET_ISSUE}` });
+      }
     }
   }
   for (const { abs, rel } of files) {
@@ -517,22 +761,32 @@ export function auditPlugin(dir) {
     if (capped) findings.push({ file: rel, issue: UNREADABLE_ISSUE.capped });
     const seen = new Set();
     const warned = new Set();
+    const loads = { specs: new Set(), opaque: false };
+    loadsOf.set(rel, loads);
     // Node decodes percent-escapes in a module specifier, and a path that leaves the plugin is a finding of its own.
     const nativeFor = (spec) => {
-      let decoded = spec;
-      try { decoded = decodeURIComponent(spec); } catch { /* keep the raw spelling */ }
-      const target = path.resolve(dir, path.dirname(rel), decoded);
-      return target.startsWith(dir + path.sep) && resolvesToNative(target);
+      return [spec, spec.split(/[?#]/)[0]].some((candidate) => {
+        let decoded = candidate;
+        try { decoded = decodeURIComponent(candidate); } catch { /* keep the raw spelling */ }
+        const target = path.resolve(dir, path.dirname(rel), decoded);
+        return target.startsWith(dir + path.sep) && resolvesToNative(target);
+      });
     };
     (complete.length ? complete : runs).forEach((run, index) => {
       // Every run is a reading of the same file, so report what any of them
       // loads, once: the first run as it is, later runs only for what is new.
-      for (const f of auditTokens(rel, run.tokens, lineOf, warnings, warned, nativeFor)) {
-        if (index === 0 || !seen.has(f.issue)) findings.push(f);
+      for (const f of auditTokens(rel, run.tokens, lineOf, warnings, warned, nativeFor, loads)) {
+        if (index === 0 || !seen.has(f.issue)) inFiles.push(f);
         seen.add(f.issue);
       }
     });
+    // About what the plugin ships, not what runs, so it fails in every file.
     if (firewallRe.test(src)) findings.push({ file: rel, issue: 'commercial/monetization wording in a shipped community plugin (keep it mission-framed)' });
+  }
+  const loaded = loadedFiles(dir, tree, loadsOf);
+  for (const { file, issue, line } of inFiles) {
+    if (!loaded || loaded.has(file)) findings.push({ file, issue });
+    else warnings.push({ file, line, issue: notLoadedIssue(issue) });
   }
   return { ok: findings.length === 0, findings, warnings };
 }

@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { loadCanonicalStates } from '../tracker-utils.mjs';
-import { normalizeStatus, analyzeFromContent } from '../followup-cadence.mjs';
+import { normalizeStatus, analyzeFromContent, resolveAppliedDate, daysBetween, parseDate, addDays, resolveCadenceConfig } from '../followup-cadence.mjs';
 import { computeTrackerStats } from '../stats.mjs';
 
 const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
@@ -54,14 +54,42 @@ ok('a dated word that is no state is not turned into one', () => {
   }
 });
 
-ok('a dated Applied row gets the same follow-up as a plain one', () => {
-  const cells = dated('Applied');
-  const { entries } = analyzeFromContent(tracker('Applied', ...cells));
+ok('dated Applied forms use the submission date, not the evaluation date', () => {
+  const cells = [...dated('Applied'), '(2026-01-02) Applied'];
+  const { entries, metadata } = analyzeFromContent(tracker('Applied', ...cells));
   assert.strictEqual(entries.length, cells.length + 1);
-  const schedule = ({ status, urgency, nextFollowupDate }) => ({ status, urgency, nextFollowupDate });
-  const plain = schedule(entries.find(e => e.num === 1));
-  assert.strictEqual(plain.status, 'applied');
-  for (const entry of entries) assert.deepStrictEqual(schedule(entry), plain, `row #${entry.num}`);
+  for (const entry of entries) {
+    const plain = entry.num === 1;
+    assert.strictEqual(entry.status, 'applied');
+    assert.strictEqual(entry.appliedDate, plain ? '2026-01-01' : '2026-01-02');
+    assert.strictEqual(entry.appDateSource, plain ? 'evaluation-date-fallback' : 'status-cell');
+    assert.strictEqual(entry.nextFollowupDate, addDays(parseDate(entry.appliedDate), resolveCadenceConfig().applied_first));
+    assert.strictEqual(entry.daysSinceApplication,
+      daysBetween(parseDate(entry.appliedDate), parseDate(metadata.analysisDate)));
+  }
+});
+
+ok('Notes and ledger dates outrank a legacy Applied cell', () => {
+  const app = { date: '2026-01-01', status: 'Applied (2026-01-02)', notes: 'Applied 2026-01-04' };
+  assert.deepStrictEqual(resolveAppliedDate(app, '2026-01-03'),
+    { appliedDate: '2026-01-04', appDateSource: 'notes' });
+  assert.deepStrictEqual(resolveAppliedDate({ ...app, notes: '' }, '2026-01-03'),
+    { appliedDate: '2026-01-03', appDateSource: 'status-log' });
+  assert.deepStrictEqual(resolveAppliedDate({ ...app, notes: 'Applied 2026-02-30' }),
+    { appliedDate: '2026-01-02', appDateSource: 'status-cell' });
+});
+
+ok('malformed status dates and other stages do not become submission dates', () => {
+  for (const status of ['Applied 2026-02-30', 'Applied (2026-13-01)',
+    'Applied 2026-01-021', 'Applied 2026-01-02-extra', 'Applied 2026-01-02_foo',
+    'Applied 2026-01-02-2026-01-03', 'Applied 2026-1-02',
+    'Applied 2026-01-021 via referral 2026-01-02', 'Applied x2026-01-02',
+    'Responded (2026-01-02)', 'Interview 2026-01-02', 'Applied']) {
+    assert.deepStrictEqual(resolveAppliedDate({ date: '2026-01-01', status, notes: '' }),
+      { appliedDate: '2026-01-01', appDateSource: 'evaluation-date-fallback' }, status);
+  }
+  assert.deepStrictEqual(resolveAppliedDate({ date: '2024-02-01', status: 'Applied (2024-02-29)' }),
+    { appliedDate: '2024-02-29', appDateSource: 'status-cell' });
 });
 
 ok('stats count dated rows like plain ones', () => {

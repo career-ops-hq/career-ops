@@ -119,6 +119,9 @@ function evaluate(script, reply) {
     env: {
       PATH: process.env.PATH, HOME: dir, CAREER_OPS_ROOT: dir, MODEL_REPLY: reply,
       CAREER_OPS_REPORTS_DIR: join(dir, 'reports'),
+      // The canon no longer fits the 32768 default, which now stops the run
+      // before the request (#8698); this suite is about the summary parsing.
+      OLLAMA_NUM_CTX: '65536',
     },
   });
   assert.equal(r.status, 0, r.stderr);

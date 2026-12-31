@@ -118,7 +118,7 @@ export function parseFeishuJobsResponse(json, companyName, origin) {
         recruitType && `类型: ${recruitType}`,
         p.description,
         p.requirement,
-      ].filter(Boolean).join('\n').slice(0, 4000),
+      ].filter(Boolean).join('\n'),
       postedAt: Number.isFinite(p.publish_time) ? p.publish_time : undefined,
     });
   }

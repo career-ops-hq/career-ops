@@ -67,7 +67,7 @@ try {
 
   // The file list is the updater's USER_PATHS, not a second copy.
   const listed = b.backupPaths(tmp);
-  for (const p of ['cv.md', 'data', 'reports', '.career-ops-web', 'config/profile.yml', 'config/local-paths.txt']) {
+  for (const p of ['cv.md', 'data', 'reports', '.career-ops-web', 'config/profile.yml', 'config/privacy.yml', 'config/local-paths.txt']) {
     assert.ok(listed.includes(p), `backs up ${p}`);
   }
   assert.ok(!listed.some((p) => p.endsWith('/')), 'no trailing slashes');
@@ -310,11 +310,20 @@ try {
   // plugins.lock is a User Layer file despite the .lock suffix.
   const lockRoot = join(tmp, 'lock-root');
   put(lockRoot, 'plugins.lock', '{}');
+  put(lockRoot, 'templates.lock', JSON.stringify({ lockfileVersion: 1, checkouts: {} }));
   put(lockRoot, 'other.lock', 'x');
   const lockRun = b.runBackup({ dataRoot: lockRoot, dest: join(tmp, 'backup', 'lock') });
   assert.equal(existsSync(join(tmp, 'backup', 'lock', 'plugins.lock')), true);
+  assert.equal(existsSync(join(tmp, 'backup', 'lock', 'templates.lock')), true);
   assert.equal(existsSync(join(tmp, 'backup', 'lock', 'other.lock')), false);
   assert.equal(lockRun.failed.length, 0);
+  // A lock it cannot read could be hiding installed packs: report it, still copy the lock.
+  const badLockRoot = join(tmp, 'bad-lock-root');
+  put(badLockRoot, 'templates.lock', '{ not json');
+  const badLockRun = b.runBackup({ dataRoot: badLockRoot, dest: join(tmp, 'backup', 'bad-lock') });
+  assert.deepEqual(badLockRun.failed.map((f) => f.path), ['templates.lock']);
+  assert.match(badLockRun.failed[0].error, /could not list installed template packs/);
+  assert.equal(existsSync(join(tmp, 'backup', 'bad-lock', 'templates.lock')), true);
 
   // Agent-tool settings headed for a synced folder carry a warning.
   const warnHome = join(tmp, 'warn-home');
@@ -657,8 +666,10 @@ try {
   for (const blank of [['--claude-memory-dir', ''], ['--claude-memory-dir', '   '], ['--claude-memory-dir=']]) {
     const blankRun = spawnSync(NODE, ['backup.mjs', '--dest', join(tmp, 'backup', 'blank'), ...blank, '--json'], { cwd: ROOT, env: memEnv, encoding: 'utf8' });
     assert.equal(blankRun.status, 2, JSON.stringify(blank) + blankRun.stdout + blankRun.stderr);
-    // The `=` spelling is already refused by the shared flag check, which reports on stderr.
-    assert.match(blank.length === 1 ? blankRun.stderr : JSON.parse(blankRun.stdout).error, blank.length === 1 ? /requires a value/ : /needs a folder/);
+    // An empty value, in either spelling, is refused by the shared flag check,
+    // which reports on stderr; a value of spaces reaches backup.mjs's own check.
+    const shared = blank.length === 1 || blank[1] === '';
+    assert.match(shared ? blankRun.stderr : JSON.parse(blankRun.stdout).error, shared ? /requires a value/ : /needs a folder/);
   }
   assert.equal(existsSync(join(tmp, 'backup', 'blank')), false);
   // Memory files do not hide an empty data root.

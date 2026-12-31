@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import * as yaml from "js-yaml";
+import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { writeTempPortals, cleanupTempPortals } from "./portals";
@@ -57,7 +57,7 @@ function firstMatch(title: string, positives: string[]): string | undefined {
  */
 export function loadProfileTargets(): string[] {
   try {
-    const doc = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
+    const doc = loadYaml(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
     return profileTargetKeywords(doc && typeof doc === "object" ? (doc as Record<string, unknown>) : null);
   } catch {
     return [];
@@ -165,7 +165,7 @@ type ScanJson = {
 // the default (a broken config must not block scanning).
 export function readScanTimeoutMs(): number {
   try {
-    const parsed = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
+    const parsed = loadYaml(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
     return resolveScanTimeoutMs(parsed);
   } catch {
     return resolveScanTimeoutMs(undefined);
@@ -197,7 +197,9 @@ function runScanner(
   sink: { offers: DiscoveredOffer[]; seen: Set<string> },
   timeoutMs: number,
   roleTargets: string[],
+  signal?: AbortSignal,
 ): Promise<ScannerRun> {
+  if (signal?.aborted) return Promise.resolve({ json: null, timedOut: false });
   return new Promise((resolve) => {
     const args = [
       rootScript("scan-ats-full"),
@@ -233,26 +235,33 @@ function runScanner(
       if (settled) return;
       settled = true;
       clearTimeout(killer);
-      if (hardKiller) clearTimeout(hardKiller);
+      clearTimeout(hardKiller);
+      signal?.removeEventListener("abort", onAbort);
       resolve(run);
     };
 
-    const killer = setTimeout(() => {
-      timedOut = true;
+    const stop = () => {
+      if (settled || hardKiller) return;
+      // Arm before kill: close can be emitted synchronously by a failed child.
+      hardKiller = setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch { /* already exited */ }
+        // Descendants can inherit these pipes even after the scanner is killed.
+        // Release our handles rather than waiting indefinitely for their EOF.
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finalize();
+      }, 5_000);
       try {
         child.kill("SIGTERM");
       } catch {
         /* ignore */
       }
-      // Grace period: if the child can't flush its partial JSON and exit, force it
-      // so a wedged scan can't hold the request open to the route's maxDuration.
-      hardKiller = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* ignore */
-        }
-      }, 5_000);
+    };
+    const onAbort = stop;
+    const killer = setTimeout(() => {
+      timedOut = true;
+      stop();
     }, timeoutMs);
 
     // Live progress (atsStart / progress / atsDone) — in --json mode these human
@@ -335,6 +344,7 @@ function runScanner(
     };
 
     child.stdout.on("data", (d: Buffer) => {
+      if (settled || signal?.aborted) return;
       if (useJson) {
         jsonOut += d.toString(); // one JSON object — parsed at close
         return;
@@ -345,6 +355,7 @@ function runScanner(
       for (const p of parts) handleLine(p);
     });
     child.stderr.on("data", (d: Buffer) => {
+      if (settled || signal?.aborted) return;
       errBuf += d.toString();
       const parts = errBuf.split(/\r?\n/);
       errBuf = parts.pop() ?? "";
@@ -361,7 +372,12 @@ function runScanner(
     child.on("error", (e) => {
       settle({ json: null, timedOut, failed: e instanceof Error ? e.message : "scanner failed to start" });
     });
-    child.on("close", () => {
+    const finalize = () => {
+      if (settled) return;
+      if (signal?.aborted) {
+        settle({ json: null, timedOut });
+        return;
+      }
       if (useJson) {
         const j = parseScanJsonStdout(jsonOut) as ScanJson | null;
         settle({ json: j && Array.isArray(j.offers) ? j : null, timedOut });
@@ -369,13 +385,17 @@ function runScanner(
       }
       if (outBuf.trim()) handleLine(outBuf);
       settle({ json: null, timedOut });
-    });
+    };
+    child.on("close", finalize);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
 }
 
 const NO_OUTPUT = "The scanner returned no readable output.";
 
-export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEvent) => void): Promise<DiscoveredOffer[]> {
+export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEvent) => void, signal?: AbortSignal): Promise<DiscoveredOffer[]> {
+  signal?.throwIfAborted();
   const tempPortals = writeTempPortals(filters);
   const ats = (filters.ats.length ? filters.ats : [...ATS_SOURCES]).filter((a) => (ATS_SOURCES as readonly string[]).includes(a));
   const useJson = scannerSupportsJson();
@@ -394,7 +414,8 @@ export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEve
       // Older checkouts: one child, human-stdout parse. It streams offers as they
       // arrive, so the ones collected so far are returned; a deadline kill still
       // says so instead of ending silently.
-      const run = await runScanner(ats, false, filters, tempPortals, onEvent, sink, timeoutMs, roleTargets);
+      const run = await runScanner(ats, false, filters, tempPortals, onEvent, sink, timeoutMs, roleTargets, signal);
+      signal?.throwIfAborted();
       if (run.failed) onEvent({ kind: "error", message: run.failed });
       else if (run.timedOut) onEvent({ kind: "error", message: scanTimeoutMessage(timeoutMs) });
       return sink.offers;
@@ -404,8 +425,9 @@ export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEve
     // Dry runs write no scanner state and each source caches its own dataset
     // file, so the children don't contend.
     const runs = await Promise.all(
-      ats.map((a) => runScanner([a], true, filters, tempPortals, onEvent, sink, timeoutMs, roleTargets)),
+      ats.map((a) => runScanner([a], true, filters, tempPortals, onEvent, sink, timeoutMs, roleTargets, signal)),
     );
+    signal?.throwIfAborted();
 
     const { offers, seen } = sink;
     const finished: ScanJson[] = [];

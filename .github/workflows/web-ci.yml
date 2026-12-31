@@ -30,7 +30,7 @@ jobs:
         with:
           # Test code (fork code, in a merge_group) must not find a token in .git/config.
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -47,7 +47,12 @@ jobs:
       # informative by design: a red here blocks nothing, it is one more
       # place an advisory gets seen before it ships.
       - run: npm audit --audit-level=high
+      # The apply suites that launch Chrome skip on a machine without it. The
+      # ubuntu-latest image ships it, so here a failed launch is a failure
+      # (tests/required-tools.mjs).
       - run: npm test
+        env:
+          CAREER_OPS_REQUIRE_BROWSER: "1"
       - run: npx tsc --noEmit
       - run: npm run build
       # The tests/lib/*.browser.test.mjs suites skip in `npm test` above: each

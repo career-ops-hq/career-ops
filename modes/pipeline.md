@@ -15,7 +15,7 @@ Resolve the inbox file once, before the liveness sweep, and use it for every sea
 
    Run it from `PROJECT_ROOT`, like every other script: `./scan.mjs` resolves against the working directory, and a session started outside the checkout (a plugin install) has a different one. If the command fails, say so and stop; do not guess the inbox.
 
-   It prints `CAREER_OPS_PIPELINE` when that is set, in the shell or in the data root's `.env` (the parallel search lane, #2271), and the data root's `data/pipeline.md` otherwise. Do not read the variable from the shell alone: `scan.mjs` also loads the data root's `.env`, so a lane set only there would be missed and the lane's postings would stay `- [ ]`.
+   It prints `CAREER_OPS_PIPELINE`, as an absolute path, when that is set, in the shell or in the data root's `.env` (the parallel search lane, #2271), and the data root's `data/pipeline.md` otherwise. Do not read the variable from the shell alone: `scan.mjs` also loads the data root's `.env`, so a lane set only there would be missed and the lane's postings would stay `- [ ]`.
 
 Name the inbox in your first line of output (`Inbox: data/pipeline.bridge.md`) when it is not `data/pipeline.md`, so the user can see which lane is being processed. If that file does not exist, say so and stop. Do not fall back to `data/pipeline.md`: that is the other lane's inbox.
 
@@ -179,8 +179,14 @@ are defined:
   Check `unread` and `none stated` rows yourself: the filter never drops them.
 - `| note: {text}` — a free-text ranking signal an importer attached to the offer
   (`- [ ] {url} | {company} | {title} | note: curated shortlist` is valid). The
-  deterministic scanner sets it only when `staffing_agency_filter` is on in its
-  default `flag` mode and the posting is from a listed agency: it adds
+  deterministic scanner sets it in two cases. On a career-ops Map offer it says
+  what the posting leaves out: `remote, no country stated` (check that they hire
+  where the user lives); `remote, open to {regions}`, with `place not confirmed:`
+  in front when no region is one of the user's places (check it too); `place
+  inferred: {country}, from …` (a guess from the employer's site or
+  headquarters: confirm it in the posting); and `first seen by the Map {day}`
+  (no posting date; that day is not one). On a posting from a listed agency,
+  when `staffing_agency_filter` is on in its default `flag` mode, it adds
   `agency, employer unknown` after any note the provider or importer already
   carried (`note: curated shortlist; agency, employer unknown`). An agency posts
   without naming the employer, so treat the row's company as the agency, not the

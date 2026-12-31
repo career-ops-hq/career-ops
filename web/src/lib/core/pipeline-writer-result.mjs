@@ -2,17 +2,19 @@
 // pipeline.ts. Kept as a plain .mjs so a `node --test` can load it (the web
 // suite cannot import pipeline.ts, which uses the `@/` alias).
 //
-// The child prints exactly one JSON line, `{ added, error? }`, from inside its
-// own try/catch. A child that never gets that far (scan.mjs failed to import,
-// the process was killed, out of memory) prints nothing on stdout, and that
-// must read as a failure: an empty answer once parsed as `{}`, i.e. "added 0,
-// no error", which the UI cannot tell from "nothing new to add".
+// The child prints exactly one JSON line, `{ added, error?, historyError? }`,
+// from inside its own try/catch. `historyError` is not a failed add: the rows in
+// `added` are in pipeline.md, and only scan-history.tsv could not be updated.
+// A child that never gets that far (scan.mjs failed to import, the process was
+// killed, out of memory) prints nothing on stdout, and that must read as a
+// failure: an empty answer once parsed as `{}`, i.e. "added 0, no error", which
+// the UI cannot tell from "nothing new to add".
 
 /**
  * @param {string} stdout
  * @param {string} stderr
  * @param {{ code: number | null, signal: string | null }} exit
- * @returns {{ added: number, error?: string }}
+ * @returns {{ added: number, error?: string, historyError?: string }}
  */
 export function pipelineWriterResult(stdout, stderr, exit) {
   const last = String(stdout ?? "").trim().split("\n").pop()?.trim() ?? "";
@@ -20,7 +22,11 @@ export function pipelineWriterResult(stdout, stderr, exit) {
     try {
       const parsed = JSON.parse(last);
       if (parsed && typeof parsed === "object" && typeof parsed.added === "number") {
-        return parsed.error ? { added: parsed.added, error: String(parsed.error) } : { added: parsed.added };
+        return {
+          added: parsed.added,
+          ...(parsed.error ? { error: String(parsed.error) } : {}),
+          ...(parsed.historyError ? { historyError: String(parsed.historyError) } : {}),
+        };
       }
     } catch {
       // Not the writer's answer; fall through to the exit status.

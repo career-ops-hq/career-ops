@@ -98,14 +98,12 @@ export function parseAlibabaResponse(json, companyName) {
       url: DETAIL + encodedId,
       company: companyName,
       location: Array.isArray(p.workLocations) ? p.workLocations.filter(Boolean).join('/') : '',
-      // Alibaba posts carry full-text JDs (description + requirement), much
-      // longer than other boards' summaries — cap to keep scan payloads sane.
       description: [
         Array.isArray(p.categories) && p.categories.length && `类别: ${p.categories.filter(Boolean).join('/')}`,
         experience && `经验: ${experience}`,
         p.description,
         p.requirement,
-      ].filter(Boolean).join('\n').slice(0, 4000),
+      ].filter(Boolean).join('\n'),
       postedAt: Number(p.publishTime) || Number(p.modifyTime) || undefined,
     });
   }

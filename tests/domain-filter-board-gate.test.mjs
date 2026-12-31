@@ -183,6 +183,23 @@ check(!buildDomainFilter(['word:rwa'])('Software RWAs Team'), 'an explicit `word
   check(boardGateDecision(truncated, null) === 'process', 'no domain_filter: a truncated board is processed, never deferred');
 }
 
+{
+  const match = buildDomainFilter(['blockchain']);
+  const titles = [{ title: 'Office Manager' }];
+  for (const reason of ['page-cap', 'page-budget', 'time-budget', 'fetch-error']) {
+    const cut = Object.assign([...titles], { truncated: { reason, fetched: 1, total: 100 } });
+    check(boardGateDecision(cut, match) === 'process', `canonical ${reason}: unread inventory is admitted without an unavailable retry`);
+    check(retryGateDecision(cut, match, true) === 'process', `retry canonical ${reason}: an incomplete board cannot be gated`);
+  }
+  const transient = Object.assign([...titles], {
+    truncated: { reason: 'fetch-error' }, workdayTruncated: WORKDAY_TRUNCATED_REASON.TRANSIENT,
+  });
+  check(boardGateDecision(transient, match) === 'defer', 'canonical marker preserves the transient Workday retry decision');
+  const descriptions = Object.assign([...titles], { truncated: { reason: 'descriptions-omitted' } });
+  check(boardGateDecision(descriptions, match) === 'gate', 'missing bodies alone do not admit an off-domain title inventory');
+  check(retryGateDecision(descriptions, match, true) === 'gate', 'retry can gate a complete title inventory with missing bodies');
+}
+
 // ── 5a. Diacritics fold on both sides, as the title filter does (#4458) ──
 {
   const match = buildDomainFilter(['defi', 'blockchain']);
@@ -313,6 +330,6 @@ check(!buildDomainFilter(['word:rwa'])('Software RWAs Team'), 'an explicit `word
 {
   const src = readFileSync(join(ROOT, 'scan-ats-full.mjs'), 'utf-8');
   const partial = src.slice(src.indexOf("process.on('SIGTERM'"), src.indexOf('const snapshotCounters'));
-  check(['domainFilterActive: Boolean(domainFilter)', 'domainGatedBoards,', 'domainGatedPostings,'].every((f) => partial.includes(f)),
+  check(['domainFilterActive: Boolean(domainFilter)', 'domainGatedBoards:', 'domainGatedPostings:'].every((f) => partial.includes(f)),
     'the stoppedEarly JSON carries domainFilterActive and both gate counters');
 }

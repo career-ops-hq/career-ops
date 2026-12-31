@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, pass, fail } from './helpers.mjs';
 import { untrustedInput } from '../lib/untrusted-input.mjs';
+import { guardPosting } from '../posting-guard.mjs';
 
 const work = mkdtempSync(join(tmpdir(), 'career-ops-minimax-'));
 const hook = join(work, 'fetch.mjs');
@@ -33,7 +34,7 @@ try {
     ['explicit M3', {}, ['--url', 'https://api.minimax.io/v1', '--model', 'MiniMax-M3'], 'MiniMax-M3'],
     ['saved legacy model', { OPENAI_BASE_URL: 'https://api.minimax.cn/v1', OPENAI_MODEL: 'MiniMax-M2.7' }, [], 'MiniMax-M2.7'],
     ['CLI overrides saved model', { OPENAI_MODEL: 'MiniMax-M2.7' }, ['--model', 'custom-model', '--url', 'https://api.minimax.io/v1'], 'custom-model'],
-    ['generic default', {}, [], 'gpt-4o-mini'],
+    ['OpenAI default', {}, [], 'gpt-6-luna'],
     ['lookalike host', {}, ['--url', 'https://api.minimax.io.example.test/v1'], 'gpt-4o-mini'],
     ['subscription route unchanged', {}, ['--url', 'https://api.minimax.io/coding-plan/v1'], 'gpt-4o-mini'],
     ['gateway explicit route', {}, ['--url', 'https://openrouter.ai/api/v1', '--model', 'minimax/minimax-m3.1-flash:free'], 'minimax/minimax-m3.1-flash:free'],
@@ -58,12 +59,15 @@ try {
       assert.equal(request.body.model, model);
       assert.equal(request.body.stream, true);
       // Built from the shipped envelope, not a literal: the turn now carries the
-      // "this is data" notice, and this asserts openai-eval sends that one.
-      assert.equal(request.body.messages[1].content, untrustedInput('Fictional job description'));
-      // The output cap is the one field added on top: max_completion_tokens
-      // on api.openai.com, max_tokens everywhere else.
+      // "this is data" notice, and this asserts openai-eval sends that one,
+      // after the posting guard's Block G input (#46).
+      const posting = guardPosting('Fictional job description');
+      assert.equal(request.body.messages[1].content, `${posting.blockG}${untrustedInput(posting.clean)}`);
+      // OpenAI uses max_completion_tokens. Other endpoints use max_tokens.
       const capKey = new URL(request.url).host === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens';
-      assert.deepEqual(Object.keys(request.body).sort(), [capKey, 'messages', 'model', 'stream', 'stream_options', 'temperature'].sort());
+      const expectedKeys = [capKey, 'messages', 'model', 'stream', 'stream_options', 'temperature'];
+      if (label === 'OpenAI default') expectedKeys.push('reasoning_effort');
+      assert.deepEqual(Object.keys(request.body).sort(), expectedKeys.sort());
       const outputCap = Number(settings.CAREER_OPS_MAX_TOKENS || 32768);
       assert.equal(request.body[capKey], outputCap);
       // Omission leaves Flash's adaptive thinking/default effort to the API;

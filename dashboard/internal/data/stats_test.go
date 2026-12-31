@@ -124,6 +124,39 @@ func TestCanonicalizeLocation(t *testing.T) {
 		{raw: "emea", expected: "EMEA"},
 		{raw: "apac", expected: "APAC"},
 		{raw: "latam", expected: "LATAM"},
+		// A region keeps its capitals after a comma or a dash too (#8831)
+		{raw: "Remote, USA", expected: "Remote, USA"},
+		{raw: "remote, usa", expected: "Remote, USA"},
+		{raw: "Austin, TX, USA", expected: "Austin, TX, USA"},
+		{raw: "Remote - USA", expected: "Remote - USA"},
+		{raw: "remote - usa", expected: "Remote - USA"},
+		{raw: "Remote, EMEA", expected: "Remote, EMEA"},
+		{raw: "Remote, APAC", expected: "Remote, APAC"},
+		{raw: "New York, NY, USA", expected: "New York, NY, USA"},
+		{raw: "Berlin - Germany", expected: "Berlin - Germany"},
+		{raw: "Austin, TX - USA", expected: "Austin, TX - USA"},
+		{raw: "remote - emea", expected: "Remote - EMEA"},
+		// A rejected dash component rejects the whole location
+		{raw: "Department of CS - USA", expected: ""},
+		{raw: "Berlin, TX - N/A", expected: ""},
+		// An empty dash segment names no place, before or after the whitespace
+		// pass: a lone hyphen between separators, and a trailing one (#8831)
+		{raw: "Boise - - ID", expected: ""},
+		{raw: "Boise -  - ID", expected: ""},
+		{raw: "Berlin, TX - - USA", expected: ""},
+		{raw: "Remote - ", expected: ""},
+		{raw: "Remote -", expected: ""},
+		// The same, with a non-breaking space, which only becomes a separator
+		// in the whitespace pass (#8831)
+		{raw: "Remote\u00a0-\u00a0", expected: ""},
+		{raw: "Boise\u00a0-\u00a0-\u00a0ID", expected: ""},
+		{raw: "Austin - TX - USA", expected: "Austin - TX - USA"},
+		{raw: "Boise - ID", expected: "Boise - ID"},
+		{raw: "Boise, ID", expected: "Boise, ID"},
+		{raw: "TX", expected: "TX"},
+		// A non-breaking space is the same separator as an ASCII one (#8831)
+		{raw: "Remote, TX\u00a0-\u00a0USA", expected: "Remote, TX - USA"},
+		{raw: "Remote\u00a0-\u00a0USA", expected: "Remote - USA"},
 	}
 
 	for _, tt := range tests {

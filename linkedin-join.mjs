@@ -145,9 +145,10 @@ const LEGAL_FORMS = new Set([
   'co', 'company', 'gmbh', 'mbh', 'ag', 'kg', 'sa', 'sas', 'sarl', 'bv', 'nv',
   'ab', 'oy', 'as', 'aps', 'plc', 'pty', 'srl', 'spa', 'kk', 'pte', 'pvt',
 ]);
+const ARTICLES = new Set(['the', 'a', 'an', 'and', 'of', 'for']);
 const GENERIC = new Set([
   // articles / conjunctions
-  'the', 'a', 'an', 'and', 'of', 'for',
+  ...ARTICLES,
   // legal forms
   ...LEGAL_FORMS,
   // corporate filler
@@ -262,6 +263,19 @@ export function companyTokens(name) {
 }
 
 /**
+ * The corporate and sector filler in a tokenized name ("group", "consulting",
+ * "capital"): GENERIC words that are neither an article nor a legal form.
+ * They carry no identity alone, but a name that has one is not the same name
+ * as one without it ("The One Group" vs "Capital One plc").
+ *
+ * @param {{all: string[]}} tokens - companyTokens() output.
+ * @returns {string[]}
+ */
+export function fillerTokens(tokens) {
+  return tokens.all.filter((t) => GENERIC.has(t) && !ARTICLES.has(t) && !LEGAL_FORMS.has(t));
+}
+
+/**
  * Compare two tokenized company names.
  *
  * @returns {'exact'|'strong'|'weak'|null} null when the names are unrelated.
@@ -300,9 +314,10 @@ export function matchCompany(a, b) {
  * Company containing a comma ("Director, Strategic Accounts").
  *
  * @param {string} text
+ * @param {string} [separator] - The character between two cells.
  * @returns {string[][]}
  */
-export function parseCsv(text) {
+export function parseCsv(text, separator = ',') {
   const s = String(text || '').replace(/^﻿/, '');
   const rows = [];
   let row = [];
@@ -321,7 +336,7 @@ export function parseCsv(text) {
       field += c; i++; continue;
     }
     if (c === '"') { inQuotes = true; i++; continue; }
-    if (c === ',') { row.push(field); field = ''; i++; continue; }
+    if (c === separator) { row.push(field); field = ''; i++; continue; }
     if (c === '\r') { i++; continue; }
     if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; i++; continue; }
     field += c; i++;
