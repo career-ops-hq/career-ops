@@ -5,6 +5,7 @@ import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // join.com provider — single-company ATS adapter for `tracked_companies:`.
 // Auto-detects from careers_url matching join.com/companies/<slug>.
@@ -365,6 +366,10 @@ export default {
           company: entry.name,
           ...(listingIdentity ? { listingIdentity } : {}),
           location: formatLocation(j),
+          // publicJobs sends the posting's work model as ONSITE / REMOTE /
+          // HYBRID. formatLocation already used it for the location text;
+          // workplaceType carries the same field to workplace_filter (#10695).
+          ...workplaceField(j.workplaceType),
           ...(postedAt ? { postedAt } : {}),
           ...(description ? { description } : {}),
           ...(language ? { language } : {}),
