@@ -41,7 +41,7 @@ export const SKILL_TOKENS = [
   // "Next JS", "Node JS", "React JS", "Vue JS" and a bare "Vue" are how many
   // postings write these frameworks. Unlisted, the space splits the name in
   // jd-skill-gap ("Next", "JS"), and a CV that writes "Next.js" then misses it.
-  'React Native', 'ReactJS', 'React JS', 'Angular', 'Vue\\.?js', 'Vue JS', '(?:Vue(?=\\s+\\d)|(?<!\\b(?:de|du|des|une|un|la|le|les|cette|ce|cet|mon|ma|ton|ta|son|sa|par|bon|bonne|beau|bel|belle|nouveau|nouvel|nouvelle|meilleur|meilleure|autre|tout|toute|m\\u00eame|meme|seul|seule|petit|petite|grand|grande|premier|premi\\u00e8re|premiere)\\s+)Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w))))', 'Svelte', 'Next\\.?js', 'Next JS',
+  'React Native', 'ReactJS', 'React JS', 'Angular', 'Vue\\.?js', 'Vue JS', '(?:Vue(?=\\s+\\d)|(?<!\\b(?:de|du|des|une|un|la|le|les|cette|ce|cet|mon|ma|ton|ta|son|sa|par|bon|bonne|beau|bel|belle|nouveau|nouvel|nouvelle|meilleur|meilleure|autre|tout|toute|m\\u00eame|meme|seul|seule|petit|petite|grand|grande|premier|premi\\u00e8re|premiere)\\s+)Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w))))', 'Svelte', 'Next\\.?js', 'Next JS',
   'Django', 'Flask', 'FastAPI', 'Laravel', 'Symfony',
   // Rails, Spring and React are also common words ("payment rails", "spring
   // into action", "react to incidents"); see AMBIGUOUS_SKILL_PATTERN below.
