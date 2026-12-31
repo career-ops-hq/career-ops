@@ -68,7 +68,7 @@
 import { chromium } from './lib/hardened-chromium.mjs';
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { loadYaml } from './lib/yaml-document.mjs';
+import { parseScanConfig } from './lib/scan-config.mjs';
 import {
   appendToPipeline,
   appendToScanHistory,
@@ -399,7 +399,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
 export function loadConfig(portalsPath = PORTALS_PATH, singleTenant = null) {
   let config = {};
   if (existsSync(portalsPath)) {
-    config = loadYaml(readFileSync(portalsPath, 'utf-8')) || {};
+    config = parseScanConfig(readFileSync(portalsPath, 'utf-8')) || {};
   }
 
   const rawBoards = Array.isArray(config.dayforce_boards) ? config.dayforce_boards : [];

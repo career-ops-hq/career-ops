@@ -67,7 +67,7 @@ import { createHash, randomUUID } from 'crypto';
 import path from 'path';
 import { includeBlocklisted } from './lib/blocklist-path.mjs';
 import { fileURLToPath } from 'url';
-import { loadYaml } from './lib/yaml-document.mjs';
+import { parseScanConfig } from './lib/scan-config.mjs';
 import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
@@ -2158,7 +2158,7 @@ async function main() {
     console.error('Error: portals.yml not found. Run onboarding first — the reverse scan reuses its title_filter/location_filter.');
     process.exit(1);
   }
-  const config = loadYaml(readFileSync(PORTALS_PATH, 'utf-8'));
+  const config = parseScanConfig(readFileSync(PORTALS_PATH, 'utf-8'));
   const filters = filterFingerprints(config);
   // A portals.yml key this sweep does not read would otherwise vanish without a
   // word (#8786): the user set a filter and the run behaves as if it were not

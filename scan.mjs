@@ -59,6 +59,7 @@ import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { parseScanConfig } from './lib/scan-config.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
 import { FAKE_IP_ENV, isFakeIpAllowed } from './providers/_ip-guard.mjs';
@@ -5886,7 +5887,7 @@ async function main() {
 
   let rawConfig;
   try {
-    rawConfig = parseYaml(readFileSync(PORTALS_PATH, 'utf-8'));
+    rawConfig = parseScanConfig(readFileSync(PORTALS_PATH, 'utf-8'));
   } catch (err) {
     console.error(`Error: failed to parse ${PORTALS_PATH}: ${err.message}`);
     process.exit(1);
