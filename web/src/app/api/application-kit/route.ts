@@ -294,7 +294,7 @@ function kitAdditions(additionsDir: string, id: string, { skipUnreadable = false
   try {
     files = fs.readdirSync(additionsDir).filter((file) => file.endsWith(".tsv"));
   } catch (err: any) {
-    if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR" && !skipUnreadable) throw err;
+    if (err?.code !== "ENOENT" && !skipUnreadable) throw err;
   }
   const additions: { date: string; link: string }[] = [];
   for (const file of files) {
@@ -302,7 +302,7 @@ function kitAdditions(additionsDir: string, id: string, { skipUnreadable = false
     try {
       content = fs.readFileSync(path.join(additionsDir, file), "utf8");
     } catch (err: any) {
-      if (err?.code !== "ENOENT" && err?.code !== "EISDIR" && !skipUnreadable) throw err;
+      if (err?.code !== "ENOENT" && !skipUnreadable) throw err;
     }
     const row = content.split(/\r?\n/).filter((line) => line.trim())[1] ?? "";
     const [, date, , , , , , report = "", notes = ""] = row.split("\t");
@@ -312,10 +312,9 @@ function kitAdditions(additionsDir: string, id: string, { skipUnreadable = false
   return additions;
 }
 
-function statusLogAppliedDate(root: string, rowNum: number): string | null {
+async function statusLogAppliedDate(root: string, rowNum: number): Promise<string | null> {
   const appsPath = resolveTrackerPath(root);
   const logPath = path.join(path.dirname(appsPath), "status-log.tsv");
-  if (!fs.existsSync(logPath)) return null;
   let content = "";
   try {
     content = fs.readFileSync(logPath, "utf8");
@@ -323,15 +322,13 @@ function statusLogAppliedDate(root: string, rowNum: number): string | null {
     if (err?.code !== "ENOENT") throw err;
     return null;
   }
-  const lines = content.split(/\r?\n/);
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    const parts = line.split("\t");
-    if (Number.parseInt(parts[0], 10) === rowNum && parts[3] === "Applied") {
-      if (isRealISODate(parts[1])) return parts[1];
-    }
-  }
-  return null;
+  const { parseStatusLog, replayObservations } =
+    await import(/* webpackIgnore: true */ pathToFileURL(rootScript("funnel-velocity")).href);
+  const { loadCanonicalStates } =
+    await import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-utils")).href);
+  const states = loadCanonicalStates(path.join(codeRoot, "templates", "states.yml"));
+  const timeline = replayObservations(parseStatusLog(content, states).observations).get(rowNum) ?? [];
+  return timeline.filter((entry: { to: string }) => entry.to === "Applied").at(-1)?.date ?? null;
 }
 
 /**
@@ -442,9 +439,9 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   };
 
   // Read before the tracker, so an addition another merge takes in between is
-  // seen in one of the two. An addition that cannot be read stops only a kit with
-  // no row: saving it as new could repeat one that is waiting, and merge-tracker
-  // fails on a file it cannot read.
+  // seen in one of the two. Without a row, an unreadable addition could repeat
+  // a waiting save. A marked unsaved row also needs additions to recover its
+  // first-click date; an unreadable one may be earlier than its ledger date.
   const additionsDir = path.join(root, "batch", "tracker-additions");
   let waiting: ReturnType<typeof kitAdditions> = [];
   let additionsError: unknown;
@@ -454,11 +451,11 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     additionsError = err;
   }
   let selected = await findRow();
-  if (!selected && additionsError) throw additionsError;
   // An unsaved kit whose marker is already on the row: an earlier save was cut
   // off. Without the marker the user may have set Applied, and may have removed
   // the follow-up, so nothing is added there.
   const finishing = !kit.appliedAt && !!selected && hasKitMarker(selected.notes, kit.id);
+  if ((!selected || finishing) && additionsError) throw additionsError;
   if (!selected && waiting.length) {
     // Finish the save that was cut short. A second report and addition would
     // merge as a re-evaluation of the first. An addition the merge refuses
@@ -477,9 +474,11 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   let appliedAt = kit.appliedAt;
   if (!appliedAt) {
     // Also the merged ones: the earlier save may have stopped after the merge.
-    const read = (dir: string) => kitAdditions(dir, String(kit.id), { skipUnreadable: true });
+    // A tracked kit with no partial-save marker does not need additions to
+    // repair history. Preserve its best-effort recovery of any readable dates.
+    const read = (dir: string) => kitAdditions(dir, String(kit.id), { skipUnreadable: !!selected && !finishing });
     const { stripStatusDecoration } = await loadTrackerParse();
-    const statusLogDay = finishing && selected ? statusLogAppliedDate(root, selected.number) : null;
+    const statusLogDay = finishing && selected ? await statusLogAppliedDate(root, selected.number) : null;
     const rowDay = finishing && selected && canonicalizeStatus(stripStatusDecoration(selected.status)) === "Applied"
       && isRealISODate(selected.date) ? selected.date : null;
     const first = firstSaveDay([
