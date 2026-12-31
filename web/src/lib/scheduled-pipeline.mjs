@@ -58,8 +58,9 @@ function hasDayforceBoards(root) {
 // One plugin call fills about ten rows inside the plugin's hook time limit and
 // says "run again" while rows remain, so the step repeats it within a cap.
 const COMMUTE_MAX_PASSES = 30;
-// The plugin's line for a pass it cut short: "commute <url>: router 503".
-const COMMUTE_SERVICE_DOWN = /^commute \S+: .*(?:router|Nominatim 429)/m;
+// The plugin's line for a pass it cut short, "commute <url>: router 503", or
+// the summary of a pass that stored no row, which a retry would only repeat.
+const COMMUTE_SERVICE_DOWN = /^commute \S+: .*(?:router|Nominatim 429)|^commute: 0 updated,.*run again/m;
 
 function commutePluginEnabled(dataRoot) {
   if (!dataRoot) return false;
