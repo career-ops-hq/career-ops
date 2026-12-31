@@ -56,9 +56,10 @@ const TRAILING_NOTE = /^(.*?)\s+—\s+(.+)$/;
  *  `~~…~~` entry is finished and marked `expired`; its cells come from inside
  *  the wrapper and the reason after it is the row's note (#9162). A trailing
  *  ` — note` is split off the last cell — always on finished and blocked rows,
- *  and on a pending row only when it has columns beyond URL, company and role,
- *  so an em dash inside a three-column role title stays put — and `posted:`
- *  still parses (#9162).
+ *  when the URL itself is the last cell, and on a pending row only when it has
+ *  columns beyond URL, company and role, so an em dash inside a three-column
+ *  role title stays put — and `posted:` still parses (#9162). The columns are
+ *  counted from the URL cell, so a report prefix (`#143 |`) changes nothing.
  *  @param {string} md - content of data/pipeline.md.
  *  @returns {{url: string, company: string, role: string, location?: string, compensation?: string, done: boolean, postedAt?: string, rankStamp?: string, needsUser?: true, expired?: true, note?: string}[]}
  */
@@ -85,20 +86,25 @@ export function parseInbox(md) {
       }
     }
     const all = body.split("|").map((s) => s.trim());
+    const urlIndex = all.findIndex((seg) => ROW_TARGET.test(seg));
+    if (urlIndex < 0) continue;
     const last = all.length - 1;
     // `rank: 4.2/5 — Strong match` and `note: …` carry the dash inside their
     // own value, so neither cell is split.
     const lastLabel = all[last]?.match(LABELED_SEGMENT);
     const keepsDash = lastLabel && (lastLabel[1].toLowerCase() === "rank" || lastLabel[1].toLowerCase() === "note");
-    if (!note && !keepsDash && last >= 0 && (done || needsUser || all.length >= 4)) {
+    // Columns are counted from the URL, not from the start of the row, so a
+    // report prefix (`#143 |`) does not look like an extra column. A bare URL
+    // row ends on its URL cell and has no role title to protect.
+    const bareUrl = last === urlIndex;
+    const columnsPastUrl = all.length - 1 - urlIndex;
+    if (!note && !keepsDash && (bareUrl || done || needsUser || columnsPastUrl >= 3)) {
       const split = all[last].match(TRAILING_NOTE);
       if (split) {
         all[last] = split[1].trim();
         note = split[2].trim();
       }
     }
-    const urlIndex = all.findIndex((seg) => ROW_TARGET.test(seg));
-    if (urlIndex < 0) continue;
     const labels = new Map();
     const positional = [];
     for (let i = urlIndex + 1; i < all.length; i++) {
