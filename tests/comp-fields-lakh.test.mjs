@@ -121,6 +121,8 @@ test('pay stated in another currency too keeps that currency', () => {
     ['$100,000 - $120,000 per year. India: 18-24 LPA', 100_000, 120_000, 'USD'],
     ['USD 100,000 - 120,000 (India: ₹18-24 LPA)', 100_000, 120_000, 'USD'],
     ['€60,000 - €80,000; India 18-24 LPA', 60_000, 80_000, 'EUR'],
+    ['£50,000, 18-24 LPA in India', 50_000, 50_000, 'GBP'],
+    ['$8,000 per month | India: 18-24 LPA', 96_000, 96_000, 'USD'],
     ['₹18-24 LPA ($22,000 - $29,000)', 22_000, 29_000, 'USD'],
   ]) assert.deepEqual(read(text), [min, max, code, 'year'], text);
   // A dollar figure that is not the pay changes nothing.
@@ -132,6 +134,13 @@ test('a relocation amount beside the salary is an extra', () => {
     '₹15,00,000 CTC + ₹1 lakh relocation', '₹15,00,000 CTC, relocation up to ₹1 lakh', '₹15 LPA plus relocation assistance of ₹1 lakh',
     '₹15 LPA, ₹1 lakh towards relocation', '₹15 LPA + ₹1 lakh travel allowance',
   ]) assert.deepEqual(read(text), [15 * LAKH, 15 * LAKH, 'INR', 'year'], text);
+});
+
+test('a bare lakh figure beside the marked pay is something else', () => {
+  for (const text of [
+    '₹18,00,000 per annum, ₹1 lakh laptop allowance', '₹18 LPA, stock options of ₹5 lakh', 'PF of ₹1.8 lakh. CTC: ₹18 lakh',
+    '₹18 lakh per annum + ₹3 lakh performance pay',
+  ]) assert.deepEqual(read(text), [18 * LAKH, 18 * LAKH, 'INR', 'year'], text);
 });
 
 test('insurance, shares and variable pay beside the salary are extras', () => {
