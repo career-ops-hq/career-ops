@@ -639,6 +639,8 @@ export function createFeedJobSplitter(onBlock) {
  * none of its rows is older than `cutoffMs`: the posting's date is its oldest
  * row. A row with no date counts only with `includeUndated`. Every employer
  * in the feed is returned, with no postings when none was kept.
+ * When `domainFilter` is enabled, one match bit per employer records evidence
+ * before either filter drops a row; rejected titles and bodies are not kept.
  *
  * Throws, so the caller keeps nothing from a bad read, when the response is
  * not the feed (no `<source>` root), when it ends before `</source>` (a body
@@ -650,6 +652,7 @@ export function createFeedJobSplitter(onBlock) {
  *   cutoffMs: number,
  *   includeUndated?: boolean,
  *   titleFilter: (title: string, companySlug?: string) => boolean,
+ *   domainFilter?: ((title: string) => boolean)|null,
  *   fetchStream?: typeof fetchTextStream,
  *   timeoutMs?: number,
  *   maxBytes?: number,
@@ -658,7 +661,7 @@ export function createFeedJobSplitter(onBlock) {
  * @returns {Promise<{ companies: Array<{ company: string, website: string, jobs: any[] }>, stats: { rows: number, keptRows: number, postings: number, staleRows: number, undatedRows: number, bytes: number } }>}
  */
 export async function loadWorkableFeed({
-  cutoffMs, includeUndated = false, titleFilter,
+  cutoffMs, includeUndated = false, titleFilter, domainFilter = null,
   fetchStream = fetchTextStream,
   timeoutMs = WORKABLE_FEED_TIMEOUT_MS, maxBytes = WORKABLE_FEED_MAX_BYTES,
   maxKeptRows = WORKABLE_FEED_MAX_KEPT_ROWS,
@@ -669,14 +672,22 @@ export async function loadWorkableFeed({
   const stale = new Set();
   const stats = { rows: 0, keptRows: 0, postings: 0, staleRows: 0, undatedRows: 0, bytes: 0 };
   let held = 0;
-  /** @type {Map<string, string>} every employer in the feed → its website */
+  /** @type {Map<string, { website: string, domainMatched: boolean }>} */
   const employers = new Map();
 
   const splitter = createFeedJobSplitter((block) => {
     stats.rows++;
     const row = feedRowToWidgetRow(block);
     if (!row || !row.company) return;
-    if (!employers.get(row.company)) employers.set(row.company, row.website);
+    let employer = employers.get(row.company);
+    if (!employer) {
+      employer = { website: row.website, domainMatched: false };
+      employers.set(row.company, employer);
+    } else if (!employer.website) {
+      employer.website = row.website;
+    }
+    if (!safeJobUrl(row.shortlink)) return;
+    if (domainFilter && !employer.domainMatched && domainFilter(row.title)) employer.domainMatched = true;
     if (!titleFilter(row.title, row.company)) return;
     const key = row.shortlink;
     if (row._postedMs === null) {
@@ -721,12 +732,13 @@ export async function loadWorkableFeed({
   // Every employer in the feed is a board, an empty one when none of its
   // postings passed, as every tenant of a directory is for the other sources.
   const companies = [];
-  for (const [company, website] of employers) {
+  for (const [company, { website, domainMatched }] of employers) {
     const rows = rowsByCompany.get(company) ?? [];
     // Oldest row first: parseWorkableWidget takes a posting's date from the
     // first row it sees for that URL.
     rows.sort((a, b) => (a._postedMs ?? Infinity) - (b._postedMs ?? Infinity));
     const jobs = parseWorkableWidget({ jobs: rows }, company);
+    if (domainMatched) Object.assign(jobs, { workableDomainMatched: true });
     stats.postings += jobs.length;
     companies.push({ company, website, jobs });
   }
