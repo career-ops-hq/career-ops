@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize, extractSkills } from '../skill-extract.mjs';
 import { keywordsFromJdText } from '../keyword-match.mjs';
+import { classifySkillGaps } from '../jd-skill-gap.mjs';
 
 const AMBIGUOUS = ['Rails', 'Swift', 'Rust', 'Scala', 'Spark', 'Spring', 'React'];
 
@@ -37,6 +38,7 @@ test('the capitalized name, clear phrases and sentence-start skills still count'
     ['Experience with Scala and Apache Spark', 'Scala'],
     ['- Rails developer', 'Rails'],
     ['React Native apps', 'React Native'],
+    ['- React de préférence', 'React'],
   ];
   for (const [text, skill] of cases) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
   assert.equal(extractSkills('React Native apps').has('React'), false);
@@ -49,4 +51,62 @@ test('canonicalize still resolves the lowercase spelling of the skill names', ()
 test('keyword-match does not take "payment rails" or "a swift response" as JD keywords', () => {
   const keywords = keywordsFromJdText('Requirements\n- Knowledge of payment rails\n- A swift response to customers\n- SQL');
   assert.deepEqual(keywords, ['SQL']);
+});
+
+test('the phrases need token boundaries', () => {
+  assert.equal(extractSkills('Trust language experts').has('Rust'), false);
+  assert.equal(extractSkills('offspring framework').has('Spring'), false);
+  assert.ok(extractSkills('rust language').has('Rust'));
+  assert.ok(extractSkills('spring framework').has('Spring'));
+});
+
+test('a version number names the technology, a seasonal year does not', () => {
+  for (const [text, skill] of [
+    ['React 18 and TypeScript', 'React'],
+    ['Swift 5', 'Swift'],
+    ['- Rust 1.80', 'Rust'],
+  ]) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
+  assert.ok(extractSkills('React 18 and TypeScript').has('TypeScript'));
+  assert.equal(extractSkills('Spring 2026 cohort starts in March').has('Spring'), false);
+});
+
+test('a known skill after and/or counts, ordinary prose does not', () => {
+  const list = extractSkills('- React and node.js');
+  assert.ok(list.has('React'));
+  assert.ok(list.has('Node.js'));
+  assert.equal(extractSkills('- Swift and friendly communication').has('Swift'), false);
+});
+
+test('React Native exclusion is case-insensitive and a separate React still counts', () => {
+  const lower = extractSkills('React native apps');
+  assert.ok(lower.has('React Native'));
+  assert.equal(lower.has('React'), false);
+  const both = extractSkills('React Native and React');
+  assert.ok(both.has('React Native'));
+  assert.ok(both.has('React'));
+});
+
+test('technical continuations after the name count', () => {
+  for (const [text, skill] of [
+    ['React hooks', 'React'],
+    ['Spark jobs', 'Spark'],
+    ['Swift for iOS', 'Swift'],
+  ]) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
+});
+
+test('bare lowercase names in explicit skill lists still count', () => {
+  for (const text of ['react, rust', 'Skills: react, rust', '- react\n- rust', 'react; rust']) {
+    const found = extractSkills(text);
+    assert.ok(found.has('React') && found.has('Rust'), text);
+  }
+  for (const text of ['payment rails', 'a swift response', 'spark your career', 'react to incidents']) {
+    const found = [...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill));
+    assert.deepEqual(found, [], text);
+  }
+});
+
+test('classifySkillGaps sees lowercase names in a CV skills list', () => {
+  const result = classifySkillGaps(['React', 'Rust'], '# Skills\nreact, rust\n');
+  assert.deepEqual(result.existing, ['React', 'Rust']);
+  assert.deepEqual(result.gap, []);
 });
