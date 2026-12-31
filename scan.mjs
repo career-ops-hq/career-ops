@@ -5132,6 +5132,8 @@ export function saveScanJds(offers, date, jdsDir) {
     }
     // This text was read at the old URL; nothing shows it describes the posting at the new one.
     if (offer.previousUrl) continue;
+    // A listing summary would stand in for the posting on every later run.
+    if (offer.descriptionPartial) continue;
     // The guard drops hidden elements while the markup that marks them is still here.
     // Its own HTML check reads only the start of the text, so look at all of it here.
     const raw = typeof offer.description === 'string' ? offer.description : '';

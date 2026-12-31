@@ -104,6 +104,11 @@ try {
   } else {
     fail(`row 0 mapping: ${JSON.stringify(parsed[0])}`);
   }
+  if (parsed[0]?.descriptionPartial === true && parsed[1]?.descriptionPartial === undefined) {
+    pass('parseListPage() marks the listing summary as a partial description');
+  } else {
+    fail(`descriptionPartial: ${JSON.stringify(parsed.slice(0, 2))}`);
+  }
   if (parsed[1]?.description === '') {
     pass('parseListPage() defaults a missing description to ""');
   } else {

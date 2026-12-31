@@ -47,6 +47,12 @@ test('a described offer is saved under the capture name and found by URL', (t) =
   assert.ok(text.includes(DESC.trim()));
 });
 
+test('a listing summary the provider marked partial is not saved', (t) => {
+  const jdsDir = tempJds(t);
+  const counts = saveScanJds([offer({ descriptionPartial: true })], DATE, jdsDir);
+  assert.deepEqual(counts, { saved: 0, kept: 0, failed: 0 });
+});
+
 test('HTML descriptions are stored as plain text', (t) => {
   const jdsDir = tempJds(t);
   const o = offer({ description: `<p>${DESC}</p><ul><li>Python</li></ul>` });

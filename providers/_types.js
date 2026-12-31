@@ -47,6 +47,8 @@
  *                               `descriptionPlain`; most providers omit it.
  *                               Consumed by scan.mjs's content_filter; an
  *                               empty/absent value always passes the filter.
+ * @property {boolean} [descriptionPartial] `description` is a listing summary,
+ *                               so --save-jd does not save it as the posting.
  * @property {string} [eligibilityText] The source's own statement of where the
  *                               job can be done or who may apply, when the
  *                               source gives it outside the job description:

@@ -404,6 +404,8 @@ export function parseListPage(html, now = Date.now()) {
     }
     if (!title || !url) continue;
     const job = { title, url, company: '', location: '', description };
+    // The ItemList description is a summary, not the posting's own text.
+    if (description) job.descriptionPartial = true;
     const enrich = cards.get(jobIdFromUrl(url));
     if (enrich) {
       job.company = enrich.company || '';
