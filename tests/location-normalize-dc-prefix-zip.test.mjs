@@ -95,10 +95,18 @@ test('repeated mode markers resolve consistently', () => {
 });
 
 test('a bare mode word left after a trailing marker is the work mode, not a place', () => {
-  for (const raw of ['Hybrid, Remote', 'Hybrid (Remote)', 'On-site, Remote', 'On-site (Remote)', 'Hybrid, Hybrid']) {
+  const EXPECTED_MODE = {
+    'Hybrid, Remote': 'hybrid',
+    'Hybrid (Remote)': 'hybrid',
+    'On-site, Remote': 'onsite',
+    'On-site (Remote)': 'onsite',
+    'Hybrid, Hybrid': 'hybrid',
+  };
+  for (const [raw, wantMode] of Object.entries(EXPECTED_MODE)) {
     const out = normalizeLocation(raw);
     assert.equal(out.location, '', raw);
     assert.equal(out.metro, '', raw);
+    assert.equal(out.workMode, wantMode, raw);
   }
   assert.deepEqual(normalizeLocation('Hybrid, Remote'), { location: '', workMode: 'hybrid', metro: '' });
   assert.deepEqual(normalizeLocation('Hybrid (Remote)'), { location: '', workMode: 'hybrid', metro: '' });
