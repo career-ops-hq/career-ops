@@ -242,15 +242,33 @@ function reportNumbersWithStatus(paths, wanted) {
 function loadFailedReportNumbers(paths) {
   return reportNumbersWithStatus(paths, 'failed');
 }
-// The offers whose every state row says "failed". A batch worker names its TSV
-// after the offer's id, which ties a row to its offer when the row links no
-// report: a worker that skips a posting for a hard rule writes no report.
-function loadFailedOfferIds(paths) {
-  const failed = new Set();
+// The offers whose every state row has one of `statuses`. A batch worker names
+// its TSV after the offer's id, which ties a row to its offer when the row links
+// no report: a worker that skips a posting for a hard rule writes no report.
+function offerIdsWithOnly(paths, statuses) {
+  const only = new Set();
   const other = new Set();
-  for (const { id, status } of batchStateRows(paths)) (status === 'failed' ? failed : other).add(id);
-  for (const id of other) failed.delete(id);
-  return failed;
+  for (const { id, status } of batchStateRows(paths)) (statuses.includes(status) ? only : other).add(id);
+  for (const id of other) only.delete(id);
+  return only;
+}
+function loadFailedOfferIds(paths) {
+  return offerIdsWithOnly(paths, ['failed']);
+}
+
+// An offer the batch runner has not finished: its worker is still running, a
+// stopped run cut it off, or it waits on a rate-limit retry or a pause. The
+// worker writes its TSV before the runner accepts the result, so that row must
+// not merge yet. Maps each such report number to its status.
+const UNFINISHED_BATCH_STATUSES = ['processing', 'rate_limited', 'paused_rate_limit'];
+function loadUnfinishedReportStatus(paths) {
+  const byNum = new Map();
+  for (const status of UNFINISHED_BATCH_STATUSES) {
+    for (const n of reportNumbersWithStatus(paths, status)) {
+      if (!byNum.has(n)) byNum.set(n, status);
+    }
+  }
+  return byNum;
 }
 
 /**
@@ -536,6 +554,8 @@ export async function mergeTracker(options = {}) {
   // there (the failed worker may have written a TSV under that number too), but
   // the warning can say what the user is most likely looking at (#4505).
   const COMPLETED_REPORT_NUMBERS = reportNumbersWithStatus(BATCH_STATE_FILES, 'completed');
+  const UNFINISHED_REPORT_STATUS = loadUnfinishedReportStatus(BATCH_STATE_FILES);
+  const UNFINISHED_OFFER_IDS = offerIdsWithOnly(BATCH_STATE_FILES, UNFINISHED_BATCH_STATUSES);
   const DRY_RUN = Boolean(flags.dryRun);
   const VERIFY = Boolean(flags.verify);
   const MIGRATE = Boolean(flags.migrate);
@@ -2343,6 +2363,28 @@ export async function mergeTracker(options = {}) {
       }
       if (FAILED_OFFER_IDS.has(basename(file, '.tsv'))) {
         console.warn(`⚠️  Skipping ${file}: offer #${basename(file, '.tsv')} is marked "failed" in batch-state.tsv — refusing to merge the row its failed attempt left. Run the batch again to retry the offer, with a higher --max-retries if its tries are used up, or delete the file.`);
+        skipped++;
+        refusedAdditions.push(file);
+        continue;
+      }
+
+      // The same for an offer the runner has not finished. The row stays where
+      // it is: the runner accepts a worker that is still running, or a result
+      // whose state change waits in a recovery record, under this number, and
+      // sets aside what a stopped run left when the next run starts.
+      const UNFINISHED_ROW_WAITS = 'its result is not accepted there yet. The row is left where it is, and is not merged before batch-state.tsv marks the offer completed or skipped.';
+      const unfinished = reportNum ? UNFINISHED_REPORT_STATUS.get(reportNum) : undefined;
+      if (unfinished) {
+        console.warn(`⚠️  Skipping ${file}: report #${reportNum} belongs to an offer batch-state.tsv marks "${unfinished}": ${UNFINISHED_ROW_WAITS}`);
+        if (COMPLETED_REPORT_NUMBERS.has(reportNum)) {
+          console.warn(`   batch-state.tsv also has a "completed" row for #${reportNum}: the number was likely handed to two offers by an older batch runner. If this report is the completed offer's, set report_num to "-" on the "${unfinished}" row and re-run.`);
+        }
+        skipped++;
+        refusedAdditions.push(file);
+        continue;
+      }
+      if (UNFINISHED_OFFER_IDS.has(basename(file, '.tsv'))) {
+        console.warn(`⚠️  Skipping ${file}: offer #${basename(file, '.tsv')} is not finished in batch-state.tsv: ${UNFINISHED_ROW_WAITS}`);
         skipped++;
         refusedAdditions.push(file);
         continue;
