@@ -241,3 +241,23 @@ test('an abbreviated-month replacement time after a cancellation is read', () =>
   assert.equal(calledOff.calledOff, true);
   assert.equal(calledOff.when, '', 'the cancelled time is not offered again');
 });
+
+test('a sentence-opening "At" after an abbreviated month keeps its sentence break', () => {
+  const r = inviteEvidence({
+    subject: 'Interview',
+    text: 'We have to cancel your interview on 5 Jan. At the new interview on January 6 at 10:00 we will discuss the role.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(r.invite, true, 'the replacement invitation counts');
+  assert.equal(r.calledOff, false);
+  assert.equal(r.when, '2027-01-06T10:00');
+  const moved = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview has been cancelled. The new time is 5 Jan. at 10:00.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(moved.invite, true, 'a lowercase connector still folds the month dot');
+  assert.equal(moved.when, '2027-01-05T10:00');
+});
