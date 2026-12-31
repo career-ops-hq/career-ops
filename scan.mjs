@@ -7647,7 +7647,8 @@ async function main() {
     // every later filter wins. So does one --verify could not settle: a title
     // pin would keep the next scan from checking it again. Only search hits
     // pin, so a native source's title row is kept, with its posting date.
-    const acceptedKeys = new Set([...verifiedOffers, ...droppedOffers].flatMap((o) => [o.url, o.previousUrl].filter(Boolean).map(seenJobKey)));
+    // An experience drop wins too: a title pin would outlast a change to that limit.
+    const acceptedKeys = new Set([...verifiedOffers, ...droppedOffers, ...experienceDropped].flatMap((o) => [o.url, o.previousUrl].filter(Boolean).map(seenJobKey)));
     // One streamed pass checks all three buckets.
     const [newTitleRows, newLocationRows, newAgeRows] = unrecordedOffersInHistory([
       ['skipped_title', titleFilteredOffers.filter((o) => !(/^websearch(?:-|$)/.test(o.source) && acceptedKeys.has(seenJobKey(o.url))))],
