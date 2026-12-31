@@ -256,6 +256,13 @@ function ScoreStateChip({ state, detail, canRetry }: { state: string; detail: st
       </span>
     );
   }
+  if (state === "unrecorded") {
+    return (
+      <span className="basis-full text-amber-800 [overflow-wrap:anywhere] dark:text-amber-400">
+        <span className="font-semibold">{t("Scored, but missing from the tracker.")}</span>{detail ? ` ${t("Reason: {detail}", { detail })}` : ""}
+      </span>
+    );
+  }
   // An outline takes no layout height, so an unscored row stays as tall as a plain one.
   return <span className="rounded px-1.5 text-muted outline-1 -outline-offset-1 outline-dashed outline-border">{t("Not scored yet")}</span>;
 }
