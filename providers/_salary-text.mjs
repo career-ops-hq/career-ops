@@ -459,9 +459,20 @@ export function joinPcmWraps(text) {
 }
 
 // A plural amount takes a plural adjective: "R$ 8.000 mensais", "2 500 € bruts
-// mensuels", "2.000 € lordi mensili". It counts only right after the figure: in
-// "60.000 €, buoni pasto mensili" the vouchers are monthly, not the pay.
-const MONTHLY_PLURAL_RE = /(?=mens)(?<=(?:\d|\p{Sc}|\beuros?|\breais)\s*(?:(?:brut[oi]?s?|nett?[oi]?s?|lordi|(?:il)?l[íi]quidos)\s+)?)(?:mensais|mensuels|mensili)(?![\p{L}\p{N}])/iu;
+// mensuels", "2.000 € lordi mensili". It counts only right after the pay figure:
+// in "60.000 €, buoni pasto mensili" and "60.000 €, buoni pasto da 150 € mensili"
+// the vouchers are monthly, not the pay.
+const PLURAL_CURRENCY = String.raw`(?:R?\p{Sc}|euros?\b|reais\b)`;
+const PLURAL_FIGURE = String.raw`${PLURAL_CURRENCY}?\s?\d[\d.,' \u00a0\u202f]{0,14}k?\s?${PLURAL_CURRENCY}?\s?(?:(?:brut[oi]?s?|nett?[oi]?s?|lordi|(?:il)?l[íi]quidos)\s)?`;
+const MONTHLY_PLURAL_RE = new RegExp(String.raw`(?<![\d.,])${PLURAL_FIGURE}\s?(?:(?:[-/\u2012-\u2015]|(?:a|à|até)\s)\s?${PLURAL_FIGURE})?(?:mensais|mensuels|mensili)(?![\p{L}\p{N}])`, 'iu');
+// An amount of thousands (but not a year) or one next to its currency.
+const EARLIER_PAY_RE = new RegExp(String.raw`\d[.,' \u00a0\u202f]\d{3}(?!\d)|(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{4}|\dk\b|${PLURAL_CURRENCY}\s?\d|\d\s?${PLURAL_CURRENCY}`, 'iu');
+
+/** @param {string} text */
+function hasMonthlyPluralPay(text) {
+  const match = MONTHLY_PLURAL_RE.exec(text);
+  return match !== null && !EARLIER_PAY_RE.test(text.slice(0, match.index));
+}
 
 /**
  * The pay period a compensation string names, or null when it names none.
@@ -482,7 +493,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
   // UK postings write a monthly figure as "pcm" or "per calendar month".
   if (includePcm && pcmAfterMoneyIndex(withoutBonusInstallment) >= 0) return 'monthly';
-  if (MONTHLY_PLURAL_RE.test(withoutBonusInstallment)) return 'monthly';
+  if (hasMonthlyPluralPay(withoutBonusInstallment)) return 'monthly';
   if (/(?:\/\s*(?:month|mo|monat|mon\.?|mois|m[êe]s|mes|mese|mnd|maand|mies(?:i[ąa]c|\.)?|m[ěe]s(?:[íi]c|\.)?|m[åa]n(?:ad|ed)|h[óo])(?![\p{L}\p{N}])|\bper\s+(?:month|mo|maand|mese|[åa]r\s*m[åa]nad|m[åa]nad|m[åa]ned(?:en)?)(?![\p{L}\p{N}])|\b(?:monthly|monatsgehalt|monatslohn|pro\s+monat|im\s+monat|monatlich|salaire\s+mensuel|par\s+mois|mensuel(?:le|lement)?|salario\s+mensual|sueldo\s+mensual|al\s+mes|por\s+mes|mensual(?:es|mente)?|sal[áa]rio\s+mensal|por\s+m[êe]s|ao\s+m[êe]s|mensal(?:mente)?|maandelijks|maandsalaris|al\s+mese|mensile|mensilmente|miesi[ęe]cznie|na\s+miesi[ąa]c|m[åa]nedsl[øo]nn?|m[åa]nadsl[öo]n|m[åa]natligen|m[åa]nedlig|m[ěe]s[íi][čc]n[ěe]|havonta|havi)\b)/iu.test(withoutBonusInstallment)) return 'monthly';
   if (/(?:\/\s*(?:week|wk|woche|semaine|semana|settimana|uke|uge|vecka|tydzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:week|wk|vecka)(?![\p{L}\p{N}])|\b(?:weekly|pro\s+woche|w[öo]chentlich|par\s+semaine|hebdomadaire|semanal(?:mente)?|por\s+semana|a\s+la\s+semana|alla\s+settimana|settimanale|wekelijks)\b)/iu.test(value)) return 'weekly';
   if (/(?:\/\s*(?:day|tag|jour|d[íi]a|dia|giorno|dag|dzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:day|dag)(?![\p{L}\p{N}])|\b(?:daily|tagess?atz|pro\s+tag|t[äa]glich|tjm|par\s+jour|journalier|journali[èe]re|diari[oa]|por\s+d[íi]a|al\s+d[íi]a|por\s+dia|al\s+giorno|giornalier[oa]|dagelijks|dziennie)\b)/iu.test(value)) return 'daily';
