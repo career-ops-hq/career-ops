@@ -1982,18 +1982,33 @@ aggregator_host() {
   ' "$PROJECT_DIR" "$1"
 }
 
-# Moves aside what a failed attempt of a row now held left behind. As for an
-# ordinary rerun, a report another offer holds or the tracker links to stays
-# where it is. Reads the caller's $id.
-quarantine_held_attempt() {
-  local report_num keep_report=false
-  report_num=$(effective_state_rows 2>/dev/null | awk -F'\t' -v id="$id" '$1 "" == id "" { print $6 }') || report_num=""
-  if [[ -z "$report_num" || "$report_num" == "-" ]] || report_num_shared "$report_num"; then
+# Every report number the state rows of one offer name. All raw rows count: the
+# rewrite keeps one, and merge-tracker.mjs would accept what the others left.
+state_report_nums() {
+  awk -F'\t' -v id="$1" '$1 "" == id "" && $6 ~ /^[0-9]+$/ && !seen[$6]++ { print $6 }' "$STATE_FILE" 2>/dev/null
+}
+
+# Set aside what one attempt left. A report another offer holds stays, and so
+# does one the tracker links to.
+quarantine_report_attempt() {
+  local report_num="$2" keep_report=false
+  if report_num_shared "$report_num"; then
     report_num="none"
   elif report_in_tracker "$report_num"; then
     keep_report=true
   fi
   quarantine_attempt_artifacts "$1"
+}
+
+# Moves aside what a failed attempt of a row now held left behind. As for an
+# ordinary rerun, a report another offer holds or the tracker links to stays
+# where it is. Reads the caller's $id.
+quarantine_held_attempt() {
+  local num nums
+  nums=$(state_report_nums "$id") || nums=""
+  for num in ${nums:-none}; do
+    quarantine_report_attempt "$1" "$num"
+  done
 }
 
 # Process a single offer
@@ -2082,18 +2097,11 @@ process_offer() {
   # row. An attempt cut off with its runner is run again too, so what it left
   # unmerged goes with it. A report the tracker links to stays where it is, and
   # so does one another offer holds: older runners reused a failed number.
-  local report_num last_num keep_report=false
-  last_num=$(effective_state_rows 2>/dev/null | awk -F'\t' -v id="$id" '$1 "" == id "" { print $6 }') || last_num=""
-  if [[ -n "$last_num" && "$last_num" != "-" ]]; then
-    report_num="$last_num"
-    if report_num_shared "$last_num"; then
-      report_num="none"
-    elif report_in_tracker "$last_num"; then
-      keep_report=true
-    fi
-    quarantine_attempt_artifacts "rerun-$last_num"
-    keep_report=false
-  fi
+  local report_num last_num last_nums
+  last_nums=$(state_report_nums "$id") || last_nums=""
+  for last_num in $last_nums; do
+    quarantine_report_attempt "rerun-$last_num" "$last_num"
+  done
 
   local reserve_rc=0
   report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries") || reserve_rc=$?

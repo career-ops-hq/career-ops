@@ -148,3 +148,13 @@ test('waiting results of an unfinished row with another report number are not me
     assert.match(out, /offer #1 has an unfinished row for report 006/, unfinished);
   }
 });
+
+test('a retry of an offer with two failed report numbers moves both attempts aside', (t) => {
+  const failed = (num) => row(1, 'failed', 0).replace(/\t-\t-\t-\t0\n$/, `\t${num}\t-\t-\t0\n`);
+  const { root } = run(t, failed('005') + failed('006'), ['--retry-failed'], {
+    'tracker-additions/005-acme.tsv': 'x\n',
+    'tracker-additions/006-acme.tsv': 'x\n',
+  });
+  assert.equal(existsSync(join(root, 'batch', 'tracker-additions', '005-acme.tsv')), false);
+  assert.equal(existsSync(join(root, 'batch', 'tracker-additions', '006-acme.tsv')), false);
+});
