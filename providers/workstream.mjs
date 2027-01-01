@@ -33,23 +33,25 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
 /** @param {any} entry @returns {{ hex: string, slug: string | null } | null} */
 function resolveBoard(entry) {
   if (!entry || typeof entry !== 'object') return null;
-  const raw = typeof entry.api === 'string' && entry.api.trim() ? entry.api : entry.careers_url;
-  if (typeof raw !== 'string') return null;
-  let parsed;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
-    return null;
+  for (const raw of [entry.api, entry.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let parsed;
+    try {
+      parsed = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) continue;
+    const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+    if (host !== 'www.workstream.us' && host !== 'workstream.us') continue;
+    const m = parsed.pathname.match(/^\/j\/([0-9a-f]{8})(?:\/([a-z0-9-]+))?(?:\/|$)/i);
+    if (!m) continue;
+    const hex = m[1].toLowerCase();
+    const slug = m[2] ? m[2].toLowerCase() : null;
+    if (slug === 'positions' || slug === 'locations') return { hex, slug: null };
+    return { hex, slug };
   }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
-  if (host !== 'www.workstream.us' && host !== 'workstream.us') return null;
-  const m = parsed.pathname.match(/^\/j\/([0-9a-f]{8})(?:\/([a-z0-9-]+))?(?:\/|$)/i);
-  if (!m) return null;
-  const hex = m[1].toLowerCase();
-  const slug = m[2] ? m[2].toLowerCase() : null;
-  if (slug === 'positions' || slug === 'locations') return { hex, slug: null };
-  return { hex, slug };
+  return null;
 }
 
 /** Read the company slug from the 301 `/j/<hex>/positions` answers, without following it. */
