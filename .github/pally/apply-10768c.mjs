@@ -1,0 +1,11 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+const FILE = 'web/tests/lib/dealbreaker-skip-row.test.mjs';
+let text = readFileSync(FILE, 'utf8');
+const from = '      assert.ok(rows[0].includes(`Posting: ${SEMI}`), rows[0]);';
+const to = `      const notesCell = rows[0].split('|').map((cell) => cell.trim()).at(-2);
+      assert.equal(notesCell.slice(notesCell.indexOf('Posting: ') + 'Posting: '.length), SEMI);`;
+if (!text.includes(from)) throw new Error('anchor not found');
+if (text.split(from).length !== 2) throw new Error('anchor not unique');
+text = text.replace(from, to);
+writeFileSync(FILE, text);
+console.log('updated semicolon URL assertion');

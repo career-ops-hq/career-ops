@@ -1,11 +1,11 @@
-name: pally-10768b-fix-and-test
+name: pally-10768c-test-and-cleanup
 on:
   push:
     branches: [fix/10740-web-dealbreaker-skip]
 permissions:
   contents: write
 jobs:
-  apply:
+  test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -15,8 +15,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Apply fixes
-        run: node .github/pally/apply-10768b.mjs
+      - name: Adjust URL assertion
+        run: node .github/pally/apply-10768c.mjs
       - name: Root install and related tests
         run: |
           npm install --ignore-scripts --no-audit --no-fund
@@ -30,11 +30,11 @@ jobs:
         run: |
           cd web
           node --experimental-strip-types --test tests/lib/dealbreaker-skip-row.test.mjs tests/lib/run-route-dealbreaker-skip.test.mjs tests/lib/evaluation-gate-outcome.test.mjs tests/lib/gated-evaluation-lifecycle.test.mjs tests/lib/report-persist.test.mjs tests/lib/report-persist-local-jd.test.mjs tests/lib/job-gate.test.mjs tests/lib/run-prompts.test.mjs tests/lib/run-route-local-jd.test.mjs tests/lib/run-route-split-root.test.mjs tests/lib/runs-save-route.test.mjs tests/lib/inbox-skip-core.test.mjs tests/lib/evaluation-instructions-file.test.mjs tests/lib/evaluation-options.test.mjs tests/lib/assistant-console-review.test.mjs
-      - name: Commit and push
+      - name: Commit test tweak and remove temp files
         run: |
           git config user.name "adityajai119"
           git config user.email "139571373+adityajai119@users.noreply.github.com"
-          git rm -q .github/workflows/pally-10768b.yml .github/pally/apply-10768b.mjs
+          git rm -q .github/workflows/pally-10768c.yml .github/pally/apply-10768c.mjs
           git add -A
-          git commit -m "fix: round-trip Posting URLs and guard cross-company JD matches (#10768)"
+          git commit -m "test(web): compare the Posting clause without a URL substring check (#10768)"
           git push origin HEAD:fix/10740-web-dealbreaker-skip
