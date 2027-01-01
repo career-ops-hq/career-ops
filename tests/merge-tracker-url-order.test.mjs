@@ -23,6 +23,8 @@ import { extractCellUrl } from '../tracker-parse.mjs';
 
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |';
 const SEP = '|---|---|---|---|---|---|---|---|---|---|';
+const NO_URL_HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |';
+const NO_URL_SEP = '|---|---|---|---|---|---|---|---|---|';
 const KEYED_URL = 'https://careers.acme.example/jobs/1001';
 const REPORT = (url) => `# Evaluation: Acme\n\n**Score:** 4.0/5 | **URL:** ${url} | **PDF:** not generated\n\n## A. Summary\nA fictional evaluation.\n\n## Job Description (archived verbatim)\nA fictional posting about enterprise software; no candidate data.\n`;
 const quiet = { log() {}, warn() {}, error() {} };
@@ -246,6 +248,54 @@ for (const [label, groups] of [
     }
   });
 }
+
+for (const [label, groups] of [
+  ['K1, U2, K3', [[1], [2], [3]]],
+  ['K3, U2, K1', [[3], [2], [1]]],
+]) {
+  test(`a tracker with no URL column reconciles the keyed re-evaluation (${label})`, async () => {
+    const env = makeRoot(NO_URL_HEADER, NO_URL_SEP);
+    try {
+      const evals = [
+        null,
+        evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+        evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+        evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+      ];
+      await mergeAll(env, groups.map((g) => g.map((n) => evals[n])));
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+      const c = cellsOf(rows[0]);
+      assert.equal(c[2], '2026-12-03', `the keyed re-evaluation date is on the row: ${rows[0]}`);
+      assert.equal(c[5], '4.3/5', `the keyed re-evaluation score is on the row: ${rows[0]}`);
+      assert.ok(c[8].includes('003-acme-2026-12-03.md'), `the keyed re-evaluation report is on the row: ${rows[0]}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('a keyed re-evaluation sequence gives the same row when staged in one batch', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1], evals[2], evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+    const c = cellsOf(rows[0]);
+    assert.equal(c[2], '2026-12-03', `the keyed re-evaluation date is on the row: ${rows[0]}`);
+    assert.equal(c[5], '4.3/5', `the keyed re-evaluation score is on the row: ${rows[0]}`);
+    assert.ok(c[8].includes('003-acme-2026-12-03.md'), `the keyed re-evaluation report is on the row: ${rows[0]}`);
+    assert.equal(urlOf(rows[0]), KEYED_URL, `the keyed URL is on the row: ${rows[0]}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
 
 test('the same report number still updates a row that has no URL', async () => {
   const env = makeRoot();

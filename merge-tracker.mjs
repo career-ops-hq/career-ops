@@ -3206,7 +3206,7 @@ export async function mergeTracker(options = {}) {
           // sequence like K1, U2, K3 gives the same evaluation rows in any
           // merge order. Only Evaluated rows without a URL are reconciled; a
           // submitted row's application is never removed.
-          if (addUrl && dupReason === 'url' && COLMAP.url != null
+          if (addUrl && dupReason === 'url'
               && ISO_DAY_RE.test(additionDay) && ISO_DAY_RE.test(rowDay) && additionDay > rowDay) {
             // The refreshed survivor keeps the identity it already held: a
             // re-evaluation that omits the requisition number or JD reference
@@ -3242,19 +3242,28 @@ export async function mergeTracker(options = {}) {
             const archivedEvaluation = (app) => {
               if (archivedAdditions === null) {
                 archivedAdditions = new Map();
+                const remember = (parsed) => {
+                  if (!parsed) return;
+                  const num = extractReportNum(parsed.report, parsed.notes);
+                  if (num != null && !archivedAdditions.has('n:' + num)) archivedAdditions.set('n:' + num, parsed);
+                  const target = extractTrackerReportLinks(parsed.report, parsed.notes)[0]?.target;
+                  if (target && !archivedAdditions.has('t:' + target)) archivedAdditions.set('t:' + target, parsed);
+                };
                 try {
                   for (const name of readdirSync(MERGED_DIR)) {
                     if (!name.endsWith('.tsv') || name.startsWith('._')) continue;
                     try {
-                      const parsed = parseTsvContent(readFileSync(join(MERGED_DIR, name), 'utf-8'), name, true);
-                      if (!parsed) continue;
-                      const num = extractReportNum(parsed.report, parsed.notes);
-                      if (num != null && !archivedAdditions.has('n:' + num)) archivedAdditions.set('n:' + num, parsed);
-                      const target = extractTrackerReportLinks(parsed.report, parsed.notes)[0]?.target;
-                      if (target && !archivedAdditions.has('t:' + target)) archivedAdditions.set('t:' + target, parsed);
+                      remember(parseTsvContent(readFileSync(join(MERGED_DIR, name), 'utf-8'), name, true));
                     } catch {}
                   }
                 } catch {}
+                // Additions applied earlier in this run are not in merged/ yet
+                // (archiving happens after the loop), so seed their notes here
+                // too; otherwise batch grouping changes the reconciliation.
+                for (const [name, content] of readContents) {
+                  if (name === file || failedAdditions.includes(name) || refusedAdditions.includes(name)) continue;
+                  try { remember(parseTsvContent(content, name, true)); } catch {}
+                }
               }
               const num = extractReportNum(app.report, app.notes);
               if (num != null && archivedAdditions.has('n:' + num)) return archivedAdditions.get('n:' + num);
