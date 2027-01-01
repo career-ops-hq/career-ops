@@ -62,13 +62,13 @@ function toEpochMs(value) {
 }
 
 /**
- * Parse an entry's careers_url / api into its Zoho Recruit host, or null for
- * anything that is not an HTTPS `<tenant>.zohorecruit.<known tld>` URL.
- * @param {any} entry
+ * Parse one candidate URL into its Zoho Recruit host, or null for anything
+ * that is not an HTTPS `<tenant>.zohorecruit.<known tld>` URL.
+ * @param {unknown} value
  * @returns {URL | null}
  */
-function parseZohoUrl(entry) {
-  const raw = str(entry?.careers_url) || str(entry?.api);
+function parseZohoUrlCandidate(value) {
+  const raw = str(value);
   if (!raw) return null;
   let parsed;
   try {
@@ -79,6 +79,19 @@ function parseZohoUrl(entry) {
   if (parsed.protocol !== 'https:') return null;
   if (!ZOHO_HOST_RE.test(parsed.hostname)) return null;
   return parsed;
+}
+
+/**
+ * Parse an entry's careers_url / api into its Zoho Recruit host, or null when
+ * neither field is an HTTPS `<tenant>.zohorecruit.<known tld>` URL. Each
+ * candidate is validated on its own, so an unusable careers_url (malformed,
+ * non-https, or another provider's URL) does not hide a valid api; a valid
+ * careers_url keeps precedence.
+ * @param {any} entry
+ * @returns {URL | null}
+ */
+function parseZohoUrl(entry) {
+  return parseZohoUrlCandidate(entry?.careers_url) || parseZohoUrlCandidate(entry?.api);
 }
 
 /**
