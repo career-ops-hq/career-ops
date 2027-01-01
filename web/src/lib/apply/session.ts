@@ -187,7 +187,7 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
 
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; moved?: boolean; handoffHosts?: string[] };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; moved?: boolean; handoffHosts?: string[]; application?: string; company?: string };
 
 // Which question each field id stands for (askedAs), kept as long as the session:
 // the page may still hold the fields of an earlier read. One list per reader.
@@ -480,6 +480,18 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
 
 export function getSession(id: string): Session | undefined {
   return SESSIONS.get(id);
+}
+
+/**
+ * Remember the tracker row the session was matched to (/api/apply/session's URL
+ * lookup), so prefill, fill and drive resolve the same tailored CV the session
+ * open did. Empty values leave an earlier match in place.
+ */
+export function rememberSessionApplication(id: string, match: { application?: string; company?: string }): void {
+  const s = SESSIONS.get(id);
+  if (!s) return;
+  if (typeof match.application === "string" && match.application.trim()) s.application = match.application.trim();
+  if (typeof match.company === "string" && match.company.trim()) s.company = match.company.trim();
 }
 
 /** Put the ids of these fields on the controls that ask their questions now. The
