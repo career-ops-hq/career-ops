@@ -127,7 +127,7 @@ try {
 
   // ── 2. doctor.mjs, the reproduction from the issue ─────────────────────────
   function runDoctor(args, profileEnv) {
-    const env = { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '' };
+    const env = { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' };
     if (profileEnv === undefined) delete env.CAREER_OPS_PROFILE;
     else env.CAREER_OPS_PROFILE = profileEnv;
     const r = spawnSync(NODE, [join(ROOT, 'doctor.mjs'), ...args], { cwd: scratch, encoding: 'utf-8', timeout: 60000, env });
@@ -166,7 +166,7 @@ try {
   mkdirSync(envRoot, { recursive: true });
   writeFileSync(join(envRoot, '.env'), `CAREER_OPS_PROFILE=${namedProfile}\n`, 'utf-8');
   const runDoctorEnvFile = (args, cli) => {
-    const env = { ...process.env, CAREER_OPS_ROOT: envRoot, CAREER_OPS_DATA_DIR: '' };
+    const env = { ...process.env, CAREER_OPS_ROOT: envRoot, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' };
     delete env.CAREER_OPS_PROFILE;
     if (cli) env.CAREER_OPS_CLI = cli; else delete env.CAREER_OPS_CLI;
     const r = spawnSync(NODE, [join(ROOT, 'doctor.mjs'), ...args], { cwd: scratch, encoding: 'utf-8', timeout: 60000, env });
@@ -203,7 +203,7 @@ try {
   writeFileSync(join(bothRoot, 'config', 'profile.yml'), 'candidate:\n  full_name: Root\n', 'utf-8');
   writeFileSync(join(bothRoot, '.env'), `CAREER_OPS_PROFILE=${namedProfile}\n`, 'utf-8');
   const runDoctorBoth = (args) => {
-    const env = { ...process.env, CAREER_OPS_ROOT: bothRoot, CAREER_OPS_DATA_DIR: '' };
+    const env = { ...process.env, CAREER_OPS_ROOT: bothRoot, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' };
     delete env.CAREER_OPS_PROFILE;
     const r = spawnSync(NODE, [join(ROOT, 'doctor.mjs'), ...args], { cwd: scratch, encoding: 'utf-8', timeout: 60000, env });
     if (r.error) throw r.error;

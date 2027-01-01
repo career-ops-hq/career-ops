@@ -15,7 +15,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { splitQuestions, wordCapFrom, sanitizeQuestions, MAX_QUESTIONS } from "../../src/lib/apply/questions.mjs";
+import { splitQuestions, wordCapFrom, sanitizeQuestions, MAX_QUESTIONS, MAX_QUESTION_CHARS, MAX_ANSWER_CHARS, MAX_ANSWERS_BODY_BYTES } from "../../src/lib/apply/questions.mjs";
 
 test("a blank-line-separated paste keeps each multi-line question whole", () => {
   const paste = "Describe a workflow you changed using AI.\nUnder 150 words.\n\nWhy us?";
@@ -109,4 +109,18 @@ test("maxWords is omitted, not set to undefined, when the question states no cap
   // differently from an absent one across the JSON round trip.
   const [q] = sanitizeQuestions([{ question: "Why us?", answer: "" }]);
   assert.ok(!("maxWords" in q));
+});
+
+test("the /api/answers body cap fits a full question list at its kept length", () => {
+  const big = "é".repeat(MAX_ANSWER_CHARS);
+  const questions = Array.from({ length: MAX_QUESTIONS }, () => ({ question: "ü".repeat(MAX_QUESTION_CHARS), answer: big }));
+  const body = JSON.stringify({ n: "001", questions, draft: false, cliId: "claude", state: "drafted" });
+  assert.ok(Buffer.byteLength(body, "utf8") <= MAX_ANSWERS_BODY_BYTES);
+  assert.ok(Buffer.byteLength(body, "utf8") > 1024 * 1024, "the 1 MiB default would refuse this body");
+});
+
+test("the /api/answers body cap fits a full list of escaped control characters", () => {
+  const questions = Array.from({ length: MAX_QUESTIONS }, () => ({ question: "q".repeat(MAX_QUESTION_CHARS), answer: "\u0001".repeat(MAX_ANSWER_CHARS) }));
+  const body = JSON.stringify({ n: "001", questions, draft: false, cliId: "claude", state: "drafted" });
+  assert.ok(Buffer.byteLength(body, "utf8") <= MAX_ANSWERS_BODY_BYTES);
 });

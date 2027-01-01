@@ -152,7 +152,7 @@ export function LogDialog({
               className={cn(inputCls, "mt-1 resize-none")}
             />
           </label>
-          {error && <p className="text-xs text-red-500">{error}</p>}
+          {error && <p role="alert" className="break-words text-xs text-red-500">{error}</p>}
           <div className="flex justify-end gap-2 pt-1">
             <button type="button" onClick={onClose} className="rounded-md px-3 py-2 text-sm text-muted transition hover:text-foreground">
               {t("Cancel")}

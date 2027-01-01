@@ -1,0 +1,86 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { payRecord, providerPay, clearsFloor, paySourceOf, periodOriginal } from '../lib/pay-record.mjs';
+
+const fields = (o) => ({ comp_min: 100000, comp_max: 140000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated', ...o });
+
+test('posted range: annual base, exact, source is the JD even when a law forced the disclosure', () => {
+  for (const comp_source of ['jd_stated', 'jd_transparency_law']) {
+    const r = payRecord(fields({ comp_source }), { text: '$100,000 - $140,000 per year' });
+    assert.equal(r.pay_source, 'posted range in the JD');
+    assert.equal('pay_confidence' in r, false);
+    assert.deepEqual([r.pay_min, r.pay_max, r.pay_mid, r.period_original, r.pay_type], [100000, 140000, 120000, 'year', 'base']);
+    assert.equal(r.pay_raw, '$100,000 - $140,000 per year');
+  }
+  assert.equal(paySourceOf('jd_stated', 'The pay transparency disclosure for this role: $1-$2'), 'pay-transparency disclosure on the posting');
+});
+
+test('hourly is x2080 with assumptions flagged; the original period is kept', () => {
+  const r = payRecord(fields({ comp_min: 59, comp_max: 89, comp_period: 'hour' }), { text: '$59 - $89 per hour' });
+  assert.deepEqual([r.pay_min, r.pay_max, r.period_original], [122720, 185120, 'hour']);
+  assert.equal(periodOriginal('$9,000 per month', 'year'), 'month');
+  assert.equal(periodOriginal('$2,000 weekly', 'year'), 'week');
+  assert.equal(periodOriginal('$500 per day', 'year'), 'day');
+});
+
+test('one-sided ranges keep the missing side null', () => {
+  const upTo = payRecord(fields({ comp_min: null, comp_max: 150000 }), { text: 'up to $150,000' });
+  assert.deepEqual([upTo.pay_min, upTo.pay_max, upTo.pay_mid], [null, 150000, null]);
+  const from = payRecord(fields({ comp_min: 120000, comp_max: null }), { text: 'starting at $120,000' });
+  assert.deepEqual([from.pay_min, from.pay_max, from.pay_mid], [120000, null, null]);
+});
+
+test('types, estimates and absent pay', () => {
+  assert.equal(payRecord(fields({ comp_type: 'ote' }), { text: '$100k-$140k OTE' }).pay_type, 'OTE');
+  assert.equal(payRecord(fields({ comp_type: 'total' }), { text: '' }).pay_type, 'total comp');
+  assert.equal(payRecord(fields(), { text: '$100k-$140k plus annual bonus' }).pay_type, 'base+bonus');
+  assert.equal(payRecord(fields({ comp_source: 'estimate' }), { text: '' }), null);
+  assert.equal(payRecord(fields({ comp_source: 'none', comp_min: null, comp_max: null }), { text: 'competitive' }), null);
+});
+
+test('currency: pay stays in the posting currency, USD is separate and dated', () => {
+  const r = payRecord(fields({ comp_currency: 'CAD' }), { text: 'C$100,000 - C$140,000', derivedOn: '2026-10-22' });
+  assert.equal(r.pay_currency, 'CAD');
+  assert.equal(r.pay_min, 100000);
+  assert.equal(r.pay_usd_min, 72000);
+  assert.deepEqual([r.pay_fx_source, r.pay_fx_date], ['static table', '2026-10-22']);
+});
+
+test('floor check: posted pay is judged on pay_max, other pay on pay_mid; unknown is null', () => {
+  const posted = payRecord(fields({ comp_min: 150000, comp_max: 200000 }), { text: '' });
+  assert.equal(clearsFloor(posted, 180000), true);
+  assert.equal(clearsFloor(posted, 210000), false);
+  const est = payRecord(fields({ comp_source: 'estimate', comp_min: 150000, comp_max: 200000 }), { text: '' });
+  assert.equal(clearsFloor(est, 180000), null);
+  const floorOnly = payRecord(fields({ comp_min: 120000, comp_max: null }), { text: '' });
+  assert.equal(clearsFloor(floorOnly, 100000), true);
+  assert.equal(clearsFloor(floorOnly, 150000), null);
+  assert.equal(clearsFloor(null, 100000), null);
+});
+
+test('provider pay is read from an ATS salary object', () => {
+  assert.equal(providerPay({ min: '95000', max: '125000', currency: 'USD' }).pay_mid, 110000);
+});
+
+test('an unknown posting currency is not recorded as USD', () => {
+  const r = payRecord(fields({ comp_currency: null, comp_min: 100000, comp_max: 140000 }), { text: '100000-140000' });
+  assert.deepEqual([r.pay_min, r.pay_max], [100000, 140000]);
+  assert.equal(r.pay_currency, '');
+  assert.deepEqual([r.pay_usd_min, r.pay_usd_max, r.pay_usd_mid], [null, null, null]);
+  assert.equal(r.pay_fx_source, '');
+  assert.equal(clearsFloor(r, 120000), null);
+});
+
+test('provider pay carries USD bounds for a known currency', () => {
+  const usd = providerPay({ min: '95000', max: '125000', currency: 'USD' });
+  assert.deepEqual([usd.pay_usd_min, usd.pay_usd_max, usd.pay_usd_mid], [95000, 125000, 110000]);
+  assert.equal(clearsFloor(usd, 110000), true);
+  assert.equal(clearsFloor(usd, 130000), false);
+  const cad = providerPay({ min: 100000, max: 140000, currency: 'CAD' }, { derivedOn: '2026-10-22' });
+  assert.deepEqual([cad.pay_usd_min, cad.pay_usd_max], [72000, 100800]);
+  assert.deepEqual([cad.pay_fx_source, cad.pay_fx_date], ['static table', '2026-10-22']);
+  const unknown = providerPay({ min: 100000, max: 140000, currency: '' });
+  assert.deepEqual([unknown.pay_usd_min, unknown.pay_usd_max], [null, null]);
+  const floor = providerPay({ min: 120000, currency: 'USD' });
+  assert.deepEqual([floor.pay_usd_min, floor.pay_usd_max, floor.pay_usd_mid], [120000, null, null]);
+});

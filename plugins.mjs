@@ -32,12 +32,13 @@ import {
 import { loadRegistry, findInRegistry, classifySource, sourceBadge, successorFor } from './plugins/_registry.mjs';
 import { readLock, readLockForUpdate, writeLockEntry, removeLockEntry, hashPluginTree, consentSurface } from './plugins/_lock.mjs';
 import { installFromRepo, scaffoldNew, parseRepoArg } from './plugin-install.mjs';
-import { appendToPipeline, appendToScanHistory, PORTALS_PATH } from './scan.mjs';
+import { appendToPipeline, appendToScanHistory, saveOrWarn, safePostingUrl, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { canonicalJobKey } from './url-key.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
+import { entryLocalRef, entryUrl, pipelineEntries, pipelineUrls } from './lib/pipeline-md.mjs';
 import { resolveColumns, parseTrackerRow, isHeaderRow, isSeparatorRow } from './tracker-parse.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
@@ -50,7 +51,7 @@ const APPLICATIONS_PATH = resolveTrackerPath(DATA_ROOT);
 // lane is honored by the de-dup read, the export snapshot, the write and the
 // log line alike (#6353). Passed to appendToPipeline() explicitly rather than
 // left to its default, so all four always agree on one file.
-const PIPELINE_PATH = process.env.CAREER_OPS_PIPELINE || path.join(DATA_ROOT, 'data', 'pipeline.md');
+const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 const PIPELINE_LABEL = process.env.CAREER_OPS_PIPELINE ? PIPELINE_PATH : 'data/pipeline.md';
 
 // A misbehaving plugin's stray rejection should be attributed and not silently
@@ -113,11 +114,7 @@ function trackerSnapshotRows(md) {
 
 /** URLs already present in the pipeline (data/pipeline.md or the CAREER_OPS_PIPELINE lane), for additive de-duplication. */
 function existingPipelineUrls() {
-  const urls = new Set();
-  if (!existsSync(PIPELINE_PATH)) return urls;
-  const text = readFileSync(PIPELINE_PATH, 'utf8');
-  for (const m of text.matchAll(/- \[[ xX]\]\s+(\S+)/g)) urls.add(m[1]);
-  return urls;
+  return new Set(existsSync(PIPELINE_PATH) ? pipelineUrls(readFileSync(PIPELINE_PATH, 'utf8')) : []);
 }
 
 /** portals.yml, for its title_filter and location_filter. An unreadable file stops the run, as in scan.mjs. */
@@ -183,8 +180,10 @@ function buildSnapshot() {
     ? trackerSnapshotRows(readFileSync(APPLICATIONS_PATH, 'utf8')) : [];
   // pipeline.md uses a checklist format (`- [ ] url`), not a markdown table.
   const pipeline = existsSync(PIPELINE_PATH)
-    ? [...readFileSync(PIPELINE_PATH, 'utf8').matchAll(/- \[[ xX]\]\s+(\S+)/g)]
-        .map(m => Object.freeze({ url: m[1] }))
+    ? pipelineEntries(readFileSync(PIPELINE_PATH, 'utf8'))
+        .map(entry => entryUrl(entry) ?? entryLocalRef(entry))
+        .filter(Boolean)
+        .map(url => Object.freeze({ url }))
     : [];
   return Object.freeze({
     applications: Object.freeze(applications),
@@ -301,12 +300,16 @@ async function cmdRun(args) {
     console.log(`${id} ${hook}: ${found.length} found, ${jobs.length} new${skipped ? ` (skipped: ${skipped})` : ''}.`);
     if (dryRun) { jobs.slice(0, 20).forEach(j => console.log(`  • ${j.title} — ${j.url}`)); console.log('(--dry-run: pipeline not written)'); return; }
     if (jobs.length) {
-      await appendToPipeline(jobs, { pipelinePath: PIPELINE_PATH });
+      const added = await appendToPipeline(jobs, { pipelinePath: PIPELINE_PATH });
       // Recorded so the next ingest, and every scanner, sees these as known.
       // Only postings: an interview event in scan-history would read as a
       // scanned job everywhere scan-history is counted.
-      if (manifest.jobPostings) await appendToScanHistory(jobs, localToday(), 'added');
-      console.log(`→ Appended ${jobs.length} to ${PIPELINE_LABEL}. Run /career-ops pipeline to evaluate.`);
+      if (manifest.jobPostings) await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(jobs, localToday(), 'added'));
+      // Fewer rows than jobs: another scan added some first, or a link was refused.
+      const unsafe = jobs.filter(j => !safePostingUrl(j.url)).length;
+      const already = jobs.length - unsafe - added;
+      const left = [already && `${already} already there`, unsafe && `${unsafe} dropped: no safe http(s) URL`].filter(Boolean).join(', ');
+      console.log(`→ Appended ${added} to ${PIPELINE_LABEL}${left ? ` (${left})` : ''}. Run /career-ops pipeline to evaluate.`);
     }
     return;
   }
@@ -322,7 +325,10 @@ async function cmdRun(args) {
     exitIfPluginDidNotRun(results, id, 'export');
     let failed = false;
     for (const r of results) {
-      if (r.ok) console.log(`${r.id} export: pushed ${r.result?.pushed ?? 0} record(s).`);
+      // A dry run's count is what would be pushed: nothing left the machine.
+      if (r.ok) console.log(dryRun
+        ? `${r.id} export: would push ${r.result?.pushed ?? 0} record(s) (--dry-run: nothing pushed).`
+        : `${r.id} export: pushed ${r.result?.pushed ?? 0} record(s).`);
       else {
         console.error(`${r.id} export failed: ${r.error}`);
         failed = true;
@@ -338,7 +344,7 @@ async function cmdRun(args) {
     exitIfPluginDidNotRun(results, id, 'notify');
     let failed = false;
     for (const r of results) {
-      if (r.ok) console.log(`${r.id} notify: sent.`);
+      if (r.ok) console.log(dryRun ? `${r.id} notify: checked (--dry-run: nothing sent).` : `${r.id} notify: sent.`);
       else {
         console.error(`${r.id} notify failed: ${r.error}`);
         failed = true;
@@ -431,12 +437,24 @@ export function parsePluginConfig(raw, file) {
   if (typeof cfg !== 'object' || Array.isArray(cfg)) {
     throw new Error(`${file} does not contain a YAML mapping — refusing to overwrite it. Nothing was changed.`);
   }
+  if (Object.hasOwn(cfg, 'plugins') && cfg.plugins != null) {
+    const isMapping = value => value !== null && typeof value === 'object'
+      && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+    if (!isMapping(cfg.plugins)) {
+      throw new Error(`${file}: plugins must be a YAML mapping — refusing to overwrite it. Nothing was changed.`);
+    }
+    for (const [id, entry] of Object.entries(cfg.plugins)) {
+      if (entry != null && !isMapping(entry)) {
+        throw new Error(`${file}: plugins.${id} must be a YAML mapping — refusing to overwrite it. Nothing was changed.`);
+      }
+    }
+  }
   return cfg;
 }
 
 /**
  * Why `list` and `run` stop. Scan keeps loadPluginConfig's fail-open read.
- * Null when the file is absent, empty, or a YAML mapping.
+ * Null when the file is absent, empty, or has valid plugin mappings.
  * @param {string|null} raw
  * @param {string} [file]
  * @returns {string|null}
@@ -449,7 +467,7 @@ export function pluginConfigListError(raw, file = 'config/plugins.yml') {
   } catch (err) {
     const first = String(err.message).split('\n')[0];
     const yaml = first.match(/valid YAML \((.*)\) —/);
-    const detail = yaml ? yaml[1] : (first.includes('YAML mapping') ? 'the file is not a YAML mapping' : first);
+    const detail = yaml ? yaml[1] : first.slice(file.length).replace(/^: ?/, '').split(' — ')[0].trim();
     return `${file}: ${detail}. A broken file is not the same as every plugin being off. Fix ${file}, then run: node plugins.mjs list`;
   }
 }
@@ -483,8 +501,8 @@ export function setPluginEnabled(root, id, on, settings) {
     if (err?.code !== 'ENOENT') throw err;
   }
   const cfg = parsePluginConfig(raw, file);
-  if (!cfg.plugins || typeof cfg.plugins !== 'object') cfg.plugins = {};
-  const prev = (cfg.plugins[id] && typeof cfg.plugins[id] === 'object') ? cfg.plugins[id] : {};
+  if (!Object.hasOwn(cfg, 'plugins') || cfg.plugins == null) cfg.plugins = {};
+  const prev = Object.hasOwn(cfg.plugins, id) ? cfg.plugins[id] : {};
   cfg.plugins[id] = { ...prev, ...(settings || {}), enabled: on };
   mkdirSync(path.join(root, 'config'), { recursive: true });
   const text = '# career-ops plugin activation — see config/plugins.example.yml\n' + yaml.dump(cfg);
@@ -710,6 +728,8 @@ function cmdEnable(args) {
     console.log(`\n  This grants the capabilities above. To confirm, run:\n    node plugins.mjs enable ${id} --confirm\n`);
     return;
   }
+  const problem = readPluginConfigListError(DATA_ROOT);
+  if (problem) throw new Error(problem);
   const tree = hashPluginTree(m.dir);
   writeLockEntry(DATA_ROOT, id, {
     source: source === 'bundled' ? 'bundled' : 'local',
@@ -763,6 +783,11 @@ function cmdRemove(args) {
     }
   }
   if (!ID_RE.test(id)) { console.error(`✗ Invalid plugin id ${JSON.stringify(id)} (need ^[a-z0-9][a-z0-9-]*$)`); process.exit(1); }
+  // Refuse a torn lock before changing activation, just as before removal.
+  readLockForUpdate(DATA_ROOT, ROOT);
+  // Retire the shared activation switch before exposing a bundled fallback.
+  // A malformed file must leave the installation and its pin untouched.
+  setEnabled(id, false);
   // Order matters twice over. The pin must outlive anything that could still
   // load the files, or a plugin run in that gap would repin tampered files as
   // new. And a failed step must leave remove runnable again. So the folder is
@@ -801,19 +826,7 @@ function cmdRemove(args) {
     console.error(`✗ could not delete ${hidden}: ${err.message}\n  The plugin is already unloadable and unpinned; fix the folder and run remove again.`);
     process.exit(1);
   }
-  // The files and the lock entry are already gone, so a config problem must not
-  // fail the command — but it must not be invisible either. This catch used to
-  // swallow nothing worth seeing; now it can catch a real, actionable one, and
-  // a user told "disabled" while the config still says enabled: true has been
-  // told the wrong thing.
-  let disabled = true;
-  try {
-    setEnabled(id, false);
-  } catch (err) {
-    disabled = false;
-    console.error(`⚠ ${id} was removed, but config/plugins.yml could not be updated: ${err.message}`);
-  }
-  console.log(`✓ Removed ${id} (plugins.local + lock${disabled ? ' + disabled' : ''}).`);
+  console.log(`✓ Removed ${id} (plugins.local + lock + disabled).`);
 }
 
 function cmdNew(args) {
@@ -852,6 +865,10 @@ async function cmdAdd(args) {
   } catch (err) {
     console.error(`✗ ${err.message}`);
     process.exit(1);
+  }
+  if (confirm) {
+    const problem = readPluginConfigListError(DATA_ROOT);
+    if (problem) throw new Error(problem);
   }
   console.log(`Cloning ${url} @ ${String(useSha).slice(0, 10)} …`);
   let installed;

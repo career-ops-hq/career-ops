@@ -37,7 +37,7 @@ it with no build step and no `@/` alias loader. See `tracker-table.mjs`,
 you want to assert.
 
 ```
-npm test          # node --test "tests/**/*.test.mjs"
+npm test          # node --experimental-strip-types --test "tests/**/*.test.mjs"
 npm run typecheck # tsc --noEmit
 npm run dev       # the app, reading the sibling career-ops files
 ```
@@ -55,5 +55,4 @@ stays coherent. That is a routing decision, not a judgement on the work.
 
 This app runs a recent Next.js whose APIs and conventions may differ from your
 training data: read the relevant guide in `node_modules/next/dist/docs/` before
-writing code. `agentRules: false` in `next.config.mjs` stops `next dev` from
-rewriting this file.
+writing code. `next.config.mjs` stops `next dev` from rewriting this file.

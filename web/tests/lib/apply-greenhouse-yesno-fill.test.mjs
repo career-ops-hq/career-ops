@@ -32,7 +32,7 @@ function recordingSession() {
         isChecked: async () => false,
       };
       return {
-        count: async () => 0,
+        count: async () => (selector.includes("password") ? 0 : 1),
         first: () => control,
         allInnerTexts: async () => (selector.includes("select__menu") ? ["Engineering"] : []),
         nth: (index) => ({ click: async () => { calls.push({ selector, method: "optionClick", index }); } }),
@@ -41,7 +41,7 @@ function recordingSession() {
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
   const page = {
-    screenshot: async () => Buffer.from("fixture"),
+    on() {}, off() {}, screenshot: async () => Buffer.from("fixture"),
     frames: () => [frame],
     waitForTimeout: async () => {},
     keyboard: { insertText: async () => {}, press: async () => {} },

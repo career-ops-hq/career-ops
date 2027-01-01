@@ -8,14 +8,38 @@
  * and calls in here with careerOpsRoot().
  *
  * The marker constants are exported rather than duplicated. rememberFact() in
- * career-ops.ts is the only WRITER of the managed block and needs them to know
- * where to append and how to dedupe: one definition, two consumers.
+ * career-ops.ts is the only WRITER of the managed block. It creates the block
+ * with them and finds it again with findNotesBlock(), which is here too.
  */
 import fs from "node:fs";
 import path from "node:path";
 
 export const NOTES_START = "<!-- co-web-notes:start -->";
 export const NOTES_END = "<!-- co-web-notes:end -->";
+
+/**
+ * The managed block: `start` is where its start marker's line begins, `end`
+ * where its end marker's line begins, which is where the next note goes.
+ *
+ * A marker counts only when it is alone on its line. A saved note is one line
+ * that starts with "- ", so a note that quotes a marker is never taken for one.
+ * The end belongs to the nearest start above it: when an older block's end
+ * marker is gone, the user's own text after that block is not part of this one.
+ *
+ * @param {string} md
+ * @returns {{ start: number, end: number } | null} null when there is no whole block
+ */
+export function findNotesBlock(md) {
+  let start = -1;
+  let at = 0;
+  for (const line of md.split("\n")) {
+    const text = line.trim();
+    if (text === NOTES_START) start = at;
+    else if (text === NOTES_END && start !== -1) return { start, end: at };
+    at += line.length + 1;
+  }
+  return null;
+}
 
 /** The CANONICAL user-customization file the CLI/TUI reads. */
 export function profilePath(root) {

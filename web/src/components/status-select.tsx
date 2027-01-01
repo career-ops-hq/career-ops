@@ -22,7 +22,7 @@ type StatusSelectProps = {
   onSaved?: (status: string, restoreFocus: boolean) => void;
   // Set when this row unmounted during an earlier save. Pending keeps the
   // chosen status on screen. Failed is the error the unmounted editor could
-  // not show.
+  // not show, or a status key that was refused during another save.
   heldSave?: { phase: "pending"; status: string } | { phase: "failed"; error: string };
   onHeldSave?: (event: { type: "start"; status: string } | { type: "fail"; error: string } | { type: "clear" }) => void;
 };
@@ -77,7 +77,8 @@ function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, h
   const heldPending = heldSave?.phase === "pending" ? heldSave.status : "";
   const heldError = heldSave?.phase === "failed" ? heldSave.error : "";
   const savingNow = busy || heldPending !== "";
-  const errorShown = error || heldError;
+  // The hold also gets this editor's own errors, so it is never the older one.
+  const errorShown = heldError || error;
 
   function cancel() {
     if (saving.current || heldPending) return;

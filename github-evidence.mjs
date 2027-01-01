@@ -1127,11 +1127,11 @@ export function summarizeDocuments({
   };
 }
 
-const OWN_REPOS_QUERY = 'query($login: String!, $first: Int!) { repositoryOwner(login: $login) { '
+export const OWN_REPOS_QUERY = 'query($login: String!, $first: Int!) { repositoryOwner(login: $login) { '
   + 'repositories(first: $first, ownerAffiliations: OWNER, isFork: false, orderBy: {field: PUSHED_AT, direction: DESC}) { '
   + 'totalCount nodes { nameWithOwner isPrivate isFork isEmpty defaultBranchRef { name } } } } }';
 
-const jsonOrNull = (s) => {
+export const jsonOrNull = (s) => {
   try { return JSON.parse(s); } catch { return null; }
 };
 const boolOrNull = (v) => (typeof v === 'boolean' ? v : null);
@@ -1405,6 +1405,6 @@ export function runCli({
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true, rejectPositionals: true });
   process.exitCode = runCli({ args });
 }

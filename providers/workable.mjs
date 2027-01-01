@@ -116,7 +116,9 @@ function assertWorkableUrl(url) {
   } catch {
     throw new Error(`workable: invalid URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:') throw new Error(`workable: URL must use HTTPS: ${url}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    throw new Error(`workable: URL must use HTTPS on default port without credentials: ${url}`);
+  }
   if (!ALLOWED_WORKABLE_HOSTS.has(parsed.hostname)) {
     throw new Error(`workable: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_WORKABLE_HOSTS].join(', ')}`);
   }
@@ -140,7 +142,7 @@ export function resolveWorkableSlug(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:') return null;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return null;
   if (parsed.hostname !== 'apply.workable.com') return null;
   const segs = parsed.pathname.split('/').filter(Boolean);
   const first = segs[0]?.toLowerCase();
@@ -419,8 +421,8 @@ export function parseWorkableMarkdown(text, companyName) {
     const title = cols.slice(1, detailsIdx - 5).join(' | ');
     if (!title || title === 'Title') continue;
     const location = cols[detailsIdx - 4] || '';
-    const urlMatch = line.match(/\[View\]\(([^)]+)\)/);
-    let url = urlMatch ? urlMatch[1] : '';
+    const urlMatch = cols[detailsIdx].match(/\[View\]\(([^)]+)\)/);
+    let url = urlMatch ? urlMatch[1].trim() : '';
     if (url.endsWith('.md')) url = url.slice(0, -3);
     if (!url) continue;  // skip rows with no resolvable URL (e.g., malformed [View] link)
 
@@ -507,10 +509,15 @@ export function feedCountryName(code) {
  * The text of one child element of a feed `<job>`: its CDATA sections joined,
  * any text outside them entity-decoded, trimmed. Empty when the element is
  * absent.
+ *
+ * `trim: false` returns the raw value: the Level provider's posting id reads
+ * through this untrimmed, because the identity must never be trimmed — a
+ * padded id is unusable, not a clean id with whitespace removed.
  * @param {string} block
  * @param {string} name
+ * @param {{ trim?: boolean }} [opts]
  */
-export function readFeedField(block, name) {
+export function readFeedField(block, name, { trim = true } = {}) {
   const open = `<${name}>`;
   const start = block.indexOf(open);
   if (start === -1) return '';
@@ -530,7 +537,7 @@ export function readFeedField(block, name) {
     pos = next;
     if (!block.startsWith('<![CDATA[', pos)) break; // the closing tag, or markup the feed does not use
   }
-  return out.trim();
+  return trim ? out.trim() : out;
 }
 
 /**
@@ -632,6 +639,8 @@ export function createFeedJobSplitter(onBlock) {
  * none of its rows is older than `cutoffMs`: the posting's date is its oldest
  * row. A row with no date counts only with `includeUndated`. Every employer
  * in the feed is returned, with no postings when none was kept.
+ * When `domainFilter` is enabled, one match bit per employer records evidence
+ * before either filter drops a row; rejected titles and bodies are not kept.
  *
  * Throws, so the caller keeps nothing from a bad read, when the response is
  * not the feed (no `<source>` root), when it ends before `</source>` (a body
@@ -643,6 +652,7 @@ export function createFeedJobSplitter(onBlock) {
  *   cutoffMs: number,
  *   includeUndated?: boolean,
  *   titleFilter: (title: string, companySlug?: string) => boolean,
+ *   domainFilter?: ((title: string) => boolean)|null,
  *   fetchStream?: typeof fetchTextStream,
  *   timeoutMs?: number,
  *   maxBytes?: number,
@@ -651,7 +661,7 @@ export function createFeedJobSplitter(onBlock) {
  * @returns {Promise<{ companies: Array<{ company: string, website: string, jobs: any[] }>, stats: { rows: number, keptRows: number, postings: number, staleRows: number, undatedRows: number, bytes: number } }>}
  */
 export async function loadWorkableFeed({
-  cutoffMs, includeUndated = false, titleFilter,
+  cutoffMs, includeUndated = false, titleFilter, domainFilter = null,
   fetchStream = fetchTextStream,
   timeoutMs = WORKABLE_FEED_TIMEOUT_MS, maxBytes = WORKABLE_FEED_MAX_BYTES,
   maxKeptRows = WORKABLE_FEED_MAX_KEPT_ROWS,
@@ -662,14 +672,22 @@ export async function loadWorkableFeed({
   const stale = new Set();
   const stats = { rows: 0, keptRows: 0, postings: 0, staleRows: 0, undatedRows: 0, bytes: 0 };
   let held = 0;
-  /** @type {Map<string, string>} every employer in the feed → its website */
+  /** @type {Map<string, { website: string, domainMatched: boolean }>} */
   const employers = new Map();
 
   const splitter = createFeedJobSplitter((block) => {
     stats.rows++;
     const row = feedRowToWidgetRow(block);
     if (!row || !row.company) return;
-    if (!employers.get(row.company)) employers.set(row.company, row.website);
+    let employer = employers.get(row.company);
+    if (!employer) {
+      employer = { website: row.website, domainMatched: false };
+      employers.set(row.company, employer);
+    } else if (!employer.website) {
+      employer.website = row.website;
+    }
+    if (!safeJobUrl(row.shortlink)) return;
+    if (domainFilter && !employer.domainMatched && domainFilter(row.title)) employer.domainMatched = true;
     if (!titleFilter(row.title, row.company)) return;
     const key = row.shortlink;
     if (row._postedMs === null) {
@@ -714,12 +732,13 @@ export async function loadWorkableFeed({
   // Every employer in the feed is a board, an empty one when none of its
   // postings passed, as every tenant of a directory is for the other sources.
   const companies = [];
-  for (const [company, website] of employers) {
+  for (const [company, { website, domainMatched }] of employers) {
     const rows = rowsByCompany.get(company) ?? [];
     // Oldest row first: parseWorkableWidget takes a posting's date from the
     // first row it sees for that URL.
     rows.sort((a, b) => (a._postedMs ?? Infinity) - (b._postedMs ?? Infinity));
     const jobs = parseWorkableWidget({ jobs: rows }, company);
+    if (domainMatched) Object.assign(jobs, { workableDomainMatched: true });
     stats.postings += jobs.length;
     companies.push({ company, website, jobs });
   }

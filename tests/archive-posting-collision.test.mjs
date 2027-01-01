@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pass, fail } from './helpers.mjs';
+import { findCaptureForUrl } from '../jd-capture.mjs';
 const root = mkdtempSync(join(tmpdir(), 'career-ops-capture-collision-'));
 const previousRoot = process.env.CAREER_OPS_ROOT;
 process.env.CAREER_OPS_ROOT = root;
@@ -48,8 +49,115 @@ try {
     assert.equal(readdirSync(join(root, 'jds')).length, 7);
     for (const result of concurrent) assert.equal(read(result), firstBytes);
   });
+  // An older publisher can claim the destination without taking a directory lock.
+  const realRename = fs.renameSync;
+  const realLink = fs.linkSync;
+  let claimed;
+  const compete = publish => (source, target) => {
+    if (!claimed && target.endsWith('.pdf')) {
+      fs.writeFileSync(target, 'older capture', { flag: 'wx' });
+      claimed = target;
+    }
+    return publish(source, target);
+  };
+  fs.renameSync = compete(realRename);
+  fs.linkSync = compete(realLink);
+  syncBuiltinESMExports();
+  try {
+    const result = await capture(urls[0]);
+    check('a destination claimed at publication keeps its original bytes', () => {
+      assert.equal(readFileSync(claimed, 'utf8'), 'older capture');
+      assert.equal(read(result), firstBytes);
+    });
+  } finally {
+    fs.renameSync = realRename;
+    fs.linkSync = realLink;
+    syncBuiltinESMExports();
+  }
+
+  for (const code of ['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV']) {
+    const url = `https://boards.greenhouse.io/fictional/jobs/${code}`;
+    fs.linkSync = () => { throw Object.assign(new Error(code), { code }); };
+    const published = [];
+    fs.renameSync = (source, target) => {
+      assert.equal(fs.existsSync(target), false);
+      assert.equal(readFileSync(source, 'utf8'), firstBytes);
+      published.push(target);
+      return realRename(source, target);
+    };
+    syncBuiltinESMExports();
+    try {
+      const results = await Promise.all([capture(url), capture(url)]);
+      check(`${code}: concurrent captures publish complete, discoverable PDFs`, () => {
+        assert.equal(new Set(published).size, 2);
+        const found = findCaptureForUrl(join(root, 'jds'), url);
+        for (const result of results) {
+          assert.ok(found.candidates.includes(result.filename));
+          assert.equal(read(result), firstBytes);
+        }
+        assert.equal(read(first), firstBytes);
+        assert.equal(readdirSync(join(root, 'jds')).some(name => name.endsWith('.tmp')), false);
+      });
+    } finally {
+      fs.linkSync = realLink;
+      fs.renameSync = realRename;
+      syncBuiltinESMExports();
+    }
+  }
+
+  let existing;
+  fs.linkSync = (source, target) => {
+    const [, token] = source.match(/\.capture-(\d+)\.tmp$/);
+    existing = target.replace(/\.pdf$/, `-${token}.pdf`);
+    fs.writeFileSync(existing, 'previous snapshot', { flag: 'wx' });
+    throw Object.assign(new Error('unsupported'), { code: 'ENOTSUP' });
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(capture(urls[0]), { code: 'ENOTSUP' });
+    check('fallback refuses to replace an existing capture', () => {
+      assert.equal(readFileSync(existing, 'utf8'), 'previous snapshot');
+    });
+  } finally {
+    fs.linkSync = realLink;
+    syncBuiltinESMExports();
+  }
+
+  const lockDir = join(root, 'jds', '.posting-capture.lock');
+  fs.mkdirSync(lockDir);
+  fs.writeFileSync(join(lockDir, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'released' }));
+  const recovered = await capture(urls[0]);
+  check('a leftover capture lock cannot block publication', () => {
+    assert.equal(read(recovered), firstBytes);
+  });
+
   const realOpen = fs.promises.open;
   const realUnlink = fs.promises.unlink;
+  const pendingUrl = 'https://boards.greenhouse.io/fictional/jobs/303';
+  let visibleDuringWrite;
+  fs.promises.open = async (...args) => {
+    const file = await realOpen(...args);
+    return {
+      async writeFile(buffer) {
+        await file.writeFile(buffer.subarray(0, 4));
+        visibleDuringWrite = findCaptureForUrl(join(root, 'jds'), pendingUrl);
+        await file.writeFile(buffer.subarray(4));
+      },
+      close: () => file.close(),
+    };
+  };
+  syncBuiltinESMExports();
+  try {
+    const result = await capture(pendingUrl);
+    check('readers cannot select a capture until its PDF is complete', () => {
+      assert.equal(visibleDuringWrite, null);
+      assert.equal(findCaptureForUrl(join(root, 'jds'), pendingUrl)?.filename, result.filename);
+      assert.equal(read(result), firstBytes);
+    });
+  } finally {
+    fs.promises.open = realOpen;
+    syncBuiltinESMExports();
+  }
   for (const [label, writeFails, closeFails, unlinkFails] of [
     ['write failure removes the partial capture', true, false, false],
     ['close failure cannot mask a write failure or skip cleanup', true, true, false],

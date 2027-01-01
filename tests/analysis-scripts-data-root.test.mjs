@@ -81,7 +81,7 @@ test('funnel-velocity reads the configured data root', () => {
 test('calibrate reads the configured data root', () => {
   const f = fixture();
   try {
-    const r = run('calibrate.mjs', ['--summary'], f);
+    const r = run('calibrate.mjs', [], f);
     assert.doesNotMatch(
       r.all,
       /No tracker found/i,
@@ -110,7 +110,7 @@ test('and none of them writes into the cwd it was launched from', () => {
   const f = fixture();
   try {
     run('funnel-velocity.mjs', ['--summary'], f);
-    run('calibrate.mjs', ['--summary'], f);
+    run('calibrate.mjs', [], f);
     run('weekly-digest.mjs', ['--summary'], f);
     assert.deepEqual(readdirSync(f.decoyCwd), [], 'a script wrote into the directory it was launched from');
   } finally { cleanup(f); }

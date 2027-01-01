@@ -47,6 +47,7 @@
 
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { hasWholeWord as containsWholeWord } from './_country.mjs';
 
 const HIBOB_CAREERS_SUFFIX = '.careers.hibob.com';
 const TENANT_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
@@ -122,8 +123,8 @@ function locationOf(row) {
   const site = str(row.site);
   const country = str(row.country);
   const parts = [site];
-  if (country && !site.toLowerCase().includes(country.toLowerCase())) parts.push(country);
-  if (str(row.workspaceTypeId) === 'remote' && !/\bremote\b/i.test(site)) parts.push('Remote');
+  if (country && !containsWholeWord(site, country)) parts.push(country);
+  if (str(row.workspaceTypeId) === 'remote' && !containsWholeWord(site, 'remote')) parts.push('Remote');
   return parts.filter(Boolean).join(', ');
 }
 

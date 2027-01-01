@@ -24,3 +24,8 @@ test("setup paths include empty YAML once and exclude Markdown warnings", () => 
     ["cv.md", "portals.yml"]);
   assert.deepEqual(setupPaths({ missing: ["portals.yml"], unpersonalized: [portals] }), ["portals.yml"]);
 });
+
+test("a profile still carrying the example's sample email is a setup path too", () => {
+  const sample = { path: "config/profile.yml", reason: "still carries the example's sample email (copied from config/profile.example.yml)" };
+  assert.deepEqual(setupPaths({ missing: ["portals.yml"], unpersonalized: [sample] }), ["portals.yml", "config/profile.yml"]);
+});

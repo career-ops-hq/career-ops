@@ -35,7 +35,7 @@ import { isLanguageMirrorPath } from './lib/mode-sets.mjs';
 const ROOT = dirname(fileURLToPath(import.meta.url));
 
 const MARKER = 'Untrusted External Content';
-const CANONICAL_HEADING = `## ${MARKER} (CRITICAL)`;
+const CANONICAL_HEADING = `## ${MARKER}`;
 
 // ── Derivation, not a hardcoded roster ────────────────────────────────────
 // COVERED_MODES used to be a hand-maintained list. A hardcoded coverage list

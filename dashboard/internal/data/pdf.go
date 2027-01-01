@@ -28,15 +28,22 @@ type PDFManifestEntry struct {
 // report number are not indexed (the glob path covers them).
 type PDFManifest map[string]PDFManifestEntry
 
-// isSafeRepoRelativePath returns true iff p is a non-empty, non-absolute path
-// with no ".." traversal components. Used to reject crafted TSV rows before
-// they reach dashboard open/regenerate flows.
-func isSafeRepoRelativePath(p string) bool {
-	p = filepath.Clean(filepath.FromSlash(strings.TrimSpace(p)))
+// IsSafeRepoRelativePath returns true iff p is a non-empty, non-absolute path
+// with no ".." traversal components. Used to reject crafted TSV rows and
+// report-supplied paths before they reach dashboard open/regenerate flows.
+func IsSafeRepoRelativePath(p string) bool {
+	raw := strings.TrimSpace(p)
+	if raw == "" || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "\\") || strings.ContainsRune(raw, '\x00') {
+		return false
+	}
+	if len(raw) >= 2 && ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) && raw[1] == ':' {
+		return false
+	}
+	p = filepath.Clean(filepath.FromSlash(raw))
 	if p == "." || p == "" {
 		return false
 	}
-	if filepath.IsAbs(p) {
+	if filepath.IsAbs(p) || filepath.VolumeName(p) != "" {
 		return false
 	}
 	if p == ".." || strings.HasPrefix(p, ".."+string(filepath.Separator)) {
@@ -56,15 +63,16 @@ func normalizeReportKey(s string) string {
 	return trimmed
 }
 
-// Lookup finds the manifest entry for an application, trying the report-link
-// number first (the NNN in reports/NNN-….md) and falling back to the tracker
-// # column. The two usually agree but are scrambled in real trackers, and
-// callers passing --report may have used either — tolerate both.
+// Lookup finds the manifest entry for an application by its report-link
+// number (the NNN in reports/NNN-….md). The index is keyed by report number,
+// and the tracker # column differs from it in real trackers, so a row with a
+// report link is never looked up by its tracker #: row #15 on report 012 would
+// get report 015's CV, which is another job's. Only a row with no report link
+// falls back to the tracker #.
 func (m PDFManifest) Lookup(app model.CareerApplication) (PDFManifestEntry, bool) {
 	if key := normalizeReportKey(app.ReportNumber); key != "" {
-		if entry, ok := m[key]; ok {
-			return entry, true
-		}
+		entry, ok := m[key]
+		return entry, ok
 	}
 	if app.Number > 0 {
 		if entry, ok := m[strconv.Itoa(app.Number)]; ok {
@@ -129,12 +137,12 @@ func LoadPDFEntriesByPath(careerOpsPath string) map[string]PDFManifestEntry {
 			ReportNumber: strings.TrimSpace(fields[0]),
 			PDFPath:      strings.TrimSpace(fields[1]),
 		}
-		if entry.PDFPath == "" || !isSafeRepoRelativePath(entry.PDFPath) {
+		if entry.PDFPath == "" || !IsSafeRepoRelativePath(entry.PDFPath) {
 			continue
 		}
 		if len(fields) > 2 {
 			entry.HTMLPath = strings.TrimSpace(fields[2])
-			if entry.HTMLPath != "" && !isSafeRepoRelativePath(entry.HTMLPath) {
+			if entry.HTMLPath != "" && !IsSafeRepoRelativePath(entry.HTMLPath) {
 				entry.HTMLPath = ""
 			}
 		}
@@ -179,7 +187,7 @@ func LoadPDFManifest(careerOpsPath string) PDFManifest {
 		}
 		if len(fields) > 2 {
 			entry.HTMLPath = strings.TrimSpace(fields[2])
-			if entry.HTMLPath != "" && !isSafeRepoRelativePath(entry.HTMLPath) {
+			if entry.HTMLPath != "" && !IsSafeRepoRelativePath(entry.HTMLPath) {
 				entry.HTMLPath = ""
 			}
 		}
@@ -189,7 +197,7 @@ func LoadPDFManifest(careerOpsPath string) PDFManifest {
 		if len(fields) > 4 {
 			entry.Date = strings.TrimSpace(fields[4])
 		}
-		if entry.ReportNumber == "" || entry.PDFPath == "" || !isSafeRepoRelativePath(entry.PDFPath) {
+		if entry.ReportNumber == "" || entry.PDFPath == "" || !IsSafeRepoRelativePath(entry.PDFPath) {
 			continue
 		}
 		manifest[normalizeReportKey(entry.ReportNumber)] = entry
@@ -198,8 +206,8 @@ func LoadPDFManifest(careerOpsPath string) PDFManifest {
 }
 
 // rePDFDate extracts the trailing YYYY-MM-DD stamp from generated CV
-// filenames (cv-{candidate}-{slug}-{date}.pdf).
-var rePDFDate = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})\.pdf$`)
+// filenames (cv-{candidate}-{slug}-{date}.pdf) and their Canva exports.
+var rePDFDate = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})(?:-canva)?\.pdf$`)
 
 // reOverflowDraft matches the sibling draft generate-pdf.mjs writes when a
 // render runs over its page budget: {name}.overflow.pdf, then .overflow-2.pdf
@@ -213,12 +221,17 @@ var reOverflowDraft = regexp.MustCompile(`\.overflow(-\d+)?\.pdf$`)
 // Precedence:
 //  1. Manifest entry for the application's report number, when the file
 //     still exists. This is exact — generate-pdf.mjs recorded the linkage.
-//  2. Filename match: output/cv-*.pdf whose name contains the kebab-cased
+//  2. A CV of the same company with the application's own report number in its
+//     name: output/cv-{candidate}-{NNN}-{company}-….pdf, or the naming standard
+//     output/{NNN}-{company}-cv-{candidate}-{date}.pdf (#6667).
+//  3. Filename match: output/cv-*.pdf whose name contains the kebab-cased
 //     company at hyphen boundaries. This covers every PDF generated before
 //     the manifest existed without matching a longer company's slug.
-//     Multiple matches are all returned (newest first) so the caller can
-//     offer a picker instead of guessing — one company can have several
-//     role-variant CVs from the same day.
+//     Multiple matches are all returned (newest first): one company can have
+//     several role-variant CVs from the same day.
+//
+// 2 and 3 leave out a PDF that the manifest or its own name gives to another
+// report: it was written for a different job at that company.
 func ResolvePDFs(careerOpsPath string, app model.CareerApplication, manifest PDFManifest) []string {
 	if entry, ok := manifest.Lookup(app); ok {
 		if _, err := os.Stat(filepath.Join(careerOpsPath, filepath.FromSlash(entry.PDFPath))); err == nil {
@@ -231,24 +244,56 @@ func ResolvePDFs(careerOpsPath string, app model.CareerApplication, manifest PDF
 		return nil
 	}
 
-	globbed, err := filepath.Glob(filepath.Join(careerOpsPath, "output", "cv-*.pdf"))
+	globbed, err := filepath.Glob(filepath.Join(careerOpsPath, "output", "*.pdf"))
 	if err != nil {
 		return nil
 	}
 
-	var matches []string
+	// Lookup found no file for this application, so a PDF that the manifest
+	// lists under any key is another row's.
+	indexed := make(map[string]bool, len(manifest))
+	for _, entry := range manifest {
+		indexed[entry.PDFPath] = true
+	}
+	report := normalizeReportKey(app.ReportNumber)
+	// The report number before the company, up to 1999: from 2000 on it can't be
+	// told from a year. slug is only a-z, 0-9 and hyphens.
+	reNumbered := regexp.MustCompile(`-(1?\d{3})-(?:.*-)?` + slug + `-`)
+	// Of the standard's variants, -ats is a copy to paste into forms, not the CV
+	// to open.
+	reStandard := regexp.MustCompile(`^(\d{3,})-` + slug + `-cv-.+-\d{4}-\d{2}-\d{2}(?:-canva)?\.pdf$`)
+
+	var own, unnumbered []string
 	for _, p := range globbed {
 		base := strings.ToLower(filepath.Base(p))
 		if reOverflowDraft.MatchString(base) {
 			continue
 		}
-		if matchesCompanySlug(base, slug) {
-			if rel, err := filepath.Rel(careerOpsPath, p); err == nil {
-				matches = append(matches, filepath.ToSlash(rel))
+		number := reStandard.FindStringSubmatch(base)
+		if number == nil {
+			if !strings.HasPrefix(filepath.Base(p), "cv-") || !matchesCompanySlug(base, slug) {
+				continue
 			}
+			number = reNumbered.FindStringSubmatch(base)
+		}
+		rel, err := filepath.Rel(careerOpsPath, p)
+		if err != nil {
+			continue
+		}
+		rel = filepath.ToSlash(rel)
+		switch {
+		case indexed[rel]:
+		case number == nil:
+			unnumbered = append(unnumbered, rel)
+		case normalizeReportKey(number[1]) == report:
+			own = append(own, rel)
 		}
 	}
 
+	matches := own
+	if len(matches) == 0 {
+		matches = unnumbered
+	}
 	sortPDFsNewestFirst(careerOpsPath, matches)
 	return matches
 }
@@ -264,7 +309,8 @@ func matchesCompanySlug(base, slug string) bool {
 // sortPDFsNewestFirst orders candidate paths by the date stamp embedded in
 // the filename (descending), falling back to file mtime when the stamp is
 // missing or equal. A regenerated CV from today therefore outranks last
-// week's, and same-day variants get a stable mtime ordering.
+// week's, and same-day variants get a stable mtime ordering. A Canva export
+// comes after the plain CVs with the same stamp, whatever was written last.
 func sortPDFsNewestFirst(careerOpsPath string, paths []string) {
 	dateOf := func(p string) string {
 		if m := rePDFDate.FindStringSubmatch(p); m != nil {
@@ -283,6 +329,10 @@ func sortPDFsNewestFirst(careerOpsPath string, paths []string) {
 		di, dj := dateOf(paths[i]), dateOf(paths[j])
 		if di != dj {
 			return di > dj
+		}
+		ci, cj := strings.HasSuffix(paths[i], "-canva.pdf"), strings.HasSuffix(paths[j], "-canva.pdf")
+		if di != "" && ci != cj {
+			return cj
 		}
 		return mtimeOf(paths[i]) > mtimeOf(paths[j])
 	})

@@ -10,6 +10,163 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import fs from "node:fs";
+import os from "node:os";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { EventEmitter, getEventListeners } from "node:events";
+import { PassThrough } from "node:stream";
+import "../helpers/web-ts-alias-loader.mjs";
+
+const { POST } = await import("../../src/app/api/explore/route.ts");
+const { runDiscovery } = await import("../../src/lib/core/scan.ts");
+const { DEFAULT_FILTERS } = await import("../../src/lib/explore.ts");
+
+function scannerFixture(t, { stubborn = false } = {}) {
+  const root = fs.mkdtempSync(join(os.tmpdir(), "co-discovery-abort-"));
+  fs.writeFileSync(join(root, "scan-ats-full.mjs"), "// --json capHit\n");
+  const previous = [process.env.CAREER_OPS_ROOT, process.env.CAREER_OPS_CODE_ROOT];
+  process.env.CAREER_OPS_ROOT = root;
+  process.env.CAREER_OPS_CODE_ROOT = root;
+  const originalSpawn = childProcess.spawn;
+  const children = [];
+  childProcess.spawn = (_bin, args, options) => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.args = args;
+    child.portals = options.env.CAREER_OPS_PORTALS;
+    child.kills = [];
+    child.kill = (signal) => {
+      child.kills.push(signal);
+      if (!stubborn) queueMicrotask(() => child.emit("close", null, signal));
+      return true;
+    };
+    children.push(child);
+    return child;
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    childProcess.spawn = originalSpawn;
+    syncBuiltinESMExports();
+    for (const [i, key] of ["CAREER_OPS_ROOT", "CAREER_OPS_CODE_ROOT"].entries()) {
+      if (previous[i] === undefined) delete process.env[key];
+      else process.env[key] = previous[i];
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  return children;
+}
+
+const abortFilters = { ...DEFAULT_FILTERS, ats: ["greenhouse", "lever"] };
+
+for (const mode of ["request", "body"]) {
+  test(`ordinary discovery stops every child on ${mode} cancellation`, async (t) => {
+    const children = scannerFixture(t);
+    const abort = new AbortController();
+    const request = new Request("http://fixture.invalid/api/explore", {
+      method: "POST", signal: abort.signal, body: JSON.stringify(abortFilters),
+    });
+    const response = await POST(request);
+    assert.equal(children.length, 2);
+    assert.ok(children.every((child) => fs.existsSync(child.portals)));
+    if (mode === "request") {
+      abort.abort();
+      await response.text();
+    } else {
+      await response.body.cancel();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.deepEqual(children.map((child) => child.kills), [["SIGTERM"], ["SIGTERM"]]);
+    assert.ok(children.every((child) => !fs.existsSync(child.portals)));
+    assert.equal(getEventListeners(request.signal, "abort").length, 0);
+  });
+}
+
+test("already-aborted discovery creates no children and removes its request listener", async (t) => {
+  const children = scannerFixture(t);
+  const abort = new AbortController();
+  abort.abort();
+  await assert.rejects(runDiscovery(abortFilters, () => {}, abort.signal), { name: "AbortError" });
+  const request = new Request("http://fixture.invalid/api/explore", {
+    method: "POST", signal: abort.signal, body: JSON.stringify(abortFilters),
+  });
+  const response = await POST(request);
+  assert.equal(await response.text(), "");
+  assert.equal(children.length, 0);
+  assert.equal(getEventListeners(request.signal, "abort").length, 0);
+});
+
+test("abort escalates and settles even when a child never closes its pipes", async (t) => {
+  const children = scannerFixture(t, { stubborn: true });
+  const originalTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, delay, ...args) => originalTimeout(callback, delay === 5000 ? 5 : delay, ...args);
+  t.after(() => { globalThis.setTimeout = originalTimeout; });
+  const abort = new AbortController();
+  const pending = runDiscovery(abortFilters, () => {}, abort.signal);
+  abort.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.deepEqual(children.map((child) => child.kills), [["SIGTERM", "SIGKILL"], ["SIGTERM", "SIGKILL"]]);
+  assert.ok(children.every((child) => child.stdin.destroyed && child.stdout.destroyed && child.stderr.destroyed));
+  assert.ok(children.every((child) => !fs.existsSync(child.portals)));
+  assert.equal(getEventListeners(abort.signal, "abort").length, 0);
+});
+
+test("successful discovery merges fanout results and detaches abort listeners", async (t) => {
+  const children = scannerFixture(t);
+  const abort = new AbortController();
+  const events = [];
+  const pending = runDiscovery(abortFilters, (event) => events.push(event), abort.signal);
+  assert.equal(children.length, 2);
+  for (const [index, child] of children.entries()) {
+    child.stdout.write(JSON.stringify({ offers: [{ company: "Fixture", title: "Engineer", url: `https://fixture.invalid/${index}` }], companiesScanned: 1 }));
+    child.emit("close", 0, null);
+  }
+  const offers = await pending;
+  assert.equal(offers.length, 2);
+  assert.equal(events.find((event) => event.kind === "summary").companiesScanned, 2);
+  assert.ok(children.every((child) => !fs.existsSync(child.portals)));
+  assert.equal(getEventListeners(abort.signal, "abort").length, 0);
+  abort.abort();
+  assert.ok(children.every((child) => child.kills.length === 0));
+});
+
+for (const cancelled of [false, true]) {
+  test(`forced shutdown ${cancelled ? "discards cancelled" : "preserves timed-out"} buffered JSON`, async (t) => {
+    const children = scannerFixture(t, { stubborn: true });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const abort = new AbortController();
+    const events = [];
+    const pending = runDiscovery(abortFilters, (event) => events.push(event), abort.signal);
+    t.mock.timers.tick(230_000);
+    for (const [index, child] of children.entries()) {
+      assert.deepEqual(child.kills, ["SIGTERM"]);
+      child.stdout.write(JSON.stringify({ offers: [{ company: "Fixture", title: "Engineer", url: `https://fixture.invalid/${index}` }], companiesScanned: 3, unreachableBoards: 1 }));
+    }
+    if (cancelled) abort.abort();
+    t.mock.timers.tick(5_000);
+    if (cancelled) {
+      await assert.rejects(pending, { name: "AbortError" });
+      assert.equal(events.length, 0);
+    } else {
+      const offers = await pending;
+      assert.deepEqual(offers.map((offer) => offer.url), ["https://fixture.invalid/0", "https://fixture.invalid/1"]);
+      const summary = events.find((event) => event.kind === "summary");
+      assert.equal(summary.companiesScanned, 6);
+      assert.equal(summary.unreachable, 2);
+      assert.deepEqual(summary.incomplete, abortFilters.ats);
+      assert.ok(events.some((event) => event.kind === "error" && /didn't finish within 230s/i.test(event.message)));
+    }
+    assert.deepEqual(children.map((child) => child.kills), [["SIGTERM", "SIGKILL"], ["SIGTERM", "SIGKILL"]]);
+    assert.ok(children.every((child) => child.stdin.destroyed && child.stdout.destroyed && child.stderr.destroyed));
+    assert.ok(children.every((child) => !fs.existsSync(child.portals)));
+    assert.equal(getEventListeners(abort.signal, "abort").length, 0);
+    const eventCount = events.length;
+    for (const child of children) child.emit("close", null, "SIGKILL");
+    assert.equal(events.length, eventCount);
+  });
+}
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src");
 const provider = readFileSync(join(ROOT, "components/explore/explore-provider.tsx"), "utf8");

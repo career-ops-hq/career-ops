@@ -268,6 +268,7 @@ const EXEMPT = new Map([
   // main-guard fires under `node -e` — the child's entry path, not a guard.
   ['tests/scan-ats-full-outage-checkpoint.test.mjs', 'sets a child process\u2019s argv[1] in a spawn preamble'],
   ['tests/scan-ats-full-workable-resume.test.mjs', 'sets a child process\u2019s argv[1] in a spawn preamble'],
+  ['tests/scan-ats-full-retry-truncation.test.mjs', 'sets a child process\u2019s argv[1] in a spawn preamble'],
   // Asserts that a bash-embedded node snippet reads its input file via ITS OWN
   // argv[1] (injection safety, not a main-guard); the literal lives in strings.
   ['tests/batch-runner-jd-prefetch.test.mjs', 'asserts another script\u2019s argv[1] usage in strings'],

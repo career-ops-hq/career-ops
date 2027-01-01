@@ -180,7 +180,7 @@ test('slugFromReport: a missing reports directory is null, not a throw', () => {
 
 // --- generate-cover-letter.mjs default name ---------------------------------
 
-function runCover({ flags = [], reports = [], candidate = { name: 'Avery Quinn', email: 'avery.quinn@example.com' }, outputPath } = {}) {
+function runCover({ flags = [], reports = [], candidate = { name: 'Avery Quinn', email: 'avery.quinn@example.com' }, role = 'Engineer', outputPath } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-cover-name-'));
   try {
     mkdirSync(join(dir, 'output'));
@@ -191,7 +191,7 @@ function runCover({ flags = [], reports = [], candidate = { name: 'Avery Quinn',
     const capture = join(dir, 'capture.json');
     const payload = {
       candidate,
-      letter: { company: 'Acme Co', role_title: 'Engineer', opening: 'Opening line.', profile_intro: 'Profile intro.' },
+      letter: { company: 'Acme Co', role_title: role, opening: 'Opening line.', profile_intro: 'Profile intro.' },
     };
     if (outputPath) payload.output_path = outputPath;
     writeFileSync(payloadPath, JSON.stringify(payload));
@@ -239,6 +239,18 @@ test('cover default name: no --report keeps the legacy name', () => {
   const res = runCover({ reports: ['024-acme-co-2026-11-07.md'] });
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.equal(res.name, 'acme-co-engineer-cover.pdf');
+});
+
+test('cover default name: two long roles that start alike do not share a file', () => {
+  const nameFor = (segment) => {
+    const res = runCover({ role: `Senior Customer Success Manager, ${segment}` });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.name, /^acme-co-senior-customer-success-manage-[0-9a-f]{8}-cover\.pdf$/);
+    return res.name;
+  };
+  const enterprise = nameFor('Enterprise');
+  assert.notEqual(nameFor('Midmarket'), enterprise);
+  assert.equal(nameFor('Enterprise'), enterprise);
 });
 
 test('cover default name: --report with no matching report file keeps the legacy name', () => {

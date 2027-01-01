@@ -34,8 +34,12 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
-  // Serialize: the delete must not run while an evaluation is writing the tracker
-  // (tracker.mjs delete doesn't share a lock with merge-tracker yet).
+  // Serialize against this dashboard's own runs, which hold the tracker open in
+  // this process. The delete itself acquires the shared writer transaction
+  // (openTrackerTransaction → trackerLockDirFor in tracker-utils.mjs), the lock
+  // merge-tracker and set-status use, so a concurrent CLI writer waits for it
+  // instead of interleaving — tests/tracker-writer-lock.test.mjs covers
+  // `tracker.mjs delete` under contention.
   if (isTrackerWriting()) {
     return Response.json(
       { error: "An evaluation is updating your tracker right now — try again in a moment." },

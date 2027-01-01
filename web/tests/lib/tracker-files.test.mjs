@@ -62,3 +62,60 @@ test("web tracker and ledger follow the core resolver across supported layouts",
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// The link's text goes through a linked folder and up again. Dropping
+// `bridge/..` as text names data/applications.md, which nothing opens. The page
+// would then list one tracker while its buttons, which run the core scripts,
+// change the other.
+test("a tracker link through a linked folder is read from the file it opens", { skip: process.platform === "win32" && "Windows drops .. as text when it opens a link" }, () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tracker-files-folder-link-")));
+  const prior = process.env.CAREER_OPS_TRACKER;
+  try {
+    delete process.env.CAREER_OPS_TRACKER;
+    const root = path.join(base, "ws");
+    for (const directory of ["ws/data", "physical/inner", "physical/data", "data"]) {
+      fs.mkdirSync(path.join(base, directory), { recursive: true });
+    }
+    fs.symlinkSync("physical/inner", path.join(base, "bridge"));
+    fs.symlinkSync("../../bridge/../data/applications.md", path.join(root, "data/applications.md"));
+    fs.writeFileSync(path.join(base, "physical/data/applications.md"), "opened");
+    fs.writeFileSync(path.join(base, "data/applications.md"), "other");
+    assert.equal(readTrackerFile(root), "opened");
+    assert.equal(resolveTrackerPath(root), coreResolve(root));
+    assert.deepEqual(trackerLinkDirs(root), coreLinkDirs(root));
+  } finally {
+    if (prior === undefined) delete process.env.CAREER_OPS_TRACKER;
+    else process.env.CAREER_OPS_TRACKER = prior;
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// On a disk where Real and real are one folder, realpathSync() keeps the case
+// that was typed. Report links are compared with the data root in that case, so
+// a tracker path in the stored case put them outside the project.
+test("the tracker path keeps the upper and lower case the data root was typed in", (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tracker-files-case-")));
+  const prior = process.env.CAREER_OPS_TRACKER;
+  try {
+    delete process.env.CAREER_OPS_TRACKER;
+    for (const directory of ["Real/data", "Real/private/data"]) {
+      fs.mkdirSync(path.join(base, directory), { recursive: true });
+    }
+    const root = path.join(base, "real");
+    if (!fs.existsSync(root)) return t.skip("this disk tells upper and lower case apart");
+    fs.writeFileSync(path.join(base, "Real/private/data/applications.md"), "opened");
+    try {
+      fs.symlinkSync("../private/data/applications.md", path.join(base, "Real/data/applications.md"));
+    } catch (e) {
+      if (e?.code !== "EPERM" || e?.syscall !== "symlink") throw e;
+      return t.skip("no symlink privilege (EPERM)");
+    }
+    assert.equal(resolveTrackerPath(root), path.join(root, "private/data/applications.md"));
+    assert.equal(resolveTrackerPath(root), coreResolve(root));
+    assert.deepEqual(trackerLinkDirs(root), [path.join(root, "private/data"), path.join(root, "data")]);
+  } finally {
+    if (prior === undefined) delete process.env.CAREER_OPS_TRACKER;
+    else process.env.CAREER_OPS_TRACKER = prior;
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

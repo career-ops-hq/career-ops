@@ -18,7 +18,7 @@
  * Synchronizes tracker status using set-status.mjs under shared tracker lock.
  */
 
-import { constants, statSync, openSync, fstatSync, closeSync, readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, linkSync, copyFileSync, rmSync } from 'fs';
+import { constants, statSync, openSync, fstatSync, closeSync, readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, linkSync, copyFileSync, rmSync, realpathSync } from 'fs';
 import { join, dirname, resolve, extname } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
@@ -29,6 +29,7 @@ import { parseTrackerRow, resolveColumns, extractTrackerReportNumbers, linkedRep
 // drift — they already had (#3315 shipped a 7-entry copy of these 14).
 import { OUTCOME_MAP } from './lib/outcome-types.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
+import { kebab } from './lib/output-names.mjs';
 import {
   companiesMatchIgnoringCorporateForm,
   normalizeCompany,
@@ -36,6 +37,7 @@ import {
   resolvePdfIndexPath,
   resolveTrackerPath,
   resolveWorkspaceRoot,
+  resolveWorkspaceRootFor,
   writeFileAtomic,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -43,7 +45,7 @@ import { localToday } from './lib/local-today.mjs';
 import { resolveOutcomeDir } from './lib/outcome-dir.mjs';
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 import { parsePdfIndex } from './find.mjs';
-import { captureSlug, findCaptureForReport } from './jd-capture.mjs';
+import { captureSlug, findCaptureForReport, findCaptureForUrl } from './jd-capture.mjs';
 
 // Two roots. CODE_ROOT locates the sibling scripts this file shells out to and
 // is the cwd it runs them from; DATA_ROOT is where the user's tracker and
@@ -62,13 +64,14 @@ const EXIT_USAGE = 1;
 const EXIT_NOT_FOUND = 2;
 const EXIT_AMBIGUOUS = 3;
 
+// A label on the journal directory name. [^\w] dropped every accented letter
+// (Société Générale -> socit-gnrale, Ørsted -> rsted) and every non-Latin one
+// (株式会社テスト -> unknown). kebab() folds accents the way the CV and cover
+// letter names do; a name with no Latin letter or digit keeps its own script
+// through captureSlug(), which caps it in bytes. Existing directories are
+// reused by row number (resolveOutcomeDir), so they keep their old names.
 function slugify(text) {
-  return String(text ?? '')
-    .toLowerCase()
-    .replace(/[^\w\s-]/g, '')
-    .replace(/[\s_]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60) || 'unknown';
+  return kebab(text).slice(0, 60).replace(/-+$/, '') || captureSlug(text) || 'unknown';
 }
 
 // LOCAL calendar day, not the UTC one (#3070). This stamps the outcome journal
@@ -170,11 +173,14 @@ if (!existsSync(appsFile)) {
 
 const content = readFileSync(appsFile, 'utf-8');
 const lines = content.split('\n');
-const colmap = resolveColumns(lines);
+// The layouts set-status.mjs reads and preserves when it writes this row's
+// status; without them an indented or tab-separated row is never selected.
+const parseOptions = { allowTabs: true, allowIndentation: true };
+const colmap = resolveColumns(lines, parseOptions);
 const rows = [];
 
 for (let i = 0; i < lines.length; i++) {
-  const r = parseTrackerRow(lines[i], colmap);
+  const r = parseTrackerRow(lines[i], colmap, parseOptions);
   if (r) rows.push(r);
 }
 
@@ -263,6 +269,10 @@ if (existingOutcomeDirs.length > 1) {
 
 const noteToAppend = flags.note || (flags.stage ? `${outcomeConfig.defaultNote}: ${flags.stage}` : outcomeConfig.defaultNote);
 
+// Match generate-pdf.mjs: a symlinked data/ moves the journal and manifest
+// with the tracker without moving the workspace's generated output/.
+const pdfWorkspaceRoot = realpathSync(resolveWorkspaceRootFor(DATA_ROOT));
+
 // Resolve the submitted CV artifact up front (read-only lookups) so both the
 // --dry-run preview and the real run agree on exactly what would be archived
 // and, if --clean-output is set, what would be removed from output/ afterward.
@@ -300,7 +310,7 @@ if (flags.cv !== null) {
   // Case B: Read tracker's PDF column cell and resolve its path.
   if (matchedRow.pdf && matchedRow.pdf !== '—' && matchedRow.pdf !== '-') {
     const rawPdfPath = matchedRow.pdf.replace(/^local:/, '');
-    const fullPdfPath = join(repoRoot, rawPdfPath);
+    const fullPdfPath = join(pdfWorkspaceRoot, rawPdfPath);
     if (existsSync(fullPdfPath)) {
       cvResolvedPath = fullPdfPath;
       isPdf = true;
@@ -318,7 +328,7 @@ if (flags.cv !== null) {
         for (const num of reportNums) {
           const mappedPdf = pdfMap.get(String(num).padStart(3, '0')) || pdfMap.get(String(num));
           if (mappedPdf) {
-            const fullPdfPath = join(repoRoot, mappedPdf.replace(/^local:/, ''));
+            const fullPdfPath = join(pdfWorkspaceRoot, mappedPdf.replace(/^local:/, ''));
             if (existsSync(fullPdfPath)) {
               cvResolvedPath = fullPdfPath;
               isPdf = true;
@@ -349,7 +359,7 @@ if (flags.cv !== null) {
 // resolves symlinks before trusting it.
 let cvFromOutputDir = false;
 let htmlResolvedPath = null;
-const outputDir = resolve(repoRoot, 'output');
+const outputDir = resolve(pdfWorkspaceRoot, 'output');
 const resolvedCvAbs = cvResolvedPath ? resolve(cvResolvedPath) : null;
 if (isPdf && resolvedCvAbs && pathIsInsideCanonical(resolvedCvAbs, outputDir)) {
   cvFromOutputDir = true;
@@ -361,9 +371,9 @@ if (isPdf && resolvedCvAbs && pathIsInsideCanonical(resolvedCvAbs, outputDir)) {
         if (!line.trim() || line.startsWith('#')) continue;
         const fields = line.split('\t');
         if (!fields[1]) continue;
-        const rowPdfPath = resolve(join(repoRoot, fields[1].replace(/^local:/, '')));
+        const rowPdfPath = resolve(join(pdfWorkspaceRoot, fields[1].replace(/^local:/, '')));
         if (rowPdfPath === resolvedCvAbs && fields[2]) {
-          const htmlFull = join(repoRoot, fields[2].replace(/^local:/, ''));
+          const htmlFull = join(pdfWorkspaceRoot, fields[2].replace(/^local:/, ''));
           if (existsSync(htmlFull) && pathIsInsideCanonical(htmlFull, outputDir)) {
             htmlResolvedPath = htmlFull;
           }
@@ -523,19 +533,25 @@ const targetUrl = flags.url || cellUrl || (matchedRow.notes && matchedRow.notes.
 // `{N}-…`, jd-capture.mjs looks them up that way, and the PDF lookup above
 // already keys by it. matchedRow.num is the TRACKER #, and the two differ once
 // any row has no report, so an existing capture was never found and a new one
-// was filed under another application's number. A row without exactly one
-// self-consistent report link keeps the tracker # it was keyed by before.
-const linkedReports = linkedReportNumbers(matchedRow.report, matchedRow.notes);
-const captureKey = linkedReports.length === 1 ? linkedReports[0] : matchedRow.num;
+// was filed under another application's number. Without one unambiguous
+// report link, use the posting URL as the only implicit capture identity.
+// Older trackers prefixed the local report path with `local:`.
+const reportCell = matchedRow.report?.replace(/^local:(?=reports\/)/, '');
+const linkedReports = linkedReportNumbers(reportCell, matchedRow.notes);
+const captureReportNum = linkedReports.length === 1 ? linkedReports[0] : null;
 // A capture carries the company slug archive-posting.mjs wrote, captureSlug(),
-// so the lookup uses that slug and not this file's slugify(). The two agree on
-// a Latin name, but slugify() turns one written only in another script
-// (株式会社アクメ, Яндекс) into 'unknown', which no capture carries: the posting
-// was never found, and each run asked archive-posting for it again. A name with
+// so the lookup uses that slug and not this file's slugify(), which names the
+// journal directory: the two differ on a name with accents or punctuation
+// (Société Générale is socit-gnrale there and societe-generale here, AT&T is
+// att and at-t), and a lookup by the directory slug would miss the capture. A name with
 // no letter or digit at all, such as the `?` placeholder employer, has no slug,
 // so it still looks for 'unknown': the name archive-posting gives a posting
 // whose company it could not detect.
 const captureCompanySlug = captureSlug(matchedRow.company) || 'unknown';
+const captureDir = resolve(repoRoot, 'jds');
+const findPostingCapture = () => captureReportNum === null
+  ? findCaptureForUrl(captureDir, targetUrl)
+  : findCaptureForReport(captureDir, captureReportNum, { companySlug: captureCompanySlug });
 
 // Case 1: Check if there's already an archived posting link in the notes column
 const notesLink = matchedRow.notes && matchedRow.notes.match(/local:(jds\/[^\s|)]+)/)?.[1];
@@ -547,31 +563,27 @@ if (notesLink) {
   }
 }
 
-// Case 2: Look for a capture already keyed to this report number. Covers captures
-// made on any earlier day, and postings whose URL has since gone dead — the case
-// the archive exists for, and the one a same-day filename rebuild cannot serve.
+// Case 2: Resolve an existing capture even when the posting is now offline.
 if (!resolvedPostingPath) {
-  const found = findCaptureForReport(resolve(repoRoot, 'jds'), captureKey, {
-    companySlug: captureCompanySlug,
-  });
+  const found = findPostingCapture();
   if (found) {
     resolvedPostingPath = found.path;
     postingArchived = true;
   }
 }
 
-// Case 3: Archive the posting now, keyed to the report so it resolves next time.
+// Case 3: Archive the posting with the report key when one is available.
 if (!resolvedPostingPath && targetUrl) {
   try {
-    execFileSync(NODE, [ARCHIVE_POSTING_SCRIPT, targetUrl, `--company=${matchedRow.company}`, `--role=${matchedRow.role}`, `--report=${captureKey}`], {
+    const archiveArgs = [ARCHIVE_POSTING_SCRIPT, targetUrl, `--company=${matchedRow.company}`, `--role=${matchedRow.role}`];
+    if (captureReportNum !== null) archiveArgs.push(`--report=${captureReportNum}`);
+    execFileSync(NODE, archiveArgs, {
       cwd: CODE_ROOT,
       env: process.env,
       stdio: 'ignore',
       timeout: 45000,
     });
-    const found = findCaptureForReport(resolve(repoRoot, 'jds'), captureKey, {
-      companySlug: captureCompanySlug,
-    });
+    const found = findPostingCapture();
     if (found) {
       resolvedPostingPath = found.path;
       postingArchived = true;
@@ -650,9 +662,9 @@ try {
   // one waits for the journal lock. Accept that append on the same application,
   // then guard the complete refreshed row under set-status's own tracker lock.
   const currentLines = readFileSync(appsFile, 'utf-8').split('\n');
-  const currentColumns = resolveColumns(currentLines);
+  const currentColumns = resolveColumns(currentLines, parseOptions);
   let currentMatches = currentLines
-    .map(line => parseTrackerRow(line, currentColumns))
+    .map(line => parseTrackerRow(line, currentColumns, parseOptions))
     .filter(row => row?.num === matchedRow.num);
   if (currentMatches.length > 1 && flags.role) {
     currentMatches = currentMatches.filter(row => roleFuzzyMatch(row.role, flags.role));

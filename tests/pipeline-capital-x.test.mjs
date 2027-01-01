@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendToPipeline, extractPipelineCompanyRole } from '../scan.mjs';
+import { appendToPipeline } from '../scan.mjs';
+import { entryPosting, parsePipelineEntry } from '../lib/pipeline-md.mjs';
+
+const extractPipelineCompanyRole = (line) => entryPosting(parsePipelineEntry(line));
 
 const URL = 'https://jobs.example.com/role/123';
 
