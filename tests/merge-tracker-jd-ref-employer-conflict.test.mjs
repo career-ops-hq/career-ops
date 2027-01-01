@@ -22,6 +22,12 @@ test('a shared JD reference does not merge two different declared employer posti
   try {
     mkdirSync(join(root, 'data'));
     mkdirSync(join(root, 'reports'));
+    mkdirSync(join(root, 'batch'));
+    // An empty batch-state fixture inside root: the merge must read this, not
+    // the checkout's batch/batch-state.tsv where a failed or unfinished report
+    // in the developer's own data could refuse the fixture addition.
+    const batchStateFile = join(root, 'batch', 'batch-state.tsv');
+    writeFileSync(batchStateFile, '');
     const tracker = join(root, 'data', 'applications.md');
     writeFileSync(join(root, 'reports', '101-exampleco.md'), REPORT('3.7', AGG, FIRST));
     writeFileSync(tracker, [
@@ -34,7 +40,7 @@ test('a shared JD reference does not merge two different declared employer posti
       company: 'OtherCo', role: 'Product Lead', score: '4.0/5',
       url: SECOND, notes: `Dealbreaker: "No on-site" vs "On site."; JD: ${JD_REF}`, reportFile: '102-otherco-2026-10-01.md',
     }), { ok: true });
-    await mergeTracker({ appsFile: tracker, dataRoot: root, logger: { log() {}, warn() {}, error() {} } });
+    await mergeTracker({ appsFile: tracker, dataRoot: root, batchStateFile, logger: { log() {}, warn() {}, error() {} } });
     const rows = readFileSync(tracker, 'utf8').split('\n').filter(line => /^\|\s*\d+\s*\|/.test(line));
     assert.equal(rows.length, 2, rows.join('\n'));
     assert.ok(rows.some(row => row.includes('3.7/5') && row.includes('ExampleCo')), 'the original row is intact');

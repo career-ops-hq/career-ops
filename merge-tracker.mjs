@@ -408,21 +408,27 @@ function jdReferenceNote(notes) {
 }
 
 /**
- * The posting URL a report-less row keeps in its Notes when the tracker has
- * no URL column (a dealbreaker SKIP row: report `-`, score `N/A`). buildRow()
- * writes the `Posting: …` clause; postingUrl() reads it so a later evaluation
- * of the same posting finds that row by its URL, like a URL-column row.
+ * The posting URL a report-less row keeps at the START of its Notes when the
+ * tracker has no URL column (a dealbreaker SKIP row: report `-`, score `N/A`).
+ * buildRow() writes the `Posting: …` clause as the cell's first clause, ahead
+ * of the notes text; postingUrl() reads only that leading clause, so a later
+ * evaluation of the same posting finds the row by its URL, like a URL-column
+ * row. Notes text can quote the posting (the rule and JD sentence a
+ * dealbreaker stop records), and quoted text is never row identity: a
+ * `Posting:` mention inside it is neither read as the URL nor taken as proof
+ * the clause is already there.
  *
  * @param {string} notes
  * @returns {string} The URL, or '' when there is no clause.
  */
 function postingNoteUrl(notes) {
-  // The clause ends at whitespace, a pipe, or the semicolon that joins the next
-  // clause (`; Location:`, `; JD:`). A semicolon inside the URL itself
-  // (`/vacancy;id=10740`) stays part of the key, so the URL buildRow() wrote
-  // reads back unchanged and a shorter URL never matches this row.
-  const m = String(notes ?? "").match(/(?:^|[;\s])Posting:\s*(https?:\/\/[^\s|]+)/);
-  return m ? m[1].replace(/[.;]+$/, "") : "";
+  // The clause leads the cell and ends at the `; ` that joins the notes text,
+  // at the `. ` a marker appends, or at the end of the cell. A semicolon inside
+  // the URL itself (`/vacancy;id=10740`) stays part of the key, so the URL
+  // buildRow() wrote reads back unchanged and a shorter URL never matches this
+  // row.
+  const m = String(notes ?? "").match(/^Posting:\s*(https?:\/\/\S+?)(?=;\s|\.\s|$)/);
+  return m ? m[1] : "";
 }
 
 /**
@@ -1385,11 +1391,13 @@ export async function mergeTracker(options = {}) {
     // dealbreaker SKIP row (report `-`, score `N/A`) is that row, so its
     // posting URL is kept in Notes: a later evaluation of the same posting
     // reads it back through postingUrl() like a URL cell, and updates the row
-    // instead of adding a second one. Written once.
+    // instead of adding a second one. Written once, as the cell's first clause
+    // and ahead of the notes text that can quote the posting's own words, so
+    // quoted evidence cannot pass for it or push it out.
     if (!urlWritten && normalizeUrl(o.url) && !postingNoteUrl(notes)
         && ['skip', 'discarded'].includes(resolveCanonicalStateId(o.status, _canonicalStates))) {
       const key = cell(o.url);
-      if (!/\s/.test(key)) notes = notes ? `${notes.replace(/[\s;]*$/, '')}; Posting: ${key}` : `Posting: ${key}`;
+      if (!/\s/.test(key)) notes = notes ? `Posting: ${key}; ${notes}` : `Posting: ${key}`;
     }
     put('notes', notes);
 

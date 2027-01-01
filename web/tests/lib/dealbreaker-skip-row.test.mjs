@@ -73,8 +73,9 @@ const urlCellDestination = (cell) => {
   return link ? link[1] : null;
 };
 
-// The posting URL a tracker without a URL column keeps in the row's Notes.
-const postingNote = (row) => /(?:^|[;\s])Posting:\s*(https?:\/\/[^\s;|]+?)(?=\.?(?:[\s;|]|$))/.exec(row)?.[1] ?? null;
+// The posting URL a tracker without a URL column keeps at the start of the
+// row's Notes. A semicolon inside the URL itself stays part of it.
+const postingNote = (row) => /(?:^|[;\s])Posting:\s*(https?:\/\/\S+?)(?=;\s|\s*\|)/.exec(row)?.[1] ?? null;
 
 test("a structured dealbreaker stop carries the rule, JD sentence, company and role", () => {
   const gate = classifyEvaluationGate(stopText(dealbreaker));
@@ -286,7 +287,7 @@ test("a semicolon-bearing posting URL round-trips in Notes and keeps its own row
       let rows = trackerRows(dir);
       assert.equal(rows.length, 1, "one SKIP row is in the tracker");
       const notesCell = rows[0].split('|').map((cell) => cell.trim()).at(-2);
-      assert.equal(notesCell.slice(notesCell.indexOf('Posting: ') + 'Posting: '.length), SEMI);
+      assert.ok(notesCell.startsWith(`Posting: ${SEMI}; `), notesCell);
 
       // A different posting that is a prefix of the URL is another row.
       const other = await persistEvaluation({
@@ -306,6 +307,58 @@ test("a semicolon-bearing posting URL round-trips in Notes and keeps its own row
       assert.equal(rows.length, 2, "the same semicolon URL updates its SKIP row and adds no row");
       const skipped = rows.find((row) => row.includes("Dealbreaker:"));
       assert.ok(skipped.includes("| 4.2/5 | SKIP |"), skipped);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("a quoted Posting clause in the JD sentence is not the SKIP row's posting identity", async () => {
+  const REAL = "https://jobs.example.test/10740";
+  const OTHER = "https://jobs.example.test/other";
+  const dir = workspace(HEADER_NINE);
+  try {
+    await withRoot(dir, async () => {
+      const stopped = await persistDealbreakerSkip({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        url: REAL, today: "2027-01-01", company: "Fabrikam", role: "Product Designer",
+        rule: "No fully on-site roles",
+        jdLine: `On site. Posting: ${OTHER} has details.`,
+      });
+      assert.equal(stopped.ok, true, stopped.error);
+      let rows = trackerRows(dir);
+      assert.equal(rows.length, 1, "one SKIP row is in the tracker");
+      assert.equal(postingNote(rows[0]), REAL, "the SKIP row keeps its own posting URL, not the quoted one");
+      const notesCell = rows[0].split('|').map((cell) => cell.trim()).at(-2);
+      assert.ok(notesCell.startsWith(`Posting: ${REAL}; Dealbreaker: "No fully on-site roles" vs "On site. Posting: ${OTHER} has details."`), notesCell);
+
+      // The URL quoted in the JD sentence is another posting: its evaluation
+      // adds its own row and does not select the SKIP row, even under another
+      // company name.
+      const quoted = await persistEvaluation({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        markdown: evaluationMarkdown("OtherCo", "Product Designer"), url: OTHER, today: "2027-01-02",
+      });
+      assert.equal(quoted.ok, true, quoted.error);
+      rows = trackerRows(dir);
+      assert.equal(rows.length, 2, "the quoted URL does not claim the SKIP row");
+      const skipped = rows.find((row) => row.includes("Dealbreaker:"));
+      assert.ok(skipped.includes(`Posting: ${REAL};`), skipped);
+      assert.match(skipped, /\| N\/A \| SKIP \|/, "the SKIP row keeps its stop");
+      assert.ok(!skipped.includes("4.2/5"), "the other posting did not overwrite it");
+
+      // Evaluating the posting the stop named updates its SKIP row.
+      const saved = await persistEvaluation({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        markdown: evaluationMarkdown("Fabrikam", "Product Designer"), url: REAL, today: "2027-01-02",
+      });
+      assert.equal(saved.ok, true, saved.error);
+      rows = trackerRows(dir);
+      assert.equal(rows.length, 2, "evaluating the real URL updates the SKIP row and adds no row");
+      const updated = rows.find((row) => row.includes("Dealbreaker:"));
+      assert.ok(updated.includes(`Posting: ${REAL};`), updated);
+      assert.match(updated, /\| 4\.2\/5 \| SKIP \|/);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
