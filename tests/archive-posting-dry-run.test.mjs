@@ -10,11 +10,19 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(ROOT, 'archive-posting.mjs');
 const URL_ARG = 'https://boards.greenhouse.io/acme/jobs/123';
 
+function testEnv(root) {
+  return {
+    ...process.env,
+    CAREER_OPS_ROOT: root,
+    CAREER_OPS_PIPELINE: join(root, 'data', 'pipeline.md'),
+  };
+}
+
 function runDryRun(root) {
   return spawnSync(
     process.execPath,
     [SCRIPT, '--dry-run', '--report=7', '--company=Acme', '--role=Engineer', URL_ARG],
-    { cwd: ROOT, env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' },
+    { cwd: ROOT, env: testEnv(root), encoding: 'utf8' },
   );
 }
 
@@ -81,7 +89,7 @@ function runPipelineDryRun(root) {
   return spawnSync(
     process.execPath,
     [SCRIPT, '--dry-run', '--pipeline'],
-    { cwd: ROOT, env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' },
+    { cwd: ROOT, env: testEnv(root), encoding: 'utf8' },
   );
 }
 
