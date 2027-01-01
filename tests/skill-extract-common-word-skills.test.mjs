@@ -235,3 +235,18 @@ test('classifySkillGaps sees a wrapped phrase in the CV text', () => {
   const control = classifySkillGaps(['Rails'], '# Experience\nExperience with Ruby on Rails development');
   assert.deepEqual(control.gap, []);
 });
+
+test('non-English requirement markers after the name keep the skill', () => {
+  const cases = [
+    ['- React souhaité', 'React'],
+    ['- React requis', 'React'],
+    ['- React exigé', 'React'],
+    ['- React obligatoire', 'React'],
+    ['- React apprécié', 'React'],
+    ['- React deseable', 'React'],
+    ['- React requerido', 'React'],
+    ['- React obrigatório', 'React'],
+    ['- React desejável', 'React'],
+  ];
+  for (const [text, skill] of cases) assert.ok(extractSkills(text).has(skill), skill + ': ' + text);
+});

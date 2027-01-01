@@ -401,6 +401,11 @@ const AMBIGUOUS_SKILL_LIST_SEPARATOR = /^[ \t]*(?:[(\[&+\/|]|[-–—](?![ \t]*(
 // line is a non-English requirement ("React de préférence"), not English prose.
 const ROMANCE_FUNCTION_WORD = /^(?:de|du|des|la|le|les|un|une|et|ou|en|au|aux|avec|pour|sur|dans|par|sans|à|del|el|los|las|y|o|con|para|por|sobre|sin|do|da|dos|das|em|com|sem)$/i;
 
+// Requirement and optionality wording in the same languages (React souhaité,
+// React requis, React deseable, React obrigatório) marks a skill bullet, not
+// English prose.
+const ROMANCE_REQUIREMENT_WORD = /^(?:souhait[ée]e?|requis[e]?|exig[ée]e?|obligatoire|appr[ée]ci[ée]e?|deseable|requerid[oa]|obrigat[óo]ri[oa]|desej[áa]vel)$/i;
+
 function isKnownSkillWord(token) {
   const clean = token.replace(/^[(\["']+/, '').replace(/[),;:.!?"']+$/, '');
   if (!clean) return false;
@@ -443,7 +448,7 @@ function isProseAmbiguousOpener(text, wordEnd) {
   }
   const word = next.toLowerCase().replace(/[^\p{L}\p{N}-]+$/u, '');
   if (/^(?:is|are)$/.test(word)) return false;
-  if (ROMANCE_FUNCTION_WORD.test(word)) return false;
+  if (ROMANCE_FUNCTION_WORD.test(word) || ROMANCE_REQUIREMENT_WORD.test(word)) return false;
   if (/^(?:and|or)$/.test(word)) {
     const rest = after.slice(first[0].length);
     const second = /^[ \t]+(\S+)/.exec(rest);
