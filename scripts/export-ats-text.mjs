@@ -32,8 +32,16 @@ export function sanitizeAtsText(text) {
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/\u00A0/g, ' ')
-    .replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{20E3}]/gu, '')
     .trim();
+}
+
+// A bullet read from profile.yml can already carry its own bullet glyph
+// ("• Led ...", "– Cut ..."). sanitizeAtsText turns that glyph into "-", so
+// adding the list marker again would write "- - Led ...". Strip the marker
+// normalizeAtsBullet produced before adding ours.
+function atsBullet(value) {
+  return sanitizeAtsText(value).replace(/^-\s+/, '');
 }
 
 // A job date line. Year-first ("2020-2024"), a month and a year
@@ -451,7 +459,7 @@ export function formatAtsText(profile = {}, options = {}) {
         }
         const header = headerParts.join(' ');
         const bullets = Array.isArray(e.bullets)
-          ? e.bullets.filter(b => typeof b === 'string' && b.trim()).map(b => `- ${sanitizeAtsText(b)}`).join('\n')
+          ? e.bullets.filter(b => typeof b === 'string' && b.trim()).map(b => `- ${atsBullet(b)}`).join('\n')
           : '';
         return bullets ? (header ? `${header}\n${bullets}` : bullets) : header;
       })
@@ -506,7 +514,7 @@ export function formatAtsText(profile = {}, options = {}) {
       if (!item || typeof item !== 'object') return '';
       const name = sanitizeAtsText(item.name || item.title || '');
       const bullets = Array.isArray(item.bullets)
-        ? item.bullets.filter(b => typeof b === 'string' && b.trim()).map(b => `- ${sanitizeAtsText(b)}`).join('\n')
+        ? item.bullets.filter(b => typeof b === 'string' && b.trim()).map(b => `- ${atsBullet(b)}`).join('\n')
         : '';
       if (name && bullets) return `${name}\n${bullets}`;
       return name || bullets;
