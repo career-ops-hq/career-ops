@@ -39,4 +39,5 @@ test('sanitizeAtsText strips emoji outside the old 1F300-1F9FF block, keeping te
   assert.equal(sanitizeAtsText('Ready 🪄'), 'Ready');
   assert.equal(sanitizeAtsText('⭐ Top pick'), 'Top pick');
   assert.equal(sanitizeAtsText('🇮🇳 India'), 'India');
+  assert.equal(sanitizeAtsText('A ⬌ B'), 'A ⬌ B');
 });
