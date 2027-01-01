@@ -4,6 +4,7 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 
 // BWI provider — scrapes the self-hosted careers site of BWI GmbH (the German
 // armed forces' IT service provider). No third-party ATS is involved, so none
@@ -127,7 +128,8 @@ export function parseJobPosting(html) {
     } catch {
       continue; // malformed block — try the next one
     }
-    if (data && data['@type'] === 'JobPosting') return data;
+    const posting = flattenJsonLd(data).find((node) => isJobPosting(node));
+    if (posting) return posting;
   }
   return null;
 }
