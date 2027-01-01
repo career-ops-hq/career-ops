@@ -115,12 +115,12 @@ try {
   );
   const jobs = parseFactorialBoard(html, ORIGIN, 'Acme');
   const want = [
-    { title: 'Ops & Strategy Lead', url: `${ORIGIN}/job_posting/ops-lead-101`, company: 'Acme', location: 'Barcelona / Madrid', externalId: '101' },
-    { title: 'Data Analyst', url: `${ORIGIN}/job_posting/data-analyst-102`, company: 'Acme', location: 'Barcelona · Remote', externalId: '102' },
-    { title: 'Support Engineer', url: `${ORIGIN}/job_posting/support-105`, company: 'Acme', location: 'Remote', externalId: '105' },
+    { title: 'Ops & Strategy Lead', url: `${ORIGIN}/job_posting/ops-lead-101`, company: 'Acme', location: 'Barcelona / Madrid', externalId: '101', workplaceType: 'hybrid' },
+    { title: 'Data Analyst', url: `${ORIGIN}/job_posting/data-analyst-102`, company: 'Acme', location: 'Barcelona · Remote', externalId: '102', workplaceType: 'remote' },
+    { title: 'Support Engineer', url: `${ORIGIN}/job_posting/support-105`, company: 'Acme', location: 'Remote', externalId: '105', workplaceType: 'remote' },
   ];
   if (JSON.stringify(jobs) === JSON.stringify(want)) {
-    pass('parseFactorialBoard maps title (entities decoded), url, office, remote and id; one row per posting across offices');
+    pass('parseFactorialBoard maps title (entities decoded), url, office, remote, id and workplaceType; one row per posting across offices');
   } else {
     fail(`parseFactorialBoard = ${JSON.stringify(jobs)}`);
   }
