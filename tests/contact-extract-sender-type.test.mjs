@@ -23,6 +23,8 @@ const CASES = {
     'I am your point person between hiring manager and candidates.',
     'I am the person organizing hiring manager interviews.\n\nJane Doe\nSenior Recruiter, Acme',
     'I am the contact for scheduling hiring manager calls.',
+    'I am the one scheduling hiring manager screens.',
+    'I am your contact regarding hiring manager feedback.',
     'I am the new hiring manager interview coordinator.',
     'This is Jane, the hiring manager assistant.',
     "I'm NOT Your Hiring Manager.\n\nJane Doe\nRecruiter, Acme",
