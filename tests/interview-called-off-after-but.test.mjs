@@ -35,6 +35,7 @@ const CALLED_OFF = [
   `Your interview on ${day} at 14:00 was confirmed and now it has been cancelled.`,
   `Your interview on ${day} at 14:00 was confirmed and it had to be cancelled.`,
   `Ihr Vorstellungsgespräch am ${day} um 14:00 Uhr wurde bestätigt und es wurde leider abgesagt.`,
+  `Ihr Vorstellungsgespräch am ${day} um 14:00 Uhr wurde bestätigt und es wurde wegen Krankheit abgesagt.`,
   `Ihr Vorstellungsgespräch am ${day} um 14:00 Uhr wurde bestätigt und dann abgesagt.`,
   `Your interview on ${day} at 14:00 with Jane and the team has been cancelled.`,
   `Your interview on ${day} at 14:00 has now been cancelled.`,
