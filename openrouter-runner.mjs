@@ -502,6 +502,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
         },
         body,
         signal: ctrl.signal,
+        // Never follow a redirect: Node re-POSTs the body on 307/308, sending
+        // the CV and JD to whatever host the redirect names.
+        redirect: 'error',
       });
       if (!resp.ok) {
         const t = await resp.text();
@@ -571,6 +574,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
           },
           body,
           signal: controller.signal,
+          // Never follow a redirect: Node re-POSTs the body on 307/308, sending
+          // the CV and JD to whatever host the redirect names.
+          redirect: 'error',
         });
         if (!resp.ok) {
           const t = await resp.text();
@@ -1442,7 +1448,7 @@ async function cmdApply(ref, ctx) {
   try {
     resultObj = await callOpenRouter(
       systemPrompt,
-      `Generate application form answers based on this evaluation report:\n\n${reportContent}`
+      `Generate application form answers based on this evaluation report:${untrustedInput(reportContent, 'EVALUATION REPORT')}`
     );
   } catch (e) {
     console.error(`OpenRouter error: ${redactKey(e.message)}`);

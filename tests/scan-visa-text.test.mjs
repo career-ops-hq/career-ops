@@ -48,6 +48,8 @@ const { buildVisaFilter, visaFilterText, countryEligibilityText } =
   else fail(`require_mention on visaText wrong: sponsor=${strict(sponsor)} plain=${strict(plain)} refuse=${strict(refuse)}`);
   if (lenient(sponsor) && lenient(plain) && !lenient(refuse)) pass('a refusal in visaText rejects the job; text without a refusal passes');
   else fail(`negatives on visaText wrong: sponsor=${lenient(sponsor)} plain=${lenient(plain)} refuse=${lenient(refuse)}`);
+  if (buildVisaFilter(undefined)(refuse)) pass('without visa_filter every job passes, a refusal included');
+  else fail('an absent visa_filter should pass every job');
 }
 
 // ── End to end ──────────────────────────────────────────────────────
@@ -122,20 +124,6 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   else fail(`expected "Filtered by visa: 2 removed"\n${stdout}`);
   if (counter(stdout, 'content') === '0') pass('content_filter drops no teaser posting: visaText is not read as a JD');
   else fail(`expected no content-filter removals\n${stdout}`);
-}
-
-// Default visa_filter: only the teaser that refuses sponsorship is dropped.
-{
-  const { stdout, slugs } = runScan('visa_filter:\n  enabled: true\n');
-  if (same(slugs, ['plain', 'sponsor'])) pass('a teaser refusing sponsorship is dropped; the others stay');
-  else fail(`expected [plain, sponsor] in the pipeline, got ${JSON.stringify(slugs)}\n${stdout}`);
-  if (counter(stdout, 'visa') === '1') pass('the default visa_filter run counts one visa rejection');
-  else fail(`expected "Filtered by visa: 1 removed"\n${stdout}`);
-}
-
-// No visa_filter: every teaser posting passes.
-{
-  const { stdout, slugs } = runScan('');
-  if (same(slugs, ['plain', 'refuse', 'sponsor'])) pass('without visa_filter every teaser posting passes');
-  else fail(`expected all three teaser postings in the pipeline, got ${JSON.stringify(slugs)}\n${stdout}`);
+  if (counter(stdout, 'country eligibility') === undefined) pass('a filter that is not configured prints no counter line');
+  else fail(`unexpected "Filtered by country eligibility" line without country_eligibility_filter\n${stdout}`);
 }

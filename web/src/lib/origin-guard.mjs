@@ -86,9 +86,14 @@ export function normalizeHost(hostHeader) {
     return canonicalizeHostLiteral(host.slice(1, end));
   }
   // A single colon is host:port; two or more is a bare IPv6 literal (no port).
+  // Only a numeric (or empty) port is stripped — as the bracketed branch
+  // already requires. A malformed "localhost:abc" comes back as written and is
+  // not read as loopback.
   const colon = host.indexOf(":");
   if (colon === -1) return host;
   if (host.indexOf(":", colon + 1) !== -1) return canonicalizeHostLiteral(host);
+  const portPart = host.slice(colon + 1);
+  if (!/^\d*$/.test(portPart)) return host;
   return host.slice(0, colon);
 }
 
@@ -217,13 +222,25 @@ export function checkRequest({ secFetchSite, origin, host, allowedHosts, allowed
   // If an Origin is present it must match Host; absent Origin (curl, server
   // fetch) cannot be a browser CSRF, so allow it.
   if (origin == null) return { ok: true };
-  let originHost;
+  let originUrl;
   try {
-    originHost = new URL(origin).host.toLowerCase();
+    originUrl = new URL(origin);
   } catch {
     return block("invalid Origin header"); // includes the opaque "null" origin
   }
-  if (originHost !== String(host).trim().toLowerCase()) {
+  const originHost = originUrl.host.toLowerCase();
+  // Normalize the Host header the same way the browser normalized Origin:
+  // new URL(origin) drops the scheme's default port (localhost:80 on http,
+  // localhost:443 on https), so compare against the host part of
+  // <origin scheme>//<Host>. A default-port deployment (e.g. PORT=80 behind a
+  // reverse proxy) is the same origin, not a mismatch.
+  let hostHost;
+  try {
+    hostHost = new URL(`${originUrl.protocol}//${String(host).trim()}`).host.toLowerCase();
+  } catch {
+    hostHost = String(host).trim().toLowerCase();
+  }
+  if (originHost !== hostHost) {
     return block("cross-origin request refused (Origin does not match Host)");
   }
   return { ok: true };
