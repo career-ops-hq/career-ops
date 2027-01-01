@@ -401,13 +401,22 @@ const WRAPPED_CONTINUATION_END = /(?:[,;]|\b(?:a|about|across|after|among|an|as|
 // next line, even though it ends in "for"/"on"/"with". Ordinary sentences
 // ending in "responsible for" or "looking for" still continue onto the next
 // line and are left to the prose filter.
-const REQUIREMENT_HEADING = /^(?:what|who|whom|which)\b[^.!?,;]*$|^(?:looking|searching|seeking|hiring)\s+(?:for|after)$|^(?:the\s+)?(?:skills?|requirements?|qualifications?|experience)\b[^.!?,;]*\b(?:(?:you|we)\s+)?(?:need|needs|require|requires)\s*:?$|^(?:the\s+)?(?:skills?|requirements?|qualifications?|experience|role|position|candidate|profile)\b[^.!?,;]*\b(?:looking|searching|seeking|hiring)\s+(?:for|after)$/i;
+// Headings ending in "need"/"require" match only their tight heading shape
+// ("Skills you need", "Requirements and skills we need", "Experience we
+// require"); an ordinary sentence such as "Experience building our platform
+// taught us that we need" still wraps onto the next line.
+const REQUIREMENT_HEADING = /^(?:what|who|whom|which)\b[^.!?,;]*$|^(?:looking|searching|seeking|hiring)\s+(?:for|after)$|^(?:the\s+)?(?:(?:skills?|requirements?|qualifications?)(?:[ \t]+(?:and|&|\+)[ \t]+(?:skills?|requirements?|qualifications?))*?|experience)(?:[ \t]+(?:that[ \t]+)?(?:you|we))?[ \t]+(?:need|needs|require|requires)[ \t]*:?$|^(?:the\s+)?(?:skills?|requirements?|qualifications?|experience|role|position|candidate|profile)\b[^.!?,;]*\b(?:looking|searching|seeking|hiring)\s+(?:for|after)$/i;
 const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|for|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|expertise|knowledge|framework|frameworks|skills?|runtime|toolchain|compiler|library|libraries|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine|hooks?|components?|states?|props|contexts?|jobs?|clusters?|streams?|dataframes?|pipelines?|modules?|plugins?|extensions?|packages?|tools?|queries|query|templates?|functions?|classes?|scripts?|projects?|deployments?|containers?|endpoints?|models?|agents?|workflows?|integrations?|implementations?|configurations?|config|setups?|patterns?|concepts?|fundamentals?|basics?|internals?|sdks?|cli|tests?|testing|dashboards?|interfaces?|systems?|platforms?|architectures?|solutions?|ios|macos|watchos|tvos|swiftui|uikit|proficienc(?:y|ies)|backgrounds?|mastery|tuning|(?:server|client)[ -]side(?:[ \t]+rendering)?|dependency(?:[ \t]+injection)?)\b/i;
 
 // A list or annotation delimiter after optional spaces still introduces the
 // skill's context ("- React (required)", "- React – 3+ years"); a spaced dash
 // before a year is a date ("- Spring - 2026"), not an annotation.
 const AMBIGUOUS_SKILL_LIST_SEPARATOR = /^[ \t]*(?:[(\[&+\/|]|[-–—](?![ \t]*(?:19|20)\d{2}(?!\d)))/;
+
+// A prepositional phrase after the name still names the technology when the
+// context is technical ("- React in production", "- Rust at scale", "- React
+// in the browser"); ordinary prose ("- React in a friendly team") does not.
+const AMBIGUOUS_IN_AT_TECH = /^(?:production(?:[ -]grade)?|scale|enterprise|real[ -]time|the[ \t]+(?:browser|server|backend|frontend|cloud|web))\b/i;
 
 // A function word from French, Spanish or Portuguese after the name means the
 // line is a non-English requirement ("React de préférence"), not English prose.
@@ -466,6 +475,10 @@ function isProseAmbiguousOpener(text, wordEnd) {
     const second = /^[ \t]+(\S+)/.exec(rest);
     return Boolean(second) && !/^[A-Z0-9]/.test(second[1]) && !/^[^\w\s]/.test(second[1])
       && !isKnownSkillWord(second[1]);
+  }
+  if (word === 'in' || word === 'at') {
+    const rest = after.slice(first[0].length).trimStart();
+    return !(isKnownSkillWord(first[1]) || AMBIGUOUS_IN_AT_TECH.test(rest));
   }
   if (word === 'with') {
     const rest = after.slice(first[0].length);

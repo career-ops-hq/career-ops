@@ -436,3 +436,37 @@ test('requirement headings ending in need or require stay sentence boundaries', 
   assert.ok(extractSkills('We use\nReact daily.').has('React'));
   assert.ok(extractSkills('We require\nReact daily.').has('React'));
 });
+
+
+test('sentences ending in need or require are not requirement headings', () => {
+  const unwrapped = 'Experience building our web platform taught us that we need React rather than Angular.';
+  const wrapped = 'Experience building our web platform taught us that we need\nReact rather than Angular.';
+  const unwrappedGaps = classifySkillGaps(['React'], '# Experience\n' + unwrapped);
+  const wrappedGaps = classifySkillGaps(['React'], '# Experience\n' + wrapped);
+  for (const [text, gaps] of [[unwrapped, unwrappedGaps], [wrapped, wrappedGaps]]) {
+    assert.ok(extractSkills(text).has('React'), text);
+    assert.ok(gaps.supportedByResume.includes('React'), text);
+    assert.equal(gaps.gap.includes('React'), false, text);
+  }
+  assert.deepEqual(wrappedGaps, unwrappedGaps);
+  assert.ok(keywordsFromJdText('Requirements\n' + wrapped).includes('React'));
+  for (const text of [
+    'Skills you need\nReact to incidents quickly',
+    'Skills we need\nReact to incidents quickly',
+    'Skills we require\nSwift and friendly communication',
+    'Experience you need\nReact to incidents quickly',
+  ]) {
+    assert.deepEqual([...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill)), [], text);
+  }
+});
+
+test('bulleted skills in technical context after in or at still count', () => {
+  for (const [text, skill] of [
+    ['- React in production', 'React'],
+    ['- Rust at scale', 'Rust'],
+    ['- React in the browser', 'React'],
+  ]) assert.ok(extractSkills(text).has(skill), skill + ': ' + text);
+  for (const text of ['- React to incidents quickly', '- React in a friendly team', '- Spring at your service']) {
+    assert.deepEqual([...extractSkills(text)].filter((s) => AMBIGUOUS.includes(s)), [], text);
+  }
+});
