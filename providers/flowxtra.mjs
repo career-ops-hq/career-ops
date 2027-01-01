@@ -1,6 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { resolvePageBound } from './_page-bound.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // Flowxtra provider — board-wide aggregator across every company hosted on
 // Flowxtra: https://app.flowxtra.com/api/central/jobs
@@ -66,12 +67,15 @@ function toEpochMs(value) {
  *   - location: `city_company` / `state_company` / `country_company` joined
  *               (blanks dropped), with "Remote" appended when `workplace` is
  *               exactly "Remote".
+ *   - workplaceType: `workplace` normalized through _workplace-type.mjs
+ *               ('remote', 'hybrid', 'onsite'); omitted when blank or
+ *               unrecognized.
  *   - postedAt: `date_share` (ISO 8601 string) → epoch ms (omitted when
  *               unparseable/absent).
  *
  * @param {any} j
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, postedAt?: number } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', postedAt?: number } | null}
  */
 export function normalizeFlowxtraJob(j, fallbackCompany) {
   if (!j || typeof j !== 'object') return null;
@@ -103,8 +107,8 @@ export function normalizeFlowxtraJob(j, fallbackCompany) {
   const remote = j.workplace === 'Remote' ? 'Remote' : '';
   const location = [...parts, remote].filter(Boolean).join(', ');
 
-  /** @type {{ title: string, url: string, company: string, location: string, postedAt?: number }} */
-  const job = { title, url, company, location };
+  /** @type {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', postedAt?: number }} */
+  const job = { title, url, company, location, ...workplaceField(j.workplace) };
   const postedAt = toEpochMs(j.date_share);
   if (postedAt !== undefined) job.postedAt = postedAt;
   return job;
