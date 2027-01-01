@@ -1223,7 +1223,8 @@ const SPANISH_ROUTINE_CONDITION = new RegExp(String.raw`\b(?:${[
 const SPANISH_NAME = /(?<=\b(?:[Hh]ola,?|[Ee]stimad[oa]|de|en|a|para|por|con|oferta|[Ss]aludos?,?|[Aa]tentamente,?)\s+)\p{Lu}[\p{L}\p{M}\p{N}&+#/-]*(?:\.[\p{L}\p{M}\p{N}]+)*(?:,?\s+(?:de\s+)?\p{Lu}[\p{L}\p{M}\p{N}&+#/-]*(?:\.[\p{L}\p{M}\p{N}]+)*){0,6}/gu;
 const SPANISH_SMALL_TALK = /^¿? ?(?:(?:tienes|tiene|alguna) (?:(?:alguna|mas) )?(?:dudas?|preguntas?|consultas?)|y ahora que|que pasa ahora|cuales son los siguientes pasos) ?\?$/;
 // The message a reply quotes, in ">" lines or below its own text, says nothing new.
-const SPANISH_QUOTED_LINE = /^[ \t]*>.*$/gm;
+// The line goes with its ending, so the text around it stays one sentence.
+const SPANISH_QUOTED_LINE = /^[ \t]*>.*(?:\r?\n|$)/gm;
 const SPANISH_QUOTED = /\bescribio ?:|-{2,} ?mensaje (?:original|reenviado)|\bde: .{1,200}\b(?:enviado|fecha): /;
 const SPANISH_REPLY_SUBJECT = /^\s*(?:re|rv|fw|fwd)\s*:/;
 // The dot of "Sr.", "S.L." or "Node.js" ends no sentence. "?" stays with its
@@ -1459,10 +1460,21 @@ export function classifyReply(cand) {
   // which still contains the 'offer letter' phrase) must win even when offer-ish
   // phrasing is present. Deciding Offer first would type such replies as Offer and
   // push a spurious Offer tracker update.
+  // "No has sido seleccionado para el puesto senior. We invite you to interview for
+  // the junior role": the invitation or offer in another language is live.
+  const invitesElsewhere = () => {
+    const own = body.replace(SPANISH_QUOTED_LINE, '');
+    const live = withoutRefusedInvites(own, interviewKeywords, { start: 0, end: 0 }).toLowerCase();
+    return frenchInvitation || [...interviewKeywords, ...offerKeywords].some((kw) => live.includes(kw.toLowerCase()))
+      || inviteEvidence({ text: own, from: cand.from || '' }).direct;
+  };
   const hasRejectionKeywords = check(rejectionKeywords)
     || checkFrench(FRENCH_REJECTION, outsideCondition)
     || checkFrench(FRENCH_OFFER, negated)
-    || checkSpanish(spanishRejections);
+    || checkSpanish((...parts) => {
+      const hits = spanishRejections(...parts);
+      return hits.length > 0 && invitesElsewhere() ? [] : hits;
+    });
   const isRejected = signal === 'rejection' || hasRejectionKeywords;
   if (isRejected) {
     if (signal === 'rejection' && !evidence.includes('rejection')) evidence.push('rejection');

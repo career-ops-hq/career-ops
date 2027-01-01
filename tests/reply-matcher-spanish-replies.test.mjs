@@ -185,6 +185,10 @@ test('the message quoted below a reply is not read', () => {
     assert.equal(classify(body).type, 'Unknown', body);
   }
   assert.equal(classify('No has sido seleccionado.\n\n> Hola, ¿hay novedades?').type, 'Rejected');
+  // Taking the quoted line out does not cut the sentence around it.
+  for (const end of ['\n', '\r\n']) {
+    assert.equal(classify(['Si no respondes', '> texto anterior', '> y más', 'no has sido seleccionado.'].join(end)).type, 'Unknown');
+  }
   assert.equal(classify(`Te llamo luego. ${quoted} Hemos recibido tu candidatura.`).type, 'Unknown');
 });
 
@@ -206,4 +210,12 @@ test('a long hostile reply costs linear time', () => {
     // Ten times the text may take ten times as long, not a hundred.
     assert.ok(large < 1000 || large / small < 40, `${JSON.stringify(unit)}: ${Math.round(small)} ms, then ${Math.round(large)} ms`);
   }
+});
+
+test('a live invitation or offer in another language outranks a Spanish refusal', () => {
+  const refusal = 'No has sido seleccionado para el puesto senior.';
+  assert.equal(classify(`${refusal} We invite you to interview for the junior role.`).type, 'Interview');
+  assert.equal(classify(`${refusal} We are pleased to offer you the junior role.`).type, 'Offer');
+  assert.equal(classify(`${refusal} We will not invite you to interview.`).type, 'Rejected');
+  assert.equal(classify(`${refusal}\n> We invite you to interview.`).type, 'Rejected');
 });
