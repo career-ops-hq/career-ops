@@ -53,9 +53,13 @@ function endsWithPictograph(chars, i){
   if(is(SKIN_TONE, chars[i]) || chars[i]?.codePointAt(0) === VS16) i--;
   return is(PICTO, chars[i]);
 }
+// A keycap emoji ("1️⃣") is a digit, # or * followed by VS16 and U+20E3; the
+// VS16 is what gives the keycap its emoji presentation.
+const KEYCAP_BASE = /^[0-9#*]$/;
+const KEYCAP = 0x20E3;
 function isScriptJoiner(chars, i){
   const cp = chars[i].codePointAt(0), prev = chars[i-1], next = chars[i+1];
-  if(cp === VS16) return is(PICTO, prev);
+  if(cp === VS16) return is(PICTO, prev) || (KEYCAP_BASE.test(prev ?? '') && next?.codePointAt(0) === KEYCAP);
   if(cp === ZWJ && is(PICTO, next) && endsWithPictograph(chars, i-1)) return true;
   if(cp === ZWNJ && is(ARABIC, prev) && is(ARABIC, next)) return true;
   return (cp === ZWJ || cp === ZWNJ) && sameBrahmic(prev, next);
