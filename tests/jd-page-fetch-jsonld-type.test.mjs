@@ -4,7 +4,7 @@
 // IRI/CURIE or nested @graph.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { jdFromPageHtml, inspectPage } from '../lib/jd-page-fetch.mjs';
+import { jdFromPageHtml, inspectPage, pageClosureEvidence } from '../lib/jd-page-fetch.mjs';
 
 const sentence = 'You will design, build and operate production services that process customer data safely. ';
 const BODY = sentence.repeat(12); // ~170 words, above the 80-word floor
@@ -64,4 +64,17 @@ test('an @type spelling with surrounding whitespace still matches', () => {
 
 test('literal JobPosting control still reports the posting closed', () => {
   assert.equal(jdFromPageHtml(page(posting({ validThrough: '2026-10-01T00:00:00Z' })), NOW)?.closed, true);
+});
+
+test('a JobPosting inside 3,000 nested arrays still returns closure evidence without overflowing', () => {
+  const depth = 3000;
+  const body = JSON.stringify(posting({ validThrough: '2026-10-01T00:00:00Z' }));
+  const html = `<html><head><script type="application/ld+json">${'['.repeat(depth)}${body}${']'.repeat(depth)}</script></head><body></body></html>`;
+  const out = jdFromPageHtml(html, NOW);
+  assert.equal(out?.closed, true);
+  assert.match(out.evidence, /validThrough 2026-10-01/);
+  const res = inspectPage(html, NOW);
+  assert.equal(res.ambiguous, false);
+  assert.equal(res.found?.closed, true);
+  assert.match(pageClosureEvidence(html, 'https://careers.example.com/job/1') ?? '', /validThrough 2026-10-01/);
 });
