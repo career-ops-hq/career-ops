@@ -261,3 +261,23 @@ test('a sentence-opening "At" after an abbreviated month keeps its sentence brea
   assert.equal(moved.invite, true, 'a lowercase connector still folds the month dot');
   assert.equal(moved.when, '2027-01-05T10:00');
 });
+
+test('a labeled replacement time after a cancellation is read from live text only', () => {
+  const moved = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview was cancelled. We would like to invite you to another interview.\nYour interview is confirmed\nDate: 5 January 2027 at 10:00',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(moved.invite, true);
+  assert.equal(moved.when, '2027-01-05T10:00');
+
+  const cancelledOnly = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview on 2027-01-04 at 15:00 has been cancelled.\nYour interview is confirmed\nDate: 5 January 2027 at 10:00',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(cancelledOnly.calledOff, true);
+  assert.equal(cancelledOnly.when, '', 'a canceled-only mail does not keep a time');
+});
