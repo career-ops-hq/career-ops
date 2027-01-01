@@ -17,3 +17,10 @@ test('an ungrouped count next to words still reads as its age', () => {
   assert.equal(relativeAgeMs('posted 3 days ago'), 3 * day);
   assert.equal(relativeAgeMs('il y a 3 jours'), 3 * day);
 });
+
+test('counts and articles after unrelated numbers are not space-grouped tails', () => {
+  const day = 24 * 60 * 60 * 1000;
+  assert.equal(relativeAgeMs('Job 4521 2 days ago'), 2 * day);
+  assert.equal(relativeAgeMs('Job 4521 200 days ago'), 200 * day);
+  assert.equal(relativeAgeMs('2026 a day ago'), day);
+});
