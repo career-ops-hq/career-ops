@@ -209,6 +209,8 @@ const TITLE_ACRONYMS = Object.freeze([
   ['quality assurance', 'qa'],
   ['user experience', 'ux'],
   ['user interface', 'ui'],
+  // "React.js". Here, so a "JS Developer" target still matches it unfolded.
+  ['react js', 'react'],
 ]);
 
 // Level markers ("Engineer II", "Analyst III") say how senior a role is, not
