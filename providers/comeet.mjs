@@ -20,6 +20,7 @@
 // https://www.comeet.com origin, rebuilt from the validated slug and uid.
 
 import { cachedLookup } from './_cached-lookup.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const COMEET_API_HOST = 'www.comeet.co';
 // Comeet documents its posting links on www.comeet.co/jobs/<slug>/<uid>/...; that
@@ -242,6 +243,9 @@ export default {
  *   they are NOT host-locked. Require a well-formed https: URL; a position whose
  *   two URLs are both missing/non-https/malformed is dropped (url is the dedup key).
  * - location: `location.name`, appending "Remote" when `location.is_remote`.
+ * - workplaceType: "remote" when `location.is_remote` is truthy, independently
+ *   of the location text; omitted when the position does not say so, so
+ *   workplace_filter treats it as unknown rather than on-site.
  *
  * @param {any} json
  * @param {string} companyName
@@ -288,6 +292,7 @@ export function parseComeetResponse(json, companyName) {
         url,
         location,
         company: companyName,
+        ...workplaceField(remote),
         postedAt: toEpochMs(j.time_updated),
       };
     })
