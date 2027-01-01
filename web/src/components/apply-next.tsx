@@ -12,16 +12,18 @@ export function ApplyNext({
   score,
   pdfOnDisk,
   postingUrl,
+  sharedNumber = false,
 }: {
   n: string;
   company: string;
   score: string;
   pdfOnDisk: boolean;
   postingUrl: string;
+  sharedNumber?: boolean;
 }) {
   const start = useStartApply();
   const t = useT();
-  const dest = applyDestination({ n, pdfOnDisk, postingUrl, alreadyOnReport: false });
+  const dest = applyDestination({ n, pdfOnDisk, postingUrl, alreadyOnReport: false, sharedNumber });
   if (dest.kind !== "apply") {
     return (
       <div className="mb-3 max-w-xl">

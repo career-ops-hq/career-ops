@@ -20,6 +20,26 @@ function alreadyClosed(row, today) {
 }
 
 /**
+ * A name for each row of one list: its place in that list. What Today knows
+ * about one job (its report's call, its posting, its CV) is filed under this
+ * name and not under the tracker number, because a tracker can hold a number
+ * twice and the second job then showed what was read for the first. The page
+ * and the component each call this on the list they share, so both file and
+ * find a fact under the same name. A row of another list gets "".
+ *
+ * Good for one render only: after a reload the places are new, so nothing
+ * that outlives a reload is kept under these names.
+ *
+ * @template T
+ * @param {T[]} rows
+ * @returns {(row: T) => string}
+ */
+export function rowKeys(rows) {
+  const keys = new Map(rows.map((row, i) => [row, String(i)]));
+  return (row) => keys.get(row) ?? "";
+}
+
+/**
  * Which scored-but-undecided applications the Today page shows, and in what
  * order.
  *
@@ -126,16 +146,37 @@ export function pickApplyNext(applications, scoreOf, decisionOf = () => "", legi
 }
 
 /**
- * Keep the ranked cards, and keep the apply target on the page when the
- * score cut left it off. Does not drop a row.
+ * Whether another tracker row has this row's number. The form reader finds an
+ * offer by its number alone and takes the first row that has it, so it cannot
+ * be sent to a row whose number is shared. Numbers are compared as that lookup
+ * compares them: 012 is 12.
  *
- * @template {{n?: string}} T
+ * @param {{n?: string}[]} rows every tracker row, whatever its status
+ * @param {{n?: string}} row
+ * @returns {boolean}
+ */
+export function sharesNumber(rows, row) {
+  const n = parseInt(row.n ?? "", 10);
+  if (!Number.isFinite(n)) return false;
+  let seen = 0;
+  for (const other of rows) {
+    if (parseInt(other.n ?? "", 10) === n && ++seen > 1) return true;
+  }
+  return false;
+}
+
+/**
+ * Keep the ranked cards, and keep the apply target on the page when the
+ * score cut left it off. Does not drop a row. The target is one of the rows
+ * `shown` was picked from, so it is on the page only when that row is: another
+ * row with its number is another job.
+ *
+ * @template T
  * @param {T[]} shown
  * @param {T | null | undefined} target
  * @returns {T[]}
  */
 export function includeApplyTarget(shown, target) {
-  if (!target) return shown;
-  if (shown.some((row) => row === target || (target.n != null && row.n === target.n))) return shown;
+  if (!target || shown.includes(target)) return shown;
   return [...shown, target];
 }

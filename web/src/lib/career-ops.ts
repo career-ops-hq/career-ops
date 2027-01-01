@@ -449,12 +449,15 @@ export function readStaleThreshold(): StaleThreshold {
  *  `max_posting_age_days`, keyed by row number. `fallbackUrl` supplies the
  *  posting URL when the tracker cell has none. Reads scan-history.tsv,
  *  liveness-checks.tsv and portals.yml only; never fetches. A missing file or
- *  module leaves every fact unknown ("unchecked"), never guessed. */
+ *  module leaves every fact unknown ("unchecked"), never guessed. Under the
+ *  number, two rows that share one share an entry, and the later row's facts
+ *  stay; a caller that shows both passes `keyOf` to name each row instead. */
 export async function readAwaitingAges(
   applications: Application[],
   today: string,
   fallbackUrl: (app: Application) => string = () => "",
   staleAfter: number = readStaleThreshold().days,
+  keyOf: (app: Application) => string = (app) => app.n,
 ): Promise<Record<string, AwaitingAge>> {
   const mod = await loadPostingFactsModule();
   const index = mod ? postingFacts(mod) : null;
@@ -462,7 +465,7 @@ export async function readAwaitingAges(
   for (const app of applications) {
     const href = postingHref(app.url) || fallbackUrl(app);
     const facts = mod && index && href ? mod.postingFactsForUrl(index, href) : null;
-    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "", staleAfter);
+    ages[keyOf(app)] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "", staleAfter);
   }
   return ages;
 }

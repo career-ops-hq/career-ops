@@ -2,16 +2,26 @@ const HTTP = /^https?:\/\//i;
 
 /**
  * @typedef {{ kind: "apply", href: "/apply", url: string, n: string }} ApplyGo
- * @typedef {{ kind: "need-cv" | "need-link", message: string, nextHref: string | null, nextLabel: string | null }} ApplyStop
+ * @typedef {{ kind: "need-cv" | "need-link" | "shared-number", message: string, nextHref: string | null, nextLabel: string | null }} ApplyStop
  */
 
 /**
- * @param {{ n?: string, pdfOnDisk?: boolean, postingUrl?: string, alreadyOnReport?: boolean }} [input]
+ * @param {{ n?: string, pdfOnDisk?: boolean, postingUrl?: string, alreadyOnReport?: boolean, sharedNumber?: boolean }} [input]
  * @returns {ApplyGo | ApplyStop}
  */
-export function applyDestination({ n, pdfOnDisk = false, postingUrl, alreadyOnReport = false } = {}) {
+export function applyDestination({ n, pdfOnDisk = false, postingUrl, alreadyOnReport = false, sharedNumber = false } = {}) {
   const id = String(n ?? "").trim();
   const reportHref = `/pipeline/${encodeURIComponent(id)}`;
+  // The form reader and the report page find an offer by its number alone, so
+  // a number on two rows can open the other row. No link by number either.
+  if (sharedNumber) {
+    return {
+      kind: "shared-number",
+      message: "This offer's number is on more than one tracker row, so the form reader cannot tell which one to open. Give each row its own number first.",
+      nextHref: null,
+      nextLabel: null,
+    };
+  }
   if (!pdfOnDisk) {
     if (alreadyOnReport) {
       return {
