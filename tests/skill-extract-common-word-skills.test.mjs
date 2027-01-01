@@ -490,3 +490,19 @@ test('verb uses after in real time are not the skill', () => {
     assert.ok(extractSkills(entry).has('React'), entry);
   }
 });
+
+
+test('real-time check is React-only and stops at a blank line', () => {
+  const paragraph = extractSkills('- React in real time\n\nTypeScript');
+  assert.ok(paragraph.has('React'), 'React must survive a following paragraph');
+  assert.ok(paragraph.has('TypeScript'));
+  const crlf = extractSkills('- React in real time\r\n\r\nTypeScript');
+  assert.ok(crlf.has('React'));
+  assert.ok(extractSkills('- React in real time').has('React'));
+  assert.deepEqual(
+    [...extractSkills('- React in real time to customer feedback')].filter((skill) => AMBIGUOUS.includes(skill)),
+    [],
+  );
+  assert.ok(extractSkills('- Rust in real-time embedded systems').has('Rust'));
+  assert.ok(extractSkills('- Spark in real-time data pipelines').has('Spark'));
+});

@@ -419,10 +419,15 @@ const AMBIGUOUS_SKILL_LIST_SEPARATOR = /^[ \t]*(?:[(\[&+\/|]|[-–—](?![ \t]*(
 const AMBIGUOUS_IN_AT_TECH = /^(?:production(?:[ -]grade)?|scale|enterprise|the[ \t]+(?:browser|server|backend|frontend|cloud|web))\b/i;
 
 // "In real time" is also the ordinary adverbial of the verb "react" ("React
-// in real time to customer feedback"), so it names the skill only when the
-// entry stops there ("- React in real time"); a clause that goes on in words
-// ("to ...", "with ...", "as ...") is the verb.
-const AMBIGUOUS_IN_REAL_TIME = /^real[ -]time\b(?!\s*[\p{L}\p{N}])/iu;
+// in real time to customer feedback"), so for React it names the skill only
+// when the entry stops there ("- React in real time"); a clause that goes on
+// in words ("to ...", "with ...", "as ...") is the verb. A blank line ends
+// the entry, so the lookahead only crosses horizontal whitespace: a separate
+// paragraph ("- React in real time\n\nTypeScript") still counts. The other
+// ambiguous names take "real-time" as a technical continuation ("- Rust in
+// real-time embedded systems", "- Spark in real-time data pipelines").
+const AMBIGUOUS_IN_REAL_TIME = /^real[ -]time\b/iu;
+const AMBIGUOUS_IN_REAL_TIME_ENTRY = /^real[ -]time\b(?![ \t]*[\p{L}\p{N}])/iu;
 
 // A function word from French, Spanish or Portuguese after the name means the
 // line is a non-English requirement ("React de préférence"), not English prose.
@@ -459,7 +464,7 @@ const AMBIGUOUS_SKILL_OPTIONALITY = new RegExp(
   'i'
 );
 
-function isProseAmbiguousOpener(text, wordEnd) {
+function isProseAmbiguousOpener(text, wordEnd, skillName) {
   const after = text.slice(wordEnd);
   if (!after || /^[^\w\s]/.test(after) || AMBIGUOUS_SKILL_LIST_SEPARATOR.test(after)) return false;
   // Optionality wording after the name is the line's requirement wording, not prose.
@@ -484,7 +489,11 @@ function isProseAmbiguousOpener(text, wordEnd) {
   }
   if (word === 'in' || word === 'at') {
     const rest = after.slice(first[0].length).trimStart();
-    return !(isKnownSkillWord(first[1]) || AMBIGUOUS_IN_AT_TECH.test(rest) || AMBIGUOUS_IN_REAL_TIME.test(rest));
+    if (isKnownSkillWord(first[1]) || AMBIGUOUS_IN_AT_TECH.test(rest)) return false;
+    if (AMBIGUOUS_IN_REAL_TIME.test(rest)) {
+      return skillName === 'React' && !AMBIGUOUS_IN_REAL_TIME_ENTRY.test(rest);
+    }
+    return true;
   }
   if (word === 'with') {
     const rest = after.slice(first[0].length);
@@ -556,7 +565,7 @@ function ambiguousSkillsIn(text) {
     const wordEnd = m.index + m[0].length;
     const skillStart = wordEnd - m[1].length;
     if (isWrappedSkillContinuation(text, skillStart)) continue;
-    if (isProseAmbiguousOpener(text, wordEnd)) prose.add(skillStart);
+    if (isProseAmbiguousOpener(text, wordEnd, m[1])) prose.add(skillStart);
   }
   const found = [];
   for (const m of text.matchAll(AMBIGUOUS_SKILL_PATTERN)) {
