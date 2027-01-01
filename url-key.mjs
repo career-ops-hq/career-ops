@@ -568,11 +568,13 @@ export function fragmentPostingId(hash) {
 }
 
 // The query of a hash route, folded the way normalizeUrl() folds a URL's own
-// (tracking params, param order, encoding), without its language.
+// (tracking params, param order, encoding), without its language and without the
+// board a click came from (`source=LinkedIn`, CHANNEL_PARAM_VALUE).
 function foldFragmentQuery(query) {
   const { searchParams } = new URL(normalizeUrl(`https://fragment.invalid/?${query}`));
-  for (const name of [...searchParams.keys()]) {
-    if (LANGUAGE_PARAMS.includes(name.toLowerCase())) searchParams.delete(name);
+  for (const [name, value] of [...searchParams]) {
+    if (LANGUAGE_PARAMS.includes(name.toLowerCase())
+      || (CHANNEL_PARAM_NAMES.test(name) && CHANNEL_PARAM_VALUE.test(value.trim()))) searchParams.delete(name, value);
   }
   return String(searchParams);
 }
@@ -746,7 +748,7 @@ const INDEX_PATH = /^\/(?:index\.[a-z]+)?$/i;
  * Whether normalizeUrl() drops a part of this fragment that may name the
  * posting: a route it does not recognize (`#/position/101`), or a recognized
  * one whose word after `job/` has no digit and whose query holds more than
- * language and tracking params (`#/jobs/detail?id=101`). `detail` is a page
+ * foldFragmentQuery() drops (`#/jobs/detail?id=101`). `detail` is a page
  * there and the id is in the query. A word with a digit is read as the id, and
  * its query (`?tab=a`) as a view of that posting.
  *
@@ -758,9 +760,7 @@ function dropsFragmentIdentity(hash) {
   const id = fragmentPostingId(hash);
   if (!id) return true;
   if (/\d/.test(id)) return false;
-  const query = new URLSearchParams(FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? '');
-  return [...query.keys()].some((name) => !LANGUAGE_PARAMS.includes(name.toLowerCase())
-    && !TRACKING_PARAMS.some((re) => re.test(name)));
+  return foldFragmentQuery(FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? '') !== '';
 }
 
 /**
@@ -933,7 +933,7 @@ const PAGE_ANCHOR = /^\/?(?:app|apply|apply-now|application|application-form|top
  * posting (dropsFragmentIdentity()), or ''. Its query is folded as
  * foldFragmentQuery() does; the rest is kept as written, except that
  * `#!/position/101/` is read as `#/position/101`. These name no posting: a text
- * highlight (`#:~:text=…`), a query of only tracking params, a PAGE_ANCHOR, and
+ * highlight (`#:~:text=…`), a query of which nothing is left, a PAGE_ANCHOR, and
  * any plain word on a page whose own path or query already carries a number
  * (`/jobs/123#benefits`), and any part on an ATS host whose link names the
  * posting itself (namesItsOwnPosting()). Every other part counts, so

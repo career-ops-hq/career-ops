@@ -685,7 +685,7 @@ ok('a #/jobs/ link that names the job in its query is told apart by that query',
   assert.notEqual(postingIdentityKey(detail('id=101')), postingIdentityKey(detail('id=202')));
   assert.notEqual(canonicalJobKey(detail('id=101')), canonicalJobKey(detail('id=202')));
   assert.equal(postingUrlRelation(detail('id=101'), detail('id=202')), 'distinct');
-  for (const same of ['id=101&utm_source=x', 'utm_source=x&id=101']) {
+  for (const same of ['id=101&utm_source=x', 'utm_source=x&id=101', 'id=101&source=LinkedIn']) {
     assert.equal(postingIdentityKey(detail(same)), postingIdentityKey(detail('id=101')), same);
     assert.equal(postingUrlRelation(detail(same), detail('id=101')), 'same', same);
   }
@@ -704,6 +704,8 @@ ok('spellings of one job named after the # stay one posting', () => {
     'https://careers.acme.example/#/position/101?utm_source=x',
     'https://careers.acme.example/#/position/101/?gh_src=x',
     'https://careers.acme.example/#/position/101?lang=en',
+    'https://careers.acme.example/#/position/101?source=LinkedIn',
+    'https://careers.acme.example/#/position/101?src=Job%20Boards%3A%20Indeed&utm_source=x',
   ]) {
     assert.equal(postingIdentityKey(same), postingIdentityKey(ROUTE_101), same);
     assert.equal(canonicalJobKey(same), canonicalJobKey(ROUTE_101), same);
@@ -727,6 +729,7 @@ ok('a query after the # names the job by its own params, in any order', () => {
   const at = (part) => postingIdentityKey(`https://careers.acme.example/#${part}`);
   assert.notEqual(at('/position?id=101'), at('/position?id=202'));
   assert.notEqual(at('id=101'), at('id=202'));
+  assert.notEqual(at('/position?ref=101'), at('/position?ref=202'), 'only the name of a known job board is dropped from `ref`');
   assert.equal(at('/position?id=101&b=2'), at('/position/?b=2&utm_source=x&id=101'));
 });
 ok('a # part that names no posting changes nothing', () => {
@@ -757,6 +760,7 @@ ok('postingIdentityKey is normalizeUrl for every other link', () => {
   for (const url of [
     'https://boards.greenhouse.io/acme/jobs/9001?gh_src=x',
     'https://careers.acme.example/#/jobs/101',
+    'https://careers.acme.example/#/jobs/data-engineer?source=LinkedIn',
     'https://acme.ripplehire.com/candidate/?token=t#detail/job/1001',
     'https://careers.acme.example/',
     'https://www.linkedin.com/jobs/view/4100000001/#top',
@@ -766,7 +770,7 @@ ok('postingIdentityKey is normalizeUrl for every other link', () => {
   }
 });
 ok('a key with a # part does not change when it is keyed again', () => {
-  for (const url of [ROUTE_101, 'https://careers.acme.example/#/jobs/detail?id=101&lang=de', 'https://acme.example/careers/#!/position/101/', 'https://acme.example/careers#backend', 'https://acme.example/careers#/position?b=2&id=101', 'https://acme.example/careers#//']) {
+  for (const url of [ROUTE_101, 'https://careers.acme.example/#/jobs/detail?id=101&lang=de', 'https://careers.acme.example/#/jobs/data-engineer?source=LinkedIn', 'https://acme.example/careers/#!/position/101/', 'https://acme.example/careers#backend', 'https://acme.example/careers#/position?b=2&id=101', 'https://acme.example/careers#//']) {
     assert.equal(postingIdentityKey(postingIdentityKey(url)), postingIdentityKey(url), url);
     assert.equal(canonicalJobKey(canonicalJobKey(url)), canonicalJobKey(url), url);
   }
