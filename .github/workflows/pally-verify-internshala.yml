@@ -16,7 +16,7 @@ jobs:
         with:
           node-version: '22'
       - name: Install dependencies
-        run: npm ci --no-audit --no-fund
+        run: npm install --no-audit --no-fund
       - name: Baseline test against unpatched main provider (expect fail)
         run: |
           set +e
