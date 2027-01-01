@@ -20,10 +20,10 @@ try {
   };
 
   // Exclusions: secrets, third-party PII, caches, lock/temp files.
-  for (const rel of ['.env', 'data/.env', 'data/cache/http/a', '.DS_Store', 'data/x.lock', 'data/y.part']) {
+  for (const rel of ['.env', 'data/.env', 'data/cache/http/a', '.DS_Store', 'data/x.lock', 'data/y.part', 'data/mailbox/run-0123456789ab', 'data/mailbox/run-0123456789ab/plan.json']) {
     assert.equal(b.isExcluded(rel), true, rel);
   }
-  for (const rel of ['cv.md', 'data/applications.md', 'data/cacheable.md', 'reports/001-a.md']) {
+  for (const rel of ['cv.md', 'data/applications.md', 'data/cacheable.md', 'reports/001-a.md', 'data/mailbox/state.json', 'data/mailbox/log.jsonl']) {
     assert.equal(b.isExcluded(rel), false, rel);
   }
   // The LinkedIn export holds other people's contact details: opt-in only.
