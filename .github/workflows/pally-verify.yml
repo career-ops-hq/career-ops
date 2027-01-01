@@ -1,0 +1,19 @@
+name: pally-verify
+on:
+  push:
+    paths:
+      - .github/workflows/pally-verify.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: node --test tests/merge-tracker-url-order.test.mjs
+      - run: node --test tests/merge-tracker-url-dedup.test.mjs tests/merge-tracker-older-evaluation.test.mjs tests/merge-tracker*.test.mjs tests/dedup*.test.mjs tests/verify-pipeline*.test.mjs
