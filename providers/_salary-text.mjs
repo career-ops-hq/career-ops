@@ -475,10 +475,11 @@ const YEAR_RE = new RegExp(String.raw`(?<![\d.,]|${PLURAL_CURRENCY}\s?)(?:19|20)
 // "Entreprise de 1 000 salariés" counts people, not pay.
 const HEADCOUNT_RE = new RegExp(String.raw`(?<![\d.,]|\p{Sc}\s?)(?:${PLURAL_NUMBER}\s?(?:[-\u2012-\u2015]|(?:a|à|até)\s)\s?)?${PLURAL_NUMBER}\+?\s?(?:salari[ée]s|employ[ée]s|collabora(?:teurs|trices|tori)|personnes|dipendenti|addetti|persone|colaborador[ea]s|funcion[áa]rios|empregados|pessoas)(?!\p{L})`, 'giu');
 
-// "20100 Milano" and "8000-123 FARO" are postcodes. "RAL 30000 Milano", "30000 Euro" and "30000 GBP" are
-// pay, and so is a figure at the end of a line, whatever the next line starts with.
+// "20100 Milano" and "8000-123 FARO" are postcodes. "RAL 30000 Milano", "30000 Euro", "30000 GBP" and
+// "30000 Fissi" are pay, and so is a figure at the end of a line, whatever the next line starts with.
 const PAY_LABEL = String.raw`(?<!\p{L})(?:ral|retribuzione|stipendio|compenso|sal[áa]rio|remunera[çc][ãa]o|vencimento|salaire|r[ée]mun[ée]ration)(?:\s\p{L}{1,15}){0,2}\s?:?\s?`;
-const POSTCODE_RE = new RegExp(String.raw`(?=\d)(?<![\d.,]|${PLURAL_CURRENCY}\s?|${PAY_LABEL})(?:\d{5}|\d{4}-\d{3})[ \u00a0](?!${PLURAL_CURRENCY}|lord|annu|brut|net)(?=(\p{L}+))`, 'giu');
+const PAY_WORD = String.raw`(?:lord[oi]|brut[oi]?s?|nett?[oi]?s?|l[íi]quidos?|ann?u(?:[aeio]|als?|ais|els?)|fiss[oi]|fix[eo]s?|tota(?:l[ei]?|is|ux)|garanti(?:s|t[oi]|dos?)?)(?!\p{L})`;
+const POSTCODE_RE = new RegExp(String.raw`(?=\d)(?<![\d.,]|${PLURAL_CURRENCY}\s?|${PAY_LABEL})(?:\d{5}|\d{4}-\d{3})[^\S\r\n](?!${PLURAL_CURRENCY}|${PAY_WORD})(?=(\p{L}+))`, 'giu');
 
 /** @param {string} text */
 function withoutPostcodes(text) {

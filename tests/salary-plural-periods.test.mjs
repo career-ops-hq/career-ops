@@ -32,6 +32,8 @@ const MONTHLY = [
   ['Stage: 400 € mensili, inizio 2027', [4800, 4800, 'EUR', 'year']],
   ['2.000 € mensili, sede 20100 Milano', [24000, 24000, 'EUR', 'year']],
   ['2.000 € mensili, Via Roma 1, 20100 MILANO', [24000, 24000, 'EUR', 'year']],
+  ['2.000 € mensili, sede 20100\tMilano', [24000, 24000, 'EUR', 'year']],
+  ['900 € mensais, 4795-123 Lordelo', [10800, 10800, 'EUR', 'year']],
   ['75008 Paris, 2 500 € bruts mensuels', [30000, 30000, 'EUR', 'year']],
   ['900 € líquidos mensais, 8000-123 Faro', [10800, 10800, 'EUR', 'year']],
 ];
@@ -51,7 +53,7 @@ for (const text of ['2.000 € mensili, premio 1.000 €', 'Premio 1.000 €, 2.
 }
 
 // None of these figures is a postcode, so the vouchers do not make the pay monthly.
-for (const pay of ['RAL 30000 Milano', 'Retribuzione annua lorda: 32500 Milano', '30000 Lordi', '30000 GBP', '30000 EUR', '32500\nBonus']) {
+for (const pay of ['RAL 30000 Milano', 'Retribuzione annua lorda: 32500 Milano', '30000 Lordi', '30000 Fissi', '30000 FISSI', '30000 Totali', '30000 Fixes', '30000 GBP', '30000 EUR', '32500\nBonus']) {
   test(`"${pay}" beside monthly vouchers is not monthly pay`, () => {
     assert.notEqual(compensationPeriod(`${pay}, buoni pasto 150 € mensili`), 'monthly');
   });
