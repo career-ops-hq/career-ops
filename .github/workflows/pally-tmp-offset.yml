@@ -13,6 +13,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: fix/invite-evidence-more-time-formats
+      - name: Install deps
+        run: npm install --ignore-scripts
       - name: Patch lib and tests
         run: |
           python3 - <<'PY'
