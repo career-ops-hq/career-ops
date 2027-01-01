@@ -3,8 +3,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 function replaceOnce(file, before, after) {
   const src = readFileSync(file, 'utf8');
   const at = src.indexOf(before);
-  if (at < 0) throw new Error(`marker not found in ${file}: ${before.slice(0, 90)}`);
-  if (src.indexOf(before, at + 1) >= 0) throw new Error(`marker not unique in ${file}: ${before.slice(0, 90)}`);
+  if (at < 0) throw new Error('marker not found in ' + file + ': ' + before.slice(0, 90));
+  if (src.indexOf(before, at + 1) >= 0) throw new Error('marker not unique in ' + file + ': ' + before.slice(0, 90));
   writeFileSync(file, src.slice(0, at) + after + src.slice(at + before.length));
 }
 
@@ -84,17 +84,17 @@ replaceOnce(MT,
                       if (!parsed) continue;
                       const notes = String(parsed.notes ?? '').trim();
                       const num = extractReportNum(parsed.report, parsed.notes);
-                      if (num != null && !archivedNotesByReport.has(`n:${num}`)) archivedNotesByReport.set(`n:${num}`, notes);
+                      if (num != null && !archivedNotesByReport.has('n:' + num)) archivedNotesByReport.set('n:' + num, notes);
                       const target = extractTrackerReportLinks(parsed.report, parsed.notes)[0]?.target;
-                      if (target && !archivedNotesByReport.has(`t:${target}`)) archivedNotesByReport.set(`t:${target}`, notes);
+                      if (target && !archivedNotesByReport.has('t:' + target)) archivedNotesByReport.set('t:' + target, notes);
                     } catch {}
                   }
                 } catch {}
               }
               const num = extractReportNum(app.report, app.notes);
-              if (num != null && archivedNotesByReport.has(`n:${num}`)) return archivedNotesByReport.get(`n:${num}`);
+              if (num != null && archivedNotesByReport.has('n:' + num)) return archivedNotesByReport.get('n:' + num);
               const target = extractTrackerReportLinks(app.report, app.notes)[0]?.target;
-              return target ? archivedNotesByReport.get(`t:${target}`) : undefined;
+              return target ? archivedNotesByReport.get('t:' + target) : undefined;
             };
             const userOwnedRow = (app) => {
               const entries = String(app.notes ?? '').split('; ').map(s => s.trim()).filter(Boolean);
@@ -107,7 +107,7 @@ replaceOnce(MT,
                 if (original !== undefined) {
                   const originalFirst = original.split('; ').map(s => s.trim()).filter(Boolean)[0] ?? '';
                   const noEvalNote = !originalFirst || ['—', '-', 'N/A'].includes(originalFirst);
-                  if (noEvalNote || !(first === originalFirst || first.startsWith(`${originalFirst}. `))) return true;
+                  if (noEvalNote || !(first === originalFirst || first.startsWith(originalFirst + '. '))) return true;
                 }
               }
               const merged = ['num', 'date', 'company', 'via', 'role', 'location', 'score', 'status', 'pdf', 'report', 'notes', 'url']
