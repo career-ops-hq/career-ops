@@ -118,7 +118,7 @@ try {
       && jobs[0]?.url === 'https://app.dover.com/apply/Acme/id-1'
       && jobs[0]?.company === 'Acme'
       && jobs[0]?.location === 'Remote (International)'
-      && Object.keys(jobs[0]).sort().join(',') === 'company,location,title,url') {
+      && Object.keys(jobs[0]).sort().join(',') === 'company,location,title,url,workplaceType') {
     pass('parseDoverPage maps a worldwide-remote row to "Remote (International)", never a US city');
   } else {
     fail(`parseDoverPage row 0 = ${JSON.stringify(jobs[0])}`);
