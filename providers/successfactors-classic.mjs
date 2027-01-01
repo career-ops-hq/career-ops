@@ -90,21 +90,25 @@ export function isClassicCareerUrl(raw) {
  * @returns {{origin: string, company: string, searchPage: string} | null}
  */
 export function resolveConfig(entry) {
-  let u;
-  try {
-    u = new URL(entry?.api || entry?.careers_url || '');
-  } catch {
-    return null;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let u;
+    try {
+      u = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) continue;
+    const host = u.hostname.toLowerCase();
+    if (!HOST_RE.test(host)) continue;
+    if (u.pathname.replace(/\/+$/, '').toLowerCase() !== '/career') continue;
+    const company = u.searchParams.get('company') || '';
+    if (!COMPANY_RE.test(company)) continue;
+    // Only the host is trusted from the input: the origin and the path are rebuilt.
+    const origin = `https://${host}`;
+    return { origin, company, searchPage: `/career?company=${encodeURIComponent(company)}&navBarLevel=JOB_SEARCH` };
   }
-  if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
-  const host = u.hostname.toLowerCase();
-  if (!HOST_RE.test(host)) return null;
-  if (u.pathname.replace(/\/+$/, '').toLowerCase() !== '/career') return null;
-  const company = u.searchParams.get('company') || '';
-  if (!COMPANY_RE.test(company)) return null;
-  // Only the host is trusted from the input: the origin and the path are rebuilt.
-  const origin = `https://${host}`;
-  return { origin, company, searchPage: `/career?company=${encodeURIComponent(company)}&navBarLevel=JOB_SEARCH` };
+  return null;
 }
 
 // ── DWR plumbing ─────────────────────────────────────────────────────────────
@@ -284,7 +288,7 @@ export default {
   // Claims the URL a visitor holds: a SAP host, /career and ?company=. It sorts
   // before `successfactors.mjs`, which leaves these URLs to this provider.
   detect(entry) {
-    const url = entry?.api || entry?.careers_url || '';
+    const url = [entry?.api, entry?.careers_url].map((v) => (typeof v === 'string' ? v.trim() : '')).find((v) => isClassicCareerUrl(v));
     return isClassicCareerUrl(url) ? { url } : null;
   },
 
