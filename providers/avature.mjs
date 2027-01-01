@@ -104,9 +104,17 @@ const RESERVED_PAGINATION_KEYS = new Set(
   [PRIMARY_OFFSET_PARAM, FALLBACK_OFFSET_PARAM, FOLDER_OFFSET_PARAM].map((key) => key.toLowerCase()),
 );
 
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveConfig(entry) {
-  if (!entry || typeof entry !== 'object') return null;
+/**
+ * The candidate URLs an entry points at, in priority order (api, then
+ * careers_url), each validated and parsed once: a non-empty string, an absolute
+ * http(s) URL with no credentials and a host. Shared by detect() and
+ * resolveConfig() so the URL auto-detection accepted is the URL fetch()
+ * requests.
+ * @param {import('./_types.js').PortalEntry} entry
+ */
+function validCandidates(entry) {
+  if (!entry || typeof entry !== 'object') return [];
+  const out = [];
   for (const raw of [entry.api, entry.careers_url]) {
     if (typeof raw !== 'string' || !raw.trim()) continue;
     let u;
@@ -118,26 +126,43 @@ function resolveConfig(entry) {
     if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) continue;
     const host = u.hostname.replace(/\.$/, '').toLowerCase();
     if (!host) continue;
-    const origin = `${u.protocol}//${host}${u.port ? `:${u.port}` : ''}`;
-    // Honour an explicit list path: a SearchJobs path (branded tenants may prefix
-    // a locale, e.g. /en_US/searchjobs/SearchJobs) or a per-country opening page
-    // (/careers/JobOpeningsSpain, the only listing some tenants have). Anything
-    // else defaults to the classic path.
-    const searchPath = /\/(?:SearchJobs\b|JobOpenings[^/]*\/?$)/i.test(u.pathname)
-      ? u.pathname.replace(/\/+$/, '')
-      : '/careers/SearchJobs';
-    // Carry over any facet/filter query params the entry pinned (e.g. Avature's
-    // wizard-generated field-value facets, ?42386=[812132]&... for a country
-    // filter) so a pre-narrowed board (fewer pages to walk) stays narrowed on
-    // every paginated request, not just the first. Our own offset key is
-    // applied per-request in fetch() and always wins over a same-named facet.
-    const extraParams = new URLSearchParams(u.search);
-    for (const key of [...extraParams.keys()]) {
-      if (RESERVED_PAGINATION_KEYS.has(key.toLowerCase())) extraParams.delete(key);
-    }
-    return { searchUrl: `${origin}${searchPath}`, origin, extraParams };
+    out.push({ raw, u, host, avatureHost: host === 'avature.net' || host.endsWith('.avature.net') });
   }
-  return null;
+  return out;
+}
+
+/** @param {import('./_types.js').PortalEntry} entry */
+function resolveConfig(entry) {
+  const candidates = validCandidates(entry);
+  if (candidates.length === 0) return null;
+  // Same pick as detect(): the first avature.net candidate. An entry the
+  // registry auto-detected through its careers_url therefore fetches that URL
+  // and never a foreign `api:`. An explicit `provider: avature` may point
+  // `api:` at a branded custom domain that proxies Avature, so there the
+  // api-first order stays (and when no candidate is an avature.net host the
+  // first valid candidate still wins, for direct fetch() callers).
+  const chosen = entry.provider === 'avature'
+    ? candidates[0]
+    : candidates.find((c) => c.avatureHost) ?? candidates[0];
+  const { u, host } = chosen;
+  const origin = `${u.protocol}//${host}${u.port ? `:${u.port}` : ''}`;
+  // Honour an explicit list path: a SearchJobs path (branded tenants may prefix
+  // a locale, e.g. /en_US/searchjobs/SearchJobs) or a per-country opening page
+  // (/careers/JobOpeningsSpain, the only listing some tenants have). Anything
+  // else defaults to the classic path.
+  const searchPath = /\/(?:SearchJobs\b|JobOpenings[^/]*\/?$)/i.test(u.pathname)
+    ? u.pathname.replace(/\/+$/, '')
+    : '/careers/SearchJobs';
+  // Carry over any facet/filter query params the entry pinned (e.g. Avature's
+  // wizard-generated field-value facets, ?42386=[812132]&... for a country
+  // filter) so a pre-narrowed board (fewer pages to walk) stays narrowed on
+  // every paginated request, not just the first. Our own offset key is
+  // applied per-request in fetch() and always wins over a same-named facet.
+  const extraParams = new URLSearchParams(u.search);
+  for (const key of [...extraParams.keys()]) {
+    if (RESERVED_PAGINATION_KEYS.has(key.toLowerCase())) extraParams.delete(key);
+  }
+  return { searchUrl: `${origin}${searchPath}`, origin, extraParams };
 }
 
 // The result-list toolbar (`<div class="list-controls ...">`, sort and pagination),
@@ -343,19 +368,8 @@ export default {
   id: 'avature',
 
   detect(entry) {
-    if (!entry || typeof entry !== 'object') return null;
-    for (const raw of [entry.api, entry.careers_url]) {
-      if (typeof raw !== 'string' || !raw) continue;
-      try {
-        const parsed = new URL(raw);
-        if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) continue;
-        const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
-        if (host === 'avature.net' || host.endsWith('.avature.net')) return { url: raw };
-      } catch {
-        /* not absolute */
-      }
-    }
-    return null;
+    const hit = validCandidates(entry).find((c) => c.avatureHost);
+    return hit ? { url: hit.raw } : null;
   },
 
   async fetch(entry, ctx) {
