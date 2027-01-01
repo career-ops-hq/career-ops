@@ -1194,9 +1194,12 @@ export function classifyReply(cand) {
     evidence.push(...hits);
     return hits.length > 0;
   };
-  // Subject and body apart, so a subject never runs on into the first sentence.
+  // Subject and body apart, so a subject never runs on into the first sentence. An older
+  // email quoted below the reply says nothing new, unless the quote is all there is.
+  const unquoted = body.replace(/^[ \t]*>.*$/gm, '');
+  const ownBody = unquoted.trim() ? unquoted : body;
   const checkGerman = (find) => {
-    const hits = [subject, body].flatMap((part) => find(part, `${subject}\n${body}`));
+    const hits = [subject, ownBody].flatMap((part) => find(part, `${subject}\n${ownBody}`));
     evidence.push(...hits);
     return hits.length > 0;
   };
