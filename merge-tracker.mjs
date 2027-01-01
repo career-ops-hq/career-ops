@@ -2588,8 +2588,9 @@ export async function mergeTracker(options = {}) {
           // Requisition evidence must also match in both one-sided-URL
           // directions: a keyed row carrying Req: AAA111 cannot accept a
           // keyless row that omits it when the reverse order blocks the keyed one.
-          const candReqNum = extractReqNumber(cand.notes);
-          if ((additionReqNum || candReqNum) && additionReqNum !== candReqNum) return true;
+          const additionReqForGuard = extractReqNumber(withoutFileNames(addition.notes));
+          const candReqNum = extractReqNumber(withoutFileNames(cand.notes));
+          if ((additionReqForGuard || candReqNum) && additionReqForGuard !== candReqNum) return true;
           const addDay = String(addition.date ?? '').trim();
           const rowDay = String(cand.date ?? '').trim();
           if (ISO_DAY_RE.test(addDay) && ISO_DAY_RE.test(rowDay)) {
