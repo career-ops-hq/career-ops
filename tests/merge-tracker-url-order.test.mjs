@@ -560,6 +560,34 @@ test('a first-entry note with no archived evaluation keeps the keyless row', asy
   }
 });
 
+test('a skipped N/A addition is not provenance for a user-edited keyless row', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]]]);
+    const mergedDir = join(env.root, 'batch', 'tracker-additions', 'merged');
+    for (const name of readdirSync(mergedDir)) {
+      if (name.includes('002-acme-2026-12-02')) rmSync(join(mergedDir, name), { force: true });
+    }
+    const before = readFileSync(env.tracker, 'utf8');
+    assert.ok(before.includes('| u2 |'), `the keyless row is on the tracker:\n${before}`);
+    writeFileSync(env.tracker, before.replace('| u2 |', '| call recruiter back |'));
+    const skippedNa = evaluation({ keyed: false, date: '2026-12-02', num: '002', score: 'N/A', notes: 'call recruiter back' });
+    await mergeAll(env, [[skippedNa, evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    const kept = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+    assert.ok(kept && kept.includes('call recruiter back'), `the user note was lost:\n${rows.join('\n')}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
 test('set-status text appended to the first note keeps the keyless row', async () => {
   const env = makeRoot();
   try {
@@ -678,6 +706,31 @@ for (const layout of ['data', 'root']) {
     });
   }
 }
+
+test('a keyless row with a tracker-adjacent follow-up is kept (root layout)', async () => {
+  const env = makeRoot(HEADER, SEP, 'root');
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]]]);
+    const keylessRow = rowsOf(env.tracker).find((r) => r.includes(evals[2].file));
+    assert.ok(keylessRow, `the keyless row is on the tracker:\n${readFileSync(env.tracker, 'utf8')}`);
+    const keylessNum = Number(cellsOf(keylessRow)[1]);
+    writeFileSync(join(env.root, 'follow-ups.md'),
+      `- next #${keylessNum} 2026-12-09 (set 2026-12-09)\n| 1 | ${keylessNum} | 2026-12-05 | Acme | Solutions Architect | Email | - | Sent |\n`);
+    await mergeAll(env, [[evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    assert.ok(rows.some((r) => r.includes(evals[2].file)), `the keyless row with its follow-up was removed:\n${rows.join('\n')}`);
+    assert.ok(rows.some((r) => r.includes(evals[3].file)), `the keyed row is missing:\n${rows.join('\n')}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
 
 test('an unreadable ledger warns and skips keyless-row reconciliation', async () => {
   const env = makeRoot();

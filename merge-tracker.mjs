@@ -26,7 +26,7 @@
  */
 
 import { copyFileSync, constants as fsConstants, linkSync, lstatSync, readFileSync, readdirSync, mkdirSync, existsSync, unlinkSync, writeFileSync } from 'fs';
-import { join, basename, dirname } from 'path';
+import { join, basename, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
@@ -2261,6 +2261,8 @@ export async function mergeTracker(options = {}) {
     const refusedAdditions = [];
     // What each addition said when it was read, checked again as it is archived.
     const readContents = new Map();
+    // Filenames whose addition actually wrote to the tracker in this run.
+    const appliedAdditions = new Set();
 
     /**
      * Replace one tracker row line wherever it currently lives.
@@ -3047,6 +3049,7 @@ export async function mergeTracker(options = {}) {
               const refreshed = parseAppLine(keptLine);
               if (refreshed) Object.assign(duplicate, refreshed);
               else duplicate.raw = keptLine;
+              appliedAdditions.add(file);
             } else {
               console.error(
                 `❌ ${file}: could not locate tracker row #${duplicate.num} `
@@ -3199,6 +3202,7 @@ export async function mergeTracker(options = {}) {
           if (refreshed) Object.assign(duplicate, refreshed);
           else duplicate.raw = updatedLine;
           updated++;
+          appliedAdditions.add(file);
           // A keyed row that just received a newer evaluation can now be newer
           // than a keyless row for the same company and title that was kept
           // apart before. Fold that keyless row in the same way the heuristic
@@ -3261,7 +3265,8 @@ export async function mergeTracker(options = {}) {
                 // (archiving happens after the loop), so seed their notes here
                 // too; otherwise batch grouping changes the reconciliation.
                 for (const [name, content] of readContents) {
-                  if (name === file || failedAdditions.includes(name) || refusedAdditions.includes(name)) continue;
+                  if (!appliedAdditions.has(name) || name === file
+                      || failedAdditions.includes(name) || refusedAdditions.includes(name)) continue;
                   try { remember(parseTsvContent(content, name, true)); } catch {}
                 }
               }
@@ -3370,7 +3375,14 @@ export async function mergeTracker(options = {}) {
               .split(/\r?\n/).filter(line => line && !line.startsWith('#'))
               .map(line => line.split('\t')).filter(cells => cells.length >= 8)
               .map(cells => cells[7].trim()).filter(key => /^\d+$/.test(key)).map(Number));
-            const followups = readIfExists(process.env.CAREER_OPS_FOLLOWUPS || join(workspaceRoot, 'data', 'follow-ups.md'));
+            // Follow-ups can live in the workspace data dir (followup-seed) or
+            // beside the tracker (status-hooks, root layout); protect both.
+            const followupPaths = [...new Set([
+              process.env.CAREER_OPS_FOLLOWUPS,
+              join(workspaceRoot, 'data', 'follow-ups.md'),
+              join(dirname(APPS_FILE), 'follow-ups.md'),
+            ].filter(Boolean).map(p => resolve(p)))];
+            const followups = followupPaths.map(readIfExists).join('\n');
             const followupNums = new Set([
               ...parseFollowups(followups).map(entry => entry.appNum),
               ...parseNextOverrides(followups).keys(),
@@ -3494,6 +3506,7 @@ export async function mergeTracker(options = {}) {
           existingApps.push(parsedNew);
         }
         added++;
+        appliedAdditions.add(file);
         console.log(`➕ Add #${entryNum}: ${addition.company} — ${addition.role} (${addition.score})`);
       }
     }
