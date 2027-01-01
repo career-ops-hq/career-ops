@@ -41,7 +41,7 @@ export const SKILL_TOKENS = [
   // "Next JS", "Node JS", "React JS", "Vue JS" and a bare "Vue" are how many
   // postings write these frameworks. Unlisted, the space splits the name in
   // jd-skill-gap ("Next", "JS"), and a CV that writes "Next.js" then misses it.
-  'React Native', 'ReactJS', 'React JS', 'Angular', 'Vue\\.?js', 'Vue JS', '(?:Vue(?=\\s+\\d)|(?<!\\b(?:de|du|des|une|un|la|le|les|cette|ce|cet|mon|ma|ton|ta|son|sa|par|bon|bonne|beau|bel|belle|nouveau|nouvel|nouvelle|meilleur|meilleure|autre|tout|toute|m\\u00eame|meme|seul|seule|petit|petite|grand|grande|premier|premi\\u00e8re|premiere)\\s+)Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w))))', 'Svelte', 'Next\\.?js', 'Next JS',
+  'React Native', 'ReactJS', 'React JS', 'React\\.js', 'Angular', 'Vue\\.?js', 'Vue JS', '(?:Vue(?=\\s+\\d)|(?<!\\b(?:de|du|des|une|un|la|le|les|cette|ce|cet|mon|ma|ton|ta|son|sa|par|bon|bonne|beau|bel|belle|nouveau|nouvel|nouvelle|meilleur|meilleure|autre|tout|toute|m\\u00eame|meme|seul|seule|petit|petite|grand|grande|premier|premi\\u00e8re|premiere)\\s+)Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w))))', 'Svelte', 'Next\\.?js', 'Next JS',
   'Django', 'Flask', 'FastAPI', 'Laravel', 'Symfony',
   // Rails, Spring and React are also common words ("payment rails", "spring
   // into action", "react to incidents"); see AMBIGUOUS_SKILL_PATTERN below.
@@ -390,7 +390,12 @@ const AMBIGUOUS_SKILL_PHRASES = [
 const AMBIGUOUS_SKILL_OPENER = new RegExp(
   String.raw`${SENTENCE_START}(Rails|Swift|Rust|Scala|Spark|Spring|React)(?!\w)`, 'gm'
 );
-const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|for|with|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|expertise|knowledge|framework|frameworks|skills?|runtime|toolchain|compiler|library|libraries|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine|hooks?|components?|states?|props|contexts?|jobs?|clusters?|streams?|dataframes?|pipelines?|modules?|plugins?|extensions?|packages?|tools?|queries|query|templates?|functions?|classes?|scripts?|projects?|deployments?|containers?|endpoints?|models?|agents?|workflows?|integrations?|implementations?|configurations?|config|setups?|patterns?|concepts?|fundamentals?|basics?|internals?|sdks?|cli|tests?|testing|dashboards?|interfaces?|systems?|platforms?|architectures?|solutions?|ios|macos|watchos|tvos|swiftui|uikit)\b/i;
+const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|for|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|expertise|knowledge|framework|frameworks|skills?|runtime|toolchain|compiler|library|libraries|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine|hooks?|components?|states?|props|contexts?|jobs?|clusters?|streams?|dataframes?|pipelines?|modules?|plugins?|extensions?|packages?|tools?|queries|query|templates?|functions?|classes?|scripts?|projects?|deployments?|containers?|endpoints?|models?|agents?|workflows?|integrations?|implementations?|configurations?|config|setups?|patterns?|concepts?|fundamentals?|basics?|internals?|sdks?|cli|tests?|testing|dashboards?|interfaces?|systems?|platforms?|architectures?|solutions?|ios|macos|watchos|tvos|swiftui|uikit)\b/i;
+
+// A list or annotation delimiter after optional spaces still introduces the
+// skill's context ("- React (required)", "- React – 3+ years"); a spaced dash
+// before a year is a date ("- Spring - 2026"), not an annotation.
+const AMBIGUOUS_SKILL_LIST_SEPARATOR = /^[ \t]*(?:[(\[&+\/|]|[-–—](?![ \t]*(?:19|20)\d{2}(?!\d)))/;
 
 // A function word from French, Spanish or Portuguese after the name means the
 // line is a non-English requirement ("React de préférence"), not English prose.
@@ -424,7 +429,7 @@ const AMBIGUOUS_SKILL_OPTIONALITY = new RegExp(
 
 function isProseAmbiguousOpener(text, wordEnd) {
   const after = text.slice(wordEnd);
-  if (!after || /^[^\w\s]/.test(after)) return false; // end of text or a list separator
+  if (!after || /^[^\w\s]/.test(after) || AMBIGUOUS_SKILL_LIST_SEPARATOR.test(after)) return false;
   // Optionality wording after the name is the line's requirement wording, not prose.
   if (AMBIGUOUS_SKILL_OPTIONALITY.test(after)) return false;
   const first = /^[ \t]+(\S+)/.exec(after);
@@ -445,6 +450,14 @@ function isProseAmbiguousOpener(text, wordEnd) {
     return Boolean(second) && !/^[A-Z0-9]/.test(second[1]) && !/^[^\w\s]/.test(second[1])
       && !isKnownSkillWord(second[1]);
   }
+  if (word === 'with') {
+    const rest = after.slice(first[0].length);
+    const context = /^[ \t]+(\S+)/.exec(rest);
+    if (!context) return true;
+    if (/^[A-Z]/.test(context[1]) || isKnownSkillWord(context[1])) return false;
+    const contextWord = context[1].toLowerCase().replace(/[^\p{L}\p{N}-]+$/u, '');
+    return !AMBIGUOUS_SKILL_QUALIFIER.test(contextWord);
+  }
   return !AMBIGUOUS_SKILL_QUALIFIER.test(word);
 }
 
@@ -453,15 +466,27 @@ function isProseAmbiguousOpener(text, wordEnd) {
 // prose ("payment rails", "react to incidents") has no such entry.
 function listEntryAmbiguousSkills(text) {
   const found = [];
+  const addEntry = (part) => {
+    const entry = part.trim()
+      .replace(/^[-*+•·]\s*/, '')
+      .replace(/^[*_]+|[*_]+$/g, '')
+      .trim()
+      .replace(/[.,;:)]+$/, '')
+      .toLowerCase();
+    if (AMBIGUOUS_SKILL_NAMES.has(entry)) found.push(canonicalize(entry));
+  };
   for (const line of text.split(/\r\n|[\r\n\u2028\u2029]/)) {
-    for (const part of line.split(/[,;|:]+/)) {
-      const entry = part.trim()
-        .replace(/^[-*+•·]\s*/, '')
-        .replace(/^[*_]+|[*_]+$/g, '')
-        .trim()
-        .replace(/[.,;:)]+$/, '')
-        .toLowerCase();
-      if (AMBIGUOUS_SKILL_NAMES.has(entry)) found.push(canonicalize(entry));
+    const chunks = [line];
+    for (const m of line.matchAll(/\(([^()]*)\)/g)) chunks.push(m[1]);
+    for (const chunk of chunks) {
+      for (const part of chunk.split(/[,;|:]+/)) {
+        const slashParts = part.split('/');
+        if (slashParts.length > 1 && slashParts.every(p => /^\s*(?:[-*+•·]\s*)?\S+\s*$/.test(p))) {
+          slashParts.forEach(addEntry);
+        } else {
+          addEntry(part);
+        }
+      }
     }
   }
   return found;

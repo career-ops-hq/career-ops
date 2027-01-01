@@ -105,6 +105,34 @@ test('with, expertise and knowledge after a bullet-opening skill count', () => {
   assert.ok(extractSkills('- React with TypeScript').has('TypeScript'));
 });
 
+test('with needs technical context to count as a skill qualifier', () => {
+  for (const text of [
+    '- React with empathy to customer concerns',
+    'React with empathy to customer concerns',
+    '- Spring with care and attention',
+  ]) {
+    assert.deepEqual([...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill)), [], text);
+  }
+  assert.ok(extractSkills('- React with hooks').has('React'));
+  assert.ok(extractSkills('- React with node.js').has('React'));
+});
+
+test('spaced list or annotation delimiters after a bullet-opening skill keep the skill', () => {
+  const cases = [
+    ['- React (required)', 'React'],
+    ['- React [required]', 'React'],
+    ['- React – 3+ years', 'React'],
+    ['- React - 3+ years', 'React'],
+    ['- React & TypeScript', 'React'],
+    ['- React + TypeScript', 'React'],
+    ['- React | TypeScript', 'React'],
+    ['- React / TypeScript', 'React'],
+  ];
+  for (const [text, skill] of cases) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
+  assert.ok(extractSkills('- React & TypeScript').has('TypeScript'));
+  assert.equal(extractSkills('- Spring - 2026').has('Spring'), false);
+});
+
 test('bare lowercase names in explicit skill lists still count', () => {
   for (const text of ['react, rust', 'Skills: react, rust', '- react\n- rust', 'react; rust']) {
     const found = extractSkills(text);
@@ -113,6 +141,25 @@ test('bare lowercase names in explicit skill lists still count', () => {
   for (const text of ['payment rails', 'a swift response', 'spark your career', 'react to incidents']) {
     const found = [...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill));
     assert.deepEqual(found, [], text);
+  }
+});
+
+test('lowercase names count in parenthesized and slash lists and react.js is case-insensitive', () => {
+  const cases = [
+    ['Stack (react, rust)', 'React'],
+    ['Stack (react, rust)', 'Rust'],
+    ['Stack (react)', 'React'],
+    ['- react.js', 'React'],
+    ['- react / redux', 'React'],
+    ['Stack (react / redux)', 'React'],
+  ];
+  for (const [text, skill] of cases) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
+  for (const text of [
+    'react to incidents',
+    'We react (quickly) to incidents',
+    'react / respond to incidents',
+  ]) {
+    assert.deepEqual([...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill)), [], text);
   }
 });
 
