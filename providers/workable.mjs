@@ -128,14 +128,10 @@ function assertWorkableUrl(url) {
 const API_ACCOUNT_RE = /^\/api\/v\d+\/(?:widget\/)?accounts\/([^/]+)/i;
 
 /**
- * Extract the account slug from a tracked_companies entry's api or careers_url.
- * @returns {string|null}
+ * Account slug from one Workable URL, or null when the URL is not a Workable
+ * board or API endpoint. @returns {string|null}
  */
-export function resolveWorkableSlug(entry) {
-  const rawApi = typeof entry?.api === 'string' ? entry.api.trim() : '';
-  const rawCareers = typeof entry?.careers_url === 'string' ? entry.careers_url.trim() : '';
-  const raw = rawApi || rawCareers;
-  if (!raw) return null;
+function workableSlugFromUrl(raw) {
   let parsed;
   try {
     parsed = new URL(raw);
@@ -150,6 +146,22 @@ export function resolveWorkableSlug(entry) {
   const slug = first === 'api' ? parsed.pathname.match(API_ACCOUNT_RE)?.[1] : segs[0];
   if (!slug || !SLUG_RE.test(slug)) return null;
   return slug;
+}
+
+/**
+ * Extract the account slug from a tracked_companies entry's api or careers_url.
+ * Each field is validated in turn, so a malformed or foreign api value falls
+ * back to a valid Workable careers_url instead of hiding it. A valid Workable
+ * api still takes precedence; null when neither yields a slug.
+ * @returns {string|null}
+ */
+export function resolveWorkableSlug(entry) {
+  for (const value of [entry?.api, entry?.careers_url]) {
+    if (typeof value !== 'string') continue;
+    const slug = workableSlugFromUrl(value.trim());
+    if (slug) return slug;
+  }
+  return null;
 }
 
 const widgetUrlFor = (slug) => `https://apply.workable.com/api/v1/widget/accounts/${slug}?details=true`;
