@@ -20,6 +20,7 @@
 
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const ORIGIN = 'https://bulldogjob.pl';
 const ALLOWED_HOSTS = new Set(['bulldogjob.pl', 'www.bulldogjob.pl']);
@@ -143,6 +144,7 @@ export function parseBulldogjobPage(html) {
       url: safeHttpsUrl(job.redirectTo) || `${JOB_BASE}${encodedId}`,
       company: String(job?.company?.name || '').trim(),
       location: jobLocation(job),
+      ...workplaceField(job.remote === true ? 'remote' : undefined),
     };
     if (typeof job.locale === 'string' && job.locale.trim()) row.language = job.locale.trim();
     rows.push(row);
