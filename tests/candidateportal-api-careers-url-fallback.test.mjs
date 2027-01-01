@@ -11,7 +11,7 @@ test('detect() reads careers_url when api is not a uhigher tenant', () => {
     'not a url',
     'http://acme.uhigher.com/en/jobs',
     'https://www.uhigher.com/',
-    'https://u:p@acme.uhigher.com/',
+    'ftp://acme.uhigher.com/en/jobs',
   ]) {
     assert.deepEqual(
       candidateportal.detect({ name: 'Acme', api, careers_url: 'https://acme.uhigher.com/en/jobs' }),
