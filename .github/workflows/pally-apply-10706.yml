@@ -1,0 +1,21 @@
+name: pally-apply-10706
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/shift-fields-multiple-shifts
+      - name: apply patch
+        run: |
+          echo 'H4sIAAAAAAACA51UwXLbNhC96yt2nDYkS4EiJVmu7SpNZ+JcMpkefMjBcjqQuBQRUYACgFXUJP+eBUhZlO1M4+gggIvF293H95iLogDGlsICH1RiPjClKCwrBFa5SdYfDMwfDfeEzPET8ALTfHGaJGcTjqeTDLI0nYzHPcbYd/B6cRx/D/PlS2DD86yfZRD7dQwUKmq5sEJJyPnuDe7Cis+xiuBzD5qfKCCU+Mm+4jt4/hwG72fmt/DPC/ZlVg/TbNQs4y+zuVWzuVtKreplud/Xs3lEN34ZiMSiseEc7RZRRp0KAAsljYVCqzVM4d3V1ZvEz/93EVJT0eX9RKvup7UNUiqDTt+U+GLqcV25uyOAQmkIK7Swgub8knZ/TAmZNnEcOTJMwvM8dGVuVrddZMKO46NnassKWeNlL96HBgP4CzSXSwRbcgtbzTcGNpzav64lwUN4Qht2ze1JH05ea8HeKnkSEda/qA0g/e9cG0eQniJhDRjLNRHRcA10kzL7IJWFDzWVcCl2qwBlvlFCWpMcYB6Z/dLvwxXEkEXwa8NthXJpS0dcfJj0EV46p45zQpo6IiOYa+Srzsv7ekj1BMYP6bvL7C6uXKODvGsnJydzpHK2risrNhUyHzVeca3LnpC9Nx9PR2eTIknOcYRnv98z31PwGk8+5YazanY+7o8gdks2dE71/glwvanUDpFtlV4B/eVCLmHBtRZogN61Ak460yhtiUb8hzmJRWlkpapJV40kw2dZeubY5cagtkmOuLn6WPMqvNGJb+afRUVnfdg/esEdHklYt324CUimkuoHfQiy04s0dZvhyG1uG9+2BdCD+7uvkFdeGqjDmyAjtfowKFntAgLVUULFLBJSKWzgYL46mfXihgD6fKycf/wk5uCuI3N5F9EZwrZUFXbHTicRdRlGMH3RaLv9+tRVRSYg5gxeu4Ze+3cUBu8cz568C2gdCxO+ZsPNug/0wCgIo82aZdlmHTSGeEirgz9mthNpye1E9vxqRVS0BKeTluBsvCc4/hmCXZkHHN/x4Kn8Px7az9WP8tA055CPKTiM97OzOMyHszi9fAP7mYeyewcAAA=='.replace('==', '==') | base64 -d | gunzip > /tmp/fix.patch
+          git apply /tmp/fix.patch
+          git config user.name "adityajai119"
+          git config user.email "adityajai119@users.noreply.github.com"
+          git add -A
+          git commit -m "fix(shift-fields): expand weekday ranges that wrap past Sunday (#10706)"
+          git push origin HEAD:fix/shift-fields-multiple-shifts
