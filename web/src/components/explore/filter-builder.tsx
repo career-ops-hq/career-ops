@@ -188,7 +188,7 @@ export function FilterBuilder({
         <Label hint={filters.positive.length === 0 ? (employer ? t("empty = all titles") : t("empty = every fresh posting")) : undefined}>{t("Roles to find")}</Label>
         <KeywordField ariaLabel={t("Roles to find")} describedBy={TITLE_HINT_ROLES} values={filters.positive} tone="inc" placeholder={t("AI platform, ML infrastructure, staff engineer…")} onChange={(v) => set({ positive: v })} />
         <TitleHint id={TITLE_HINT_ROLES}>
-          {t('Title syntax: word:agent matches the whole word only, so "Agentforce" does not match; stem:agent matches words that start with it, so "Agentforce" does; engineer + platform requires every term in the title. Two- or three-letter words such as coo match as a whole word; accents are ignored.')}
+          {t('Title syntax: word:agent matches the whole word only, so "Agentforce" does not match; stem:agent matches words that start with it, so "Agentforce" does; engineer + platform requires every term in the title. Automatic whole-word matching applies only to two- or three-letter Latin keywords such as coo; other short keywords, such as 工程, match anywhere in a word; accents are ignored.')}
         </TitleHint>
         {!employer && seededFrom.length > 0 && filters.positive.length > 0 && (
           <p className="mt-1 text-[11px] text-faint">{t("Seeded from your {sources} — edit freely.", { sources: seededFrom.join(" + ") })}</p>
@@ -199,7 +199,7 @@ export function FilterBuilder({
         <Label>{t("Exclude")}</Label>
         <KeywordField ariaLabel={t("Exclude")} describedBy={TITLE_HINT_EXCLUDE} values={filters.negative} tone="exc" placeholder={t("manager, sales, contract…")} onChange={(v) => set({ negative: v })} />
         <TitleHint id={TITLE_HINT_EXCLUDE}>
-          {t('Exclude syntax: word:intern matches the whole word only; alert unless manager | director drops "alert" unless one of the other words is in the title.')}
+          {t('Exclude syntax: word:intern matches the whole word only; alert unless manager | director drops "alert" unless an exception term is in the title. Exception terms match as substrings, so manager also matches inside "Managerial"; use word:manager | word:director to match whole words only.')}
         </TitleHint>
       </div>}
 
