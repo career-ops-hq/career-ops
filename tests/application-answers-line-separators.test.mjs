@@ -157,6 +157,28 @@ for (const [name, mark] of MARKS) {
   HEADERS[`a typed heading, then a section behind ${name}`] = `# Report\n\n## Application Answers\n\n### Later\n\nTBD${mark}## Notes${mark}Keep me.\n`;
 }
 
+// A section typed there ends the answers for this read, as it always did.
+const shown = Object.entries(HEADERS).filter(([, text]) => text.includes('> one') && !text.includes('## Typed'));
+for (const [name, report] of shown) {
+  test(`a report with ${name} still shows its answers in a read that is not strict`, () => {
+    assert.deepEqual(parseApplicationAnswersSection(report), parseApplicationAnswersSection(SEALED));
+  });
+}
+
+for (const [name, mark] of MARKS) {
+  test(`a read that is not strict does not cut an answer with ${name} when there is one above the groups too`, () => {
+    const saved = upsertApplicationAnswersSection('# Report\n', {
+      state: 'submitted',
+      freeText: [{ question: 'One?', answer: `a${mark}## H\nrest` }, { question: 'Two?', answer: 'two' }],
+      fieldValues: [{ question: 'City', answer: `Oslo${mark}Bergen` }],
+    });
+    for (const [, above] of MARKS) {
+      const edited = saved.replace('\n**State:**', `${above}**State:**`);
+      assert.deepEqual(parseApplicationAnswersSection(edited), read(saved));
+    }
+  });
+}
+
 for (const [name, report] of Object.entries(HEADERS)) {
   test(`a report with ${name} is refused, by a strict read and by a save`, () => {
     assert.notEqual(report, SEALED);

@@ -654,6 +654,14 @@ export function parseApplicationAnswersSection(reportText, { strict = false } = 
   const report = String(reportText ?? '').replace(/\r\n/g, '\n');
   const span = extractSectionSpan(report);
   if (!span) return null;
+  // Strict refuses such a section. The default read skips what it can't read, and
+  // here that could be every answer. So it takes each separator above the first
+  // group for a line end, or each one in the report when no group is found.
+  if (!strict && separatedHeaderLine(span.body) !== null) {
+    const groups = findInAnswers(span.body, GROUP_HEADING_RE);
+    const end = groups ? span.afterHeading + groups.index : report.length;
+    return parseApplicationAnswersSection(report.slice(0, end).replace(/[\r\u2028\u2029]/g, '\n') + report.slice(end));
+  }
   return parseBodySnapshot(span.body, { strict, headingPrefix: '###' });
 }
 
