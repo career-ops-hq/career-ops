@@ -478,7 +478,7 @@ const HEADCOUNT_RE = new RegExp(String.raw`(?<![\d.,]|\p{Sc}\s?)(?:${PLURAL_NUMB
 // "20100 Milano" and "8000-123 FARO" are postcodes. "RAL 30000 Milano", "30000 Euro", "30000 GBP" and
 // "30000 Fissi" are pay, and so is a figure at the end of a line, whatever the next line starts with.
 const PAY_LABEL = String.raw`(?<!\p{L})(?:ral|retribuzione|stipendio|compenso|sal[áa]rio|remunera[çc][ãa]o|vencimento|salaire|r[ée]mun[ée]ration)(?:\s\p{L}{1,15}){0,2}\s?:?\s?`;
-const PAY_WORD = String.raw`(?:lord[oi]|brut[oi]?s?|nett?[oi]?s?|l[íi]quidos?|ann?u(?:[aeio]|als?|ais|els?)|fiss[oi]|fix[eo]s?|tota(?:l[ei]?|is|ux)|garanti(?:s|t[oi]|dos?)?)(?!\p{L})`;
+const PAY_WORD = String.raw`(?:lord[aeio]|brutt?[aeio]?s?|nett?[aeio]?s?|l[íi]quid[oa]s?|ann?u\p{L}{1,8}|fiss[oi]|fix[eo]s?|tota(?:l[ei]?|is|ux)|garanti(?:s|t[oi]|dos?)?)(?!\p{L})`;
 const POSTCODE_RE = new RegExp(String.raw`(?=\d)(?<![\d.,]|${PLURAL_CURRENCY}\s?|${PAY_LABEL})(?:\d{5}|\d{4}-\d{3})[^\S\r\n](?!${PLURAL_CURRENCY}|${PAY_WORD})(?=(\p{L}+))`, 'giu');
 
 /** @param {string} text */

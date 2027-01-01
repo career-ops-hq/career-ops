@@ -53,7 +53,7 @@ for (const text of ['2.000 € mensili, premio 1.000 €', 'Premio 1.000 €, 2.
 }
 
 // None of these figures is a postcode, so the vouchers do not make the pay monthly.
-for (const pay of ['RAL 30000 Milano', 'Retribuzione annua lorda: 32500 Milano', '30000 Lordi', '30000 Fissi', '30000 FISSI', '30000 Totali', '30000 Fixes', '30000 GBP', '30000 EUR', '32500\nBonus']) {
+for (const pay of ['RAL 30000 Milano', 'Retribuzione annua lorda: 32500 Milano', '30000 Lordi', '30000 Fissi', '30000 FISSI', '30000 Totali', '30000 Fixes', '30000 BRUTTO', '30000 Annuali', '30000 Annuels', '30000 GBP', '30000 EUR', '32500\nBonus']) {
   test(`"${pay}" beside monthly vouchers is not monthly pay`, () => {
     assert.notEqual(compensationPeriod(`${pay}, buoni pasto 150 € mensili`), 'monthly');
   });
