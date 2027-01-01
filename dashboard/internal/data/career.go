@@ -1372,12 +1372,16 @@ func StatusPriority(status string) int {
 		return 7
 	case "rejected":
 		return 8
-	case "timeout", "offline":
-		return 8
-	case "discarded":
+	// A number each, not Rejected's: the grouped view starts a new group at
+	// every change of status, so states that tie split each other's groups.
+	case "timeout":
 		return 9
-	default:
+	case "offline":
 		return 10
+	case "discarded":
+		return 11
+	default:
+		return 12
 	}
 }
 

@@ -349,6 +349,11 @@ func (c *Catalog) StatusLabel(norm string) string {
 		return c.StatusSkip
 	case "rejected":
 		return c.StatusRejected
+	// Not translated yet, as in the status picker (getStatusPairs).
+	case "timeout":
+		return "Timeout"
+	case "offline":
+		return "Offline"
 	case "discarded":
 		return c.StatusDiscarded
 	case "other":

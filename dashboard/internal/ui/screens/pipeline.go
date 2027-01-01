@@ -2675,7 +2675,7 @@ func (m PipelineModel) renderPreview() string {
 // plus the tracker notes holding the reason. Returns "" for apps still in play.
 func previewOutcome(app model.CareerApplication) string {
 	switch data.NormalizeStatus(app.Status) {
-	case "discarded", "skip", "rejected":
+	case "discarded", "skip", "rejected", "timeout", "offline":
 	default:
 		return ""
 	}
@@ -3073,6 +3073,8 @@ func (m PipelineModel) statusColorMap() map[string]lipgloss.Color {
 		"speculative": m.theme.Pink,
 		"skip":        m.theme.Red,
 		"rejected":    m.theme.Subtext,
+		"timeout":     m.theme.Subtext,
+		"offline":     m.theme.Subtext,
 		"discarded":   m.theme.Subtext,
 	}
 }
