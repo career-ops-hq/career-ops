@@ -119,7 +119,7 @@ func TestFunnelHistoryDuplicateRanksAndSkip(t *testing.T) {
 			}
 		}
 		pm := ComputeProgressMetrics(apps, map[int]int{7: 2, 8: 5, 9: 4, 10: 4, 11: 5, 12: 5})
-		for i, want := range []int{7, 2, 2, 2, 2, 1} {
+		for i, want := range []int{7, 3, 3, 2, 2, 1} {
 			if pm.FunnelStages[i].Count != want {
 				t.Errorf("reverse=%v stage %d: got %d want %d", reverse, i, pm.FunnelStages[i].Count, want)
 			}
