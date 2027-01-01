@@ -209,3 +209,13 @@ test('years the reader does not need are no bar', () => {
     'Necesitas 8 años de experiencia.',
   ]) assert.equal(parseYearsRequirement(text).display, '8+', text);
 });
+
+test('a German compound degree before "oder" is another way in', () => {
+  for (const text of [
+    'Bachelorabschluss oder 5 Jahre Berufserfahrung.',
+    'Abgeschlossenes Hochschulstudium oder mindestens 5 Jahre Berufserfahrung.',
+    'Masterabschluss oder 5 Jahre Berufserfahrung.',
+  ]) assert.notEqual(classifyYears(parseYearsRequirement(text), { years: 1, stretchYears: 0 }), 'out', text);
+  assert.equal(parseYearsRequirement('Mindestens 5 Jahre Berufserfahrung oder Hochschulabschluss.').display, '5+ or equivalent');
+  assert.equal(parseYearsRequirement('Hochschulabschluss und 5 Jahre Berufserfahrung.').display, '5+');
+});
