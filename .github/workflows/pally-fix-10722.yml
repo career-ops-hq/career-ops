@@ -1,0 +1,82 @@
+name: pally-fix-10722
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/merge-tracker-url-order-10606
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --ignore-scripts
+      - name: Apply test, confirm it fails on old code, apply fix, run suite, push
+        run: |
+          set -euo pipefail
+          git config user.name "adityajai119"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          cat >> tests/merge-tracker-url-order.test.mjs <<'TESTEOF'
+
+          const NO_REPORT_HEADER = '| # | Date | Company | Role | Score | Status | PDF | Notes | URL |';
+          const NO_REPORT_SEP = '|---|---|---|---|---|---|---|---|---|';
+
+          for (const order of ['K1, U2, K3', 'K3, U2, K1']) {
+            test(`a generated Report link on a no-Report-column layout still folds the keyless row (${order})`, async () => {
+              const env = makeRoot(NO_REPORT_HEADER, NO_REPORT_SEP);
+              try {
+                const evals = [
+                  null,
+                  evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+                  evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: '' }),
+                  evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+                ];
+                const groups = order === 'K1, U2, K3' ? [[1], [2], [3]] : [[3], [2], [1]];
+                await mergeAll(env, groups.map((g) => g.map((n) => evals[n])));
+                const rows = rowsOf(env.tracker);
+                assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+                const c = cellsOf(rows[0]);
+                assert.equal(extractCellUrl(c[9] ?? ''), KEYED_URL, `the keyed URL is on the row: ${rows[0]}`);
+                assert.ok(c[8].includes('003-acme-2026-12-03.md'), `the keyed report is in Notes: ${rows[0]}`);
+              } finally {
+                rmSync(env.root, { recursive: true, force: true });
+              }
+            });
+          }
+          TESTEOF
+          set +e
+          node --test --test-name-pattern="no-Report-column layout" tests/merge-tracker-url-order.test.mjs > /tmp/old.log 2>&1
+          OLD=$?
+          set -e
+          echo "new test on old code exit: $OLD"
+          tail -n 60 /tmp/old.log
+          if [ "$OLD" -eq 0 ]; then echo "ERROR: new test passed on old code"; exit 1; fi
+          node <<'NODE'
+          const { readFileSync, writeFileSync } = require('node:fs');
+          const src = readFileSync('merge-tracker.mjs', 'utf8');
+          const oldLine = 'if (reported) return sameNotesText(reported[1], app.report) || sameNotesText(reported[1], archived?.report);';
+          if (src.split(oldLine).length !== 2) throw new Error('expected exactly one matching line');
+          const idx = src.indexOf(oldLine);
+          const lineStart = src.lastIndexOf('\n', idx) + 1;
+          const indent = src.slice(lineStart, idx);
+          const block = [
+            'if (reported) {',
+            '  // The generated link is relative to the tracker (../reports/...); compare',
+            '  // normalized links so the archived root-relative reports/... spelling matches.',
+            '  const reportLink = normalizeReportLink(reported[1]);',
+            '  return sameNotesText(reportLink, normalizeReportLink(app.report))',
+            '    || sameNotesText(reportLink, normalizeReportLink(archived?.report));',
+            '}',
+          ].map((l) => indent + l).join('\n');
+          writeFileSync('merge-tracker.mjs', src.slice(0, lineStart) + block + src.slice(idx + oldLine.length));
+          NODE
+          node --test tests/merge-tracker-url-order.test.mjs
+          node --test tests/merge-tracker*.test.mjs tests/dedup*.test.mjs tests/verify-pipeline*.test.mjs
+          git rm --quiet .github/workflows/pally-fix-10722.yml
+          git add merge-tracker.mjs tests/merge-tracker-url-order.test.mjs
+          git commit -m "fix(merge-tracker): normalize archived report link when verifying generated Report note"
+          git push origin HEAD:fix/merge-tracker-url-order-10606
