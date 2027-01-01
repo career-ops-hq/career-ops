@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   backtickFence, buildReport, classifyFailure, collectPendingJobs, evalArgs, evaluateJob, failureLine, parseLimit, resolveReportDestination, runReport,
 } from '../scripts/gemini-pipeline-eval-report.mjs';
+
+const SCRIPT = fileURLToPath(new URL('../scripts/gemini-pipeline-eval-report.mjs', import.meta.url));
 
 const PIPELINE = `# Pipeline
 
@@ -287,6 +290,39 @@ test('--limit accepts only a nonnegative integer', () => {
   assert.throws(() => parseLimit('nonsense'), /--limit must be a nonnegative integer/);
   assert.throws(() => parseLimit('-1'), /--limit must be a nonnegative integer/);
   assert.throws(() => parseLimit(''), /--limit must be a nonnegative integer/);
+});
+
+function runCli(t, args, root = workspace(t)) {
+  const env = { ...process.env, CAREER_OPS_ROOT: root };
+  delete env.CAREER_OPS_DATA_DIR;
+  delete env.CAREER_OPS_PIPELINE;
+  return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: root, encoding: 'utf8', env });
+}
+
+test('CLI rejects unknown flags, missing values, and positionals before evaluation', (t) => {
+  const cases = [
+    [['--limt', '1'], /unrecognized flag\(s\): --limt/],
+    [['--out'], /--out requires a value/],
+    [['--limit'], /--limit requires a value/],
+    [['--model'], /--model requires a value/],
+    [['stray'], /unexpected argument\(s\): stray/],
+    [['--help', '--bogus'], /unrecognized flag\(s\): --bogus/],
+  ];
+  for (const [args, pattern] of cases) {
+    const result = runCli(t, args);
+    assert.notEqual(result.status, 0, `${args.join(' ')} must fail`);
+    assert.match(result.stderr, pattern);
+    assert.doesNotMatch(result.stdout, /Report written:/);
+  }
+});
+
+test('CLI accepts valid flags and writes a zero-job report', (t) => {
+  const root = workspace(t);
+  const outPath = path.join(root, 'custom', 'report.md');
+  const result = runCli(t, ['--limit=0', '--out', outPath], root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(outPath), true);
+  assert.match(fs.readFileSync(outPath, 'utf8'), /Pending jobs: 0/);
 });
 
 /** Lines as they read outside fenced code blocks; `open` is the fence still open at the end. */

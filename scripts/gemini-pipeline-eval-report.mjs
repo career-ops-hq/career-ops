@@ -19,11 +19,18 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { isMainModule } from '../lib/is-main-module.mjs';
+import { flagValue, hasFlag, validateFlags } from '../lib/cli-flags.mjs';
 import { entryLocalRef, entryPosting, entryPostingRef, pipelineEntries } from '../lib/pipeline-md.mjs';
 import { getCareerOpsRoot, resolvePipelinePath } from '../path-resolver.mjs';
 import { parseScoreSummary } from '../lib/tracker-addition.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url)) + '/..';
+const USAGE = `Usage: node scripts/gemini-pipeline-eval-report.mjs [--out <file.md>] [--limit N] [--model <id>]
+
+Reads pending jobs from data/pipeline.md, checks their JD with fetch-jd.mjs (exit 3 = closed),
+evaluates with gemini-eval.mjs --no-save and writes a timestamped Markdown report
+(default: output/gemini-pipeline-eval-<timestamp>.md; pass --out <file> when the data root is the checkout's data/ directory).
+Nothing under data/, reports/, scan history or the applications tracker is written.`;
 const DEFAULT_ATTEMPTS = 3;
 const CLOSED_EXIT = 3;
 // gemini-eval.mjs tells users to wait 60s after the free-tier rate limit.
@@ -296,27 +303,16 @@ export function parseLimit(raw) {
 
 async function main() {
   const argv = process.argv.slice(2);
-  if (argv.includes('--help') || argv.includes('-h')) {
-    console.log(`Usage: node scripts/gemini-pipeline-eval-report.mjs [--out <file.md>] [--limit N] [--model <id>]
-
-Reads pending jobs from data/pipeline.md, checks their JD with fetch-jd.mjs (exit 3 = closed),
-evaluates with gemini-eval.mjs --no-save and writes a timestamped Markdown report
-(default: output/gemini-pipeline-eval-<timestamp>.md; pass --out <file> when the data root is the checkout's data/ directory).
-Nothing under data/, reports/, scan history or the applications tracker is written.`);
-    return;
-  }
-  const value = (flag) => {
-    const i = argv.indexOf(flag);
-    if (i !== -1) return argv[i + 1];
-    const eq = argv.find((a) => a.startsWith(`${flag}=`));
-    return eq ? eq.slice(flag.length + 1) : null;
-  };
+  validateFlags(argv, ['--out', '--limit', '--model', '--help', '-h'], USAGE, {
+    valueFlags: ['--out', '--limit', '--model'],
+    requireOperand: true,
+    rejectPositionals: true,
+  });
   const dataRoot = getCareerOpsRoot();
   const pipelinePath = resolvePipelinePath(dataRoot);
   const now = new Date();
-  const outPath = resolveReportDestination({ dataRoot, out: value('--out'), now });
-  const limitGiven = argv.some((a) => a === '--limit' || a.startsWith('--limit='));
-  const limit = parseLimit(limitGiven ? (value('--limit') ?? '') : null);
+  const outPath = resolveReportDestination({ dataRoot, out: flagValue(argv, '--out') ?? null, now });
+  const limit = parseLimit(hasFlag(argv, '--limit') ? (flagValue(argv, '--limit') ?? '') : null);
   if (existsSync(outPath)) throw new Error(`refusing to overwrite existing report: ${outPath}`);
   const { outPath: written, results } = await runReport({
     dataRoot,
@@ -324,7 +320,7 @@ Nothing under data/, reports/, scan history or the applications tracker is writt
     outPath,
     now,
     limit,
-    io: cliRunner(dataRoot, value('--model')),
+    io: cliRunner(dataRoot, flagValue(argv, '--model') ?? null),
   });
   const count = (s) => results.filter((r) => r.status === s).length;
   console.log(`Report written: ${written}`);
