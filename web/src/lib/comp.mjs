@@ -584,18 +584,51 @@ const LEVEL_RE = /\b(?:senior|sr|junior|jr|lead|principal|staff|associate|assist
 
 const LOCATION_WORD_RE = /\b(?:remote|hybrid|on-?site|united states|usa|canada)\b/i;
 const STATE_RE = /^\s*(?:[A-Z][a-z]+(?: [A-Z][a-z]+)*,?\s+)?[A-Z]{2}\s*$/;
+// A part that is the city of a "City, ST" pair: title-case words with at least
+// one lower-case letter, so an acronym like AI or ML is not taken for a city.
+const CITY_PART_RE = /^[A-Z][A-Za-z.'’-]*(?:\s+[A-Z][A-Za-z.'’-]*)*$/;
+// Recognised US state/DC and Canadian province codes: a bare two-letter part
+// is only a region when it is one of these, so specialties like UX, HR and
+// QA are not read as states.
+const REGION_CODES = new Set(
+  ("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC " +
+    "AB BC MB NB NL NS NT NU ON PE QC SK YT").split(" "),
+);
+// Region codes that are also common title/industry abbreviations: PE (private
+// equity), QC (quality control), OR (operating room). Without a row location
+// to confirm the city, these codes alone do not make a City, CODE pair.
+const AMBIGUOUS_REGION_CODES = new Set(["PE", "QC", "OR"]);
 const isLocationPart = (p) => LOCATION_WORD_RE.test(p) || STATE_RE.test(p);
+// True when a multi-location string ("Remote; Portland, OR", "Remote | Austin, TX")
+// names the city as a whole component, never merely as a substring: "Lab" must
+// not match "Labrador City".
+const locationNamesCity = (location, city) => {
+  const needle = city.trim().toLowerCase();
+  if (!needle) return false;
+  return String(location)
+    .split(/[;|]/)
+    .some((chunk) => chunk.split(",")[0].trim().toLowerCase() === needle);
+};
+const isCityStatePair = (part, next, location) => {
+  if (next == null) return false;
+  const code = next.trim();
+  if (!REGION_CODES.has(code) || !/[a-z]/.test(part) || !CITY_PART_RE.test(part.trim())) return false;
+  if (typeof location === "string" && location.trim() !== "") return locationNamesCity(location, part);
+  return !AMBIGUOUS_REGION_CODES.has(code);
+};
 
 /**
  * Role family for grouping: lower-case title without level words, a trailing
- * location/requisition part, or punctuation. "" when nothing is left.
+ * location/requisition part, or punctuation. "" when nothing is left. A City, CODE
+ * pair cuts only when the row's location names that city; title-only calls cut
+ * every recognised region code except the ambiguous PE, QC and OR.
  */
-export function roleFamily(title) {
+export function roleFamily(title, location) {
   if (!title) return "";
   let t = String(title).replace(/\(.*?\)|\[.*?\]/g, " ");
   // "AML Analyst - Remote, Kuala Lumpur": drop a trailing location part only.
   const parts = t.split(/\s[-|–—]\s|,\s+/);
-  const cut = parts.findIndex((p, i) => i > 0 && isLocationPart(p));
+  const cut = parts.findIndex((p, i) => i > 0 && (isLocationPart(p) || isCityStatePair(p, parts[i + 1], location)));
   t = (cut === -1 ? parts : parts.slice(0, cut)).join(" ").toLowerCase();
   t = t.replace(LEVEL_RE, " ").replace(/[^a-z0-9&/+ ]+/g, " ").replace(/\s+/g, " ").trim();
   return t;
@@ -609,8 +642,8 @@ export function locationLabel(loc) {
 
 function groupKey(row, groupBy) {
   if (groupBy === "company") return row.company || "";
-  if (groupBy === "location") return locationLabel(row.location) || "";
-  return roleFamily(row.role) || (row.role ? String(row.role).toLowerCase() : "");
+  if (groupBy === "location") return locationLabel(row.rawLocation ?? row.location) || "";
+  return roleFamily(row.role, row.rawLocation ?? row.location) || (row.role ? String(row.role).toLowerCase() : "");
 }
 
 /**
@@ -653,6 +686,7 @@ export function salaryView(rows, profile, f = {}) {
       company: r.company || "",
       role: r.role || "",
       location: locationLabel(r.location),
+      rawLocation: r.location || "",
       status,
       score: scoreOf(r),
       range,
