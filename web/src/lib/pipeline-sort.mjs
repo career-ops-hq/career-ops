@@ -2,11 +2,23 @@
  * Compare tracker row identifiers as numbers. They arrive from the Markdown
  * tracker as strings, so a plain localeCompare would put #10 before #2.
  *
+ * A row with no usable identifier (missing, blank or non-numeric) yields NaN,
+ * so sortRows() keeps it out of the numbered ordering instead of sorting it as
+ * row 0.
+ *
  * @param {{ n?: string }} a
  * @param {{ n?: string }} b
  */
 export function compareTrackerNumbers(a, b) {
-  return Number(a?.n) - Number(b?.n);
+  return rowNumber(a) - rowNumber(b);
+}
+
+function rowNumber(row) {
+  const raw = row?.n;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : NaN;
+  if (typeof raw !== "string" || raw.trim() === "") return NaN;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : NaN;
 }
 
 export const DEFAULT_SORT = { key: "score", dir: -1 };
