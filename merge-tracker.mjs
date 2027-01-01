@@ -3223,56 +3223,99 @@ export async function mergeTracker(options = {}) {
             // note that evaluation wrote is still on record there; when the row's
             // first entry no longer matches it (or the evaluation wrote none,
             // e.g. —), that entry is the user's and the row is kept.
-            let archivedNotesByReport = null;
-            const archivedEvaluationNotes = (app) => {
-              if (archivedNotesByReport === null) {
-                archivedNotesByReport = new Map();
+            // Each applied addition is archived under merged/, so the note that
+            // evaluation wrote (and the location it named) is still on record
+            // there. The archive is what confirms a Notes fragment was written by
+            // the merge: a recognized prefix is not proof, because set-status can
+            // append arbitrary text to the evaluation's note (`u2. Location: call
+            // recruiter back`). A fragment the row's own sources cannot confirm
+            // is treated as the user's and the row is kept.
+            let archivedAdditions = null;
+            const archivedEvaluation = (app) => {
+              if (archivedAdditions === null) {
+                archivedAdditions = new Map();
                 try {
                   for (const name of readdirSync(MERGED_DIR)) {
                     if (!name.endsWith('.tsv') || name.startsWith('._')) continue;
                     try {
                       const parsed = parseTsvContent(readFileSync(join(MERGED_DIR, name), 'utf-8'), name, true);
                       if (!parsed) continue;
-                      const notes = String(parsed.notes ?? '').trim();
                       const num = extractReportNum(parsed.report, parsed.notes);
-                      if (num != null && !archivedNotesByReport.has('n:' + num)) archivedNotesByReport.set('n:' + num, notes);
+                      if (num != null && !archivedAdditions.has('n:' + num)) archivedAdditions.set('n:' + num, parsed);
                       const target = extractTrackerReportLinks(parsed.report, parsed.notes)[0]?.target;
-                      if (target && !archivedNotesByReport.has('t:' + target)) archivedNotesByReport.set('t:' + target, notes);
+                      if (target && !archivedAdditions.has('t:' + target)) archivedAdditions.set('t:' + target, parsed);
                     } catch {}
                   }
                 } catch {}
               }
               const num = extractReportNum(app.report, app.notes);
-              if (num != null && archivedNotesByReport.has('n:' + num)) return archivedNotesByReport.get('n:' + num);
+              if (num != null && archivedAdditions.has('n:' + num)) return archivedAdditions.get('n:' + num);
               const target = extractTrackerReportLinks(app.report, app.notes)[0]?.target;
-              return target ? archivedNotesByReport.get('t:' + target) : undefined;
+              return target ? archivedAdditions.get('t:' + target) : undefined;
             };
             const userOwnedRow = (app) => {
+              const archived = archivedEvaluation(app);
+              const sameNotesText = (a, b) => {
+                const fold = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().replace(/\.+$/, '').trim();
+                return fold(a) === fold(b);
+              };
+              // A Notes fragment the merge itself could have written for THIS
+              // row, accepted only when one of the row's own sources confirms
+              // it: the archived evaluation, the row's report, or the archived
+              // addition a marker names. Anything else is the user's text.
+              const generatedFragment = (fragment) => {
+                const f = String(fragment ?? '').trim().replace(/\.+$/, '').trim();
+                if (!f) return false;
+                // buildRow, on a layout with no Location column, appends
+                // `; Location: <value>` from the evaluation's own location (its
+                // TSV field, else the report's posting location).
+                const located = f.match(/^Location:\s*(.+)$/i);
+                if (located) {
+                  const value = located[1].trim();
+                  return [archived?.location, reportPostingLocation(app.report)]
+                    .map(v => String(v ?? '').trim())
+                    .some(v => v && !PLACEHOLDER_CELL.test(v) && sameNotesText(v, value));
+                }
+                // buildRow, on a layout with no Report column, adds
+                // `Report: <link>` for the report this row already links.
+                const reported = f.match(/^Report:\s*(.+)$/i);
+                if (reported) return sameNotesText(reported[1], app.report) || sameNotesText(reported[1], archived?.report);
+                // The older-evaluation marker names an addition still on record.
+                const superseded = f.match(/^Superseded report \[(\d+)\]/i);
+                if (superseded) return archivedAdditions.has('n:' + superseded[1]);
+                // A pasted-JD reference an archived evaluation wrote.
+                const jd = f.match(/^JD:\s*(local:jds\/\S+)$/);
+                if (jd) {
+                  for (const parsed of archivedAdditions.values()) {
+                    if (jdReferenceNote(parsed.notes) === jd[1]) return true;
+                  }
+                  return false;
+                }
+                return false;
+              };
               const entries = String(app.notes ?? '').split('; ').map(s => s.trim()).filter(Boolean);
-              const machine = (entry) => /^location:/i.test(entry) || /^Also listed /i.test(entry)
-                || /^Re-eval /.test(entry) || /^Superseded report /.test(entry) || /^Report: /.test(entry);
-              if (entries.slice(1).some(entry => !machine(entry))) return true;
+              if (entries.slice(1).some(entry => !generatedFragment(entry))) return true;
               const first = entries[0] ?? '';
-              if (first && !machine(first) && !['—', '-', 'N/A'].includes(first)) {
-                const original = archivedEvaluationNotes(app);
+              if (first && !['\u2014', '-', 'N/A'].includes(first)) {
                 // No archive to compare against: provenance is unknown and the
                 // entry could be the user's, so keep the row.
-                if (original === undefined) return true;
+                if (archived === undefined) return true;
+                const original = String(archived.notes ?? '').trim();
                 const originalFirst = original.split('; ').map(s => s.trim()).filter(Boolean)[0] ?? '';
-                const noEvalNote = !originalFirst || ['—', '-', 'N/A'].includes(originalFirst);
-                // The evaluation wrote no note, so this first entry is the user's.
-                if (noEvalNote) return true;
-                if (first !== originalFirst) {
-                  // Appended text counts as machine-written only when every clause
-                  // is a known generated fragment; anything else (such as set-status
-                  // replacing `u2` with `u2. call recruiter back`) may be the user's,
+                const noEvalNote = !originalFirst || ['\u2014', '-', 'N/A'].includes(originalFirst);
+                if (noEvalNote) {
+                  // The evaluation wrote no note, so an entry here is the merge's
+                  // only when the row's archive confirms it as generated.
+                  if (!generatedFragment(first)) return true;
+                } else if (first !== originalFirst) {
+                  // Appended text counts as machine-written only when every
+                  // appended clause is a generated fragment this row's archive
+                  // confirms; anything else (such as set-status replacing `u2`
+                  // with `u2. Location: call recruiter back`) may be the user's,
                   // so keep the row.
                   if (!first.startsWith(originalFirst + '. ')) return true;
                   const tail = first.slice(originalFirst.length + 2);
-                  const machineClause = (c) => /^Re-eval /.test(c) || /^Superseded report /.test(c)
-                    || /^Report: /.test(c) || /^location:/i.test(c) || /^Also listed /i.test(c)
-                    || /^JD: local:jds\//.test(c);
-                  if (!tail.split(/\.\s+/).map(s => s.trim()).filter(Boolean).every(machineClause)) return true;
+                  if (!tail.split(/\.\s+/).map(s => s.trim()).filter(Boolean).every(generatedFragment)) return true;
                 }
               }
               const merged = ['num', 'date', 'company', 'via', 'role', 'location', 'score', 'status', 'pdf', 'report', 'notes', 'url']

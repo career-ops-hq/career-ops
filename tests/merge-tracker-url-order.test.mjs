@@ -496,3 +496,59 @@ test('set-status text appended to the first note keeps the keyless row', async (
     rmSync(env.root, { recursive: true, force: true });
   }
 });
+
+for (const mergeOrder of ['keyed first', 'keyless first']) {
+  for (const [label, replaced] of [
+    ['Location:', 'u2. Location: call recruiter back'],
+    ['Re-eval', 'u2. Re-eval 2026-12-09 (4.1\u21924.2)'],
+    ['Report:', 'u2. Report: call recruiter back'],
+    ['; Location:', 'u2; Location: call recruiter back'],
+  ]) {
+    test(`user text beginning with a generated prefix keeps the keyless row (${label}, ${mergeOrder})`, async () => {
+      const env = makeRoot();
+      try {
+        const evals = [
+          null,
+          evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+          evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+          evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+        ];
+        const firstPair = mergeOrder === 'keyed first' ? [[evals[1]], [evals[2]]] : [[evals[2]], [evals[1]]];
+        await mergeAll(env, firstPair);
+        const before = readFileSync(env.tracker, 'utf8');
+        assert.ok(before.includes('| u2 |'), `the keyless row is on the tracker:\n${before}`);
+        writeFileSync(env.tracker, before.replace('| u2 |', `| ${replaced} |`));
+        await mergeAll(env, [[evals[3]]]);
+        const rows = rowsOf(env.tracker);
+        assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+        const kept = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+        assert.ok(kept, `the keyless row with the user text was removed:\n${rows.join('\n')}`);
+        assert.ok(rows.some((r) => r.includes('call recruiter back') || r.includes('Re-eval 2026-12-09')), `the user text was lost:\n${rows.join('\n')}`);
+      } finally {
+        rmSync(env.root, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
+test('a generated Location label confirmed by the archived TSV still folds the keyless row', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    evals[2].tsv = ['num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\tlocation',
+      `002\t2026-12-02\tAcme\tSolutions Architect\tEvaluated\t4.1/5\t\u274c\t[002](reports/${evals[2].file})\tu2\tParis`, ''].join('\n');
+    await mergeAll(env, [[evals[1]], [evals[2]]]);
+    const before = readFileSync(env.tracker, 'utf8');
+    assert.ok(before.includes('| u2; Location: Paris |'), `buildRow appended the location to the keyless row:\n${before}`);
+    await mergeAll(env, [[evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
