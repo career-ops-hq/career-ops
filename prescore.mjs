@@ -196,9 +196,10 @@ const TITLE_ALIASES = Object.freeze([
   // One language or framework, two spellings ("Node.js" folds to "node js").
   ['nodejs', 'node js'],
   ['vuejs', 'vue js'],
-  ['reactjs', 'react'],
+  ['reactjs', 'react js'],
   // Before "golang", or a Golang target would overlap "Go-to-Market Manager".
-  ['go to market', 'gtm'],
+  // Keeps "market", so a "Market Manager" target still matches that posting.
+  ['go to market', 'gtm market'],
   ['golang', 'go'],
 ]);
 
@@ -209,8 +210,10 @@ const TITLE_ACRONYMS = Object.freeze([
   ['quality assurance', 'qa'],
   ['user experience', 'ux'],
   ['user interface', 'ui'],
-  // "React.js". Here, so a "JS Developer" target still matches it unfolded.
+  // "React.js" and "Go-to-Market". Here, so "JS Developer" and "Market Manager"
+  // targets still match them unfolded.
   ['react js', 'react'],
+  ['gtm market', 'gtm'],
 ]);
 
 // Level markers ("Engineer II", "Analyst III") say how senior a role is, not

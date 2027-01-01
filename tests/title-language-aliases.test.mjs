@@ -23,11 +23,16 @@ for (const [a, b] of [
   }
 }
 
-test('a "JS Developer" target keeps its Node.js and React.js postings and gains the NodeJS ones', () => {
-  for (const posting of ['Node.js Developer', 'React.js Developer', 'NodeJS Developer']) {
+test('a "JS Developer" target keeps its Node.js and React.js postings and gains the NodeJS and ReactJS ones', () => {
+  for (const posting of ['Node.js Developer', 'React.js Developer', 'NodeJS Developer', 'ReactJS Developer']) {
     assert.equal(glance(posting, 'JS Developer'), 'strong');
     assert.equal(score(posting, 'JS Developer'), 5);
   }
+});
+
+test('a "Market Manager" target keeps its Go-to-Market postings', () => {
+  assert.equal(glance('Go-to-Market Manager', 'Market Manager'), 'strong');
+  assert.equal(score('Go-to-Market Manager', 'Market Manager'), 5);
 });
 
 for (const [posting, target] of [
