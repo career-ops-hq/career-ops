@@ -1,0 +1,185 @@
+name: pally-verify
+on:
+  push:
+    branches:
+      - fix/cv-markdown-company-hyphen
+    paths:
+      - '.github/workflows/pally-verify.yml'
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/cv-markdown-company-hyphen
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: Apply company dot and fact verifier fixes
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path('lib/cv-markdown.mjs')
+          s = p.read_text()
+          old = "\n".join([
+            "  // The documented format is `Company — Location[ · descriptor]`, and the",
+            "  // descriptor can carry dashes of its own (\"… · Series B — fintech\"), so the",
+            "  // separator is chosen from the text before `·` and the whole descriptor",
+            "  // stays in location.",
+            "  const dot = header.indexOf('·');",
+            "  const head = dot === -1 ? header : header.slice(0, dot).trimEnd();",
+            "  const descriptor = dot === -1 ? '' : header.slice(dot).trim();",
+            "  // An em or en dash is the heading's separator; a spaced hyphen can sit",
+            "  // inside the company name (\"Acme - Health\"), so prefer the dash when the",
+            "  // heading has one and split on a hyphen only otherwise.",
+            "  const match = head.match(/^(.+?)\\s+(?:—|–)\\s+(.+)$/)",
+            "    ?? head.match(/^(.+?)\\s+-{1,3}\\s+(.+)$/);",
+            "  if (!match) return null;",
+            "  const location = match[2].trim();",
+            "  return {",
+            "    company: match[1].trim(),",
+            "    location: descriptor ? `${location} ${descriptor}` : location,",
+            "  };",
+            "}",
+          ])
+          new = "\n".join([
+            "  // The documented format is `Company — Location[ · descriptor]`, and the",
+            "  // descriptor can carry dashes of its own (\"… · Series B — fintech\"). A `·`",
+            "  // is a descriptor boundary only after the company/location separator;",
+            "  // before one it is part of the company name (\"Acme · Labs — Berlin\").",
+            "  const parts = header.split('·');",
+            "  for (let i = 0; i < parts.length; i++) {",
+            "    const part = parts[i].trim();",
+            "    // An em or en dash is the heading's separator; a spaced hyphen can sit",
+            "    // inside the company name (\"Acme - Health\"), so prefer the dash when the",
+            "    // part has one and split on a hyphen only otherwise.",
+            "    const match = part.match(/^(.+?)\\s+(?:—|–)\\s+(.+)$/)",
+            "      ?? part.match(/^(.+?)\\s+-{1,3}\\s+(.+)$/);",
+            "    if (!match) continue;",
+            "    const prefix = parts.slice(0, i).map((p) => p.trim()).filter(Boolean);",
+            "    const company = [...prefix, match[1].trim()].join(' · ');",
+            "    const location = match[2].trim();",
+            "    const descriptor = parts.slice(i + 1).map((p) => p.trim()).filter(Boolean).join(' · ');",
+            "    return {",
+            "      company,",
+            "      location: descriptor ? `${location} · ${descriptor}` : location,",
+            "    };",
+            "  }",
+            "  return null;",
+            "}",
+          ])
+          assert old in s
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+
+          p = Path('verify-cv-facts.mjs')
+          s = p.read_text()
+          old_imp = "import { findExperienceSections, headingText, headingTextWithoutLinks, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading } from './lib/cv-markdown.mjs';"
+          new_imp = "import { findExperienceSections, headingText, headingTextWithoutLinks, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading, parseCompanyHeading } from './lib/cv-markdown.mjs';"
+          assert old_imp in s
+          s = s.replace(old_imp, new_imp, 1)
+          old_co = "\n".join([
+            "      // A linked employer (`### [Acme](https://acme.example) — Remote`) is",
+            "      // matched by its link text, as parseCompanyHeading() reads it.",
+            "      const company = headingTextWithoutLinks(block[0], 3).split(/\\s+[-–—]+\\s+/)[0];",
+          ])
+          new_co = "\n".join([
+            "      // Read the employer with parseCompanyHeading(), as the other CV readers",
+            "      // do, so a hyphenated name (`### Acme - Health — Remote`) keeps its full",
+            "      // company and its dates are checked.",
+            "      const company = parseCompanyHeading(block[0])?.company ?? headingTextWithoutLinks(block[0], 3);",
+          ])
+          assert old_co in s
+          s = s.replace(old_co, new_co, 1)
+          p.write_text(s)
+
+          p = Path('tests/cv-markdown-company-hyphen.test.mjs')
+          s = p.read_text()
+          anchor = "test('other headings keep their split', () => {"
+          assert anchor in s
+          addition = "\n".join([
+            "test('a middle dot before the separator stays in the company name', () => {",
+            "  assert.deepEqual(heading('### Acme · Labs — Berlin'), { company: 'Acme · Labs', location: 'Berlin' });",
+            "  assert.deepEqual(heading('### Acme · Labs - Berlin'), { company: 'Acme · Labs', location: 'Berlin' });",
+            "  assert.deepEqual(heading('### Acme · Labs — Berlin · Series B'), { company: 'Acme · Labs', location: 'Berlin · Series B' });",
+            "});",
+            "",
+          ])
+          s = s.replace(anchor, addition + anchor, 1)
+          p.write_text(s)
+          PY
+      - name: Add hyphenated-employer verifier test
+        run: |
+          cat > tests/verify-cv-facts-company-hyphen.test.mjs <<'EOF'
+          // tests/verify-cv-facts-company-hyphen.test.mjs — the fact verifier reads a
+          // hyphenated employer name the way parseCompanyHeading() does.
+          //
+          // sourceExperience() split the heading at the first spaced dash or hyphen,
+          // so a generated CV with employer `Acme - Health` was recorded as `Acme`
+          // and the employer read as unmatched; the employment-dates check was skipped.
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { structuredAssociationClaims } from '../verify-cv-facts.mjs';
+
+          const source = `## Experience
+### Acme - Health — Remote
+**Senior Engineer**
+2021 – 2024
+- Built the billing service.
+
+### Globex — Remote
+**Principal Engineer**
+2017 – 2021
+- Led the platform team.
+`;
+
+          function job(role, dates) {
+            return `<div class="job"><span class="job-company">Acme - Health</span>
+              <span class="job-role">${role}</span><span class="job-period">${dates}</span>
+              <ul><li>Built the billing service.</li></ul></div>`;
+          }
+
+          test('invented employment dates under a hyphenated employer name are blocked', () => {
+            const result = structuredAssociationClaims(job('Senior Engineer', '2016 – 2020'), [source]);
+            assert.deepEqual(result.blocked.map((claim) => claim.kind), ['employment-dates']);
+            assert.deepEqual(result.warnings, []);
+          });
+
+          test('the recorded title and dates under a hyphenated employer name pass with no warning', () => {
+            assert.deepEqual(
+              structuredAssociationClaims(job('Senior Engineer', '2021 – 2024'), [source]),
+              { blocked: [], advisory: [], warnings: [] },
+            );
+          });
+          EOF
+      - name: Patched head passes cv-markdown and verify-cv-facts suites
+        run: |
+          shopt -s nullglob
+          node --test tests/*cv-markdown*.test.mjs tests/verify-cv-facts*.test.mjs
+      - name: Baseline on old head fails the new assertions
+        run: |
+          cp lib/cv-markdown.mjs /tmp/cv-markdown.patched.mjs
+          cp verify-cv-facts.mjs /tmp/verify-cv-facts.patched.mjs
+          curl -fsSL https://raw.githubusercontent.com/adityajai119/career-ops/9a729d5e6260eb4547af8fb39f297111e5553f17/lib/cv-markdown.mjs -o lib/cv-markdown.mjs
+          if node --test tests/cv-markdown-company-hyphen.test.mjs; then
+            echo 'ERROR: new cv-markdown test passed on old head'; exit 1
+          fi
+          cp /tmp/cv-markdown.patched.mjs lib/cv-markdown.mjs
+          curl -fsSL https://raw.githubusercontent.com/adityajai119/career-ops/9a729d5e6260eb4547af8fb39f297111e5553f17/verify-cv-facts.mjs -o verify-cv-facts.mjs
+          if node --test tests/verify-cv-facts-company-hyphen.test.mjs; then
+            echo 'ERROR: new verifier test passed on old head'; exit 1
+          fi
+          cp /tmp/verify-cv-facts.patched.mjs verify-cv-facts.mjs
+          echo 'baseline failed as expected'
+      - name: Commit patch
+        run: |
+          git config user.name 'adityajai119'
+          git config user.email 'tummalamohanaditya119@gmail.com'
+          git add lib/cv-markdown.mjs verify-cv-facts.mjs tests/cv-markdown-company-hyphen.test.mjs tests/verify-cv-facts-company-hyphen.test.mjs
+          git commit -m 'fix(cv-markdown): keep a middle dot before the separator in the company name'
+          git push origin HEAD:fix/cv-markdown-company-hyphen
