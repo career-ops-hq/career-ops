@@ -117,10 +117,16 @@ function KeywordField({
 // each location box names its hint in aria-describedby so a screen reader reads it.
 const QUOTE_HINT_CITY = "explore-quote-hint-city";
 const QUOTE_HINT_MORE = "explore-quote-hint-more";
+const TITLE_HINT_ROLES = "explore-title-hint-roles";
+const TITLE_HINT_EXCLUDE = "explore-title-hint-exclude";
 
 function QuoteHint({ id }: { id: string }) {
   const t = useT();
-  return <p id={id} className="mt-1 text-[11px] text-faint">{t("An entry with a comma goes in double quotes: \"Portland, OR\".")}</p>;
+  return <p id={id} className="mt-1 text-[11px] text-faint">{t("An entry with a comma goes in double quotes: \"Portland, OR\".")}{" "}{t("exact:remote matches the whole location only, not a location that contains it.")}</p>;
+}
+
+function TitleHint({ id, children }: { id: string; children: React.ReactNode }) {
+  return <p id={id} className="mt-1 text-[11px] text-faint">{children}</p>;
 }
 
 function Label({ children, hint }: { children: React.ReactNode; hint?: string }) {
@@ -180,7 +186,10 @@ export function FilterBuilder({
 
       <div>
         <Label hint={filters.positive.length === 0 ? (employer ? t("empty = all titles") : t("empty = every fresh posting")) : undefined}>{t("Roles to find")}</Label>
-        <KeywordField ariaLabel={t("Roles to find")} values={filters.positive} tone="inc" placeholder={t("AI platform, ML infrastructure, staff engineer…")} onChange={(v) => set({ positive: v })} />
+        <KeywordField ariaLabel={t("Roles to find")} describedBy={TITLE_HINT_ROLES} values={filters.positive} tone="inc" placeholder={t("AI platform, ML infrastructure, staff engineer…")} onChange={(v) => set({ positive: v })} />
+        <TitleHint id={TITLE_HINT_ROLES}>
+          {t('Title syntax: word:agent matches the whole word only, so "Agentforce" does not match; stem:agent matches words that start with it, so "Agentforce" does; engineer + platform requires every term in the title. Two- or three-letter words such as coo match as a whole word; accents are ignored.')}
+        </TitleHint>
         {!employer && seededFrom.length > 0 && filters.positive.length > 0 && (
           <p className="mt-1 text-[11px] text-faint">{t("Seeded from your {sources} — edit freely.", { sources: seededFrom.join(" + ") })}</p>
         )}
@@ -188,7 +197,10 @@ export function FilterBuilder({
 
       {!employer && <div>
         <Label>{t("Exclude")}</Label>
-        <KeywordField ariaLabel={t("Exclude")} values={filters.negative} tone="exc" placeholder={t("manager, sales, contract…")} onChange={(v) => set({ negative: v })} />
+        <KeywordField ariaLabel={t("Exclude")} describedBy={TITLE_HINT_EXCLUDE} values={filters.negative} tone="exc" placeholder={t("manager, sales, contract…")} onChange={(v) => set({ negative: v })} />
+        <TitleHint id={TITLE_HINT_EXCLUDE}>
+          {t('Exclude syntax: word:intern matches the whole word only; alert unless manager | director drops "alert" unless one of the other words is in the title.')}
+        </TitleHint>
       </div>}
 
       <div>

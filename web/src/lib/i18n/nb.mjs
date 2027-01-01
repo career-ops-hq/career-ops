@@ -1,5 +1,8 @@
 // Norwegian Bokmål (nb_NO) UI dictionary generated via DeepL (@deepl/cli) + manual QA.
 export const NB_MESSAGES = /** @type {const} */ ({
+  "Title syntax: word:agent matches the whole word only, so \"Agentforce\" does not match; stem:agent matches words that start with it, so \"Agentforce\" does; engineer + platform requires every term in the title. Two- or three-letter words such as coo match as a whole word; accents are ignored.": "Syntaks: word:agent matcher bare hele ordet, så \"Agentforce\" ikke matcher; stem:agent matcher ord som begynner med det, så \"Agentforce\" matcher; engineer + platform krever at alle leddene står i tittelen. Ord på to eller tre bokstaver, som coo, matcher som hele ord; aksenter ignoreres.",
+  "Exclude syntax: word:intern matches the whole word only; alert unless manager | director drops \"alert\" unless one of the other words is in the title.": "Ekskluder-syntaks: word:intern matcher bare hele ordet; alert unless manager | director fjerner \"alert\" med mindre et av de andre ordene står i tittelen.",
+  "exact:remote matches the whole location only, not a location that contains it.": "exact:remote matcher bare hele stedet, ikke et sted som inneholder det.",
   "_(no output — is the CLI authenticated?)_": "_(ingen utdata — er CLI-en autentisert?)_",
   "— their careers link is broken. Fix the <code>careers_url</code> in <code2>portals.yml</code2> (or ask the assistant to repair them).": "— karrierelinken deres er ødelagt. Rett opp <code>careers_url</code> i <code2>portals.yml</code2> (eller be assistenten om å reparere dem).",
   "…or ask the corner assistant to write/revise any answer.": "…eller be assistenten i hjørnet om å skrive/revidere et hvilket som helst svar.",
