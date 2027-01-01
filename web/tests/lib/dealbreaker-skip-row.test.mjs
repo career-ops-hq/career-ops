@@ -270,3 +270,43 @@ test("a stop without company/role/rule details writes nothing and says why", asy
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a semicolon-bearing posting URL round-trips in Notes and keeps its own row", async () => {
+  const SEMI = "https://jobs.example.test/vacancy;id=10740";
+  const SHORT = "https://jobs.example.test/vacancy";
+  const dir = workspace(HEADER_NINE);
+  try {
+    await withRoot(dir, async () => {
+      const stopped = await persistDealbreakerSkip({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        url: SEMI, today: "2027-01-01", company: "Fabrikam", role: "Product Designer",
+        rule: "No fully on-site roles", jdLine: "This role is on site five days a week.",
+      });
+      assert.equal(stopped.ok, true, stopped.error);
+      let rows = trackerRows(dir);
+      assert.equal(rows.length, 1, "one SKIP row is in the tracker");
+      assert.ok(rows[0].includes(`Posting: ${SEMI}`), rows[0]);
+
+      // A different posting that is a prefix of the URL is another row.
+      const other = await persistEvaluation({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        markdown: evaluationMarkdown("Fabrikam", "Product Designer"), url: SHORT, today: "2027-01-02",
+      });
+      assert.equal(other.ok, true, other.error);
+      rows = trackerRows(dir);
+      assert.equal(rows.length, 2, "the truncated URL does not claim the SKIP row");
+
+      const saved = await persistEvaluation({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        markdown: evaluationMarkdown("Fabrikam", "Product Designer"), url: SEMI, today: "2027-01-02",
+      });
+      assert.equal(saved.ok, true, saved.error);
+      rows = trackerRows(dir);
+      assert.equal(rows.length, 2, "the same semicolon URL updates its SKIP row and adds no row");
+      const skipped = rows.find((row) => row.includes("Dealbreaker:"));
+      assert.ok(skipped.includes("| 4.2/5 | SKIP |"), skipped);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

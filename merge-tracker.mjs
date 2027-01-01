@@ -417,8 +417,12 @@ function jdReferenceNote(notes) {
  * @returns {string} The URL, or '' when there is no clause.
  */
 function postingNoteUrl(notes) {
-  const m = String(notes ?? "").match(/(?:^|[;\s])Posting:\s*(https?:\/\/[^\s;|]+?)(?=\.?(?:[\s;|]|$))/);
-  return m ? m[1] : "";
+  // The clause ends at whitespace, a pipe, or the semicolon that joins the next
+  // clause (`; Location:`, `; JD:`). A semicolon inside the URL itself
+  // (`/vacancy;id=10740`) stays part of the key, so the URL buildRow() wrote
+  // reads back unchanged and a shorter URL never matches this row.
+  const m = String(notes ?? "").match(/(?:^|[;\s])Posting:\s*(https?:\/\/[^\s|]+)/);
+  return m ? m[1].replace(/[.;]+$/, "") : "";
 }
 
 /**
@@ -2665,9 +2669,12 @@ export async function mergeTracker(options = {}) {
       // differently. Two different references stay two postings (jdRefDiffers),
       // and a row with no reference is not matched here.
       if (!csvImport && !duplicate && additionJdRef) {
-        duplicate = existingApps.find(app =>
-          jdReferenceNote(app.notes) === additionJdRef
-          && !urlDiffers(app) && !declaredEmployerConflict(app, addition));
+        const jdRefRows = existingApps.filter(app => jdReferenceNote(app.notes) === additionJdRef);
+        // A shared pasted-JD reference can match across company names, so the
+        // employer-identity guard needs the ATS parsers even when no row shares
+        // this company or report target (the loader above only looks there).
+        if (!resolvePostingApi && jdRefRows.some(app => declaredEmployerUrl(app))) await loadAtsIdentityParsers();
+        duplicate = jdRefRows.find(app => !urlDiffers(app) && !declaredEmployerConflict(app, addition));
         if (duplicate) { dupReason = 'jd-ref'; reportNumMatched = true; }
       }
 
