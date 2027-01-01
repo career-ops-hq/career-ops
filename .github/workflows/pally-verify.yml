@@ -17,10 +17,12 @@ jobs:
         run: |
           set +e
           FILES=$(node -e "Promise.all([import('./tests/web-suites.mjs'), import('./tests/shard.mjs')]).then(([w,s])=>{console.log(s.pickShard(w.webSuites(),{index:2,count:2}).join(' '))})")
-          echo "web suite files: $(echo $FILES | wc -w)"
-          node --experimental-strip-types --test --test-concurrency=2 $FILES > /tmp/out.txt 2>&1
-          echo "node --test exit: $?"
-          echo '--- failures ---'
-          grep -nE "^not ok|^# (tests|pass|fail)|✖|AssertionError|Error:|expected |actual " /tmp/out.txt | head -80
+          echo "count: $(echo $FILES | wc -w)"
+          timeout 300 node --experimental-strip-types --test --test-concurrency=2 --test-timeout=45000 $FILES > /tmp/out.txt 2>&1
+          echo "exit: $?"
+          echo '--- not ok ---'
+          grep -n -A 15 '^not ok' /tmp/out.txt | head -150
+          echo '--- summary ---'
+          grep -E '^# (tests|pass|fail|duration)' /tmp/out.txt | head -20
           echo '--- tail ---'
-          tail -60 /tmp/out.txt
+          tail -20 /tmp/out.txt
