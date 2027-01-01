@@ -119,14 +119,17 @@ function parseDuration(value) {
   if (/T$/i.test(text)) return null;
   const direction = sign === '-' ? -1 : 1;
   const days = direction * (Number(w || 0) * 7 + Number(d || 0));
-  const timeMinutes = direction * Math.round(Number(h || 0) * 60 + Number(mi || 0) + Number(s || 0) / 60);
-  const nominalMinutes = days * 1440 + timeMinutes;
-  return Number.isFinite(nominalMinutes) ? { days, timeMinutes, nominalMinutes } : null;
+  const timeSeconds = direction * (Number(h || 0) * 3600 + Number(mi || 0) * 60 + Number(s || 0));
+  const nominalSeconds = days * 86400 + timeSeconds;
+  return Number.isFinite(nominalSeconds) ? { days, timeSeconds, nominalSeconds } : null;
 }
 
 /** Read a DURATION in nominal minutes, with no start date or time zone. */
 export function parseDurationMinutes(value) {
-  return parseDuration(value)?.nominalMinutes ?? null;
+  const duration = parseDuration(value);
+  if (!duration) return null;
+  const { nominalSeconds } = duration;
+  return Math.sign(nominalSeconds) * Math.round(Math.abs(nominalSeconds) / 60);
 }
 
 /**
@@ -417,11 +420,21 @@ function describeTime(t, warnings, label, vtimezones = new Map()) {
 const URL_RE = /https?:\/\/[^\s<>"'\\)\]]+/gi;
 const MEETING_HOST_RE = /(zoom\.us|zoomgov\.com|teams\.microsoft\.com|teams\.live\.com|meet\.google\.com|webex\.com|gotomeeting\.com|goto\.com|whereby\.com|bluejeans\.com|chime\.aws|hirevue\.com|calendly\.com)/i;
 
+/**
+ * Drop sentence punctuation that trails a URL. A loop, not /[.,;:!?]+$/: that
+ * regex retries a long run of dots from every start and turns quadratic.
+ */
+function trimTrailingPunctuation(url) {
+  let end = url.length;
+  while (end > 0 && '.,;:!?'.includes(url[end - 1])) end -= 1;
+  return url.slice(0, end);
+}
+
 /** First meeting-looking URL across the given texts, else the first URL at all, else null. */
 export function findMeetingUrl(...texts) {
   const urls = [];
   for (const t of texts) {
-    for (const m of String(t ?? '').matchAll(URL_RE)) urls.push(m[0].replace(/[.,;:!?]+$/, ''));
+    for (const m of String(t ?? '').matchAll(URL_RE)) urls.push(trimTrailingPunctuation(m[0]));
   }
   return urls.find((u) => MEETING_HOST_RE.test(u)) ?? urls[0] ?? null;
 }
@@ -430,7 +443,9 @@ function personName(prop) {
   const cn = prop?.params?.CN;
   const name = cn ? unescapeText(cn).trim() : '';
   // Names only: a CN that is itself an address (or a mailto:) is never emitted.
-  if (!name || /^mailto:/i.test(name) || /\S+@\S+/.test(name)) return null;
+  // /\S@\S/ matches exactly when /\S+@\S+/ does, without that pattern's
+  // quadratic retry over a long CN that has no '@'.
+  if (!name || /^mailto:/i.test(name) || /\S@\S/.test(name)) return null;
   return name;
 }
 
@@ -474,29 +489,29 @@ export function parseIcs(text, { displayZone } = {}) {
           - Date.UTC(+start.local.slice(0, 4), +start.local.slice(5, 7) - 1, +start.local.slice(8, 10))) / 60000);
       }
     } else if (start.epochMs !== null && end.epochMs !== null) {
-      durationMinutes = Math.round((end.epochMs - start.epochMs) / 60000);
+      durationMinutes = (end.epochMs - start.epochMs) / 60000;
     } else if (start.kind === end.kind && start.tzid === end.tzid && start.kind !== 'zoned') {
       // Same floating clock on both ends: the difference is meaningful without a zone.
-      durationMinutes = Math.round((Date.parse(`${end.local}Z`) - Date.parse(`${start.local}Z`)) / 60000);
+      durationMinutes = (Date.parse(`${end.local}Z`) - Date.parse(`${start.local}Z`)) / 60000;
     } else if (start.tzid && start.tzid === end.tzid) {
       // Same unreadable TZID on both ends: wall-clock difference.
-      durationMinutes = Math.round((Date.parse(`${end.local}Z`) - Date.parse(`${start.local}Z`)) / 60000);
+      durationMinutes = (Date.parse(`${end.local}Z`) - Date.parse(`${start.local}Z`)) / 60000;
     }
   } else if (start && !end && durProp) {
     const duration = parseDuration(durProp.value);
-    durationMinutes = duration?.nominalMinutes ?? null;
+    durationMinutes = duration ? duration.nominalSeconds / 60 : null;
     if (duration && start.epochMs !== null) {
-      let epochMs = start.epochMs + durationMinutes * 60000;
-      if (start.kind === 'zoned' && duration.days !== 0) {
-        // RFC 5545 3.3.6 applies calendar days before elapsed time.
-        const calendarEnd = addCalendarDays(startDate, duration.days, vtimezones);
-        epochMs = calendarEnd === null ? NaN : calendarEnd + duration.timeMinutes * 60000;
-      }
+      // RFC 5545 3.3.6 applies calendar days before elapsed time. Only the
+      // reported length rounds to minutes, since rounding can change the end date.
+      const calendarEnd = start.kind === 'zoned' && duration.days !== 0
+        ? addCalendarDays(startDate, duration.days, vtimezones)
+        : start.epochMs + duration.days * 86400000;
+      const epochMs = calendarEnd === null ? NaN : calendarEnd + duration.timeSeconds * 1000;
       const endDate = new Date(epochMs);
       if (Number.isNaN(endDate.getTime())) {
         durationMinutes = null;
       } else {
-        durationMinutes = Math.round((epochMs - start.epochMs) / 60000);
+        durationMinutes = (epochMs - start.epochMs) / 60000;
         end = { raw: null, kind: 'derived', tzid: start.tzid, local: null, utc: endDate.toISOString().replace('.000Z', 'Z'), epochMs };
       }
     }
@@ -507,6 +522,8 @@ export function parseIcs(text, { displayZone } = {}) {
   if (durationMinutes !== null && durationMinutes < 0) {
     warnings.push({ code: 'negative-duration', message: 'End is before start; length left unstated.' });
     durationMinutes = null;
+  } else if (durationMinutes !== null) {
+    durationMinutes = Math.round(durationMinutes);
   }
 
   const allDay = start?.kind === 'date';

@@ -721,6 +721,53 @@ if (!wordCountMatch) {
         fail(`public two-hop redirect: expected 3 calls and rich content, got calls=${publicCalls} words=${publicWords} size=${publicSize}`);
       }
 
+      // The status of an HTTP error decides whether the offer is tried again. It
+      // is the last hop's, after a redirect and an interim 103. A header byte that
+      // is not UTF-8, on the redirect or on the error, must not stop the run
+      // (macOS awk fails on it).
+      const httpStatusFile = join(work, 'http-status.html');
+      const httpStatusScript = join(work, 'case-http-status.sh');
+      writeFileSync(httpStatusScript, [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        'BATCH_DIR=/nonexistent',
+        `jd_file=${JSON.stringify(httpStatusFile)}`,
+        `> "$jd_file"`,
+        'curl() {',
+        '  local header_arg="" request_url=""',
+        '  while [[ $# -gt 0 ]]; do',
+        '    case "$1" in',
+        '      --dump-header) header_arg="$2"; shift 2 ;;',
+        '      --) request_url="$2"; shift 2 ;;',
+        '      *) shift ;;',
+        '    esac',
+        '  done',
+        '  case "$request_url" in',
+        '    https://example.com/job) printf "HTTP/1.1 302 Found\\r\\nX-Msg: caf\\351\\r\\nLocation: https://example.com/busy\\r\\n\\r\\n" > "$header_arg"; return 47 ;;',
+        '    https://example.com/busy) printf "HTTP/2 103 \\r\\n\\r\\nHTTP/2 503 \\r\\nretry-after: 429\\r\\n\\r\\n" > "$header_arg"; return 22 ;;',
+        '    https://example.com/gone) printf "HTTP/1.1 404\\r\\nX-Msg: caf\\351\\r\\n\\r\\n" > "$header_arg"; return 22 ;;',
+        '    *) return 28 ;;',
+        '  esac',
+        '}',
+        'prefetch_min_words=80',
+        'runPrefetch() {',
+        '  local url="$1" jd_prefetch_words=0',
+        curlPrefetchBlock,
+        `  printf 'STATUS:%s|%s\n' "$curl_status" "\${jd_http_status-unset}"`,
+        '}',
+        'for path in job gone slow; do runPrefetch "https://example.com/$path"; done',
+      ].join('\n'));
+      const httpStatusRun = spawnSync(bash, [httpStatusScript], {
+        encoding: 'utf-8', timeout: 30000, env: { ...process.env, LC_ALL: 'en_US.UTF-8' },
+      });
+      const httpStatuses = httpStatusRun.stdout
+        .split('\n').filter((l) => l.startsWith('STATUS:')).map((l) => l.slice(7)).join(' ');
+      if (httpStatuses === '22|503 22|404 28|') {
+        pass('an HTTP error keeps the status of the last response; a timeout has none');
+      } else {
+        fail(`HTTP error status: expected "22|503 22|404 28|", got ${JSON.stringify(httpStatuses)} ${httpStatusRun.stderr}`);
+      }
+
       // A redirect to a private destination must be blocked before the second
       // curl request is made.
       const privateRedirectTrace = join(work, 'private-redirect-trace.txt');

@@ -11,7 +11,7 @@
 // "Posted 5 Days Ago", "Posted 30+ Days Ago"); postedAt is derived from it
 // and omitted for the unbounded "30+ Days Ago" form.
 
-import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep, providerInfo } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, resolveDefaultTimeoutMs, sleep, providerInfo } from './_http.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
 
@@ -38,6 +38,21 @@ export const WORKDAY_TRUNCATED_REASON = {
 };
 
 const PAGE_SIZE = 20;
+const MAX_TIMER_MS = 2_147_483_647;
+// Workday CXS requests on large wd3/wd5 tenants frequently take 10-20s;
+// _http.mjs's 10s default aborts them before they answer. Honor per-entry
+// timeout_ms first, then CAREER_OPS_HTTP_TIMEOUT_MS, otherwise allow 25s.
+export const WORKDAY_REQUEST_TIMEOUT_MS = 25_000;
+
+/** @param {{ timeout_ms?: unknown }} [entry] */
+function resolveWorkdayTimeoutMs(entry) {
+  const raw = entry?.timeout_ms;
+  if (Number.isInteger(raw) && raw >= 1 && raw <= MAX_TIMER_MS) return raw;
+  return resolveDefaultTimeoutMs(
+    process.env.CAREER_OPS_HTTP_TIMEOUT_MS,
+    WORKDAY_REQUEST_TIMEOUT_MS,
+  );
+}
 
 // Safety cap on pagination — applied regardless of what the upstream reports
 // as `total` (or, when `total` is absent, regardless of how many full pages
@@ -470,9 +485,13 @@ function normalizedHintValues(values) {
     .map((value) => value.trim().toLowerCase());
 }
 
+// `remoteType` is a workplace flag (On-site, Hybrid, Remote), not a place, so
+// "remote" is not a location word here. When it was, a filter allowing "Remote"
+// split a clamped board on that facet's remote value alone, and the rest of the
+// board went unread but was reported recovered.
 function facetLooksLikeLocation(facet) {
   const identity = `${facet?.facetParameter || ''} ${facet?.descriptor || ''}`.toLowerCase();
-  return /location|country|region|state|province|city|remote|geography|geo/.test(identity);
+  return /location|country|region|state|province|city|geography|geo/.test(identity);
 }
 
 function locationValueScore(value, hints) {
@@ -1198,7 +1217,7 @@ export default {
    * origin/referer clears it without needing per-tenant config (same fix
    * as providers/glints.mjs's firewall).
    *
-   * @param {{ name?: string, api?: string, careers_url?: string, max_pages?: number, keywords?: string[] }} entry
+   * @param {{ name?: string, api?: string, careers_url?: string, max_pages?: number, keywords?: string[], timeout_ms?: unknown }} entry
    * @param {{ fetchJson: (url: string, opts?: object) => Promise<any>, sinceMs?: number, maxPages?: number, syntheticEntries?: boolean }} ctx
    * @returns {Promise<Array<{title: string, url: string, company: string, location: string, postedAt?: number}>>}
    */
@@ -1206,9 +1225,11 @@ export default {
     const ep = resolveEndpoint(entry);
     if (!ep) throw new Error(`workday: cannot derive CXS endpoint for ${entry.name}`);
 
+    const requestTimeoutMs = resolveWorkdayTimeoutMs(entry);
     const postOpts = {
       method: 'POST',
       redirect: 'error',
+      timeoutMs: requestTimeoutMs,
       headers: {
         'content-type': 'application/json',
         accept: 'application/json',
@@ -1649,6 +1670,7 @@ export default {
     if (ctxCap === Infinity) {
       const detailOpts = {
         redirect: 'error',
+        timeoutMs: requestTimeoutMs,
         headers: {
           accept: 'application/json',
           'user-agent': BROWSER_LIKE_USER_AGENT,
@@ -1950,6 +1972,7 @@ export default {
     try {
       json = await ctx.fetchJson(detailUrl, {
         redirect: 'error',
+        timeoutMs: resolveWorkdayTimeoutMs(),
         headers: {
           accept: 'application/json',
           'user-agent': BROWSER_LIKE_USER_AGENT,

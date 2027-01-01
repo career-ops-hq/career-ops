@@ -11,7 +11,7 @@
 // missing roles. Whether a miss is a one-off (an agency or aggregator posting,
 // an off-target role) is the caller's judgment, recorded with --note.
 
-import { appendFileSync, existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -20,7 +20,8 @@ import { buildTitleFilter } from './title-keywords.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { mergeProviderPlugins } from './plugins/_engine.mjs';
 import { parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
-import { normalizeCompany } from './tracker-utils.mjs';
+import { appendLedgerRows, normalizeCompany } from './tracker-utils.mjs';
+import { withPipelineLock } from './pipeline-lock.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -418,6 +419,8 @@ export function loadDatasets(dir) {
 
 const clean = (s) => String(s ?? '').replace(/[\t\r\n]+/g, ' ').trim();
 
+// Call it with the lock on `file` held, so that the check for a logged URL and the
+// append (or the undo of a failed one) see the same file.
 export function appendMiss(file, posting, result, note, date) {
   const existing = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const key = seenJobKey(posting.url);
@@ -427,9 +430,7 @@ export function appendMiss(file, posting, result, note, date) {
   });
   if (logged) return false;
   const row = [date, posting.url, posting.company, posting.title, result.gap, result.fix, note].map(clean).join('\t');
-  // An unterminated last row (a hand edit) is closed first, or the new row fuses onto it.
-  const lead = existing ? (existing.endsWith('\n') ? '' : '\n') : MISSES_HEADER + '\n';
-  appendFileSync(file, lead + row + '\n');
+  appendLedgerRows(file, (existing ? '' : MISSES_HEADER + '\n') + row + '\n', { rollback: 'own' });
   return true;
 }
 
@@ -456,7 +457,7 @@ async function main() {
   const result = diagnose(posting, ctx);
   const log = args.includes('--log');
   const logged = log && result.gap !== 'surfaced'
-    ? appendMiss(MISSES_PATH, posting, result, flagValue(args, '--note') || '', localToday())
+    ? await withPipelineLock(MISSES_PATH, () => appendMiss(MISSES_PATH, posting, result, flagValue(args, '--note') || '', localToday()), { maxWaitMs: 8_000 })
     : false;
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ...posting, ...result, meaning: GAPS[result.gap], logged }, null, 2));

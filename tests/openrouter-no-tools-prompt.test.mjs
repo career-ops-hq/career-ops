@@ -22,7 +22,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SHARED = readFileSync(join(ROOT, 'modes/_shared.md'), 'utf-8');
 const OFERTA = readFileSync(join(ROOT, 'modes/oferta.md'), 'utf-8');
-const CTX = { shared: SHARED, profileMode: '# Profile', profile: 'candidate:\n  full_name: Test', cv: '# Test Candidate' };
+const CTX = {
+  shared: SHARED, profileMode: '# Profile', profile: 'candidate:\n  full_name: Test', cv: '# Test Candidate',
+  custom: '', languageInstruction: 'Write all human-facing output in en.',
+};
 
 // Each is in the mode files today and must not reach the runner's prompt.
 const TOOL_INSTRUCTIONS = {
@@ -158,4 +161,23 @@ test('only the evaluate path calls the user message job text; every caller gets 
   };
   assert.match(body('cmdEvaluate'), /buildSystemPrompt\(modeContent, ctx, \{ evaluate: true \}\)/);
   assert.match(body('cmdApply'), /buildSystemPrompt\(modeContent, ctx\)/);
+});
+
+// CAREER_OPS_CAVEMAN asks for terse output. That suits a report, not the answers
+// `apply` writes for the candidate to send to an employer.
+test('the terse-output rule goes with an evaluation, never with form answers', async () => {
+  const previous = process.env.CAREER_OPS_CAVEMAN;
+  try {
+    await withRunner('caveman', async ({ buildSystemPrompt }) => {
+      const apply = readFileSync(join(ROOT, 'modes/apply.md'), 'utf-8');
+      for (const mode of ['caveman', 'ultracave']) {
+        process.env.CAREER_OPS_CAVEMAN = mode;
+        assert.match(buildSystemPrompt(OFERTA, CTX, { evaluate: true }), /Caveman Output Rule/, `${mode}: evaluate`);
+        assert.doesNotMatch(buildSystemPrompt(apply, CTX), /Caveman Output Rule|telegraphic|terse Caveman/, `${mode}: apply`);
+      }
+    });
+  } finally {
+    if (previous === undefined) delete process.env.CAREER_OPS_CAVEMAN;
+    else process.env.CAREER_OPS_CAVEMAN = previous;
+  }
 });
