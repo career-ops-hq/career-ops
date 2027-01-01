@@ -302,3 +302,18 @@ test('requirement headings stay sentence boundaries, not wrapped lines', () => {
   assert.ok(extractSkills('We build our services in\nRust daily').has('Rust'));
   assert.deepEqual(keywordsFromJdText('Requirements\nWe build services in\nRust daily'), ['Rust']);
 });
+
+test('a sentence ending in "for" still wraps onto the next line', () => {
+  const unwrapped = 'I was responsible for React performance and accessibility';
+  assert.ok(extractSkills(unwrapped).has('React'));
+  for (const eol of ['\n', '\r\n', '\r']) {
+    const wrapped = 'I was responsible for' + eol + 'React performance and accessibility';
+    assert.ok(extractSkills(wrapped).has('React'), JSON.stringify(wrapped));
+    const gapWrapped = classifySkillGaps(['React'], '# Experience' + eol + wrapped);
+    const gapUnwrapped = classifySkillGaps(['React'], '# Experience' + eol + unwrapped);
+    assert.deepEqual(gapWrapped, gapUnwrapped);
+    assert.deepEqual(gapWrapped.gap, []);
+    assert.deepEqual(gapWrapped.supportedByResume, ['React']);
+  }
+  assert.deepEqual([...extractSkills(unwrapped)].filter((s) => AMBIGUOUS.includes(s)), ['React']);
+});
