@@ -450,7 +450,7 @@ function postingNoteUrl(notes) {
   // the URL itself (`/vacancy;id=10740`) stays part of the key, so the URL
   // buildRow() wrote reads back unchanged and a shorter URL never matches this
   // row.
-  const m = String(notes ?? "").match(/^Posting:\s*(https?:\/\/\S+?)(?=;\s|\.\s|$)/);
+  const m = String(notes ?? "").match(/^Posting:\s*(https?:\/\/\S+?)(?=;\s|\.\s|$)/i);
   return m ? m[1] : "";
 }
 

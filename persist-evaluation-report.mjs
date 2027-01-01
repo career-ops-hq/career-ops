@@ -19,7 +19,7 @@ import fs from "node:fs";
 import { tryAcquireDirLockSync, releaseOrWarn } from "./lib/dir-lock.mjs";
 import path from "node:path";
 import { isMainModule } from "./lib/is-main-module.mjs";
-import { dealbreakerSkipTsv, isPostingUrl, trackerTsvLine } from "./lib/tracker-addition.mjs";
+import { dealbreakerSkipTsv, isPostingUrl, trackerTsvLine, tsvSafe } from "./lib/tracker-addition.mjs";
 
 const ISO_DATE_RE = /^20\d{2}-\d{2}-\d{2}$/;
 const NUM_RE = /^\d{3,}$/;
@@ -31,7 +31,7 @@ function fail(error) {
   return { ok: false, error };
 }
 
-/** tsvSafe collapses tabs. This writer refuses them instead. */
+/** The evaluation writer refuses tabs and newlines in its cells; SKIP text fields normalize through tsvSafe. */
 function textProblem(name, value) {
   if (typeof value !== "string") return `${name} must be a string`;
   if (TSV_BREAK.test(value)) return `${name} has a tab or newline`;
@@ -118,9 +118,8 @@ export function writeDealbreakerSkipArtifact(root, payload, fsImpl = fs) {
   if (typeof today !== "string" || !ISO_DATE_RE.test(today)) return fail(`invalid evaluation date "${today}"`);
   if (typeof slug !== "string" || !SLUG_RE.test(slug)) return fail(`slug is not a single path segment: "${slug}"`);
   for (const [name, value] of [["company", company], ["role", role], ["rule", rule], ["jdLine", jdLine]]) {
-    const problem = textProblem(name, value);
-    if (problem) return fail(problem);
-    if (!value.trim()) return fail(`${name} is required`);
+    if (typeof value !== "string") return fail(`${name} must be a string`);
+    if (!tsvSafe(value)) return fail(`${name} is required`);
   }
   for (const [name, value] of [["url", url], ["jdReference", jdReference]]) {
     if (value === "") continue;
@@ -133,7 +132,7 @@ export function writeDealbreakerSkipArtifact(root, payload, fsImpl = fs) {
   const tsvPath = path.join(additionsDir, `${num}-${slug}.tsv`);
   if (path.dirname(tsvPath) !== additionsDir) return fail("refusing to persist outside batch/tracker-additions/");
 
-  const tsv = dealbreakerSkipTsv({ num, today, company, role, rule, jdLine, url, jdReference });
+  const tsv = dealbreakerSkipTsv({ num, today, company: tsvSafe(company), role: tsvSafe(role), rule: tsvSafe(rule), jdLine: tsvSafe(jdLine), url, jdReference });
   const attempted = [];
   try {
     fsImpl.mkdirSync(additionsDir, { recursive: true });

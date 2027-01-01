@@ -181,3 +181,23 @@ test('an unbalanced literal quote in a legacy note does not hide its JD referenc
   assert.match(rows[0], /\| 4\.2\/5 \| SKIP \|/);
   assert.ok(rows[0].includes(`JD: ${JD_REAL}`), rows[0]);
 });
+
+
+test("a mixed-case URL scheme in the Posting clause still identifies the row", async (t) => {
+  const ws = workspace(t);
+  const upper = "HTTPS://jobs.example.test/10740";
+  writeFileSync(join(ws.root, "batch", "tracker-additions", "101-exampleco.tsv"),
+    skipTsv(upper, "On site five days a week."));
+  assert.equal(await ws.merge(), 0);
+  let rows = ws.rows();
+  assert.equal(rows.length, 1);
+  assert.ok(ws.notesOf(rows[0]).startsWith("Posting: " + upper + "; "), rows[0]);
+
+  // Evaluating the same posting updates the SKIP row instead of adding a duplicate.
+  evaluation(ws.root, { num: "102", url: upper, score: "4.2", company: "ExampleCo" });
+  assert.equal(await ws.merge(), 0);
+  rows = ws.rows();
+  assert.equal(rows.length, 1, rows[0]);
+  assert.ok(rows[0].includes("| 4.2/5 | SKIP |"), rows[0]);
+  assert.ok(rows[0].includes("Posting: " + upper + ";"), rows[0]);
+});
