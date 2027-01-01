@@ -38,7 +38,7 @@ function fixture(t, { report = LINK, withFile = true } = {}) {
 
 function run(f, script, args = []) {
   const env = { ...process.env };
-  for (const k of ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_TRACKER_LOCK']) delete env[k];
+  for (const k of ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_TRACKER_LOCK', 'CAREER_OPS_PDF_INDEX']) delete env[k];
   env.CAREER_OPS_ROOT = f.root;
   const r = spawnSync(process.execPath, [join(CODE_ROOT, script), ...args], { cwd: CODE_ROOT, env, encoding: 'utf-8', timeout: 30_000 });
   assert.equal(r.error, undefined);

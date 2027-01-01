@@ -2,7 +2,9 @@
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, resolveDefaultTimeoutMs, sleep } from './_http.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { SUBDOMAIN_RESERVED_LABELS } from '../lib/ats-board-url.mjs';
 /** @typedef {import('./_types.js').Provider} Provider */
 
 // Teamtailor provider — per-tenant public RSS feed.
@@ -47,6 +49,11 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // never fetched.
 
 const TEAMTAILOR_HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.teamtailor\.com$/i;
+// Vendor hosts that are not tenants: careers pages link to app. / tt. for the
+// employee login, and app.teamtailor.com/jobs.rss answers 200 with an HTML page.
+// The list lives in SUBDOMAIN_RESERVED_LABELS (lib/ats-board-url.mjs), which the inbox
+// validator and the URL builder read too.
+const VENDOR_SHELL_LABELS = new Set(SUBDOMAIN_RESERVED_LABELS.teamtailor);
 
 /**
  * Validate a feed URL before fetching. Always HTTPS-only. The hostname is
@@ -87,7 +94,10 @@ function resolveFeedUrl(entry, { explicit = false } = {}) {
     return null;
   }
   if (parsed.protocol !== 'https:') return null;
-  if (!explicit && !TEAMTAILOR_HOST_RE.test(parsed.hostname)) return null;
+  if (!explicit) {
+    const tenant = TEAMTAILOR_HOST_RE.exec(parsed.hostname);
+    if (!tenant || VENDOR_SHELL_LABELS.has(tenant[1].toLowerCase())) return null;
+  }
   return `https://${parsed.hostname}/jobs.rss`;
 }
 
@@ -306,6 +316,14 @@ function resolveLocation(item, places) {
   return [...places, remote ? 'Remote' : ''].filter(Boolean).join(' · ');
 }
 
+// The posting's work arrangement. `none` may only mean the employer left the
+// field unset, and `temporary` does not say what the role becomes afterwards,
+// so neither states a type.
+function resolveWorkplace(item) {
+  const status = tagText(item, 'remoteStatus').toLowerCase();
+  return workplaceField(status === 'fully' ? 'remote' : status);
+}
+
 /**
  * Parse a Teamtailor public RSS jobs feed. Exported for unit tests.
  *
@@ -317,7 +335,7 @@ function resolveLocation(item, places) {
  *
  * @param {string} xml - raw RSS feed body
  * @param {string} [defaultCompany] - company label for every posting
- * @returns {Array<{title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, locations?: string[], workplaceType?: 'remote' | 'hybrid' | 'onsite', postedAt?: number}>}
  */
 export function parseTeamtailorFeed(xml, defaultCompany = 'Teamtailor') {
   if (typeof xml !== 'string') return [];
@@ -343,6 +361,7 @@ export function parseTeamtailorFeed(xml, defaultCompany = 'Teamtailor') {
       location: resolveLocation(item, places),
       url,
       ...(locations.length > 0 ? { locations } : {}),
+      ...resolveWorkplace(item),
     };
     if (postedAt !== undefined) job.postedAt = postedAt;
     jobs.push(job);

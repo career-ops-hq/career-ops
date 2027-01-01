@@ -65,6 +65,7 @@ export const ATS_HOST_PATTERNS = [
   { id: 'deel', test: (h) => h === 'jobs.deel.com' },
   { id: 'dover', test: (h) => h === 'app.dover.com' },
   { id: 'kula', test: (h) => h === 'careers.kula.ai' },
+  { id: 'manatal', test: (h) => h === 'www.careers-page.com' || h === 'careers-page.com' },
   // providers/notion.mjs pins a single workspace label: one tenant host like
   // acme.notion.site. The bare domain and deeper subdomains are not scannable.
   { id: 'notion', test: (h) => /^[a-z0-9-]+\.notion\.site$/.test(h) },
@@ -82,11 +83,17 @@ export const ATS_HOST_PATTERNS = [
     test: (h) => /^[a-z0-9][a-z0-9-]*\.intervieweb\.it$/.test(h) && h !== 'inrecruiting.intervieweb.it' && h !== 'www.intervieweb.it',
   },
   { id: 'paycom', test: (h) => h === 'www.paycomonline.net' },
+  {
+    id: 'peopleforce',
+    test: (h) => /^[a-z0-9][a-z0-9-]*\.peopleforce\.io$/.test(h) && h !== 'app.peopleforce.io',
+  },
   { id: 'velorahr', test: (h) => /^[a-z0-9][a-z0-9-]*\.career\.velorahr\.com$/.test(h) },
   {
     id: 'zoho-recruit',
     test: (h) => /(^|\.)zohorecruit\.(?:com|ca|eu|in|com\.au|jp|sa|com\.cn)$/.test(h),
   },
+  { id: 'varbi', test: (h) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.varbi\.com$/.test(h) && h !== 'www.varbi.com' },
+  { id: 'adp-myjobs', test: (h) => h === 'myjobs.adp.com' },
 ];
 
 export const KNOWN_ATS_VENDORS = Object.freeze(ATS_HOST_PATTERNS.map(({ id }) => id));

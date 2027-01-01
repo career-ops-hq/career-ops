@@ -1,5 +1,5 @@
 // discard-analytics.mjs --since must refuse a value that is not a real
-// YYYY-MM-DD date. The filter compares it with each entry's ISO timestamp as
+// YYYY-MM-DD date. The filter compares it with each entry's local day as
 // text, so any other spelling filtered silently wrong and still exited 0:
 // "2026-11-1" dropped November 1-9, "2026/11/01" dropped every entry, and
 // "11/01/2026" kept every entry, October's included.
@@ -27,7 +27,7 @@ function runSince(since) {
     const log = join(dir, 'discard.log');
     writeFileSync(log, LOG);
     return spawnSync(process.execPath, [SCRIPT, '--log', log, '--since', since],
-      { cwd: dir, encoding: 'utf8', timeout: 20000 });
+      { cwd: dir, encoding: 'utf8', timeout: 20000, env: { ...process.env, TZ: 'UTC' } });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 

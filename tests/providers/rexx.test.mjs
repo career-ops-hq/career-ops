@@ -176,7 +176,7 @@ try {
 
     const dates = parseFeedDates(atom([['101', '2026-11-10T00:00:00+01:00'], ['102', 'not a date'], ['103', '1970-01-01T00:00:00Z']])
       + '<entry><title>Off-host</title><link href="https://evil.example/X-de-j999.html"/><updated>2026-01-01</updated></entry>', LIST, HOST);
-    if (dates.get('101') === Date.parse('2026-11-10T00:00:00+01:00') && !dates.has('102') && dates.get('103') === 0 && !dates.has('999')) {
+    if (dates.get('101') === Date.UTC(2026, 10, 10) && !dates.has('102') && dates.get('103') === 0 && !dates.has('999')) {
       pass('rexx.parseFeedDates() maps job id → date, NaN-safe (epoch 0 kept, junk and off-host skipped)');
     } else {
       fail(`rexx.parseFeedDates() wrong: ${JSON.stringify([...dates])}`);
@@ -211,7 +211,7 @@ try {
     const urls = ctx.calls.map((c) => c.url);
     if (jobs.length === 2 && jobs[0].company === 'Acme' && jobs[0].location === 'Essen' && jobs[1].location === 'Berlin') pass('rexx.fetch() returns normalized jobs (company, title, url, location)');
     else fail(`rexx.fetch() jobs wrong: ${JSON.stringify(jobs)}`);
-    if (jobs[0].postedAt === Date.parse('2026-11-03T00:00:00+01:00') && !('postedAt' in jobs[1])) pass('rexx.fetch() joins feed dates by job id and leaves an unmatched posting undated');
+    if (jobs[0].postedAt === Date.UTC(2026, 10, 3) && !('postedAt' in jobs[1])) pass('rexx.fetch() joins feed dates by job id and leaves an unmatched posting undated');
     else fail(`rexx.fetch() dates wrong: ${JSON.stringify(jobs.map((j) => j.postedAt))}`);
     if (JSON.stringify(urls) === JSON.stringify([LIST, `${LIST}?start=2`, FEED])) pass('rexx.fetch() reads the list, confirms the end with ?start=, then reads the feed once');
     else fail(`rexx.fetch() request sequence wrong: ${JSON.stringify(urls)}`);

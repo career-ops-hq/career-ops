@@ -11,10 +11,7 @@ console.log('\nShared — _html-to-text');
 
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/_html-to-text.mjs')).href);
-  const { htmlToText, DESCRIPTION_CAP } = mod;
-
-  if (DESCRIPTION_CAP === 4000) pass('DESCRIPTION_CAP is 4000 (alibaba precedent)');
-  else fail(`DESCRIPTION_CAP = ${JSON.stringify(DESCRIPTION_CAP)}, expected 4000`);
+  const { htmlToText } = mod;
 
   // Non-string and empty inputs degrade to "" — never a thrown error.
   if (htmlToText(null) === '' && htmlToText(undefined) === '' && htmlToText(42) === '' && htmlToText('') === '') {
@@ -151,23 +148,6 @@ try {
     fail(`collapse = ${JSON.stringify(htmlToText('<p>a</p>\t\n <p>b</p>'))}`);
   }
 
-  const longBody = `<p>${'word '.repeat(1200)}</p>`;
-  // The cap slices after trim+collapse, so the cut can land mid-pattern
-  // (greenhouse behaves identically) — assert only the budget, not the tail.
-  const capped = htmlToText(longBody);
-  if (capped.length === 4000 && capped.startsWith('word')) {
-    pass('htmlToText() caps output at DESCRIPTION_CAP characters');
-  } else {
-    fail(`cap: length=${capped.length}, tail=${JSON.stringify(capped.slice(-10))}`);
-  }
-
-  const uncapped = htmlToText(longBody, { cap: Infinity });
-  if (uncapped.length === 'word '.repeat(1200).trim().length) {
-    pass('htmlToText(content, { cap: Infinity }) returns the whole text');
-  } else {
-    fail(`cap Infinity: length=${uncapped.length}`);
-  }
-
   // Linear-time guard: text with many `<` openers and no closing `>` must not
   // backtrack quadratically (10k openers took ~7 s before the tag body class
   // excluded `<`). The bound is generous; the linear form takes a few ms.
@@ -213,7 +193,7 @@ try {
     ['<script> openers and one </style>', `${'<script>'.repeat(40000)}</style>`],
   ]) {
     const started = performance.now();
-    htmlToText(input, { cap: Infinity });
+    htmlToText(input);
     const ms = performance.now() - started;
     if (ms < 500) pass(`htmlToText() stays linear on ${label} with no closer of their kind (${Math.round(ms)} ms)`);
     else fail(`htmlToText() took ${Math.round(ms)} ms on ${label}, expected < 500`);
@@ -233,7 +213,7 @@ try {
     ['<script>İ</script>Body', 'Body'],
     ['<p>İstanbul</p><style>x</style>After', 'İstanbul After'],
   ]) {
-    const out = htmlToText(input, { cap: Infinity });
+    const out = htmlToText(input);
     if (out === expected) pass(`htmlToText() strips script/style blocks as before: ${JSON.stringify(input)}`);
     else fail(`script/style block ${JSON.stringify(input)} = ${JSON.stringify(out)}, expected ${JSON.stringify(expected)}`);
   }

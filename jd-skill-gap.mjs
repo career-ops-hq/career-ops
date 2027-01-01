@@ -29,9 +29,10 @@
 import { readFileSync, existsSync } from 'fs';
 import { canonicalize, extractSkills, SKILL_PATTERN } from './skill-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { validateFlags } from './lib/cli-flags.mjs';
 import { join } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { normalizePandocLine, parseCompanyHeading, toPlainText } from './lib/cv-markdown.mjs';
+import { isExperienceHeading, normalizePandocLine, parseCompanyHeading, toPlainText } from './lib/cv-markdown.mjs';
 import { aliasSectionKey } from './lib/cv-section-aliases.mjs';
 import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 
@@ -84,6 +85,26 @@ const QUALIFIED_REQUIREMENT_HEADER_RE = new RegExp(
   'im'
 );
 
+// Headings some large employers use in place of "Requirements" and "Nice to
+// have". Each also opens ordinary sentences ("What we require is patience",
+// "You might thrive in this role if you know Go"), so it counts only as a
+// whole line.
+const WHOLE_LINE_END = '(?=[\\s#\u3011:\uFF1A]*$)';
+const THRIVE = 'thrive(?:\\s+(?:here|in\\s+this\\s+role))?(?:\\s+if(?:\\s+you(?:\\s+(?:have|are))?)?)?';
+const EMPLOYER_REQUIREMENT_TERMS = [
+  'what\\s+we\\s+need\\s+to\\s+see',                              // NVIDIA
+  'what\\s+we\\s+require',                                       // Palantir
+  'what\\s+we\\s+look\\s+for',                                   // Databricks
+  "you(?:(?:'|’)ll|\\s+will)\\s+need(?:\\s+to(?:\\s+have)?)?", // Bloomberg
+  "what\\s+you(?:(?:'|’)ll|\\s+will)?\\s+need",
+  "you(?:(?:'|’)ll|\\s+(?:may|might|could|will))\\s+" + THRIVE, // OpenAI
+].map((term) => term + WHOLE_LINE_END);
+const EMPLOYER_PREFERRED_TERMS = [
+  'ways\\s+to\\s+stand\\s+out(?:\\s+from\\s+the\\s+crowd)?',      // NVIDIA
+  "we(?:(?:'|’)d|\\s+would)\\s+love\\s+to\\s+see",               // Bloomberg
+].map((term) => term + WHOLE_LINE_END);
+const EMPLOYER_PREFERRED_RE = new RegExp('^(?:' + EMPLOYER_PREFERRED_TERMS.join('|') + ')', 'i');
+
 // Real postings rarely use the word "Requirements". The literal-only list
 // missed the phrasings most modern ATS boards actually ship ("What we're
 // looking for", "Who you are", "You may be a good fit if", "You have"), so a
@@ -112,16 +133,45 @@ const QUALIFIED_REQUIREMENT_HEADER_RE = new RegExp(
 const PREFERRED_HEADER_TERMS = [
   'preferred', 'nice[- ]to[- ]have',
   'it\\s+would\\s+be\\s+great\\s+if\\s+you\\s+ha(?:ve|d)',
+  ...EMPLOYER_PREFERRED_TERMS,
   // Portuguese (pt-PT / pt-BR). "Valorizamos" also opens prose ("Valorizamos a
   // diversidade"), so the bare verb counts only as a whole heading line.
   'valorizamos(?=\\s*:?\\s*$)', 'valoriza-se', '(?:ser[aá]\\s+)?valorizad[oa]',
   'diferenciais', 'diferencial', 'mais[- ]valia',
   'fa(?:c)?tores?\\s+de\\s+prefer[eê]ncia',
+  // French. "Atout", "Un plus" and "Les plus" also open sentences ("Atout
+  // majeur : la curiosité"), so each counts only as a whole heading line.
+  'atouts?(?=\\s*:?\\s*$)', '(?:les|un)\\s+plus(?=\\s*:?\\s*$)', 'serait\\s+un\\s+plus(?=\\s*:?\\s*$)',
+  'comp[eé]tences\\s+appr[eé]ci[eé]es',
 ];
+// Japanese has no word boundary for \b to find, and these labels also open
+// ordinary sentences: "歓迎スキルとしてGoの経験", "必須スキルとしてPythonの経験",
+// "給与計算システムの Python 開発経験". A Japanese label is a heading only when
+// the line ends there or a delimiter follows: a colon, a closing bracket,
+// one complete parenthetical, with an optional colon, that ends the line (ASCII or fullwidth; "必須条件(Python、Docker)を満たす方" is a sentence, not a heading), optional closing hashes ("## 必須条件 ##"), or a middle dot / slash joining two labels.
+const JA_HEADING_END = '(?=\\s*(?:[:\uFF1A\u3011\\]\uFF09\\[\u30FB/\uFF0F]|[(\uFF08][^()\uFF08\uFF09]*[)\uFF09][:\uFF1A]?\\s*\u3011?\\s*#*\\s*$|#*\\s*$))';
+
+// A Japanese requirement or preferred label followed by one parenthetical, and
+// nothing else on the line: "必須条件(Python、Docker)", "歓迎スキル(経験者)",
+// "## 歓迎スキル(Go) ##". Group 1 is the parenthetical's content: either a skill
+// list or a qualifier. "歓迎スキルとして…" is prose and does not match, because
+// the parenthesis has to follow the label directly.
+const JA_PAREN_HEADING_RE = new RegExp(
+  '^(?:#{1,6}\\s*)?\u3010?\\s*(?:' + [
+    '歓迎条件', '歓迎要件', '歓迎スキル', '応募資格', '応募条件', '必須条件', '必須要件', '必須スキル',
+    '職務要件', '求める人材', '求める人物像', '求めるスキル',
+  ].join('|') + ')\\s*[(\uFF08]([^()\uFF08\uFF09]*)[)\uFF09][:\uFF1A]?\\s*\u3011?\\s*(?:#+\\s*)?$',
+  'u',
+);
+
 const PREFERRED_HEADER_TERMS_CJK = [
   '\u52A0\u5206\u9879',         // 加分项 (zh-CN)
   '\u52A0\u5206\u9805\u76EE',   // 加分項目
   '\u52A0\u5206\u689D\u4EF6',   // 加分條件
+  // Japanese nice-to-have headings.
+  '\u6B53\u8FCE\u6761\u4EF6' + JA_HEADING_END,   // 歓迎条件
+  '\u6B53\u8FCE\u30B9\u30AD\u30EB' + JA_HEADING_END, // 歓迎スキル
+  '\u6B53\u8FCE\u8981\u4EF6' + JA_HEADING_END, // 歓迎要件 (modes/ja/README.md pairs it with 必須要件)
 ];
 
 // A Portuguese label that also starts requirement lines counts as a heading
@@ -157,6 +207,7 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     'about\\s+you',
     'your\\s+(?:background|experience|profile)',
     'you\\s+(?:may|might|could)\\s+be\\s+a\\s+good\\s+fit',
+    ...EMPLOYER_REQUIREMENT_TERMS,
     // Ashby's default template ships a bare "YOU HAVE:" heading (no markdown
     // hashes - already allowed by the ^#{0,6} prefix). Without this the whole
     // requirements block is invisible even though the bullets under it are
@@ -207,6 +258,20 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     'compet[eê]ncias(?:\\s+(?:t[eé]cnicas|necess[aá]rias|requeridas|essenciais))?' + PT_LABEL_END,
     'conhecimentos(?:\\s+(?:t[eé]cnicos|necess[aá]rios|essenciais))?' + PT_LABEL_END,
     'habilita[cç][oõ]es(?:\\s+liter[aá]rias)?' + PT_LABEL_END,
+    // French (modes/fr/) requirement headers. A word that ends in an accented
+    // letter keeps that letter optional ("recherch(?:[eé]e?)?"): the list ends
+    // in \\b, which needs an ASCII word character before it, so "recherché"
+    // matches as "recherch" + "é". "Profil", "Compétences", "Vous avez" and
+    // "Nous recherchons" also open sentences, so they count only as a whole
+    // heading line or before a separator, as the Portuguese labels above do.
+    '(?:le\\s+)?profil\\s+(?:recherch(?:[eé]e?)?|souhait(?:[eé]e?)?|requis|attendu|id[eé]al|du\\s+candidat|de\\s+la\\s+candidate)',
+    'votre\\s+profil', '(?:le\\s+)?profil(?=\\s*:?\\s*$)',
+    'ce\\s+que\\s+nous\\s+recherchons', 'qui\\s+recherchons[- ]nous', 'nous\\s+recherchons(?=\\s*:?\\s*$)',
+    'comp[eé]tences(?:\\s+(?:requises|techniques|attendues|recherch[eé]es|cl[eé]s|n[eé]cessaires))?' + PT_LABEL_END,
+    'connaissances(?:\\s+(?:requises|techniques|n[eé]cessaires))?' + PT_LABEL_END,
+    'exigences(?:\\s+(?:du\\s+poste|requises))?' + PT_LABEL_END,
+    'pr[eé][- ]?requis',
+    'vous\\s+(?:avez|poss[eé]dez|[eê]tes)(?=\\s*:?\\s*$)',
   ].join('|') + ')\\b|(?:' + [
     // zh-TW / zh-CN requirement headers.
     // 104 / 1111 / CakeResume / Yourator all use variants of these headings.
@@ -227,6 +292,20 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     '\u4EFB\u804C\u8981\u6C42',   // 任职要求
     '\u4EFB\u804C\u8D44\u683C',   // 任职资格
     '\u6761\u4EF6\u8981\u6C42',   // 条件要求
+    // Japanese (modes/ja/). Japanese postings head their must-have block
+    // 応募資格 / 必須条件 / 必須スキル or phrase it as the candidate sought
+    // (求める人材); without these every Japanese JD read as
+    // no-requirements-section — the gap the zh entries above close for
+    // Chinese postings.
+    '\u5FDC\u52DF\u8CC7\u683C' + JA_HEADING_END,   // 応募資格
+    '\u5FDC\u52DF\u6761\u4EF6' + JA_HEADING_END,   // 応募条件
+    '\u5FC5\u9808\u6761\u4EF6' + JA_HEADING_END,   // 必須条件
+    '\u5FC5\u9808\u8981\u4EF6' + JA_HEADING_END,   // 必須要件
+    '\u5FC5\u9808\u30B9\u30AD\u30EB' + JA_HEADING_END, // 必須スキル
+    '\u8077\u52D9\u8981\u4EF6' + JA_HEADING_END,   // 職務要件
+    '\u6C42\u3081\u308B\u4EBA\u6750' + JA_HEADING_END, // 求める人材
+    '\u6C42\u3081\u308B\u4EBA\u7269\u50CF' + JA_HEADING_END, // 求める人物像
+    '\u6C42\u3081\u308B\u30B9\u30AD\u30EB' + JA_HEADING_END, // 求めるスキル
     ...PREFERRED_HEADER_TERMS_CJK,
   ].join('|') + ')).*$',
   'im'
@@ -250,14 +329,16 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     // ends a block on a new heading only fires for markdown headings (#{1,6}),
     // so an unhashed responsibilities heading left the block open and scored
     // its duties as required skills.
-    'you\\s+will(?!\\s+have)',
+    // "You will need:" is a requirement heading for the same reason. No line
+    // that starts "You will thrive" is a duties heading, so none closes a block.
+    'you\\s+will(?!\\s+(?:have|thrive\\b)|\\s+need(?:\\s+to(?:\\s+have)?)?' + WHOLE_LINE_END + ')',
     'benefits?', 'perks?', 'benefits\\s+and\\s+perks', 'compensation', 'salary', 'pay\\s+range',
     'what\\s+we\\s+offer', 'why\\s+(?:join|work|this\\s+role)',
     'about\\s+(?:us|the\\s+company|the\\s+team|the\\s+role)',
     'how\\s+(?:and\\s+where\\s+)?we\\s+work',
     'equal\\s+opportunity', 'eeo', 'diversity',
     'interview\\s+process', 'how\\s+to\\s+apply', 'to\\s+apply',
-    'our\\s+(?:stack|process|values|mission)',
+    'our\\s+(?:stack|process|values|mission)', 'what\\s+we\\s+value' + WHOLE_LINE_END,
     // Spanish (es-419 / es-ES) closing headers. Without them a Spanish
     // posting's "Beneficios" block stays open and its perks are scored as
     // required skills — the same failure the English closers prevent.
@@ -284,6 +365,16 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     'como\\s+(?:candidatar|te\\s+candidatares|se\\s+candidatar)', 'candidatura',
     'processo\\s+de\\s+(?:recrutamento|sele[cç][aã]o)',
     'igualdade\\s+de\\s+oportunidades',
+    // French closing headers. "Missions", "Responsabilités", "Candidature" and
+    // "Le poste" also open sentences, so they close the block only as a whole
+    // heading line.
+    'avantages', 'ce\\s+que\\s+nous\\s+(?:offrons|proposons)', 'nous\\s+(?:offrons|proposons)', 'notre\\s+offre',
+    'r[eé]mun[eé]ration', 'salaire',
+    '(?:vos\\s+|nos\\s+)?missions(?:\\s+principales)?(?=\\s*:?\\s*$)',
+    '(?:vos\\s+|principales\\s+)?responsabilit[eé]s(?=\\s*:?\\s*$)',
+    '[aà]\\s+propos', 'qui\\s+sommes[- ]nous', 'pourquoi\\s+nous\\s+rejoindre',
+    '(?:comment|pour)\\s+postuler', 'candidature(?=\\s*:?\\s*$)',
+    'processus\\s+de\\s+(?:recrutement|s[eé]lection)', 'descri(?:ption|ptif)\\s+du\\s+poste', 'le\\s+poste(?=\\s*:?\\s*$)',
   ].join('|') + ')\\b|(?:' + [
     // zh-TW / zh-CN closing headers — drops \b for the same CJK reason.
     '\u5DE5\u4F5C\u5167\u5BB9',   // 工作內容
@@ -304,6 +395,13 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     '\u85AA\u8D44',               // 薪资
     '\u516C\u53F8\u4ECB\u7ECD',   // 公司介绍
     '\u5173\u4E8E\u6211\u4EEC',   // 关于我们
+    // Japanese closing headers — responsibilities, benefits, company profile.
+    '\u8077\u52D9\u5185\u5BB9' + JA_HEADING_END,   // 職務内容
+    '\u4ED5\u4E8B\u5185\u5BB9' + JA_HEADING_END,   // 仕事内容
+    '\u696D\u52D9\u5185\u5BB9' + JA_HEADING_END,   // 業務内容
+    '\u798F\u5229\u539A\u751F' + JA_HEADING_END,   // 福利厚生
+    '\u7D66\u4E0E' + JA_HEADING_END,               // 給与
+    '\u4F1A\u793E\u6982\u8981' + JA_HEADING_END,   // 会社概要
   ].join('|') + ')).*$',
   'im'
 );
@@ -392,8 +490,20 @@ const STOPWORDS = new Set([
 // SKILL_TOKEN_RE: a lowercase bullet still extracts nothing (see
 // diagnoseExtraction()). The JD's own spelling is kept, as for single words;
 // classifySkillGaps() canonicalizes it.
-function isPhraseMatch(match) {
-  return /\s/.test(match) && /^[A-Z]/.test(match);
+// Whole known-skill tokens that should be extracted directly from the shared
+// vocabulary before SKILL_TOKEN_RE runs: capitalized multi-word skills
+// ("Prompt Engineering", "Hugging Face"), leading-dot or slashed tokens
+// (".NET", "CI/CD"), and lowercase-leading mixed-case/digit tokens ("gRPC",
+// "k8s", "n8n") — while leaving capitalized single words ("React.js") to
+// SKILL_TOKEN_RE so its `.js` tail stays attached, and leaving ordinary
+// lowercase prose ("python and kubernetes experience") alone.
+function isVocabMatch(match) {
+  if (/\s/.test(match)) return /^[A-Z]/.test(match);
+  if (match.startsWith('.') || match.includes('/')) return true;
+  // A hyphenated name ('Six-Sigma', 'PMI-ACP', 'Hugging-Face'): SKILL_TOKEN_RE
+  // stops at the hyphen and reads two fragments the vocabulary does not know.
+  if (/^[A-Z][A-Za-z]*-[A-Za-z]/.test(match)) return true;
+  return /^[a-z]/.test(match) && /[A-Z0-9+.#]/.test(match);
 }
 
 // Requirement text written in Chinese is never a candidate: SKILL_TOKEN_RE and
@@ -425,13 +535,19 @@ function isPreferredSectionHeader(line) {
   const raw = line.trim();
   const text = stripBoldMarkers(raw);
   if (BULLET_LINE_RE.test(text) || !isPreferredHeader(text)) return false;
-  const label = text.replace(/^#{1,6}\s+/, '').replace(/\s+#+$/, '')
+  const label = text.replace(/^#{1,6}(?:\s+|(?=【))/, '').replace(/\s+#+$/, '')
     .replace(/^【\s*|\s*】$/g, '').trim();
   // Sentence punctuation wins even inside bold or a Markdown heading.
   if (/[.!?。！？]$/.test(label)) return false;
   // Preference wording followed by the thing preferred is one optional
   // requirement; requirementLineClass() still reads that line as preferred.
   if (PT_INLINE_PREFERENCE_RE.test(label)) return false;
+  // "Ways to stand out from the crowd": the whole line is the label, however
+  // long, so the five-word cap below does not apply. "##Ways to stand out"
+  // without a space still has its hashes here.
+  if (EMPLOYER_PREFERRED_RE.test(label.replace(/^#{1,6}/, ''))) return true;
+  // "歓迎スキル(経験者)": a complete preferred label with a parenthetical.
+  if (JA_PAREN_HEADING_RE.test(text.trim())) return true;
   if (/[:：]$/.test(label) || /^#{1,6}\s/.test(raw)
     || /^(?:\*\*[^*]+\*\*|__[^_]+__)$/.test(raw)) return true;
   // Preserve the existing heading-plus-inline-list form, e.g.
@@ -540,11 +656,16 @@ function scanJd(jdText) {
       // such as "About you: Curious and kind" is not read as a list.
       // The full-width colon and the CJK separators (、，；) count the same as
       // their ASCII forms: "任职要求：Python、Docker".
+      // A complete Japanese parenthetical heading is matched BEFORE the colon
+      // split: "必須条件(Python: 3年以上):" has colons inside and after the
+      // parenthesis, and splitting on the first one read the tail as the list.
+      // A qualifier such as (経験者) holds no skill token and adds nothing.
+      const jaParen = JA_PAREN_HEADING_RE.exec(headerLine.trim());
       const colon = headerLine.search(/[:：]/);
-      let inline = colon === -1 ? '' : headerLine.slice(colon + 1);
+      let inline = jaParen ? jaParen[1] : (colon === -1 ? '' : headerLine.slice(colon + 1));
       // A qualified heading may carry its list in parentheses instead:
       // "Basic Qualifications (Python and Kubernetes)", full-width included.
-      if (!inline && QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
+      if (!jaParen && !inline && QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
         const paren = headerLine.search(/[(（]/);
         if (paren !== -1) inline = headerLine.slice(paren + 1);
       }
@@ -554,7 +675,7 @@ function scanJd(jdText) {
       // other heading keeps the #5173 rule: a sentence after the colon ("About
       // you: Curious about Kubernetes.") is not a list.
       if (/[;,、，；]/.test(inline)) addSkillTokens(inline, collectorFor(blockClass, inline));
-      else if (QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
+      else if (jaParen || QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
         for (const skill of extractSkills(inline)) collectorFor(blockClass, inline).add(skill);
       }
       continue;
@@ -596,23 +717,23 @@ function scanJd(jdText) {
 // context rules still apply: "Excel at stakeholder management" opens with the
 // verb (EXCEL_VERB_OPENER in skill-extract.mjs).
 function withoutSentenceOpener(text) {
-  const opener = /^\s*([A-Z][a-z]+)\s+[a-z]/.exec(text);
+  const opener = /^\s*([A-Z][a-z]+)(?:,\s*|\/|\s+)(?=[a-z])/.exec(text);
   if (!opener || extractSkills(text).has(canonicalize(opener[1]))) return text;
   const start = opener[0].indexOf(opener[1]);
   for (const m of text.matchAll(SKILL_PATTERN)) {
-    if (m.index === start && isPhraseMatch(m[0])) return text;
+    if (m.index === start && isVocabMatch(m[0])) return text;
   }
   return text.slice(opener[0].length - 1);
 }
 
 function addSkillTokens(text, skills) {
-  // Known multi-word skills first, each blanked out so the single-word pass
-  // below cannot also split it into fragments. Both passes are then added in
-  // the order the JD wrote them.
+  // Known shared-vocabulary tokens (phrases, .NET, CI/CD, gRPC, k8s, ...) first,
+  // blanked out so SKILL_TOKEN_RE below never slices ".NET" -> "NET" or
+  // "CI/CD" -> "CI","CD". Both passes are added in JD order.
   const found = [];
   let rest = text;
   for (const m of text.matchAll(SKILL_PATTERN)) {
-    if (!isPhraseMatch(m[0])) continue;
+    if (!isVocabMatch(m[0])) continue;
     found.push({ index: m.index, token: m[0] });
     rest = rest.slice(0, m.index) + ' '.repeat(m[0].length) + rest.slice(m.index + m[0].length);
   }
@@ -835,11 +956,123 @@ function isSkillsHeading(line, underSkillsSection = false) {
 }
 
 /**
+ * Whether a heading is a job entry (`### Company — Location`) at level 3 or
+ * deeper. parseCompanyHeading() reads level 3 only, and a job entry can sit
+ * deeper under a skills heading ("#### Acme -- Remote").
+ * @param {string} line
+ */
+function isJobEntry(line) {
+  const heading = normalizePandocLine(line);
+  return /^ {0,3}#{3,}(?!#)/.test(heading) && Boolean(parseCompanyHeading(heading.replace(/^ {0,3}#+/, '###')));
+}
+
+/**
+ * A heading's plain title: no hashes, Pandoc attributes, closing hashes or
+ * trailing colon ("### Projects:", "### 项目：", "### Projects ###").
+ * @param {string} line
+ */
+function headingTitle(line) {
+  return toPlainText(normalizePandocLine(line).replace(/^ {0,3}#+\s*/, '').replace(/\s*\{[^}]*\}\s*$/, '').replace(/\s+#+\s*$/, ''))
+    .replace(/\s*[:：]\s*$/, '');
+}
+
+// The names a CV gives a group of skills under its skills heading
+// ("### Languages", "#### Cloud & DevOps", "### Proficient"). English only: a
+// group named in another language ends the section, as every heading did
+// before. Skills the extractor knows ("C++", "CI/CD") need no entry here.
+const SKILL_GROUP_NAMES = new Set([
+  'languages', 'programming languages', 'frameworks', 'libraries', 'tools', 'tooling',
+  'technologies', 'tech stack', 'stack', 'platforms', 'databases', 'data', 'data engineering',
+  'data science', 'big data', 'cloud', 'infrastructure', 'devops', 'ci/cd', 'frontend',
+  'front-end', 'front end', 'backend', 'back-end', 'back end', 'mobile', 'web', 'testing', 'qa',
+  'automation', 'messaging', 'streaming', 'observability', 'monitoring', 'security',
+  'networking', 'machine learning', 'ml', 'ai', 'analytics', 'operating systems',
+  'version control', 'scripting', 'shell', 'apis', 'architecture', 'design', 'ui', 'ux',
+  'ui/ux', 'methodologies', 'practices', 'c', 'r', 'nosql',
+  // Groups by level, and the catch-all groups.
+  'proficient', 'familiar', 'expert', 'advanced', 'intermediate', 'beginner', 'basic',
+  'experienced', 'expertise', 'exposure', 'working knowledge', 'proficient in',
+  'familiar with', 'experienced in', 'experienced with', 'exposure to', 'knowledge of',
+  'working knowledge of', 'other', 'core', 'additional', 'general',
+]);
+// A word before a group name ("Other Tools", "Core Languages"), and a noun
+// after one ("CI/CD Tools", "Cloud Platforms").
+const GROUP_QUALIFIER_RE = /^(?:other|core|key|main|primary|secondary|additional|general|technical|familiar|proficient|advanced|intermediate|basic|expert|spoken|programming|scripting)\s+(?=\S)/i;
+const GROUP_NOUN_RE = /(?<=\S)\s+(?:tools|tooling|frameworks|libraries|platforms|technologies|languages|stack|services|ecosystem|concepts|practices|methodologies)$/i;
+// Where a heading title lists its groups: "Cloud & DevOps", "Python, Go",
+// "DevOps / CI/CD", "Backend — Go". An unspaced "/" or "+" is not one of them,
+// so that "CI/CD" and "C++" stay whole (namesSkills()).
+const GROUP_SEPARATOR_RE = /\s*(?:[,&|·;:：、，]|\band\b|[–—])\s*|\s+(?:[/+]|-+)\s+/i;
+
+/**
+ * Whether `name` is a group name or a skill the extractor knows by that name.
+ * @param {string} name
+ */
+function isGroupOrSkill(name) {
+  return Boolean(name) && (SKILL_GROUP_NAMES.has(name.toLowerCase()) || extractSkills(name).has(canonicalize(name)));
+}
+
+/**
+ * Whether `name` is a group name or a skill, or several joined by an unspaced
+ * "/" or "+" ("Python/Go", "C/C++", "DevOps/CI/CD"). Every way of grouping the
+ * pieces is tried, so "C++" and "CI/CD" are read whole as well as split.
+ * @param {string} name
+ */
+function namesSkills(name) {
+  const pieces = name.split(/([/+])/); // names at even indexes, separators at odd
+  const count = (pieces.length + 1) / 2;
+  const readsUpTo = [true];
+  for (let end = 1; end <= count; end++) {
+    readsUpTo[end] = false;
+    for (let start = 0; start < end && !readsUpTo[end]; start++) {
+      readsUpTo[end] = readsUpTo[start] && isGroupOrSkill(pieces.slice(2 * start, 2 * end - 1).join('').trim());
+    }
+  }
+  return readsUpTo[count];
+}
+
+/**
+ * Whether one part of a heading title names skills, also with a word before it
+ * ("Other Tools") or a noun after it ("CI/CD Tools").
+ * @param {string} part
+ */
+function partNamesSkills(part) {
+  const bare = part.replace(GROUP_QUALIFIER_RE, '');
+  return [part, bare, part.replace(GROUP_NOUN_RE, ''), bare.replace(GROUP_NOUN_RE, '')].some(namesSkills);
+}
+
+/**
+ * Whether a heading below a skills heading names a group of its skills, and so
+ * keeps the section open: every part of its title ("Cloud & DevOps", "Python /
+ * Go", "C++", "CI/CD Tools", "Languages (proficient)") is a group name or a
+ * skill. Anything else ends the section, as every heading did before
+ * sub-headings were read: "Projects (selected)", "Education & Training", a job
+ * entry, a name this list lacks.
+ * @param {string} line
+ */
+function isSkillGroupHeading(line) {
+  if (isJobEntry(line)) return false;
+  const title = headingTitle(line)
+    // A list number or a marker before the name, in any order: "1. Languages",
+    // "🛠️ Tools", "1. 💪🏽 Tools". A marker is anything but a letter, a digit or
+    // the "." of ".NET", so every part of an emoji goes with it.
+    .replace(/^(?:[^\p{L}\p{N}.]+|\d{1,2}[.)]\s+)+/u, '')
+    .replace(/\s*[(（][^)）]*[)）]$/, '')
+    .trim();
+  if (!title || isExperienceHeading(title) || ![null, 'skills', 'competencies'].includes(aliasSectionKey(title))) return false;
+  const parts = title.split(GROUP_SEPARATOR_RE).map((part) => part.trim());
+  return parts.every(Boolean) ? parts.every(partNamesSkills) : partNamesSkills(title);
+}
+
+/**
  * Split cv.md into its named skills sections (if any) and the remaining
  * prose, without relying on a Python-style end-of-string regex anchor. Every
- * skills heading contributes its section, up to the next heading of any
- * level, so a CV with both "## Core Skills" and "## Technical Platforms &
- * Tools" counts both.
+ * skills heading contributes its section, up to the next heading that is not a
+ * sub-heading of it, so a CV with both "## Core Skills" and "## Technical
+ * Platforms & Tools" counts both, and "### Languages" under "## Skills" stays
+ * inside. Only a sub-heading that names a group of skills stays inside
+ * (isSkillGroupHeading()), and a level-1 heading has no sub-headings: it is
+ * usually the candidate's name and title, and every later section sits below it.
  * @param {string} cvText
  * @returns {{namedSkillsText: string, proseText: string}}
  */
@@ -847,12 +1080,26 @@ function splitSkillsSection(cvText) {
   const named = [];
   const prose = [];
   let inSkills = false;
+  let skillsLevel = 0; // level of the heading that opened the current section
   let underSkillsSection = false;
   for (const line of cvText.split('\n')) {
     const skillsHeading = isSkillsHeading(line, underSkillsSection);
     if (TOP_HEADING_RE.test(line)) underSkillsSection = skillsHeading;
     if (skillsHeading || ANY_HEADING_RE.test(line)) {
+      const level = line.match(/^#+/)[0].length;
+      const isSubHeading = inSkills && skillsLevel >= 2 && level > skillsLevel;
+      if (isSubHeading && !skillsHeading && isSkillGroupHeading(line)) {
+        // "### Python" can name a skill itself.
+        named.push(line);
+        continue;
+      }
       inSkills = skillsHeading;
+      if (skillsHeading && !isSubHeading) skillsLevel = level;
+      // "### Skills Alliance -- Remote" reads as both a skills heading and a job
+      // entry, so it keeps the rule from before sub-headings were read: the next
+      // heading of any level ends its section. The job's own sub-headings are
+      // not listed skills, and "### Skills — Backend" still lists its own.
+      if (skillsHeading && isJobEntry(line)) skillsLevel = 0;
       // A skills heading itself belongs to neither side.
       if (!skillsHeading) prose.push(line);
       continue;
@@ -1546,15 +1793,12 @@ const USAGE = `Usage:
   --summary    human-readable output instead of JSON
   --self-test  run the built-in checks
   --help, -h   print this and exit`;
+const KNOWN_FLAGS = ['--summary', '--self-test', '--help', '-h'];
 
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work. Unhandled, `--help` fell through to the analysis: this
-  // script printed a full report for it, which is not what the flag asks for
-  // and hides that it was never recognised.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
+  // BEFORE any work: rejects unknown flags, then handles --help/-h. No
+  // value-taking flags here, so no valueFlags/requireOperand options apply.
+  validateFlags(args, KNOWN_FLAGS, USAGE);
 if (selfTestMode) {
   runSelfTest();
 } else {

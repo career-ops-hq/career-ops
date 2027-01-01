@@ -339,7 +339,9 @@ export default {
       return parseDwr(text);
     };
 
-    // The filter fields and the keyword languages of this tenant.
+    // The filter fields and the keyword languages of this tenant. A tenant may list no keyword
+    // language at all (`keywordLanguages` an empty array, checked live): the search then runs with
+    // an empty language list and still returns the whole board, so only the filter fields are required.
     const init = await dwr('getInitialJobSearchData', cfg.searchPage, [
       { filterOnly: 'Y', jobAlertId: '', returnToList: '', browserTimeZone: 'UTC' },
     ]);
@@ -347,8 +349,8 @@ export default {
     const languages = init
       .filter((o) => o && !Array.isArray(o) && typeof o.value === 'string' && LOCALE_RE.test(o.value))
       .map((o) => o.value);
-    if (!filters.length || !languages.length) {
-      throw new Error('successfactors-classic: no filter fields or keyword languages in the initial data (protocol changed?)');
+    if (!filters.length) {
+      throw new Error('successfactors-classic: no filter fields in the initial data (protocol changed?)');
     }
     const searchScope = init.find((o) => o && !Array.isArray(o) && typeof o.searchScope === 'string')?.searchScope || '1';
     const picklists = filters.filter((f) => f.fieldType === 'picklist');

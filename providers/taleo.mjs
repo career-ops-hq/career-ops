@@ -8,6 +8,7 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
+import { postedDateMs } from './_posted-date.mjs';
 
 const TALEO_HOST_RE = /^[a-z0-9-]+\.taleo\.net$/i;
 const TALEO_BUSINESS_EDITION_HOST = 'tre.taleo.net';
@@ -30,7 +31,11 @@ function parseUrl(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
     const url = new URL(raw.trim());
-    if (url.protocol !== 'https:' || url.hostname.toLowerCase() === TALEO_BUSINESS_EDITION_HOST || !TALEO_HOST_RE.test(url.hostname)) return null;
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
+    if (url.port && url.port !== '443') return null;
+    const hostname = url.hostname.replace(/\.$/, '').toLowerCase();
+    if (hostname === TALEO_BUSINESS_EDITION_HOST || !TALEO_HOST_RE.test(hostname)) return null;
+    url.hostname = hostname;
     const match = url.pathname.match(SECTION_RE);
     if (!match) return null;
     return { url, section: match[1] };
@@ -44,6 +49,7 @@ function assertTaleoUrl(raw) {
 }
 
 function resolveBoard(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   for (const raw of [entry.api, entry.careers_url]) {
     const parsed = parseUrl(raw);
     if (parsed) return parsed;
@@ -135,12 +141,6 @@ function parseColumns(row, headings) {
   return { title, location, posted };
 }
 
-function toEpochMs(value) {
-  if (!value) return undefined;
-  const n = Date.parse(value);
-  return Number.isNaN(n) ? undefined : n;
-}
-
 /** @param {any} json @param {{url:URL,section:string}} board @param {string[]} headings @param {string} company */
 export function parseTaleoResponse(json, board, headings, company) {
   if (json == null || Array.isArray(json)) return [];
@@ -167,7 +167,7 @@ export function parseTaleoResponse(json, board, headings, company) {
     detail.searchParams.set('job', String(id));
     detail.searchParams.set('lang', lang);
     const job = { title: parsed.title, url: detail.href, company: company || '', location: parsed.location };
-    const postedAt = toEpochMs(parsed.posted);
+    const postedAt = postedDateMs(parsed.posted);
     if (postedAt !== undefined) job.postedAt = postedAt;
     out.push(job);
   }

@@ -47,6 +47,7 @@
 // only `Disallow: /cdn-cgi/` and `/llms.txt` under `User-agent: *`. Checked
 // 2026-10-23.
 
+import { attrsOf } from './_html-attrs.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { compensationCurrency, compensationPeriod, parseAnnualCompensation } from './_salary-text.mjs';
@@ -148,18 +149,6 @@ function tagText(masked, parts, tag) {
   const cdata = m[1].match(/^\s*\u0000(\d+)\u0000\s*$/);
   if (cdata) return (parts[Number(cdata[1])] ?? '').trim();
   return decodeEntities(m[1].replace(/\u0000(\d+)\u0000/g, (_, i) => parts[Number(i)] ?? '')).trim();
-}
-
-// Sequential attribute tokenizer (jobbankca.mjs): a quoted value is never
-// re-scanned for sibling attributes.
-/** @param {string} tag */
-function attrsOf(tag) {
-  /** @type {Record<string, string>} */
-  const attrs = {};
-  const re = /([a-zA-Z_:][-\w:.]*)\s*=\s*(["'])((?:(?!\2)[\s\S])*)\2/g;
-  let m;
-  while ((m = re.exec(tag))) attrs[m[1].toLowerCase()] = m[3];
-  return attrs;
 }
 
 /** @param {string} masked */

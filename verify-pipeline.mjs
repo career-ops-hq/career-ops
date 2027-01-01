@@ -21,6 +21,7 @@
  * 16. No invisible control characters in tracker cells (error — see #3892)
  * 17. JD archive coverage — check-jd-archive.mjs's findings (warning/error — see #4525)
  * 18. Output filename standard — check-output-names.mjs's findings (warning — see #6667)
+ * 19. Row URL matches its linked report: verify-tracker-url-match.mjs's findings (error, see #6061)
  *
  * Every error/warning is followed by a one-line `→ fix:` hint (#5796), printed
  * once per kind. Pass --no-hints for the bare, hint-free output.
@@ -34,9 +35,9 @@ import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
-  looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns,
+  looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns, detectColumns, parseTrackerRow, LEGACY_COLMAP,
   normalizeTextKey, normalizeVia, unwrapReportUrlToken, parseMarkdownLinks,
-  extractReqNumber, extractCellUrl, isUnsetUrlCell,
+  extractReqNumber, extractCellUrl, isUnsetUrlCell, splitTrackerCells,
 } from './tracker-parse.mjs';
 import {
   CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, corporateFormTokensMatch, MIN_STEM_CHARS,
@@ -49,7 +50,9 @@ import { checkFollowupsSchema } from './stats.mjs';
 import { loadCanonicalStates, stripStatusDecoration } from './tracker-utils.mjs';
 import { checkJdArchive } from './check-jd-archive.mjs';
 import { checkOutputNames } from './check-output-names.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
+import { runCheck as checkTrackerUrlMatch } from './verify-tracker-url-match.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { summaryText } from './lib/machine-summary-section.mjs';
 
 const USAGE = `Usage: node verify-pipeline.mjs [--no-hints]
 
@@ -142,13 +145,49 @@ const lines = content.split('\n');
 // a fix to the shared module left verify-pipeline reading a different layout
 // than merge-tracker wrote — the drift tracker-parse.mjs exists to prevent, and
 // the same half-application #1291 was filed for.
-const COLMAP = resolveColumns(lines);
+//
+// allowIndentation: the row loop below reads indented rows, because set-status
+// and merge-tracker write them (#9269). Detecting the header without the same
+// allowance skipped an indented header and fell back to the fixed nine-column
+// order, so a tracker with a Location column reported "Invalid score format:
+// \"Berlin\"" against a perfectly good row - the row was read, its columns were
+// not.
+//
+// Flush left first, indented only as a fallback: an indented EXAMPLE table above
+// the live tracker (a shape users write) would otherwise be detected first and
+// lend the live rows its own column order.
+//
+// The indented fallback is the tracker's OWN header, not any indented header in
+// the file: it has to be the first table row, with the separator directly under
+// it, and the row under that has to be an APPLICATION rather than a sample. A
+// worked example is written exactly like a header (header, separator, one sample
+// row), so without the application check an example above headerless rows lends
+// its column order to the real rows. The application check is the one
+// resolveColumns() already applies with allowLegacyHeader: a row whose num cell
+// parses to a positive number.
+const indentedTrackerHeader = () => {
+  const at = lines.findIndex(line => typeof line === 'string' && line.trimStart().startsWith('|'));
+  if (at < 0) return null;
+  const header = lines[at];
+  if (!/^\s+\|/.test(header)) return null;
+  const separator = lines[at + 1];
+  const firstRow = lines[at + 2];
+  if (typeof separator !== 'string' || !isSeparatorRow(separator.trim())) return null;
+  if (typeof firstRow !== 'string' || !firstRow.trimStart().startsWith('|')) return null;
+  const map = detectColumns([header], { allowIndentation: true });
+  if (!map) return null;
+  const first = parseTrackerRow(firstRow.trim(), map, { allowIndentation: true });
+  return first && first.num > 0 ? map : null;
+};
+const COLMAP = detectColumns(lines) ?? indentedTrackerHeader() ?? LEGACY_COLMAP;
 const MAX_IDX = Math.max(...Object.values(COLMAP));
 
 const entries = [];
 for (const line of lines) {
-  if (!line.startsWith('|')) continue;
-  const parts = line.split('|').map(s => s.trim());
+  // Indented and tab-separated rows are live applications to set-status and
+  // merge-tracker, so they must be checked here too (#9269).
+  if (!line.trimStart().startsWith('|')) continue;
+  const parts = splitTrackerCells(line.trimStart()).map(s => s.trim());
   if (parts.length <= MAX_IDX) continue;
   const num = parseInt(parts[COLMAP.num]);
   if (isNaN(num)) continue;
@@ -179,7 +218,7 @@ for (const e of entries) {
 
   if (!CANONICAL_STATUSES.has(statusOnly) && !ALIASES[statusOnly]) {
     error(`#${e.num}: Non-canonical status "${e.status}"`,
-      "run node normalize-statuses.mjs (maps known aliases); for an unknown word set a state from templates/states.yml with node set-status.mjs <report#|company> <State>");
+      "run node normalize-statuses.mjs (maps known aliases); for an unknown word set a state from templates/states.yml with node set-status.mjs --row <tracker#> <State>");
     badStatuses++;
   }
 
@@ -193,7 +232,7 @@ for (const e of entries) {
   // Check for dates in status
   if (/\d{4}-\d{2}-\d{2}/.test(e.status)) {
     error(`#${e.num}: Status contains date: "${e.status}" — dates go in date column`,
-      "run node normalize-statuses.mjs to strip the date from the status cell (add --dry-run to preview); put the date in the Date column by hand if it matters");
+      "run node normalize-statuses.mjs to leave the state in the status cell and move the dated cell to Notes (add --dry-run to preview)");
     badStatuses++;
   }
 }
@@ -360,7 +399,8 @@ if (badRows === 0) ok('All rows properly formatted');
 // --- Check 6: Pending TSVs ---
 let pendingTsvs = 0;
 if (existsSync(ADDITIONS_DIR)) {
-  const files = readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv'));
+  // Same names merge-tracker.mjs reads: a macOS `._<name>` companion is not an addition.
+  const files = readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv') && !f.startsWith('._'));
   pendingTsvs = files.length;
   if (pendingTsvs > 0) {
     warn(`${pendingTsvs} pending TSVs in tracker-additions/ (not merged)`,
@@ -429,11 +469,8 @@ const normalizeKey = normalizeTextKey;
 // skipped rather than grouped by company alone, which would false-positive
 // on two different roles at the same company.
 function extractRole(reportContent) {
-  const fence = machineSummarySection(reportContent).match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```/i);
-  if (fence) {
-    const m = fence[1].match(/^role:\s*["']?(.+?)["']?\s*$/m);
-    if (m && m[1].trim()) return m[1].trim();
-  }
+  const role = summaryText(loadMachineSummary(reportContent)?.role);
+  if (role) return role;
   const title = reportContent.split('\n').find(l => l.startsWith('# '));
   if (title) {
     const parts = title.split(/[—–]/);
@@ -543,8 +580,12 @@ if (dupReports === 0) ok('No duplicate reports for the same company+role');
 // [902](…)" is the documented form for a re-evaluation that keeps both reports
 // on record — and a single .match() sees only the first, so every later link
 // in the cell false-positives as an orphan.
+//
+// A re-evaluation's earlier report is on record too: merge-tracker keeps it in
+// Notes as `Superseded report [N]`, the marker Check 9 reads (#8988).
 const referencedNums = new Set();
 for (const e of entries) {
+  for (const m of e.notes.matchAll(SUPERSEDED_RE)) referencedNums.add(parseInt(m[1], 10));
   const nums = linkedReportNums(e.report);
   if (nums.length === 0 && parseMarkdownLinks(e.report).length === 0) {
     referencedNums.add(e.num);
@@ -633,7 +674,7 @@ for (const [key, vias] of channelsByRole) {
   if (vias.size > 1) {
     const list = [...vias.values()];
     warn(`Cross-channel duplicate — ${key.replace('::', ' / ')} reached via ${list.map(v => v.raw).join(' AND ')} (rows ${list.map(v => `#${v.num}`).join(', ')}) — double-submission risk, resolve by hand`,
-         "apply through one channel and mark the other row SKIP with node set-status.mjs <report#|company> SKIP (a SKIP row is not counted as a channel)");
+         "apply through one channel and mark the other row SKIP with node set-status.mjs --row <tracker#> SKIP (a SKIP row is not counted as a channel)");
     viaIssues++;
   }
 }
@@ -690,12 +731,12 @@ if (syncResult) {
   for (const m of tier1Mismatches) {
     warn(`Sync drift (auto-resolvable): ${m.company} — ${m.role}: applications.md="${m.applicationsStatus}" vs active-interviews.md="${m.activeInterviewsStatus}" -> suggest "${m.suggestedStatus}" in ${m.staleIn} (run node tracker-sync-check.mjs for details)`,
          m.staleIn === 'applications.md'
-           ? "applications.md is the stale file: apply the suggested status with node set-status.mjs <report#|company> <State>; node tracker-sync-check.mjs shows details"
+           ? "applications.md is the stale file: apply the suggested status with node set-status.mjs --row <tracker#> <State>; node tracker-sync-check.mjs shows details"
            : "active-interviews.md is the stale file: edit its status cell by hand (set-status.mjs does not write that file); node tracker-sync-check.mjs shows details");
   }
   for (const m of tier2Mismatches) {
     warn(`Sync drift (needs human review): ${m.company} — ${m.role}: applications.md="${m.applicationsStatus}" (${m.applicationsLastModified || 'no blame info'}) vs active-interviews.md="${m.activeInterviewsStatus}" (${m.activeInterviewsLastModified || 'no blame info'})`,
-         "decide which file is current (run node tracker-sync-check.mjs for git-blame dates), then bring the other in line; use node set-status.mjs <report#|company> <State> for applications.md");
+         "decide which file is current (run node tracker-sync-check.mjs for git-blame dates), then bring the other in line; use node set-status.mjs --row <tracker#> <State> for applications.md");
   }
   for (const m of unmatchedRows) {
     warn(`Sync check: active-interviews.md row for "${m.company}" — "${m.role}" could not be matched to a tracker row (${m.note})`,
@@ -893,6 +934,23 @@ if (outputNamesResult.findings.length === 0) {
   ok(outputNamesResult.checked === 0
     ? 'No report-numbered artifacts in output/ — nothing to check for the filename standard'
     : `All ${outputNamesResult.checked} report-numbered artifact(s) in output/ follow the filename standard`);
+}
+
+// --- Check 19: row URL matches its linked report (#6061) ---
+// verify-tracker-url-match.mjs compares each row's URL cell with the **URL:**
+// header of the report it links; Check 3 only proves that report exists and
+// Check 9 only compares reports with each other. Error, as the script's own
+// exit 1 is: it flags only two distinct employer-controlled postings, and
+// skips aggregators, one-sided ?language=, missing URLs and a row that agrees
+// with one of its reports.
+const urlMatchResult = checkTrackerUrlMatch();
+for (const m of urlMatchResult.mismatches) error(
+  `#${m.num}: row URL names a different posting than its linked report ${m.reportFile}: row ${m.rowUrl}, report ${m.reportUrl}`,
+  'open both and correct the row URL cell or the report header (node verify-tracker-url-match.mjs --summary lists every mismatch)');
+if (urlMatchResult.mismatches.length === 0) {
+  ok(urlMatchResult.checked === 0
+    ? 'No rows with both a URL and a report link, nothing to compare'
+    : `No row URL disagrees with its linked report (${urlMatchResult.checked} row(s) checked)`);
 }
 
 // --- Summary ---

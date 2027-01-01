@@ -19,7 +19,11 @@ function fixture(t) {
 
 function doctor(dir, args = ['--json']) {
   const result = spawnSync(process.execPath, [join(ROOT, 'doctor.mjs'), '--target', dir, ...args], {
-    cwd: dir, encoding: 'utf8', timeout: 30_000,
+    cwd: dir, encoding: 'utf8',
+    // Only stops a hang. test-all.mjs gives this whole file 120 s (240 on
+    // Windows). This leaves 75 s for the other runs, so that even a hang in the
+    // last one fails here, under its test's name.
+    timeout: 45_000,
     // CAREER_OPS_PIPELINE names a specific pipeline file, so an inherited value
     // would have the run read or write outside this fixture.
     env: {
@@ -29,6 +33,9 @@ function doctor(dir, args = ['--json']) {
       CAREER_OPS_PIPELINE: '',
       CAREER_OPS_PORTALS: join(dir, 'portals.yml'),
       CAREER_OPS_CLI: 'claude',
+      // Nothing here is about the browser, and a launch can take tens of
+      // seconds on a busy machine.
+      CAREER_OPS_DOCTOR_SKIP_BROWSER: '1',
     },
   });
   assert.ifError(result.error);
@@ -137,7 +144,7 @@ test('explicit initialization uses local templates and preserves existing user f
   const result = state(dir, ['--json', '--init-templates']);
   assert.equal(result.onboardingNeeded, false);
   assert.deepEqual(result.missing, []);
-  assert.deepEqual(result.autoCopied, TARGETS.slice(1));
+  assert.deepEqual(result.autoCopied, [...TARGETS.slice(1), 'data/applications.md']);
   assert.equal(readFileSync(join(dir, 'modes/_profile.md'), 'utf8'), 'Personalized targeting\n');
   for (const target of TARGETS.slice(1)) {
     assert.equal(readFileSync(join(dir, target), 'utf8'), `Local template for ${target}\n`);
@@ -151,7 +158,8 @@ test('explicit initialization uses local templates and preserves existing user f
 test('explicit initialization supports a separate empty data root and retains personalization warnings', (t) => {
   const dir = fixture(t);
   const result = state(dir, ['--json', '--init-templates']);
-  assert.deepEqual(result.autoCopied, TARGETS);
+  assert.deepEqual(result.autoCopied, [...TARGETS, 'data/applications.md']);
+  assert.match(readFileSync(join(dir, 'data/applications.md'), 'utf8'), /\| Notes \| URL \|$/m);
   assert.deepEqual(result.missing, ['cv.md', 'config/profile.yml', 'portals.yml']);
   for (const target of TARGETS) {
     assert.deepEqual(readFileSync(join(dir, target)), readFileSync(join(ROOT, target.replace('.md', '.template.md'))));

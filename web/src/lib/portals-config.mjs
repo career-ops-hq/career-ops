@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 
 /**
  * A configuration error that lets the route distinguish a broken user-layer
@@ -69,7 +71,7 @@ export function loadPortalsDocument(file, templateFile) {
 
   let parsed;
   try {
-    parsed = yaml.load(source);
+    parsed = loadYaml(source);
   } catch (error) {
     throw new PortalsConfigError(
       seeded ? "portals template contains invalid YAML" : "portals.yml contains invalid YAML",
@@ -119,9 +121,10 @@ const indentOf = (line) => line.length - line.trimStart().length;
  * Replace (or add) one list, `section.key`, in portals.yml text, line by line,
  * so every other line, comments included, stays byte-for-byte. Returns null
  * for a shape this edit does not handle (a flow-style section, a scalar
- * value), so the caller can fall back.
+ * value), so the caller can fall back. The new text is built as an array: a
+ * long list spread into push() or splice() exceeds the engine's argument limit.
  *
- * @param {string[]} lines - edited in place.
+ * @param {string[]} lines
  * @param {string} section
  * @param {string} key
  * @param {string[]} items
@@ -132,8 +135,7 @@ function setListInText(lines, section, key, items) {
   if (head < 0) {
     if (lines.some((l) => l.startsWith(`${section}:`))) return null; // flow style or a value on the same line
     while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
-    lines.push(`${section}:`, `  ${key}:`, ...items.map((i) => `    - ${JSON.stringify(i)}`), "");
-    return lines;
+    return [...lines, `${section}:`, `  ${key}:`, ...items.map((i) => `    - ${JSON.stringify(i)}`), ""];
   }
   let end = head + 1;
   while (end < lines.length && !isTopLevelKey(lines[end])) end++;
@@ -141,8 +143,12 @@ function setListInText(lines, section, key, items) {
   const childIndent = child ? " ".repeat(indentOf(child)) : "  ";
   const at = lines.findIndex((l, i) => i > head && i < end && l.startsWith(`${childIndent}${key}:`));
   if (at < 0) {
-    lines.splice(head + 1, 0, `${childIndent}${key}:`, ...items.map((i) => `${childIndent}  - ${JSON.stringify(i)}`));
-    return lines;
+    return [
+      ...lines.slice(0, head + 1),
+      `${childIndent}${key}:`,
+      ...items.map((i) => `${childIndent}  - ${JSON.stringify(i)}`),
+      ...lines.slice(head + 1),
+    ];
   }
   const value = lines[at].slice(childIndent.length + key.length + 1).replace(/\s+#.*$/, "").trim();
   if (value !== "" && !/^\[.*\]$/.test(value)) return null;
@@ -159,8 +165,13 @@ function setListInText(lines, section, key, items) {
   const body = lines.slice(at + 1, last + 1);
   const firstItem = body.find((l) => !isNote(l));
   const itemIndent = firstItem ? " ".repeat(indentOf(firstItem)) : `${childIndent}  `;
-  lines.splice(at, last - at + 1, `${childIndent}${key}:`, ...body.filter(isNote), ...items.map((i) => `${itemIndent}- ${JSON.stringify(i)}`));
-  return lines;
+  return [
+    ...lines.slice(0, at),
+    `${childIndent}${key}:`,
+    ...body.filter(isNote),
+    ...items.map((i) => `${itemIndent}- ${JSON.stringify(i)}`),
+    ...lines.slice(last + 1),
+  ];
 }
 
 /**
@@ -184,8 +195,8 @@ export function patchPortalFiltersText(source, roles, locations) {
   if (!lines) return null;
   const text = lines.join(eol);
   try {
-    const expected = mergePortalFilters(/** @type {Record<string, unknown>} */ (yaml.load(source)), roles, locations);
-    return isDeepStrictEqual(yaml.load(text), expected) ? text : null;
+    const expected = mergePortalFilters(/** @type {Record<string, unknown>} */ (loadYaml(source)), roles, locations);
+    return isDeepStrictEqual(loadYaml(text), expected) ? text : null;
   } catch {
     return null;
   }
@@ -196,23 +207,78 @@ export function patchPortalFiltersText(source, roles, locations) {
  */
 
 /**
- * The companies in tracked_companies, scanned ones first, so the Portals page
- * can list them before any health check runs.
+ * The entries in tracked_companies and job_boards, scanned ones first, so the
+ * Portals page can list everything a scan reads before any health check runs.
+ *
+ * Both sections feed scan.mjs and the verify-portals.mjs sweep, so listing only
+ * tracked_companies hid every job_boards entry (Remotive, Platsbanken, The Hub)
+ * until "Check portal health" replaced the list, and it reset on the next visit
+ * (#9751). `host` is the board's URL host when the entry has one, otherwise the
+ * provider id a job_boards entry names, so a provider board is not a blank cell.
  *
  * @param {Record<string, unknown>} doc
  * @returns {WatchedCompany[]}
  */
 export function watchedCompanies(doc) {
-  const list = Array.isArray(doc.tracked_companies) ? doc.tracked_companies : [];
-  const hostOf = (url) => {
-    try {
-      return new URL(String(url)).host;
-    } catch {
-      return "";
+  const list = [
+    ...(Array.isArray(doc.tracked_companies) ? doc.tracked_companies : []),
+    ...(Array.isArray(doc.job_boards) ? doc.job_boards : []),
+  ];
+  /**
+   * @param {Record<string, unknown>} entry
+   * @returns {string}
+   */
+  const hostOf = (entry) => {
+    for (const url of [entry.careers_url, entry.api, entry.url]) {
+      try {
+        const host = new URL(String(url)).host;
+        if (host) return host;
+      } catch {
+        // Not a URL: try the next field, then the provider id.
+      }
     }
+    return typeof entry.provider === "string" ? entry.provider.trim() : "";
   };
   return list
     .filter((c) => isMapping(c) && typeof c.name === "string" && c.name.trim())
-    .map((c) => ({ name: c.name.trim(), enabled: c.enabled !== false, host: hostOf(c.careers_url ?? c.api) }))
+    .map((c) => ({ name: c.name.trim(), enabled: c.enabled !== false, host: hostOf(c) }))
     .sort((a, b) => Number(b.enabled) - Number(a.enabled));
+}
+
+/**
+ * Save the web-owned filters: read portals.yml, patch them in, write it back.
+ * With `lockModule` (the core's pipeline-lock.mjs) all three run under the
+ * lock `employers-pick --write` and `discover-ats --write` hold on
+ * portals.yml, so a board one of them adds between this read and this write
+ * is not lost. Without it (a code root with no pipeline-lock.mjs, where no
+ * core writer can run), the save runs unlocked, as before.
+ *
+ * @param {string} file portals.yml
+ * @param {string} templateFile the template seeded when portals.yml is absent
+ * @param {string[]} roles
+ * @param {string[] | undefined} locations
+ * @param {{ write: (file: string, text: string) => unknown, lockModule?: string, timeoutMs?: number }} options
+ * @returns {Promise<{ ok: true } | { ok: false, error: "busy" }>} Throws what
+ *   loadPortalsDocument() throws, and the write's own error.
+ */
+export async function savePortalFilters(file, templateFile, roles, locations, { write, lockModule, timeoutMs } = {}) {
+  const save = () => {
+    const { doc, source } = loadPortalsDocument(file, templateFile);
+    const text = patchPortalFiltersText(source, roles, locations)
+      ?? yaml.dump(mergePortalFilters(doc, roles, locations), { lineWidth: 100, noRefs: true });
+    write(file, text);
+    return /** @type {{ ok: true }} */ ({ ok: true });
+  };
+  if (!lockModule) return save();
+  const mod = await import(/* webpackIgnore: true */ pathToFileURL(lockModule).href);
+  if (typeof mod.withPipelineLock !== "function") throw new Error("pipeline-lock.mjs has no withPipelineLock");
+  try {
+    return await mod.withPipelineLock(file, save, {
+      timeoutMs: timeoutMs ?? (Number(process.env.CAREER_OPS_WEB_LOCK_TIMEOUT_MS) || 5_000),
+      retryMs: 50,
+    });
+  } catch (error) {
+    if (error && error.name === "LockTimeoutError") return { ok: false, error: "busy" };
+    throw error;
+  }
 }

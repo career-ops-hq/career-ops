@@ -13,8 +13,8 @@
  * never gets a `suggested`, so this script only ever rewrites Greenhouse / Ashby
  * / Lever slugs. That tool is read-only — this is the write side: it reuses the
  * SAME probe/suggestion logic (no re-implementation, no HTML scraping, no
- * hardcoded company list) and patches the matching `tracked_companies` entry in
- * portals.yml.
+ * hardcoded company list) and patches the matching `tracked_companies` or
+ * `job_boards` entry in portals.yml.
  *
  * Only entries verify-portals classifies as `missing` AND carries a
  * `suggested` alternate for are touched. Live/empty entries and genuinely
@@ -23,7 +23,9 @@
  * The file is edited as text (line-level surgery inside the matching
  * company's block), not via full YAML parse+dump — portals.yml is full of
  * hand-written comments and documentation blocks that a `yaml.dump()`
- * round-trip would silently discard.
+ * round-trip would silently discard. The edited text is parsed before it is
+ * kept: an edit that did more, or less, than give that one entry its new board
+ * is dropped, and the entry is named so it can be changed by hand.
  *
  * Usage:
  *   node fix-slugs.mjs               # dry run (default, safe) — prints the diff, writes nothing
@@ -36,12 +38,15 @@
 
 import { existsSync, readFileSync } from 'fs';
 import { join, resolve } from 'path';
+import { isDeepStrictEqual } from 'util';
 
-import { verifyPortalsFile } from './verify-portals.mjs';
+import { portalsEntries, verifyPortalsFile } from './verify-portals.mjs';
+import { withPipelineLock } from './pipeline-lock.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
 // The data root's portals.yml, the same default verify-portals.mjs sweeps
@@ -62,8 +67,8 @@ const USAGE = `Usage:
   node fix-slugs.mjs --file <path> # use a specific portals file
   node fix-slugs.mjs --help        # show this message (-h is an alias)`;
 
-/** Matches a `tracked_companies` list-item start line: `  - name: Foo`. */
-const NAME_LINE_RE = /^([ \t]*)-\s*name:\s*(.+?)\s*$/;
+/** Matches a list-item start line: `  - name: Foo`. The first group ends where `name` starts. */
+const NAME_LINE_RE = /^([ \t]*-\s*)name:\s*(.+?)\s*$/;
 
 /**
  * The value of a `name:` scalar as the YAML parser reads it. verify-portals
@@ -94,8 +99,11 @@ function nameScalar(raw) {
  * Commented-out example entries (`# - name: ...`) never match — the regex
  * requires the line to start with `-` after only whitespace.
  *
+ * An entry's fields line up with its `name`, however far that is from the dash,
+ * so `fieldIndent` is as wide as what comes before `name`.
+ *
  * @param {string} text - Raw portals.yml contents.
- * @returns {{lines: string[], blocks: Array<{name: string, indent: string, startLine: number, endLine: number}>}}
+ * @returns {{lines: string[], blocks: Array<{name: string, fieldIndent: string, startLine: number, endLine: number}>}}
  */
 export function splitCompanyBlocks(text) {
   const lines = text.split('\n');
@@ -108,7 +116,7 @@ export function splitCompanyBlocks(text) {
         current.endLine = i;
         blocks.push(current);
       }
-      current = { name: nameScalar(m[2]), indent: m[1], startLine: i, endLine: null };
+      current = { name: nameScalar(m[2]), fieldIndent: m[1].replace('-', ' '), startLine: i, endLine: null };
     }
   }
   if (current) {
@@ -172,7 +180,7 @@ function escapeForDoubleQuoted(str) {
  *      can't break the rewritten line.
  *
  * @param {string[]} lines - Full file, split by line (mutated).
- * @param {{indent: string, startLine: number, endLine: number}} block - Mutated in place (endLine grows on insert).
+ * @param {{startLine: number, endLine: number}} block - Mutated in place (endLine grows on insert).
  * @param {number} notesLine - Line index of the existing `notes:` field.
  * @param {string} fieldIndent - Indentation of fields inside this block.
  * @param {string} note - The migration note text to append (no quoting needed — built from ats/slug/date).
@@ -251,15 +259,13 @@ function appendNote(lines, block, notesLine, fieldIndent, note) {
  * Apply one resolved suggestion to a company's block in-place (mutates `lines`).
  *
  * @param {string[]} lines - Full file, split by line (mutated).
- * @param {{name: string, indent: string, startLine: number, endLine: number}} block
- * @param {{ats: string, slug: string, eu?: boolean}} suggested - The new ATS/slug.
- * @param {string} oldAts - The ATS the entry used to resolve to (for the note).
- * @param {string} dateStr - YYYY-MM-DD, embedded in the migration note.
- * @returns {{careersUrlOld: string, careersUrlNew: string}} Summary for the diff printout.
+ * @param {{fieldIndent: string, startLine: number, endLine: number}} block - Mutated in place.
+ * @param {{careersUrl: string, api: string|null}} urls - The new board.
+ * @param {string} note - The migration note.
+ * @returns {string} The `careers_url` it replaced, for the diff printout.
  */
-function applyFix(lines, block, suggested, oldAts, dateStr) {
-  const fieldIndent = `${block.indent}  `;
-  const { careersUrl, api } = resolvedUrls(suggested);
+function applyFix(lines, block, { careersUrl, api }, note) {
+  const { fieldIndent } = block;
 
   const careersLine = findFieldLine(lines, block.startLine, block.endLine, fieldIndent, 'careers_url');
   const careersUrlOld = careersLine !== -1 ? lines[careersLine].split(':').slice(1).join(':').trim() : '';
@@ -287,9 +293,9 @@ function applyFix(lines, block, suggested, oldAts, dateStr) {
     // dead boards-api.greenhouse.io endpoint the scanner would still try.
     lines.splice(apiLine, 1);
     block.endLine -= 1;
+    if (apiLine < insertAfter) insertAfter -= 1;
   }
 
-  const note = `(slug migrated ${oldAts}->${suggested.ats} ${dateStr}, verify-portals)`;
   const notesLine = findFieldLine(lines, block.startLine, block.endLine, fieldIndent, 'notes');
   if (notesLine !== -1) {
     appendNote(lines, block, notesLine, fieldIndent, note);
@@ -298,38 +304,113 @@ function applyFix(lines, block, suggested, oldAts, dateStr) {
     block.endLine += 1;
   }
 
-  return { careersUrlOld, careersUrlNew: careersUrl };
+  return careersUrlOld;
 }
 
 /**
- * Compute the set of fixes to apply from a verify-portals run, and (unless
- * dryRun) write them into the raw text.
+ * The place, in portalsEntries(), of the entry a result was checked from: the one
+ * that is the same in every field, since two entries can share a name and even
+ * their links. One whose other fields changed meanwhile still counts when its links
+ * did not, but only if no other checked entry had its name and no other entry has
+ * it now.
+ *
+ * @param {Array<any>} entries - The entries as they are now.
+ * @param {string} name
+ * @param {Array<any>|undefined} checkedEntries - The entries as they were checked. Without them the name decides.
+ * @param {number} i - Which of those the result belongs to.
+ * @param {Set<number>} skip - Places not to return again.
+ * @returns {number} -1 when no entry can be said to be that one.
+ */
+function findEntry(entries, name, checkedEntries, i, skip) {
+  const named = (list) => list.filter((entry) => entry?.name === name);
+  const checked = checkedEntries?.[i];
+  const same = entries.findIndex((entry, at) => !skip.has(at)
+    && (checked ? isDeepStrictEqual(entry, checked) : entry?.name === name));
+  if (same !== -1 || !checked) return same;
+  const [only, another] = named(entries);
+  const sameLinks = only?.careers_url === checked.careers_url && only?.api === checked.api;
+  return sameLinks && !another && named(checkedEntries).length === 1 ? entries.indexOf(only) : -1;
+}
+
+/**
+ * Whether an edited portals.yml reads as the old one with only this entry's board
+ * replaced and the note added. The edit works on lines, so it can hit another
+ * entry or leave YAML that no longer parses.
+ *
+ * @param {string} text - portals.yml before the edit.
+ * @param {string} edited - And after it.
+ * @param {number} index - The entry's place in portalsEntries().
+ * @param {{careersUrl: string, api: string|null}} urls
+ * @param {string} note
+ * @returns {boolean}
+ */
+function editedCorrectly(text, edited, index, { careersUrl, api }, note) {
+  let actual;
+  try { actual = loadYaml(edited); } catch { return false; }
+  const expected = loadYaml(text);
+  const entry = portalsEntries(expected)[index];
+  const notes = portalsEntries(actual)[index]?.notes;
+  // The note joins a block scalar as a new line and other text after a space.
+  const words = (value) => String(value).split(/\s+/).filter(Boolean).join(' ');
+  const keepsNotes = typeof entry.notes === 'string'
+    ? words(notes) === words(`${entry.notes} ${note}`)
+    : String(notes).endsWith(note);
+  if (!keepsNotes) return false;
+  Object.assign(entry, { careers_url: careersUrl, notes });
+  if (api) entry.api = api;
+  else delete entry.api;
+  return isDeepStrictEqual(actual, expected);
+}
+
+/**
+ * Give one entry its new board. Any `- name:` line in the file can carry the
+ * entry's name, a search query's too, so each is tried until the edit lands on
+ * the entry that was meant.
+ *
+ * @param {string} text - portals.yml contents, with "\n" line endings.
+ * @param {number} index - The entry's place in portalsEntries().
+ * @param {string} name
+ * @param {{careersUrl: string, api: string|null}} urls
+ * @param {string} note
+ * @returns {{text: string, careersUrlOld: string}|null} null when no edit gives the file that was meant.
+ */
+function fixEntry(text, index, name, urls, note) {
+  const { lines, blocks } = splitCompanyBlocks(text);
+  for (const block of blocks) {
+    if (block.name !== name) continue;
+    const editedLines = [...lines];
+    const careersUrlOld = applyFix(editedLines, block, urls, note);
+    const edited = editedLines.join('\n');
+    if (editedCorrectly(text, edited, index, urls, note)) return { text: edited, careersUrlOld };
+  }
+  return null;
+}
+
+/**
+ * Compute the set of fixes to apply from a verify-portals run. Nothing is written:
+ * the caller gets the new text.
  *
  * @param {string} rawText - Current portals.yml contents.
  * @param {Array<object>} results - verifyCompanies()/verifyPortalsFile() rows.
- * @param {{dryRun?: boolean, dateStr?: string}} [opts]
- * @returns {{text: string, fixes: Array<{name: string, oldAts: string, newAts: string, careersUrlOld: string, careersUrlNew: string}>}}
+ * @param {{dateStr?: string, checkedEntries?: Array<object>}} [opts] - `checkedEntries[i]`: the entry
+ *   `results[i]` was checked from. When its links changed since, or it can't be told from another entry
+ *   of its name, nothing is edited and the name is in `changed`. Without it an entry is found by its
+ *   name alone.
+ * @returns {{text: string, fixes: Array<{name: string, oldAts: string, newAts: string, careersUrlOld: string, careersUrlNew: string}>, changed: string[], failed: Array<{name: string, linkOld: unknown, careersUrl: string, api: string|null}>}}
+ *   `failed`: entries written in a way the edit cannot handle. They are as they were in `text`.
  */
-export function computeFixes(rawText, results, { dateStr = localToday() } = {}) {
+export function computeFixes(rawText, results, { dateStr = localToday(), checkedEntries } = {}) {
   // A CRLF file keeps its "\r" on every line after split('\n'), so the field
   // regexes (`.*$`) never match and a fix left the old careers_url/api lines in
   // place beside the new ones. Edit on LF and restore the original line ending.
-  const eol = rawText.includes('\r\n') ? '\r\n' : '\n';
-  const { lines, blocks } = splitCompanyBlocks(eol === '\n' ? rawText : rawText.replace(/\r\n/g, '\n'));
-  const blocksByName = new Map(blocks.map((b) => [b.name, b]));
+  const crlf = rawText.includes('\r\n');
+  let text = crlf ? rawText.replace(/\r\n/g, '\n') : rawText;
 
-  // Pair each resolvable result with its block first, WITHOUT applying any
-  // edits yet. Line insertions/removals inside one block shift the absolute
-  // line numbers of every block further down the file — if we applied fixes
-  // in `results` order (which has no relation to file position), fixing an
-  // earlier-in-file company first could invalidate the startLine/endLine of
-  // a later-in-file company still waiting to be processed (or vice versa).
-  // Processing strictly bottom-to-top (highest startLine first) guarantees
-  // every edit only ever shifts lines that are BELOW it, so a block still
-  // pending above the current edit point never has its recorded position
-  // invalidated by a fix applied further down.
-  const pending = [];
-  for (const r of results) {
+  const fixes = [];
+  const changed = [];
+  const failed = [];
+  const failedAt = new Set();
+  for (const [i, r] of results.entries()) {
     // `suggested` must carry a writable ats/slug. A result can now also carry
     // `suggested.rejectedAlternate` — a live board the identity gate refused — and
     // that is reporting only. Without this guard a rejected-only result would pass
@@ -337,34 +418,39 @@ export function computeFixes(rawText, results, { dateStr = localToday() } = {}) 
     // into portals.yml (#4230).
     if (r.status !== 'missing' || !r.suggested) continue;
     if (!r.suggested.ats || !r.suggested.slug) continue;
-    const block = blocksByName.get(r.name);
-    if (!block) continue; // name mismatch — leave untouched rather than guess
-    pending.push({ r, block });
+    const entries = portalsEntries(loadYaml(text));
+    const index = findEntry(entries, r.name, checkedEntries, i, failedAt);
+    if (index === -1) {
+      changed.push(r.name);
+      continue;
+    }
+    const oldAts = r.ats || 'unknown';
+    const newAts = r.suggested.ats;
+    const urls = resolvedUrls(r.suggested);
+    const fixed = fixEntry(text, index, r.name, urls, `(slug migrated ${oldAts}->${newAts} ${dateStr}, verify-portals)`);
+    if (!fixed) {
+      failedAt.add(index);
+      failed.push({ name: r.name, linkOld: entries[index].careers_url || entries[index].api, ...urls });
+      continue;
+    }
+    text = fixed.text;
+    fixes.push({ name: r.name, oldAts, newAts, careersUrlOld: fixed.careersUrlOld, careersUrlNew: urls.careersUrl });
   }
-  pending.sort((a, b) => b.block.startLine - a.block.startLine);
 
-  const fixesByName = new Map();
-  for (const { r, block } of pending) {
-    const { careersUrlOld, careersUrlNew } = applyFix(lines, block, r.suggested, r.ats || 'unknown', dateStr);
-    fixesByName.set(r.name, {
-      name: r.name,
-      oldAts: r.ats || 'unknown',
-      newAts: r.suggested.ats,
-      careersUrlOld,
-      careersUrlNew,
-    });
-  }
-
-  // Report fixes back in the caller's original `results` order (diff output
-  // should read like the verify-portals run, not our bottom-to-top processing order).
-  const fixes = results.map((r) => fixesByName.get(r.name)).filter(Boolean);
-
-  return { text: lines.join(eol), fixes };
+  return { text: crlf ? text.replace(/\n/g, '\r\n') : text, fixes, changed, failed };
 }
 
-function printDiff(fixes, { dryRun }) {
+function printDiff({ fixes, changed, failed }, { dryRun }) {
+  for (const name of changed) {
+    console.log(`Left alone: ${name}. Its entry changed while the boards were being checked; run again to check it.`);
+  }
+  for (const f of failed) {
+    console.log(`Not fixed: ${f.name} (${f.linkOld}). Its entry is written in a way this command cannot change safely. Change it by hand:`);
+    console.log(`    careers_url: ${f.careersUrl}`);
+    console.log(f.api ? `    api: ${f.api}` : '    and remove its api line, if it has one');
+  }
   if (fixes.length === 0) {
-    console.log('No resolvable slug fixes found — nothing to do.');
+    if (changed.length === 0 && failed.length === 0) console.log('No resolvable slug fixes found — nothing to do.');
     return;
   }
   console.log(`${dryRun ? '[dry run] Would fix' : 'Fixed'} ${fixes.length} entr${fixes.length === 1 ? 'y' : 'ies'}:\n`);
@@ -399,14 +485,26 @@ async function main() {
     return;
   }
 
-  const { results } = await verifyPortalsFile(filePath);
-  const rawText = readFileSync(filePath, 'utf-8');
-  const { text, fixes } = computeFixes(rawText, results);
+  const { results, entries: checkedEntries } = await verifyPortalsFile(filePath);
+  const plan = () => computeFixes(readFileSync(filePath, 'utf-8'), results, { checkedEntries });
+  let planned = plan();
 
-  printDiff(fixes, { dryRun });
+  if (!dryRun && planned.fixes.length > 0) {
+    // The board checks above take a while and stay outside the lock. The read and
+    // the write go inside the one employers-pick, discover-ats and the web app's
+    // save hold on portals.yml, so a change one of them makes is not undone.
+    planned = await withPipelineLock(filePath, () => {
+      const current = plan();
+      if (current.fixes.length > 0) replaceUserFile(filePath, current.text);
+      return current;
+    });
+  }
+
+  printDiff(planned, { dryRun });
+  const { fixes, failed } = planned;
+  if (!dryRun && failed.length > 0) process.exitCode = 1;
 
   if (!dryRun && fixes.length > 0) {
-    replaceUserFile(filePath, text);
     console.log(`\nportals.yml updated (${fixes.length} fixed).`);
   } else if (dryRun && fixes.length > 0) {
     console.log('\nRun with --fix to write these changes to portals.yml.');

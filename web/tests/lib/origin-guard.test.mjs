@@ -21,9 +21,41 @@ test("normalizeHost lowercases and strips the port", () => {
   assert.equal(normalizeHost("127.0.0.1:8080"), "127.0.0.1");
 });
 
-test("normalizeHost unwraps a bracketed IPv6 host", () => {
+test("normalizeHost unwraps and canonicalizes IPv6 hosts", () => {
   assert.equal(normalizeHost("[::1]:3000"), "::1");
   assert.equal(normalizeHost("[::1]"), "::1");
+  assert.equal(normalizeHost("[2001:0db8:0:0:0:0:0:1]:3000"), "2001:db8::1");
+  assert.equal(normalizeHost("2001:0db8:0:0:0:0:0:1"), "2001:db8::1");
+  assert.equal(normalizeHost("[0:0:0:0:0:0:0:1]"), "::1");
+
+test("normalizeHost leaves anything that is not a bare IPv6 literal unchanged", () => {
+  // Given a value that only looks like a literal. The URL parser reads the
+  // prefix as credentials and answers with another host, and the allowlist then
+  // validated that host and widened the bind to every interface.
+  for (const raw of ["::1]@nas.local/", "::1]@nas.local"]) {
+    // When it is normalized
+    // Then it comes back exactly as written, and it is not loopback
+    assert.equal(normalizeHost(raw), raw, raw);
+    assert.equal(isLoopbackHost(raw), false, raw);
+  }
+  // And the bracketed spelling is not read as loopback either
+  assert.equal(normalizeHost("[::1]@nas.local"), "[::1]@nas.local");
+  assert.equal(isLoopbackHost("[::1]@nas.local"), false);
+  // While a bracketed literal with a port still canonicalizes
+  assert.equal(normalizeHost("[::1]:3000"), "::1");
+});
+  assert.equal(isLoopbackHost("0:0:0:0:0:0:0:1"), true);
+  const hosts = parseAllowedHosts("2001:0db8:0:0:0:0:0:1");
+  assert.equal(hosts.has("2001:db8::1"), true);
+  assert.equal(
+    checkRequest({
+      secFetchSite: "same-origin",
+      origin: "http://[2001:db8::1]:3000",
+      host: "[2001:db8::1]:3000",
+      allowedHosts: hosts,
+    }).ok,
+    true,
+  );
 });
 
 test("normalizeHost returns empty string for a missing host", () => {
@@ -69,6 +101,7 @@ test("parseAllowedHosts returns an empty set for blank/undefined", () => {
 // which requests reach checkRequest at all, and a guard that never runs is
 // indistinguishable from one that always allows. The matcher is a plain regex
 // path, so it is extracted and exercised rather than pattern-matched as text.
+// proxy-gate.browser.test.mjs checks the same against the built app.
 test("the guard runs on page routes, not only on /api", () => {
   // Given the matcher proxy.ts exports
   const source = readFileSync(join(WEB_ROOT, "src", "proxy.ts"), "utf8");

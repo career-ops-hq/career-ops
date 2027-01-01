@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { inProviderFetch } from '../providers/_ip-guard.mjs';
 import { setHostResolver } from '../liveness-browser.mjs';
+import { startCpuTimer } from './helpers/cpu-time.mjs';
 
 const sentence = 'You will design, build and operate production services that process customer data safely. ';
 const BODY = sentence.repeat(12); // ~170 words, well over the 80-word floor
@@ -344,6 +345,23 @@ test('same-title description-less postings that differ only by location are sepa
   assert.equal(sameButFor('jobLocation', { address: { addressLocality: 'Berlin' } }), null);
 });
 
+test('added places never get a description cut, nor lift a short one over the web minimum', async () => {
+  const jobLocation = ['Paris', 'Berlin', 'Madrid'].map((addressLocality) => ({ address: { addressLocality } }));
+  const read = async (description, cap) => {
+    const body = page(description, { posting: { jobLocation } });
+    const net = stubNetwork(() => html(body));
+    try { return { found: jdFromPageHtml(body), jd: await fetchJdFromPage('https://careers.example.com/job/1', cap) }; } finally { net.restore(); }
+  };
+  const { found, jd } = await read(`<p>${BODY}</p>`, 100_000);
+  assert.equal(jd.text, found.text, 'every place is listed when nothing is at stake');
+  assert.equal((await read(`<p>${BODY}</p>`, found.bareText.length)).jd.text, found.bareText);
+  assert.match((await read(`<p>${BODY}</p>`, found.bareText.length - 1)).jd.text, /truncated here/);
+  // 80 one-letter words: a posting by word count, under 400 characters without the added places.
+  const short = await read(`<p>${'a '.repeat(150)}</p>`, 100_000);
+  assert.ok(short.found.bareText.length < 400);
+  assert.equal(short.jd.text, short.found.bareText);
+});
+
 test('markCappedAtsText turns the bare ellipsis of a capped ATS result into the explicit notice', () => {
   const cap = 50;
   const capped = `${'x'.repeat(cap)}\u2026`;
@@ -419,9 +437,9 @@ test('hostile markup cannot make the visible-text closure check slow', async () 
   const hostile = ['<'.repeat(1_500_000), '<!--'.repeat(750_000), '<script '.repeat(375_000)];
   for (const body of hostile) {
     const net = stubNetwork(() => html(page(`<p>${BODY}</p>`, { body })));
-    const t0 = Date.now();
+    const cpuMs = startCpuTimer();
     try { await fetchJdFromPage('https://careers.example.com/job/1'); } finally { net.restore(); }
-    assert.ok(Date.now() - t0 < 15_000, `took ${Date.now() - t0}ms`);
+    assert.ok(cpuMs() < 15_000, `took ${cpuMs()}ms of processor time`);
   }
 });
 
@@ -519,9 +537,9 @@ test('a ">" inside a quoted script attribute does not hide the ld+json block', (
 
 test('hostile markup in a JSON-LD description stays linear', () => {
   for (const junk of ['<script '.repeat(300_000), '<style '.repeat(300_000), '<'.repeat(1_500_000)]) {
-    const t0 = Date.now();
+    const cpuMs = startCpuTimer();
     jdFromPageHtml(page(`<p>${BODY}</p>${junk}`));
-    assert.ok(Date.now() - t0 < 15_000, `took ${Date.now() - t0}ms`);
+    assert.ok(cpuMs() < 15_000, `took ${cpuMs()}ms of processor time`);
   }
 });
 
@@ -551,10 +569,10 @@ test('a very large @graph array is walked without spread or shift limits', () =>
   const nodes = Array.from({ length: 200_000 }, (_, i) => ({ '@type': 'Thing', name: `n${i}` }));
   const posting = { '@type': 'JobPosting', title: 'Eng', description: `<p>${BODY}</p>`, hiringOrganization: { name: 'Acme' } };
   const ld = JSON.stringify({ '@context': 'https://schema.org', '@graph': [...nodes, posting] });
-  const t0 = Date.now();
+  const cpuMs = startCpuTimer();
   const out = jdFromPageHtml(`<html><body><script type="application/ld+json">${ld}</script></body></html>`);
   assert.ok(out && out.method === 'ld+json');
-  assert.ok(Date.now() - t0 < 15_000, `took ${Date.now() - t0}ms`);
+  assert.ok(cpuMs() < 15_000, `took ${cpuMs()}ms of processor time`);
 });
 
 test('batch-runner handles fetch-jd exit 3 as a closed posting, not a fetch miss', () => {
@@ -573,17 +591,11 @@ test('a page with no extractable JD but a closure banner is closed, not a plain 
   } finally { net.restore(); }
 });
 
-test('named Latin-1 entities decode in visible text, case-sensitively', async () => {
-  const net = stubNetwork(() => html(page(`<p>${BODY}</p>`, { body: '<p>Ce poste est ferm&eacute; &mdash; M&uuml;nchen &Eacute;cole.</p>' })));
-  try {
-    const out = await fetchJdFromPage('https://careers.example.com/job/1');
-    assert.ok(out);
-  } finally { net.restore(); }
-  const { LATIN1_ENTITIES } = await import('../lib/jd-parse.mjs');
-  assert.equal(LATIN1_ENTITIES.eacute, 'é');
-  assert.equal(LATIN1_ENTITIES.Eacute, 'É');
-  assert.equal(LATIN1_ENTITIES.uuml, 'ü');
-  assert.equal(Object.hasOwn(LATIN1_ENTITIES, 'nbsp'), false);
+test('named Latin-1 entities decode in visible text, case-sensitively', () => {
+  const found = jdFromPageHtml(page(`<p>${BODY}</p><p>Ce poste est ferm&eacute; &mdash; M&uuml;nchen &Eacute;cole.</p>`));
+  assert.ok(found);
+  assert.match(found.text, /fermé — München École/);
+  assert.doesNotMatch(found.text, /&eacute;|&Eacute;|&uuml;|&mdash;/);
 });
 
 test('a closure banner on a page that names several postings is not attributed to the URL', async () => {
@@ -601,10 +613,10 @@ test('pageClosureEvidence applies the same-document gate to the final URL', () =
 
 test('repeated unterminated description fields stay linear', () => {
   const hostile = '"descriptionHtml":"'.repeat(150_000);
-  const t0 = Date.now();
+  const cpuMs = startCpuTimer();
   pageClosureEvidence(hostile, 'https://careers.example.com/job/1');
   jdFromPageHtml(hostile);
-  assert.ok(Date.now() - t0 < 15_000, `took ${Date.now() - t0}ms`);
+  assert.ok(cpuMs() < 15_000, `took ${cpuMs()}ms of processor time`);
 });
 
 test('the same posting twice with different description whitespace is not ambiguous', () => {
@@ -637,6 +649,33 @@ test('a Phenom page that ships a hidden expiry view is not closed by that banner
   assert.equal(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'), null);
 });
 
+test('the job-expired-view spelling of the hidden expiry view is skipped too', () => {
+  const tpl = '<div ph-page-state="expired" class="phw-d-none job-expired-view"><h2>the job you are trying to apply for has been filled.</h2></div>';
+  assert.equal(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'), null);
+});
+
+test('either script-toggle marker is enough for the job-expired-view spelling', () => {
+  for (const attrs of ['ph-page-state="expired" class="job-expired-view"', 'class="phw-d-none job-expired-view phw-pt-4"']) {
+    const tpl = `<div ${attrs}><h2>the job you are trying to apply for has been filled.</h2></div>`;
+    assert.equal(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'), null, attrs);
+  }
+});
+
+test('a visible job-expired-view banner still closes the page', () => {
+  const tpl = '<div class="job-expired-view"><h2>This job is no longer available.</h2></div>';
+  assert.ok(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'));
+});
+
+test('a real banner beside a hidden job-expired-view panel, or one only a script names, still closes the page', () => {
+  const panel = '<div ph-page-state="expired" class="phw-d-none job-expired-view"><h2>the job you are trying to apply for has been filled.</h2></div>';
+  for (const body of [
+    `${panel}<h2>This job is no longer available.</h2>`,
+    `<script>var t = '${panel}';</script><h2>This job is no longer available.</h2>`,
+  ]) {
+    assert.ok(pageClosureEvidence(page(`<p>${BODY}</p>`, { body }), 'https://careers.example.com/job/1'), body);
+  }
+});
+
 test('a real closure banner next to a hidden expiry view still closes the page', () => {
   const tpl = '<section view="x-job-expire-view"><div class="expire-job-view"><h2>the job you are trying to apply for has been filled.</h2></div></section>';
   const out = pageClosureEvidence(page(`<p>${BODY}</p>`, { body: `${tpl}<h2>This job is no longer available.</h2>` }), 'https://careers.example.com/job/1');
@@ -649,10 +688,10 @@ test('a marked void element does not swallow a closure banner after it', () => {
 });
 
 test('hostile markup around the expiry-view scan stays fast', () => {
-  const t0 = Date.now();
+  const cpuMs = startCpuTimer();
   pageClosureEvidence(`<html>${'<a'.repeat(500_000)}>${'<div class="expire-job-view">'.repeat(20_000)}</html>`, 'https://careers.example.com/job/1');
   pageClosureEvidence(`<html><div class="job-expire-view">${'<div>'.repeat(300_000)}</html>`, 'https://careers.example.com/job/1');
-  assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0}ms`);
+  assert.ok(cpuMs() < 5000, `took ${cpuMs()}ms of processor time`);
 });
 
 test('an expiry-view class named only inside a script does not hide a real closure banner', () => {
@@ -714,4 +753,370 @@ test('a malformed copy that differs only in whitespace does not make the page am
   const malformed = `"descriptionHtml":"${words}${String.fromCharCode(10)}end"`;
   const out = jdFromPageHtml(`<html><script>{${valid},${malformed}}</script></html>`);
   assert.ok(out);
+});
+
+// #7507: when the headless worker's WebFetch is intercepted, the platform needs its own
+// read of a plain server-rendered page. Opt-in only: the default stays structured-data-only.
+const PLAIN = `<html><body><nav>Home Careers Login</nav><main><h1>Staff Engineer</h1><p>${BODY}</p></main></body></html>`;
+
+test('fetchJdFromPage ignores visible text unless visibleFallback is asked for', async () => {
+  const net = stubNetwork(() => html(PLAIN));
+  try {
+    assert.equal(await fetchJdFromPage('https://careers.example.com/job/1'), null);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback returns the visible posting text of a plain page', async () => {
+  const net = stubNetwork(() => html(PLAIN));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.equal(jd.method, 'visible-text');
+    assert.match(jd.text, /production services/);
+    assert.doesNotMatch(jd.text, /<[a-z]/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback refuses a stub page under the word floor', async () => {
+  const net = stubNetwork(() => html('<html><body><main>Staff Engineer Apply now</main></body></html>'));
+  try {
+    assert.equal(await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true }), null);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback says a page with several postings is ambiguous, and returns no text', async () => {
+  const other = { '@type': 'JobPosting', title: 'Other Job', description: `<p>${BODY} Different.</p>` };
+  const listing = page(`<p>${BODY}</p>`, { extraLd: [other], body: `<main><p>${BODY}</p></main>` });
+  const net = stubNetwork(() => html(listing));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd, 'an explicit answer, not a plain miss');
+    assert.equal(jd.ambiguous, true);
+    assert.equal(jd.text, '');
+    // Without the opt-in the contract is unchanged: a plain miss.
+    assert.equal(await fetchJdFromPage('https://careers.example.com/job/1'), null);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback never scores a closed posting', async () => {
+  const closed = `<html><body><main><p>This job is no longer available.</p><p>${BODY}</p></main></body></html>`;
+  const net = stubNetwork(() => html(closed));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(!jd || jd.closed === true, 'closed evidence wins over visible text');
+    assert.ok(!jd || jd.text === '');
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback drops the doctype and prefers the <main> region over page chrome', async () => {
+  const doc = `<!DOCTYPE html><html><head><title>Jobs</title></head><body><nav>Main menu Contact us Help Login</nav><main><h1>Staff Engineer</h1><p>${BODY}</p></main><footer>Privacy Terms</footer></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /doctype/i);
+    assert.doesNotMatch(jd.text, /Main menu|Privacy Terms/);
+    assert.match(jd.text, /Staff Engineer/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback ignores a <main> inside a comment, template or hidden container', async () => {
+  const doc = `<html><body><!-- <main>OLD COMMENTED MAIN</main> --><template><main>TEMPLATE MAIN</main></template><div hidden><main>HIDDEN MAIN</main></div><nav>Site menu Login</nav><main><h1>Staff Engineer</h1><p>${BODY}</p></main><footer>Privacy Terms</footer></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /production services/);
+    assert.doesNotMatch(jd.text, /COMMENTED MAIN|TEMPLATE MAIN|HIDDEN MAIN/);
+    assert.doesNotMatch(jd.text, /Site menu|Privacy Terms/, 'the one visible <main> still scopes the region');
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback marks text from a page longer than the scan cap as partial', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p></main>${'<p>filler</p>'.repeat(90_000)}</body></html>`;
+  assert.ok(doc.length > 1_000_000);
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /Job description truncated here/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback does not end the <main> region at a </main> inside a script string', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><script>const layout = "</main>";</script><p>Additional requirements: ZEBRAQUOKKA</p></main><footer>Privacy Terms</footer></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /ZEBRAQUOKKA/, 'text after the script string is still part of the region');
+    assert.doesNotMatch(jd.text, /Privacy Terms/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback does not end the <main> region at a </main> inside a comment', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><!-- </main> --><p>Additional requirements: ZEBRAQUOKKA</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /ZEBRAQUOKKA/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback leaves hidden descendants out of the returned text', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><div hidden>HIDDENATTR <div>nested</div> more</div><span aria-hidden="true">ARIAHIDDEN</span><p style="display:none">DISPLAYNONE</p><p>Visible closing line</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /HIDDENATTR|DISPLAYNONE|nested/);
+    assert.match(jd.text, /ARIAHIDDEN/, 'aria-hidden hides from screen readers only, not from the page');
+    assert.match(jd.text, /Visible closing line/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback reads the whole opening tag: a ">" inside a quoted value does not hide "hidden"', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><div title="a > b" hidden>QUOTEDHIDDEN</div><div data-x='1 > 0' style="display:none">QUOTEDNONE</div><p>Visible closing line</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /QUOTEDHIDDEN|QUOTEDNONE/);
+    assert.match(jd.text, /Visible closing line/);
+  } finally { net.restore(); }
+  // Hidden text that clears the word floor must not become the JD.
+  const hiddenBody = `<html><body><main><h1>Engineer</h1><div title="a > b" hidden>${BODY}</div><p>Loading</p></main></body></html>`;
+  const net2 = stubNetwork(() => html(hiddenBody));
+  try {
+    assert.equal(await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true }), null);
+  } finally { net2.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: display:none is matched as the exact property, not a substring', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><p style="x-display:none">SUBSTRINGPROP</p><p style="display:none-ish">SUBSTRINGVALUE</p><p style="color:red;display:none !important">REALNONE</p><p style="margin:0;display:none;">REALNONE2</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /SUBSTRINGPROP/);
+    assert.match(jd.text, /SUBSTRINGVALUE/);
+    assert.doesNotMatch(jd.text, /REALNONE/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback does not return a hidden body as the JD', async () => {
+  const doc = `<html><body><main><h1>Engineer</h1><div hidden>${BODY}</div><p>Loading</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    assert.equal(await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true }), null);
+  } finally { net.restore(); }
+});
+
+// The timeout only stops a wait that never ends, within the 120 s this file gets
+// from test-all.mjs; the check below limits the scan.
+test('fetchJdFromPage visibleFallback scans hostile markup in linear time', { timeout: 60_000 }, async () => {
+  const hostile = {
+    'unclosed openers': '<a '.repeat(300_000),
+    'distinct hidden names': Array.from({ length: 20_000 }, (_, i) => `<q${i} hidden></q${i}>`).join(''),
+    'unclosed hidden openers': '<div hidden>'.repeat(80_000),
+    'distinct unclosed hidden names': Array.from({ length: 50_000 }, (_, i) => `<q${i} hidden>`).join(''),
+  };
+  for (const [name, junk] of Object.entries(hostile)) {
+    const doc = `<html><body><main><p>${BODY}</p></main>${junk}</body></html>`;
+    const net = stubNetwork(() => html(doc));
+    try {
+      const cpuMs = startCpuTimer();
+      const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+      assert.ok(jd, name);
+      assert.ok(cpuMs() < 3000, `${name} took ${cpuMs()}ms of processor time`);
+    } finally { net.restore(); }
+  }
+});
+
+test('fetchJdFromPage visibleFallback keeps the <main> region when a script string holds a <script> tag', async () => {
+  const doc = `<html><body><nav>Site menu Login</nav><main><h1>Staff Engineer</h1><p>${BODY}</p><script>document.write('<script src=x><\\/script>');</script><p>Additional requirements: ZEBRAQUOKKA</p></main><footer>Privacy Terms</footer></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /ZEBRAQUOKKA/);
+    assert.doesNotMatch(jd.text, /Site menu|Privacy Terms/, 'the region still scopes the text');
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: an unclosed hidden <p> ends at the next <p>, as HTML closes it', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p hidden>HIDDENLEAD<p>${BODY}</p><p>Closing line ZEBRAQUOKKA</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /HIDDENLEAD/);
+    assert.match(jd.text, /ZEBRAQUOKKA/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: an unclosed hidden <p> also ends at a block-level start tag, and an unclosed hidden <div> still hides only itself', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p hidden>HIDDENLEAD<div>${BODY}</div><div hidden>HIDDENDIV<p>Closing line ZEBRAQUOKKA</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /HIDDENLEAD/);
+    assert.match(jd.text, /production services/);
+    assert.match(jd.text, /ZEBRAQUOKKA/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: a block-level tag inside a <template> does not end a hidden <p>', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><p hidden>HIDDENLEAD<template><div>TPL</div></template>HIDDENTAIL</p><p>VISIBLE_END</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /HIDDENLEAD|HIDDENTAIL|TPL/);
+    assert.match(jd.text, /VISIBLE_END/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: a block-level tag outside a <template> still ends a hidden <p>', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><p hidden>HIDDENLEAD<template><div>TPL</div></template>HIDDENTAIL<div>AFTERBLOCK</div></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /HIDDENLEAD|HIDDENTAIL|TPL/);
+    assert.match(jd.text, /AFTERBLOCK/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: <main-nav> is not <main>, so the real <main> stays the only region', async () => {
+  const doc = `<html><body><nav>Site menu Login</nav><main-nav>CUSTOMNAV links</main-nav><main><h1>Staff Engineer</h1><p>${BODY}</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /CUSTOMNAV|Site menu/);
+    assert.match(jd.text, /production services/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: "hidden" in a class or label value does not hide text', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><div class="flex hidden lg:block">DESKTOPONLY</div><p aria-label="no hidden fees">LABELLED</p><div class="x" hidden>REALLYHIDDEN</div><div style="display: none">NONE</div></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /DESKTOPONLY/);
+    assert.match(jd.text, /LABELLED/);
+    assert.doesNotMatch(jd.text, /REALLYHIDDEN|NONE/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: a tag in a comment or script string inside a hidden element does not move its end', async () => {
+  const wrap = (inner) => `<html><body><div id="wrap"><div hidden>${inner}<p>Sign in</p></div><section><p>${BODY}</p><p>JOBMARKER</p></section></div><footer>f</footer></body></html>`;
+  for (const inner of ['<!-- <div class="old"> -->', `<script>tpl='<div>'</script>`]) {
+    const net = stubNetwork(() => html(wrap(inner)));
+    try {
+      const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+      assert.ok(jd, inner);
+      assert.match(jd.text, /JOBMARKER/, inner);
+      assert.doesNotMatch(jd.text, /Sign in/, inner);
+    } finally { net.restore(); }
+  }
+  const leak = `<html><body><main><p>${BODY}</p><div hidden>SECRET<!-- </div> -->S2</div><p>END</p></main></body></html>`;
+  const net = stubNetwork(() => html(leak));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /SECRET|S2/);
+    assert.match(jd.text, /END/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: a tag inside a quoted attribute value does not move the end of a hidden element', async () => {
+  const wrap = (inner) => `<html><body><div id="wrap"><div hidden>SECRET${inner}HIDDENTAIL</div><section><p>${BODY}</p><p>JOBMARKER</p></section></div><footer>f</footer></body></html>`;
+  const cases = {
+    'a closing tag in a quoted value': `<span title="</div>">x</span>`,
+    'a closing tag in a single-quoted value': `<a data-x='</div>'>x</a>`,
+    'an opener in a quoted value': `<span title="<div>">x</span>`,
+    'a closing tag in the hidden element\'s own sibling opener': `<img alt="</div>">`,
+  };
+  for (const [label, inner] of Object.entries(cases)) {
+    const net = stubNetwork(() => html(wrap(inner)));
+    try {
+      const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+      assert.ok(jd, label);
+      assert.match(jd.text, /JOBMARKER/, label);
+      assert.doesNotMatch(jd.text, /SECRET|HIDDENTAIL/, label);
+    } finally { net.restore(); }
+  }
+});
+
+test('fetchJdFromPage visibleFallback: a self-closed SVG <g/> inside a hidden <g> does not push the close past its end', async () => {
+  const page = `<html><body><svg><g hidden><g/><g/>SECRET</g></svg><section><p>${BODY}</p><p>JOBMARKER</p></section></body></html>`;
+  const net = stubNetwork(() => html(page));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /JOBMARKER/);
+    assert.doesNotMatch(jd.text, /SECRET/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: a slash ending an unquoted attribute value is not a self-close', async () => {
+  const page = `<html><body><svg><g hidden><g data-x=x/>SECRET</g>HIDDENTAIL</g></svg><section><p>${BODY}</p><p>JOBMARKER</p></section></body></html>`;
+  const net = stubNetwork(() => html(page));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /JOBMARKER/);
+    assert.doesNotMatch(jd.text, /SECRET|HIDDENTAIL/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: a hidden element written <tag hidden/> stays open like a browser reads it', async () => {
+  for (const tag of ['div', 'b', 'em', 'custom-el']) {
+    const doc = `<html><body><main><p>${BODY}</p><${tag} hidden/>SECRETSLASH</${tag}><p>END</p></main></body></html>`;
+    const net = stubNetwork(() => html(doc));
+    try {
+      const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+      assert.ok(jd, tag);
+      assert.doesNotMatch(jd.text, /SECRETSLASH/, tag);
+      assert.match(jd.text, /END/, tag);
+    } finally { net.restore(); }
+  }
+});
+
+test('fetchJdFromPage visibleFallback: a self-closed SVG element does not hide what follows it', async () => {
+  const doc = `<html><body><main><p>${BODY}</p><svg><g hidden/></svg><p>END</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /END/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: a template that never closes hides its content even when its own scan spends the budget', { timeout: 20_000 }, async () => {
+  const names = Array.from({ length: 8 }, (_, i) => `<q${i} hidden>`).join('');
+  const doc = `<html><body><main><p>${BODY}</p>${names}<template>TPLSECRET<p>${'filler '.repeat(40_000)}</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /TPLSECRET/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: a spent scan budget does not let a <template> swallow the page', { timeout: 20_000 }, async () => {
+  const names = Array.from({ length: 400 }, (_, i) => `<q${i} hidden>`).join('');
+  const doc = `<html><body><main><p>${BODY}</p>${names}<template>TPLBUDGET ${BODY}</template><p>VISIBLE_END</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /VISIBLE_END/);
+    assert.doesNotMatch(jd.text, /TPLBUDGET/, 'template text is never visible, even when the scan budget is spent');
+  } finally { net.restore(); }
 });

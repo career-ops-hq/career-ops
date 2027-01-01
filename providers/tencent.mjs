@@ -2,6 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { sleep } from './_http.mjs';
+import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
 // Tencent careers provider — hits the public careers.tencent.com JSON API.
@@ -23,6 +24,10 @@ const DEFAULT_MAX_PAGES = 100;  // whole board is ~2260 postings ≈ 23 pages (2
 // Every request after the first pays it — across pages and keyword switches
 // (same idiom as avature/workday).
 const INTER_PAGE_DELAY_MS = 250;
+// A 200 that is not a board may be the rate limit answering, so it is asked
+// again before it counts (same rule as meituan).
+const SHAPE_RETRIES = 2;
+const RETRY_BACKOFF_MS = 1500;
 
 /** Parse "2026年06月23日" → epoch ms. NaN-safe. */
 function parseCnDate(value) {
@@ -54,14 +59,40 @@ function buildUrl(keyword, pageIndex) {
 export function parseTencentResponse(json, companyName) {
   const posts = json?.Data?.Posts;
   const total = Number(json?.Data?.Count) || 0;
-  if (!Array.isArray(posts)) return { jobs: [], total };
+  // No matches is `Posts: []`, or `Posts: null` beside a zero `Count` (number
+  // or text). Any other shape is a changed or broken API, which must not read
+  // as an empty board.
+  if (!Array.isArray(posts)) {
+    const count = json?.Data?.Count;
+    if (posts === null && (count === 0 || count === '0')) return { jobs: [], total };
+    const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
+    throw new Error(`tencent: unexpected response — expected Data.Posts[], got: [${got}]`);
+  }
 
   const jobs = [];
   for (const p of posts) {
-    const title = p.RecruitPostName || '';
-    const url = p.PostURL || (p.PostId
-      ? `https://careers.tencent.com/jobdesc.html?postId=${p.PostId}`
-      : '');
+    if (!p || typeof p !== 'object') continue;
+    const title = typeof p.RecruitPostName === 'string' ? p.RecruitPostName.trim() : '';
+    let url = '';
+    if (typeof p.PostURL === 'string' && p.PostURL.trim()) {
+      try {
+        const parsed = new URL(p.PostURL.trim());
+        if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+          url = parsed.href;
+        }
+      } catch {
+        /* invalid PostURL → try PostId fallback below */
+      }
+    }
+    if (!url) {
+      const rawId = typeof p.PostId === 'string'
+        ? p.PostId.trim()
+        : (typeof p.PostId === 'number' && Number.isSafeInteger(p.PostId) ? String(p.PostId) : '');
+      if (rawId) {
+        const encodedId = safeEncodeURIComponent(rawId);
+        if (encodedId !== null) url = `https://careers.tencent.com/jobdesc.html?postId=${encodedId}`;
+      }
+    }
     if (!title || !url) continue;
     jobs.push({
       title,
@@ -86,11 +117,15 @@ export default {
 
   detect(entry) {
     // Match the host, not a path segment, to avoid spoofed URLs.
+    if (!entry || typeof entry !== 'object') return null;
     const url = entry.careers_url;
     if (typeof url !== 'string') return null;
     let u;
     try { u = new URL(url); } catch { return null; }
-    if (u.protocol !== 'https:' || u.hostname !== API_HOST) return null;
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    if (u.port && u.port !== '443') return null;
+    const hostname = u.hostname.replace(/\.$/, '').toLowerCase();
+    if (hostname !== API_HOST) return null;
     return { url };
   },
 
@@ -98,9 +133,11 @@ export default {
     const keywords = Array.isArray(entry.keywords) && entry.keywords.length
       ? entry.keywords
       : DEFAULT_KEYWORDS;
-    const entryMaxPages = Number(entry.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
+    const entryLimit = Number(entry.max_pages);
+    const probeLimit = Number(ctx?.maxPages);
+    const entryMaxPages = Number.isSafeInteger(entryLimit) && entryLimit > 0 ? entryLimit : DEFAULT_MAX_PAGES;
     // Honor the ctx.maxPages pagination hint (verify-portals' health probe passes 1).
-    const probeMaxPages = Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
+    const probeMaxPages = Number.isSafeInteger(probeLimit) && probeLimit > 0 ? probeLimit : Infinity;
     const maxPages = Math.min(entryMaxPages, probeMaxPages);
 
     /** @type {Map<string, import('./_types.js').Job>} */
@@ -115,25 +152,36 @@ export default {
       for (let page = 1; page <= maxPages; page++) {
         if (firstRequest) firstRequest = false;
         else await sleep(INTER_PAGE_DELAY_MS, ctx);
-        let json;
+        let parsed;
+        let badShape = false;
         try {
-          json = /** @type {any} */ (
-            await ctx.fetchJson(buildUrl(keyword, page), { redirect: 'error' })
-          );
+          for (let attempt = 0; !parsed; attempt++) {
+            if (attempt > 0) await sleep(RETRY_BACKOFF_MS * attempt, ctx);
+            const json = /** @type {any} */ (
+              await ctx.fetchJson(buildUrl(keyword, page), { redirect: 'error' })
+            );
+            try {
+              parsed = parseTencentResponse(json, entry.name || '腾讯');
+            } catch (err) {
+              if (attempt < SHAPE_RETRIES) continue;
+              badShape = true;
+              throw err;
+            }
+          }
         } catch (err) {
           // A dead board should still read as a failure, but a mid-run blip
           // must not discard what's already collected (same idiom as
           // workday/jobstreet/glints). Track successes directly — a keyword
           // can legitimately match 0 jobs, so seen.size is not the signal.
           if (!succeededOnce) throw err;
-          console.error(`  ⚠ tencent: keyword "${keyword}" page ${page} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
+          console.error(`  ⚠ tencent: keyword "${keyword}" page ${page} ${badShape ? 'was not a board' : 'failed'} (${err.message}) — keeping the ${seen.size} jobs collected so far`);
           // The rest of the board was never read: the result says so, so scan.mjs
           // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
-          return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
+          return markKeywordScope(markTruncated([...seen.values()], partialReason ?? (badShape ? 'unrecognised-page' : 'fetch-error'), { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
         }
         succeededOnce = true;
-        const { jobs, total, rawCount } = parseTencentResponse(json, entry.name || '腾讯');
-        if (jobs.length === 0) break;
+        const { jobs, total, rawCount } = parsed;
+        if (!rawCount) break;
 
         for (const job of jobs) {
           if (!seen.has(job.url)) seen.set(job.url, job);

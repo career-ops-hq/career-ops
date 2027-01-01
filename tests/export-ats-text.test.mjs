@@ -68,6 +68,23 @@ Full-stack AI engineer with 6 years building production ML systems.
   assert.deepEqual(parsed.skills, ['PyTorch', 'TensorFlow', 'LangChain', 'Python', 'Go', 'TypeScript']);
 });
 
+for (const [label, newline] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+  test(`blank CV contact fields keep the next line separate (${label})`, () => {
+    const cv = [
+      '**Location:**',
+      '**Email:** alex@example.com',
+      '**Phone:**  ',
+      '## Professional Summary',
+      'Builds accessible interfaces.',
+    ].join(newline);
+    const parsed = parseCvMarkdown(cv);
+    assert.equal(parsed.location, '');
+    assert.equal(parsed.phone, '');
+    assert.equal(parsed.email, 'alex@example.com');
+    assert.equal(parsed.summary, 'Builds accessible interfaces.');
+  });
+}
+
 test('normalizeProfile merges profile.yml and cv.md data correctly', () => {
   const profileRaw = {
     candidate: {
@@ -195,4 +212,20 @@ test('loadProfile loads valid profile fixture and cv fixture correctly', () => {
   assert.equal(profile.experience[0].role, 'Senior ML Engineer / ML Platform Lead');
   assert.equal(profile.education.length, 2);
   assert.equal(profile.education[0].institution, 'UT Austin');
+});
+
+test('a non-breaking space after the bullet marker keeps the item', () => {
+  const parsed = parseCvMarkdown([
+    '## Certifications',
+    '•\u00a0Cloud certificate',
+    '## Projects',
+    '### Catalogue',
+    '•\u00a0Indexed 200,000 records',
+  ].join('\n'));
+  assert.deepEqual(parsed.certifications, ['Cloud certificate']);
+  assert.deepEqual(parsed.projects, [{ name: 'Catalogue', bullets: ['Indexed 200,000 records'] }]);
+  assert.deepEqual(
+    formatAtsText(parsed, { section: 'certifications' }).split('\n'),
+    ['--- CERTIFICATIONS ---', 'Cloud certificate'],
+  );
 });

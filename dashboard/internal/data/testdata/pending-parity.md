@@ -24,5 +24,7 @@
 - [ ] https://jobs.example.com/acme/114 | Acme | Zero | Remote | rank: 0/5 — no match
 - [ ] https://jobs.example.com/acme/115 | Acme | Non-breaking space | posted: 2026-10-03 | rank: 3.5/5 — nbsp reason
  - [ ] https://jobs.example.com/acme/116 |﻿Acme | Indented with NBSP | Oslo　
+- [ ] https://jobs.example.com/acme/\[eng\]/117 | Acme | Brackets in the path | Remote
+- [ ] https://jobs.example.com/acme?team\[\]=eng&q=a\\b&id=118 | Acme | Brackets and a backslash in the query
 
 ## Processed

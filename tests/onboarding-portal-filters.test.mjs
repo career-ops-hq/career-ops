@@ -28,6 +28,24 @@ test('a country-only answer keeps that country and drops every other one', () =>
   }
 });
 
+test('Step 3 asks where they can work and offers remote regions for a European country', () => {
+  assert.match(step3, /Which country \(or cities\) can you work in, and would you take remote roles/);
+  assert.match(step3, /`remote_regions`[^\n]*"Europe", "EMEA", "EU", "European Union", "Worldwide", "Global"/);
+});
+
+test('a country with remote regions keeps its own places, remote roles open to the region and postings with no place', () => {
+  const keep = buildLocationFilter({
+    always_allow: ['Spain'],
+    allow: ['Spain', 'Madrid', 'Europe', 'EMEA', 'EU', 'European Union', 'Worldwide', 'Global'],
+  });
+  for (const place of ['', 'Madrid', 'Barcelona, Spain', 'Remote - EMEA', 'Remote, Europe', 'Remote (EU)', 'Remote - Worldwide']) {
+    assert.equal(keep(place, '', 'Product Designer'), true, `dropped ${place}`);
+  }
+  for (const place of ['Berlin, Germany', 'Remote - US', 'New York, NY', 'London, UK']) {
+    assert.equal(keep(place, '', 'Product Designer'), false, `kept ${place}`);
+  }
+});
+
 test('the posting age default drops a two-month-old posting and keeps a recent one', () => {
   const now = Date.UTC(2026, 0, 31);
   const fresh = buildPostingAgeFilter(example.max_posting_age_days, now);

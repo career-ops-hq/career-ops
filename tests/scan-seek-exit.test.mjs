@@ -15,7 +15,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { seekSearchConfigError } from '../scan-seek.mjs';
+import { loadSearches, seekSearchConfigError } from '../scan-seek.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 test('a valid entry passes the pre-flight check', () => {
@@ -69,4 +69,22 @@ test('an all-invalid portals.yml exits 1 with the entry named, never 2', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a non-string location is a named configuration error, not a "trim is not a function" crash', () => {
+  // loadSearches used to call .trim() on the raw YAML value: `location: 5`
+  // threw a TypeError and the whole run died as Fatal before any other entry
+  // was checked. Now the value reaches formatSeekLocation, which rejects it
+  // with the entry's own message.
+  const [entry] = loadSearches({ seek_searches: [{ keyword: 'developer', location: 5 }] });
+  assert.ok(entry, 'the entry must survive loading');
+  const message = seekSearchConfigError(entry);
+  assert.ok(message, 'a numeric location must be rejected');
+  assert.match(message, /Unknown SEEK NZ location 5/);
+});
+
+test('a null location loads as no location', () => {
+  const [entry] = loadSearches({ seek_searches: [{ keyword: 'developer', location: null }] });
+  assert.strictEqual(entry.location, '');
+  assert.strictEqual(seekSearchConfigError(entry), null);
 });

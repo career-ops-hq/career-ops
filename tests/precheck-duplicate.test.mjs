@@ -52,6 +52,7 @@ try {
     { num: 9, date: '2026-04-05', company: 'Vandelay', role: 'Buyer', status: 'Applied', notes: '', url: 'https://careers.vandelay.example/job?ref=1' },
     { num: 10, date: '2026-04-06', company: 'Umbrella', role: 'Chemist', status: 'Applied', notes: '', url: 'https://careers.umbrella.example/openings/123' },
     { num: 11, date: '2026-04-07', company: 'Soylent', role: 'Planner', status: 'Applied', notes: '', url: 'https://soylent.wd5.myworkdayjobs.com/External/job/Remote-USA/Planner_R77' },
+    { num: 12, date: '2026-04-08', company: 'Contoso', role: 'Analyst', status: 'Applied', notes: '', url: 'https://careers-contoso.icims.com/jobs/1234/analyst/job' },
   ];
   const urlHits = (url) => findDuplicateCandidates(spelled, { url }).map((c) => `${c.num}:${c.reason}`).join(',');
   const hits = [
@@ -66,8 +67,13 @@ try {
     urlHits('https://careers.umbrella.example/openings/123//'),
     urlHits('https://soylent.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Planner_R77/apply'),
     urlHits('https://soylent.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Planner_R78'),
+    urlHits('https://jobs.lever.co/hooli/5ac21346-8e0c-4494-8e7a-3eb92ff77902?lever-source=LinkedIn'),
+    urlHits('https://soylent.wd5.myworkdayjobs.com/External/job/Remote-USA/Planner_R77?source=LinkedIn'),
+    urlHits('https://careers.vandelay.example/job?source=LinkedIn'),
+    urlHits('https://careers-contoso.icims.com/jobs/1234/analyst/job?in_iframe=1'),
+    urlHits('https://careers-contoso.icims.com/jobs/1234/Analyst/job?in_iframe=1'),
   ];
-  if (hits.join('|') === '5:url|5:url|6:url||||8:url|||11:url|') pass('another spelling of the same posting is a URL match, locale and apply-form spellings of a Workday posting included; another id, or a generic path in another case, with extra slashes or another ?ref=, is not');
+  if (hits.join('|') === '5:url|5:url|6:url||||8:url|||11:url||8:url|11:url||12:url|') pass('another spelling of the same posting is a URL match, locale and apply-form spellings of a Workday posting and channel params on an ATS posting included; another id, or a generic path in another case, with extra slashes or another ?ref=, is not');
   else fail(`same-posting spellings: ${JSON.stringify(hits)}`);
 
   // 2. Repost under a new title but the same requisition ID.

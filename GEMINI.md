@@ -1,7 +1,9 @@
-# Legacy Gemini CLI context
+# Gemini CLI context
 
-Gemini CLI consumer access has transitioned to Antigravity CLI. This file is
-intentionally a no-op so Antigravity does not load the full project instructions
-twice when it reads both AGENTS.md and GEMINI.md.
+If `AGENTS.md` is already in your context, ignore this file. Antigravity loads
+both files, so this one does not import `AGENTS.md`: that would load the full
+project instructions twice.
 
-Use AGENTS.md and the Antigravity skill entrypoint instead.
+If it is not, you are probably running in Gemini CLI, which loads only
+`GEMINI.md` by default. Read `AGENTS.md` in the project root in full before
+anything else and follow it.

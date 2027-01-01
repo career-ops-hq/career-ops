@@ -143,6 +143,17 @@ test('later signals skip a row: active interview, status-log transition, open fo
   });
 });
 
+test('whitespace around --today does not bypass a follow-up pinned for that day', () => {
+  const rows = [row(1, OLD, 'Pinned Co', 'Applied')];
+  const extra = { 'follow-ups.md': `- next #1 ${TODAY} (set 2026-10-20)\n` };
+  withRoot(rows, extra, ({ root }) => {
+    const result = run(root, ['--today', TODAY + ' ']);
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.deepEqual(closedNums(result.json), []);
+    assert.equal(result.json.skipped[0]?.reason, 'open-follow-up');
+  });
+});
+
 test('an active interview under another legal form of the company still skips the row', () => {
   const rows = [
     row(1, OLD, 'Kestrel Payments', 'Applied'),
@@ -387,6 +398,19 @@ test('bad --days / --today / unknown flags fail without touching the tracker', (
     for (const args of [['--days', '0'], ['--days', 'abc'], ['--days', '-5'], ['--today', '2026-13-45'], ['--confirm', '--dryrun'], ['--json', '--summary']]) {
       const r = run(root, args);
       assert.ok(exitedNonZero(r), describeSpawn(r, `${args.join(' ')} must fail`));
+      assert.equal(readFileSync(tracker, 'utf-8'), before);
+    }
+  });
+});
+
+test('a cutoff outside the supported calendar range fails before writing', () => {
+  withRoot([row(1, OLD, 'Old Co', 'Applied')], {}, ({ tracker, root }) => {
+    const before = readFileSync(tracker, 'utf-8');
+    for (const days of ['36501', '1000000', '9007199254740991']) {
+      const result = run(root, ['--days', days, '--confirm']);
+      assert.equal(result.status, 2, describeSpawn(result));
+      assert.match(result.stderr, /--days expects a whole number of days between 1 and 36500/);
+      assert.doesNotMatch(result.stderr, /RangeError/);
       assert.equal(readFileSync(tracker, 'utf-8'), before);
     }
   });

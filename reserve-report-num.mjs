@@ -4,10 +4,10 @@
  * reserve-report-num.mjs - shared atomic report-number allocator.
  *
  * The CLI and every evaluator use the exported API below. Reservations account
- * for report files, reservation sentinels, tracker row IDs, report links in
- * the tracker, and tracker numbers the ledgers still name after their row was
- * deleted or merged away (status-log.tsv, follow-ups.md,
- * salary-observations.tsv, contacts.tsv). The tracker scan and sentinel
+ * for report files, reservation sentinels, tracker row IDs, report numbers
+ * tracker rows name, numbers batch-state.tsv says an offer still holds, and tracker
+ * numbers the ledgers still name after their row was deleted or merged away
+ * (status-log.tsv, follow-ups.md, salary-observations.tsv, contacts.tsv). The tracker scan and sentinel
  * creation run under the same lock as tracker writers, while O_CREAT|O_EXCL
  * keeps claims atomic across processes.
  *
@@ -22,20 +22,21 @@
  */
 
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, realpathSync,
-  statSync, unlinkSync, writeFileSync,
+  closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync,
+  openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'fs';
 import { randomUUID } from 'crypto';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveBatchStatePaths } from './path-resolver.mjs';
 import {
-  extractTrackerReportNumbers, parseTrackerRow, resolveColumns,
+  extractTrackerReportNumbers, markedNotesReportLinks, parseMarkdownLinks, parseTrackerRow, resolveColumns,
 } from './tracker-parse.mjs';
 import {
   acquireTrackerLock, canonicalizeTrackerPath, resolveTrackerPath, trackerLockDirFor,
 } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { isBareDateName } from './lib/output-names.mjs';
 
 const ROOT = getCareerOpsRoot();
 const MAX_SENTINEL_AGE_MS = 4 * 60 * 60 * 1000;
@@ -85,8 +86,26 @@ function batchStateFilesFor(options = {}) {
 // batch runner itself recorded as "failed" must not be handed out again, or
 // the two scripts disagree by construction — this script re-issues the
 // number, then merge-tracker.mjs refuses to merge a tracker line for it.
-function occupiedFromFailedBatchState(batchStateFiles) {
-  const failed = new Set();
+// An unfinished offer holds its number too. The runner starts it again by moving
+// every report and tracker row under that number aside, and once the sentinel is
+// collected as stale only this row says whose number it is.
+const HOLDING_BATCH_STATUSES = new Set(['failed', 'processing', 'rate_limited', 'paused_rate_limit']);
+
+// A dealbreaker skip has a SKIP tracker row and no report, so until the merge
+// takes that row nothing else says its number is in use once the sentinel is
+// collected. merge-tracker.mjs moves the row away under the tracker lock that a
+// reservation holds too. A row that cannot be looked up counts as waiting: a
+// number held too long is only a gap.
+function trackerRowWaits(additionsDir, offerId) {
+  try {
+    return statSync(join(additionsDir, `${offerId}.tsv`), { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
+function occupiedFromBatchState(batchStateFiles, additionsDir) {
+  const held = new Set();
   for (const batchStateFile of batchStateFiles) {
     if (!existsSync(batchStateFile)) continue;
     for (const line of readFileSync(batchStateFile, 'utf-8').split(/\r?\n/)) {
@@ -95,34 +114,27 @@ function occupiedFromFailedBatchState(batchStateFiles) {
       if (cols.length < 6) continue;
       const status = cols[2];
       const reportNum = cols[5];
-      if (status === 'failed' && reportNum && reportNum !== '-') {
+      const holds = HOLDING_BATCH_STATUSES.has(status)
+        || (status === 'skipped' && trackerRowWaits(additionsDir, cols[0]));
+      if (holds && reportNum && reportNum !== '-') {
         // Digits only, positive, safe: parseInt would accept "12abc" and
         // 9007199254740992, and an unsafe number in the occupied set makes
         // reserveReportNumbers throw "No safe report-number range remains".
         const n = /^\d+$/.test(reportNum) ? Number(reportNum) : NaN;
-        if (Number.isSafeInteger(n) && n > 0) failed.add(n);
+        if (Number.isSafeInteger(n) && n > 0) held.add(n);
       }
     }
   }
-  return failed;
+  return held;
 }
-
-// A bare date file is not a report. `scan-ats-full.mjs --md-out reports/` writes
-// its digest as `reports/YYYY-MM-DD.md`, which matches `/^(\d+)-/` and is read
-// as report #2026 — pushing every later reservation to 2027+, silently and
-// permanently.
-//
-// Deliberately narrow: report filenames in the wild are not all
-// `NNN-slug-DATE.md` (`1001-taken.md` and `NNN-RESERVED.md` are both real), so
-// requiring a trailing date would drop legitimate occupancy. Exclude only names
-// that are *entirely* a date. See tests/reserve-report-num.test.mjs.
-const BARE_DATE_FILE_RE = /^\d{4}-\d{2}-\d{2}\.md$/;
 
 function occupiedFromReports(reportsDir) {
   const occupied = new Set();
   if (!existsSync(reportsDir)) return occupied;
   for (const name of readdirSync(reportsDir)) {
-    if (BARE_DATE_FILE_RE.test(name)) continue;
+    // Read as report 2026, a scan digest would push every later reservation to
+    // 2027+, silently and permanently.
+    if (isBareDateName(name)) continue;
     const match = name.match(/^(\d+)-/);
     if (!match) continue;
     const num = parseInt(match[1], 10);
@@ -131,19 +143,42 @@ function occupiedFromReports(reportsDir) {
   return occupied;
 }
 
+// Every report number a row names, whether or not its report file still exists.
+// merge-tracker.mjs (extractReportNum) also reads a bare `[002]` in the Report
+// cell and a numbered report link in Notes, and an addition with the same number
+// at the same company updates that row even when the titles differ. A number
+// missed here goes to the next job there, and that job replaces this one.
+function reportNumbersInRow({ report, notes }) {
+  // A scan digest (`reports/2026-11-02.md`) is no report, as in occupiedFromReports.
+  const reportNotes = notes.replace(/(?<=[\\/(<])\d{4}-\d{2}-\d{2}\.md/gi, '');
+  // Nor is a web page: `[2026](https://…)` names no report.
+  const inReport = [...report.matchAll(/\[(\d+)\](?!\(\s*<?(?:https?:)?\/\/)/gi)].map(match => match[1]);
+  const inNotes = parseMarkdownLinks(reportNotes)
+    .filter(({ target }) => /reports[\\/][^?#]/i.test(target) && !/^(?:https?:)?\/\//i.test(target))
+    .map(({ label }) => label.trim())
+    .filter(label => /^\d+$/.test(label));
+  return [
+    ...extractTrackerReportNumbers(report, reportNotes),
+    ...markedNotesReportLinks(reportNotes).map(link => link.reportNumber),
+    ...[...inReport, ...inNotes].map(Number),
+  ].filter(num => Number.isSafeInteger(num) && num > 0);
+}
+
 function occupiedFromTracker(trackerPath) {
   const occupied = new Set();
   if (!existsSync(trackerPath)) return occupied;
 
   const lines = readFileSync(trackerPath, 'utf-8').split(/\r?\n/);
-  const colmap = resolveColumns(lines);
+  // Read every row shape set-status.mjs reads and updates: an indented row or
+  // one with tab-separated cells is still a live application, and its number
+  // must not be handed out again.
+  const parseOptions = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, parseOptions);
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, parseOptions);
     if (!row) continue;
     if (row.num > 0) occupied.add(row.num);
-    for (const reportNum of extractTrackerReportNumbers(row.report)) {
-      if (reportNum > 0) occupied.add(reportNum);
-    }
+    for (const reportNum of reportNumbersInRow(row)) occupied.add(reportNum);
   }
   return occupied;
 }
@@ -230,7 +265,9 @@ export function occupiedTrackerNumbersFromLedgers(trackerPath, options = {}) {
 function collectOccupied(reportsDir, trackerPath, batchStateFiles, options) {
   const occupied = occupiedFromReports(reportsDir);
   for (const num of occupiedFromTracker(trackerPath)) occupied.add(num);
-  for (const num of occupiedFromFailedBatchState(batchStateFiles)) occupied.add(num);
+  // Where batch-runner.sh has its workers write their tracker rows.
+  const additionsDir = join(options.rootDir || ROOT, 'batch', 'tracker-additions');
+  for (const num of occupiedFromBatchState(batchStateFiles, additionsDir)) occupied.add(num);
   for (const num of occupiedTrackerNumbersFromLedgers(trackerPath, options)) occupied.add(num);
   return occupied;
 }
@@ -260,18 +297,37 @@ function claimSlot(reportsDir, num, occupied, token) {
   }
 }
 
+const UNSAFE_SENTINEL = Symbol('unsafe-sentinel');
+
 function readSentinelOwner(sentinel) {
+  let fd;
   try {
-    return JSON.parse(readFileSync(sentinel, 'utf-8'));
-  } catch {
+    const st = lstatSync(sentinel, { throwIfNoEntry: false });
+    if (!st) return null;
+    if (st.isSymbolicLink() || !st.isFile()) return UNSAFE_SENTINEL;
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+    fd = openSync(sentinel, flags);
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile() || fdStat.size > 65536) return UNSAFE_SENTINEL;
+    return JSON.parse(readFileSync(fd, 'utf-8'));
+  } catch (err) {
+    if (err?.code === 'ELOOP') return UNSAFE_SENTINEL;
     return null;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch {}
+    }
   }
 }
 
 function releaseSlot(reportsDir, num, { token, force = false } = {}) {
   const sentinel = sentinelPath(reportsDir, num);
   try {
-    if (!force && readSentinelOwner(sentinel)?.token !== token) return false;
+    const owner = readSentinelOwner(sentinel);
+    if (owner === UNSAFE_SENTINEL) return false;
+    if (!force && owner?.token !== token) return false;
+    const unlinkStat = lstatSync(sentinel, { throwIfNoEntry: false });
+    if (!unlinkStat || unlinkStat.isSymbolicLink() || !unlinkStat.isFile()) return false;
     unlinkSync(sentinel);
     return true;
   } catch (err) {
@@ -408,9 +464,13 @@ export async function gcStaleReportReservations(options = {}) {
       if (!/^\d+-RESERVED\.md$/.test(name)) continue;
       const fullPath = join(reportsDir, name);
       try {
-        if (now - statSync(fullPath).mtimeMs > maxAgeMs) {
+        const st = lstatSync(fullPath, { throwIfNoEntry: false });
+        if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+        if (now - st.mtimeMs > maxAgeMs) {
           const owner = readSentinelOwner(fullPath);
-          if (owner?.pid && processIsAlive(owner.pid)) continue;
+          if (owner === UNSAFE_SENTINEL || (owner?.pid && processIsAlive(owner.pid))) continue;
+          const unlinkStat = lstatSync(fullPath, { throwIfNoEntry: false });
+          if (!unlinkStat || unlinkStat.isSymbolicLink() || !unlinkStat.isFile()) continue;
           unlinkSync(fullPath);
           removed++;
           process.stderr.write(`reserve-report-num: GC stale sentinel ${name}\n`);
@@ -433,20 +493,19 @@ async function runCli() {
   const [cmd, arg] = args;
   const options = {};
 
-  if (cmd === '--help' || cmd === '-h') {
-    process.stdout.write(USAGE_LINES.join('\n'));
-    return 0;
-  }
-
-  // Each command takes a fixed number of arguments. Anything else (an unknown
-  // word, `--count=3`, a stray extra argument) would fall through to the
-  // reserve-1 path and claim a number the caller did not ask for.
-  const argCounts = new Map([['--count', 2], ['--release', 2], ['--gc', 1]]);
+  // Each command takes a fixed number of arguments, including --help / -h so
+  // `--help --bogus` fails fast rather than printing usage with exit 0.
+  const argCounts = new Map([['--count', 2], ['--release', 2], ['--gc', 1], ['--help', 1], ['-h', 1]]);
   const allowed = cmd === undefined ? 0 : argCounts.get(cmd);
   const offending = allowed === undefined ? cmd : args[allowed];
   if (offending !== undefined) {
     process.stderr.write(`reserve-report-num: unrecognized argument: ${offending}\n${USAGE_LINES.join('\n')}`);
     return 1;
+  }
+
+  if (cmd === '--help' || cmd === '-h') {
+    process.stdout.write(USAGE_LINES.join('\n'));
+    return 0;
   }
 
   if (cmd === '--release') {

@@ -44,6 +44,17 @@ test('an Outlook Eastern Standard Time invite converts to the display zone', () 
   assert.match(buildRow(event), /\| 2026-11-03 11:00-12:00 PST \|/);
 });
 
+test('a calendar day uses the offset in the invite VTIMEZONE on each date', () => {
+  const tzid = 'Eastern Standard Time';
+  const [, vtz] = OUTLOOK[tzid];
+  const input = invite(tzid, vtz, '20260307T090000').replace('END:VEVENT', 'DURATION:P1D\r\nEND:VEVENT');
+  const { event, warnings } = parseIcs(input, { displayZone: 'America/New_York' });
+  assert.deepEqual(warnings, []);
+  assert.equal(event.end.utc, '2026-03-08T13:00:00Z');
+  assert.equal(event.display.end.time, '09:00');
+  assert.equal(event.durationMinutes, 1380);
+});
+
 for (const [tzid, [iana, vtz]] of Object.entries(OUTLOOK)) {
   test(`${tzid} gives the same instant as ${iana} for every hour of the 2026 transition months`, () => {
     const mismatches = [];

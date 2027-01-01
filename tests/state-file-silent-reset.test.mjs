@@ -20,6 +20,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
 import { pass, fail, ROOT, NODE } from './helpers.mjs';
+import { refused } from './helpers/refusal.mjs';
 
 console.log('\nState files — an unreadable file is not a first run');
 
@@ -47,8 +48,10 @@ function runScript(script, args, root) {
     });
     return { code: 0, stdout, stderr: '' };
   } catch (err) {
+    // status is null for a killed child; keep it null so a timeout never reads as exit 1.
     return {
-      code: err.status ?? 1,
+      code: err.status,
+      signal: err.signal,
       stdout: String(err.stdout || ''),
       stderr: String(err.stderr || ''),
     };
@@ -77,7 +80,7 @@ const cleanup = [];
   writeFileSync(statePath, corrupt);
 
   const r = runScript('hired-share.mjs', ['--root', dir, '--status'], dir);
-  if (r.code !== 0) pass('--status exits nonzero on an unreadable anti-nag memory');
+  if (refused({ status: r.code, signal: r.signal, stderr: r.stderr }, { stderr: '.hired-share-state.json is not valid JSON' })) pass('--status exits 1 on an unreadable anti-nag memory, naming the file');
   else fail(`--status exited 0 with a corrupt state file; stdout: ${r.stdout.slice(0, 200)}`);
 
   if (/not valid JSON/i.test(r.stderr) && r.stderr.includes('.hired-share-state.json')) {
@@ -94,7 +97,7 @@ const cleanup = [];
   // The real regression: refusing to read is worthless if the next write
   // replaces the memory with an empty one anyway.
   const marked = runScript('hired-share.mjs', ['--root', dir, '--report', '8', '--mark', 'shared'], dir);
-  if (marked.code !== 0 && readFileSync(statePath, 'utf8') === corrupt) {
+  if (refused({ status: marked.code, signal: marked.signal, stderr: marked.stderr }, { stderr: '.hired-share-state.json is not valid JSON' }) && readFileSync(statePath, 'utf8') === corrupt) {
     pass('--mark refuses too, rather than persisting an empty memory over it');
   } else fail('--mark overwrote the corrupt memory with a fresh one — the reset this fixes');
 }
@@ -181,7 +184,7 @@ const cleanup = [];
 
     // The half that matters: the damaged file must still be on disk afterwards.
     const marked = runScript('hired-share.mjs', ['--root', dir, '--report', '8', '--mark', 'shared'], dir);
-    if (marked.code !== 0 && readFileSync(statePath, 'utf8') === body) {
+    if (refused({ status: marked.code, signal: marked.signal, stderr: marked.stderr }, { stderr: 'has a "byReport" that is not an object' }) && readFileSync(statePath, 'utf8') === body) {
       pass(`${label}: --mark refuses too, so the file is not overwritten`);
     } else {
       fail(`${label}: --mark overwrote the damaged memory`);
@@ -231,7 +234,7 @@ const cleanup = [];
   writeFileSync(statePath, corrupt);
 
   const r = runScript('intake.mjs', ['--summary'], dir);
-  if (r.code !== 0) pass('intake exits nonzero on an unreadable ingest ledger');
+  if (refused({ status: r.code, signal: r.signal, stderr: r.stderr }, { stderr: 'intake-state.json is not valid JSON' })) pass('intake exits 1 on an unreadable ingest ledger, naming the file');
   else fail(`intake exited 0 with a corrupt ledger; stdout: ${r.stdout.slice(0, 200)}`);
 
   if (/not valid JSON/i.test(r.stderr) && r.stderr.includes('intake-state.json')) {

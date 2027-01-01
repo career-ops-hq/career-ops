@@ -12,6 +12,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const { default: greenhouse } = await import(pathToFileURL(join(ROOT, 'providers/greenhouse.mjs')).href);
+const { fetchJson } = await import(pathToFileURL(join(ROOT, 'providers/_http.mjs')).href);
+const { configureHostPacing, hostPacingStats, resetHostPacing } = await import(pathToFileURL(join(ROOT, 'providers/_host-pacing.mjs')).href);
 
 const ENTRY = { name: 'Acme', careers_url: 'https://job-boards.greenhouse.io/acme' };
 const BOARD = {
@@ -82,6 +84,32 @@ test('the oversized-board fallback retries a 429 on the plain board list', async
   assert.equal(new URL(calls[1]).searchParams.get('content'), null);
   assert.equal(new URL(calls[2]).searchParams.get('content'), null);
   assert.equal(jobs.length, 1);
+});
+
+test('with host pacing on, the retry after a 429 waits until the family hold ends and reads the board', async () => {
+  // Greenhouse sends no Retry-After, and its limit ends within about 20 s, so
+  // the retry backoff alone (well under 10 s) ends inside it. The family hold
+  // (30 s) makes the retry wait instead.
+  let t = 1_000_000;
+  configureHostPacing({}, { now: () => t, sleep: async (ms) => { t += ms; } });
+  const realFetch = globalThis.fetch;
+  const statuses = [429, 200];
+  globalThis.fetch = async () => {
+    const status = statuses.shift();
+    const body = status === 200 ? JSON.stringify(BOARD) : '{"error":"Rate limit exceeded."}';
+    return new Response(body, { status, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const jobs = await greenhouse.fetch(ENTRY, { fetchJson, sleep: async () => {} });
+    assert.equal(jobs.length, 1);
+    const st = hostPacingStats().greenhouse;
+    assert.equal(st.requests, 2);
+    assert.equal(st.rateLimited, 1);
+    assert.ok(st.waitedMs >= 30_000, `the retry waited ${st.waitedMs} ms, expected the 30 s hold`);
+  } finally {
+    globalThis.fetch = realFetch;
+    resetHostPacing();
+  }
 });
 
 test('a rate-limit refusal that exhausts retries is marked for the sweep summary', async () => {

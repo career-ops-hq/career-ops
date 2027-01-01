@@ -38,7 +38,8 @@ test('a --limit that is not a positive integer exits 1 instead of printing every
   for (const value of ['abc', '-1', '', '0', '1.5']) {
     const r = query('--json', '--limit', value);
     assert.equal(r.status, 1, `--limit ${JSON.stringify(value)}\n${describeSpawn(r)}`);
-    assert.match(r.stderr, /--limit must be a positive integer/);
+    // An empty value is refused by the shared flag guard (lib/cli-flags.mjs).
+    assert.match(r.stderr, value === '' ? /--limit requires a value/ : /--limit must be a positive integer/);
   }
 });
 
