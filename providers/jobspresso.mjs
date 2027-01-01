@@ -96,12 +96,14 @@ function cleanUrl(value) {
  *
  * The RSS link is used as the dedup key.
  * @param {string} xml - raw RSS feed body
- * @returns {Array<{title: string, url: string, company: string, location: string, isRemote: true, postedAt?: number, description?: string}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, isRemote: true, workplaceType: 'remote', postedAt?: number, description?: string}>}
  */
 export function parseJobspressoFeed(xml) {
-  if (typeof xml !== "string") return [];
+  if (typeof xml !== 'string') return [];
   // Jobspresso lists only remote jobs, and job_listing:location names where a
   // candidate may live ("Europe", "Worldwide", "United States"), with no Remote
-  // word. Without isRemote, workplace_policy reads it as an office location.
-  return parseWpJobFeedItems(wpJobFeedItems(xml), cleanUrl).map((job) => ({ ...job, isRemote: true }));
+  // word. Without isRemote, workplace_policy reads it as an office location,
+  // and without workplaceType a workplace_filter with include_unknown:false
+  // drops every row as unknown.
+  return parseWpJobFeedItems(wpJobFeedItems(xml), cleanUrl).map((job) => ({ ...job, isRemote: true, workplaceType: 'remote' }));
 }
