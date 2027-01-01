@@ -1,0 +1,29 @@
+name: pally-fix
+on: push
+permissions:
+  contents: write
+jobs:
+  fix:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/location-mode-chain
+      - name: Fix canonicalRemote line
+        run: |
+          python3 - <<'PY'
+          p = 'lib/location-normalize.mjs'
+          s = open(p).read()
+          s2 = s.replace('function canonicalRemote(region)`{', 'function canonicalRemote(region) {')
+          if s2 != s:
+              open(p, 'w').write(s2)
+          PY
+      - name: Commit and push
+        run: |
+          git config user.name "adityajai119"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add lib/location-normalize.mjs
+          if git diff --cached --quiet; then echo nothing to fix; exit 0; fi
+          git commit -m "fix(location): restore the canonicalRemote signature line"
+          git push
