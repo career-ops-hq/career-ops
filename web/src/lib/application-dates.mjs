@@ -40,3 +40,23 @@ export function appliedDatesByRow(applications, statusLogText, core) {
   }
   return dates;
 }
+
+/**
+ * The last time each tracker row's status moved, by the core's ledger rules
+ * (corrections replace a date, retractions remove one). A row with no log
+ * entry is "". Row numbers are matched as integers, so `007` finds row 7.
+ *
+ * @param {Array<{n: string}>} applications
+ * @param {string | null | undefined} statusLogText data/status-log.tsv, or null when absent
+ * @param {{ statusLogLastChanges: (text: string) => Map<number, string> }} core followup-cadence.mjs
+ * @returns {Map<string, string>} tracker row number to YYYY-MM-DD, or ""
+ */
+export function lastStatusChangeByRow(applications, statusLogText, core) {
+  const ledger = core.statusLogLastChanges(statusLogText ?? "");
+  const dates = new Map();
+  for (const app of applications) {
+    const num = /^\d+$/.test(String(app.n ?? "")) ? Number(app.n) : NaN;
+    dates.set(app.n, ledger.get(num) ?? "");
+  }
+  return dates;
+}

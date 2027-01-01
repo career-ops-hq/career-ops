@@ -102,42 +102,42 @@ const OK_CHILD = 'console.log("OK");';
   else fail(`a rejected executable must not leave a stale record, got ${JSON.stringify(lastRunFailure())}`);
 }
 
-// The helper existing is not the same as the call sites using it. Below the
-// per-file node:test path — which runDiscovered() already fixed, and which #4164
-// is refining — test-all.mjs spawns ONE child for every suite under
-// web/tests/lib. That site reported the fact of failure and nothing else: just a
-// rerun command naming ~100 files. Observed twice on 2026-10-04 on
-// windows-latest, on two unrelated PRs, and neither log could say which of the
-// hundred suites broke.
-//
-// Asserted structurally because the behaviour cannot be reached without making a
-// real suite fail, and the only way to do that is to write a failing file into
-// web/tests/lib — i.e. into the developer's own checkout.
-//
-// Deliberately accepts ANY of the known output carriers rather than one
-// spelling: formatRunFailure() is what main has, #4164 adds failureExcerpt(),
-// and reading .stdout/.stderr off the record directly is equally valid. The
-// invariant is that the child's output reaches the message, not which helper
-// carries it there.
+// A timeout of the web-unit batch reads as a plain failure (#8375): node
+// --test handles SIGTERM and exits 1, so execFileSync throws with status 1,
+// signal null, code 'ETIMEDOUT' — the signal the batch site used to read is
+// empty, and the message drops any mention of a timeout. The premise, shown
+// live: a sleeping node --test child under a 2 s timeout leaves exactly that
+// record behind.
 {
-  const { readFileSync } = await import('node:fs');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { ROOT } = await import('./helpers.mjs');
-  const src = readFileSync(join(ROOT, 'test-all.mjs'), 'utf8');
-
-  // The site, found by the thing that makes it distinctive: it is the only
-  // fail() whose message interpolates the discovered web-unit list.
-  const site = src.split('\n').find((l) => l.includes('fail(') && l.includes('webUnits.join('));
-  if (site) pass('the web-unit batch failure site is still findable');
-  else fail('no fail() in test-all.mjs interpolates webUnits.join() — this check has lost its subject');
-
-  const CARRIERS = [/formatRunFailure\s*\(/, /failureExcerpt\s*\(/, /\.(stdout|stderr)\b/];
-  if (site && CARRIERS.some((re) => re.test(site))) {
-    pass('the web-unit batch failure carries the child output, not just a rerun command');
-  } else if (site) {
-    fail(
-      'the web-unit batch failure names ~100 files to re-run but surfaces none of the ' +
-        `child's output, so CI cannot say which suite failed: ${site.trim()}`,
-    );
+  const dir = mkdtempSync(join(tmpdir(), 'web-batch-timeout-'));
+  const fixture = join(dir, 'sleeps.test.mjs');
+  writeFileSync(
+    fixture,
+    `const { test } = await import('node:test');\ntest('sleeps past the timeout', async () => { await new Promise((r) => setTimeout(r, 20_000)); });\n`,
+  );
+  try {
+    // Under an outer `node --test`, an inherited NODE_TEST_CONTEXT makes the
+    // child report to that runner and return at once, so the timeout never fires.
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const out = run(NODE, ['--test', fixture], { timeout: 2000, env });
+    if (out !== null) fail(`a node --test child that outlives its timeout must fail, got ${JSON.stringify(out)}`);
+    else pass('a node --test child that outlives its timeout fails');
+    const f = lastRunFailure() ?? {};
+    if (f.code === 'ETIMEDOUT') pass("the timed-out child's record carries code 'ETIMEDOUT'");
+    else fail(`the timed-out child's record must carry code 'ETIMEDOUT', got ${JSON.stringify(f.code)}`);
+    // Windows has no SIGTERM handler to run: the kill is TerminateProcess, and
+    // Node reports it as signal 'SIGTERM' with a null status. Only POSIX shows
+    // the exit-1 record the old signal read missed; ETIMEDOUT above holds on both.
+    const [wantSignal, wantStatus] = process.platform === 'win32' ? ['SIGTERM', null] : [null, 1];
+    if (f.signal === wantSignal) pass(`the timed-out child has signal ${wantSignal} on ${process.platform}`);
+    else fail(`the timed-out child must have signal ${wantSignal} on ${process.platform}, got ${JSON.stringify(f.signal)}`);
+    if (f.status === wantStatus) pass(`the timed-out child has exit status ${wantStatus} on ${process.platform}`);
+    else fail(`the timed-out child must have exit status ${wantStatus} on ${process.platform}, got ${JSON.stringify(f.status)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }

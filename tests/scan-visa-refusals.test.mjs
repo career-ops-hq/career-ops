@@ -52,6 +52,11 @@ const REFUSALS = [
   'You must be work authorized in the United States without the need for new visa sponsorship.',
   'As a result, visa sponsorship and relocation support are not available for this position.',
   'Visa Sponsorship is not offer for this position.',
+  // Kaggle techmap postings, September 2021 (2026-12-11). The quoted
+  // "sponsor" and the H-1B example kept these in strict mode.
+  'WSI will not now or in the future commence an immigration case or "sponsor" an individual for this position (for example, H-1B or other employment-based immigration).',
+  'WSI will not commence an immigration case or "sponsor" an individual for this position at this time (for example, H-1B or other employment-based immigration).',
+  'Ability to legally work in the US without need for Visa Sponsorship',
 ];
 
 // Postings that do offer sponsorship. Each must still pass strict mode, so no
@@ -79,6 +84,10 @@ const OFFERS = [
   // "include" refuses only visa sponsorship, not other kinds.
   'We offer visa sponsorship. The benefits package does not include sponsorship for conferences.',
   'Not sure whether you qualify? We provide visa sponsorship for every hire.',
+  // "without need for" refuses only as a US work requirement.
+  'We offer visa sponsorship and welcome candidates who can work without need for sponsorship.',
+  // Only the refused form of the immigration-case wording is a refusal.
+  'We sponsor H-1B visas and will commence an immigration case for the selected candidate.',
 ];
 
 {

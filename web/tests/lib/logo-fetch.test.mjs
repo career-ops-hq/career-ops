@@ -11,14 +11,15 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cacheLogoResult, fetchFavicon, resolveLogo } from "../../src/lib/core/logo-fetch.mjs";
 import { COMPANY_KEY_VERSION } from "../../src/lib/core/logo-cache-key.mjs";
 
-const ICON = new Uint8Array(519).fill(7); // a real favicon is larger than the placeholder cap
+// A real favicon is larger than the placeholder cap, and its bytes are not valid text.
+const ICON = Uint8Array.from({ length: 519 }, (_, i) => i % 256);
 const GLOBE = new Uint8Array(726).fill(1); // what Google sends with its 404
 
 /** A fetch that answers each domain from a table: a Response, or an Error to throw. */
@@ -115,6 +116,42 @@ test("cacheLogoResult: writes the icon and the miss sentinel, and nothing for an
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Nothing refetches a cached file, so whatever a failed write leaves under the
+// final name is the answer from then on: a cut-off icon is served as the logo,
+// and an empty file reads as the miss sentinel.
+for (const [left, bytesWritten] of [["a cut-off icon", 200], ["an empty file", 0]]) {
+  test(`cacheLogoResult: a full disk never leaves ${left} behind`, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "co-logo-cache-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, "acme.png");
+    const hit = { kind: "hit", bytes: ICON.buffer };
+
+    // The disk fills up partway, whichever of Node's two writers is used.
+    const full = Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+    const { writeFileSync } = fs;
+    const targets = [];
+    const cutOff = (target, data) => {
+      targets.push(target);
+      writeFileSync(target, data.subarray(0, bytesWritten));
+      throw full;
+    };
+    const mocks = [
+      t.mock.method(fs, "writeFileSync", cutOff),
+      t.mock.method(fs.promises, "writeFile", async (target, data) => cutOff(target, data)),
+    ];
+
+    assert.equal(await cacheLogoResult(file, hit), false);
+    assert.equal(targets.length, 1, "the simulated full disk was hit");
+    assert.notEqual(targets[0], file, "an unfinished write never has the final name, so a stop cannot leave one there");
+    assert.deepEqual(readdirSync(dir), [], "nothing is left, so the next request asks again");
+
+    for (const m of mocks) m.mock.restore();
+    assert.equal(await cacheLogoResult(file, hit), true);
+    assert.deepEqual(new Uint8Array(readFileSync(file)), ICON, "with space again the whole icon is cached");
+    assert.deepEqual(readdirSync(dir), ["acme.png"]);
+  });
+}
 
 test("the logo route resolves and caches through logo-fetch.mjs, not a private copy", () => {
   const route = readFileSync(

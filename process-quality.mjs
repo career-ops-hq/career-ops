@@ -72,6 +72,22 @@ export function findColumn(row, name) {
   return key ? String(row[key] ?? '') : '';
 }
 
+// --- Split one table row into trimmed cells ---
+//
+// `\|` is a literal pipe inside a cell, as the scripts that write markdown
+// tables escape it; a `|` after an even run of backslashes still separates.
+// Splitting on every `|` gave such a row one cell too many, and it was dropped.
+export function splitTableRow(line) {
+  // The pipe comes first and the lookbehind second, so a long run of
+  // backslashes is only walked back from a pipe, not from every position.
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|(?<=(?<!\\)(?:\\\\)*\|)$/, '')
+    .split(/\|(?<=(?<!\\)(?:\\\\)*\|)/)
+    .map(cell => cell.replace(/\\\|/g, '|').trim());
+}
+
 // --- Parse data/active-interviews.md ---
 //
 // Table format: `| Company | Role | Round | Date/Time | Interviewer | Status | Notes |`
@@ -104,23 +120,15 @@ export function parseActiveInterviews(content) {
   }
   if (tableLines.length < 2) return [];
 
-  const splitRow = line =>
-    line
-      .trim()
-      .replace(/^\|/, '')
-      .replace(/\|$/, '')
-      .split('|')
-      .map(cell => cell.trim());
-
   const isSeparatorRow = cells => cells.every(cell => /^:?-+:?$/.test(cell));
 
-  const header = splitRow(tableLines[0]);
+  const header = splitTableRow(tableLines[0]);
   const colCount = header.length;
   if (colCount === 0) return [];
 
   const rows = [];
   for (const line of tableLines.slice(1)) {
-    const cells = splitRow(line);
+    const cells = splitTableRow(line);
     if (isSeparatorRow(cells)) continue;
     if (cells.length !== colCount) continue;
 

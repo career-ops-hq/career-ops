@@ -182,18 +182,37 @@ const CALL_SITES = [
     probe: 'json-any-exit',
   },
   {
-    source: 'web/src/app/api/answers/route.ts',
+    source: 'web/src/lib/core-cli.ts',
+    argvSource: 'web/src/app/api/answers/route.ts',
     script: 'application-answers.mjs',
-    // The route stages the payload in a temp file, so a 'run' probe would
-    // write a section onto the fixture report for no assertion gain: --help
-    // stands in for the write. parseArgs() rejects an unrecognized flag
+    // The route sends the payload on stdin. A 'run' probe would need one, and
+    // would write a section onto the fixture report for no assertion gain:
+    // --help stands in for the write. parseArgs() rejects an unrecognized flag
     // before --help is honoured, so the probe still fails the day the script
     // drops one of these flags.
-    args: ['--report', '{{report}}', '--input', 'answers.json', '--state', 'filled'],
+    args: ['--report', '{{report}}', '--input', '-', '--state', 'filled', '--expect-section', 'a'.repeat(64)],
+    probe: 'flags-only',
+  },
+  {
+    source: 'web/src/app/api/inbox/route.ts',
+    script: 'agent-inbox.mjs',
+    args: ['resolve', '1', '--expect=item', '--result=done'],
+    probe: 'flags-only',
+  },
+  {
+    source: 'web/src/app/api/inbox/route.ts',
+    script: 'agent-inbox.mjs',
+    args: ['delete', '1', '--expect-exact=item', '--expect-stamp=none'],
     probe: 'flags-only',
   },
   {
     source: 'web/src/lib/core/pipeline.ts',
+    script: null,
+    args: [],
+    probe: 'none',
+  },
+  {
+    source: 'web/src/lib/core/pipeline-add-url.ts',
     script: null,
     args: [],
     probe: 'none',
@@ -205,6 +224,12 @@ const CALL_SITES = [
     script: null,
     args: [],
     probe: 'none',
+  },
+  {
+    source: 'web/src/lib/comp-server.ts',
+    script: 'tracker.mjs',
+    args: ['query', '--json'],
+    probe: 'run',
   },
 ];
 
@@ -332,6 +357,8 @@ export function runWebCoreArgvContract() {
       // CAREER_OPS_ROOT, so without this the probe would read and write the
       // developer's own tracker.
       CAREER_OPS_TRACKER: tracker,
+      // The tracker index has its own override, which the query probe would open.
+      CAREER_OPS_TRACKER_DB: join(sandbox, 'tracker.db'),
       // verify-portals.mjs reads portals.yml relative to the codebase root, and
       // a real one would put this probe on the network. Point it at a path that
       // does not exist: the script's documented no-op for a fresh setup.

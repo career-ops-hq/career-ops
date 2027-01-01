@@ -18,6 +18,15 @@ export async function generateMetadata(): Promise<Metadata> {
     // Home-screen / standalone (iOS): let our theme-color flow up to the status bar
     // + Dynamic Island; safe-area insets handle the layout.
     appleWebApp: { capable: true, statusBarStyle: "black-translucent", title: "career-ops" },
+    // Dark Reader (the browser extension) rewrites inline styles and adds
+    // data-darkreader-inline-* attributes to the lucide icons and the logo
+    // gradients before React hydrates, so every load shows two hydration
+    // mismatch errors in the dev overlay (#9543). The app carries its own dark
+    // theme, so it asks the extension to stay off with its documented opt-out:
+    // a meta[name="darkreader-lock"] in the document head. The value only has to
+    // be non-empty — the Metadata API drops an empty `other` entry, and Dark
+    // Reader reads the name attribute alone.
+    other: { "darkreader-lock": "1" },
   };
 }
 

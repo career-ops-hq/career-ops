@@ -12,7 +12,7 @@ import { cn } from "@/lib/cn";
 import { CadenceSettings } from "@/components/followups/cadence-settings";
 import { PageFormatSettings } from "@/components/page-format-settings";
 import { TemplatesSection } from "@/components/templates/templates-section";
-import { persistCliId, readSavedCliId } from "@/lib/saved-cli";
+import { isCliEntry, persistCliId, readSavedCliId } from "@/lib/saved-cli";
 import { keepIfInstalled, pickDefaultInstalled } from "@/lib/cli-pick.mjs";
 import { CONFIG_KEY as STORAGE_KEY, writeConfig } from "@/lib/config-events.mjs";
 import { useT } from "@/components/i18n-provider";
@@ -40,7 +40,7 @@ const PROVIDERS = [
 export function ConfigForm() {
   const t = useT();
   const [mode, setMode] = useState<Mode>("cli");
-  const [clis, setClis] = useState<Cli[] | null>(null);
+  const [clis, setClis] = useState<Cli[] | "loading" | "error">("loading");
   const [cliId, setCliId] = useState<string>("");
   const [provider, setProvider] = useState("anthropic");
   const [apiKey, setApiKey] = useState("");
@@ -68,9 +68,13 @@ export function ConfigForm() {
   // Detect installed CLIs
   useEffect(() => {
     fetch("/api/clis")
-      .then((r) => r.json())
+      .then((r) => r.ok ? r.json() : null)
       .then((d) => {
-        const list: Cli[] = d.clis ?? [];
+        if (!Array.isArray(d?.clis) || !d.clis.every(isCliEntry)) {
+          setClis("error");
+          return;
+        }
+        const list: Cli[] = d.clis;
         setClis(list);
         setCliId((prev) => {
           // A restored id whose CLI is no longer installed must not stick: it
@@ -80,7 +84,7 @@ export function ConfigForm() {
           return pickDefaultInstalled(list, typeof d.remembered === "string" ? d.remembered : null) ?? "";
         });
       })
-      .catch(() => setClis([]));
+      .catch(() => setClis("error"));
   }, []);
 
   // Persist the highlighted CLI when Config was never saved. Highlight-only
@@ -90,7 +94,7 @@ export function ConfigForm() {
   // render, and the config-changed event it fires makes AssistantConsole set
   // state mid-render.
   useEffect(() => {
-    if (clis && cliId && !readSavedCliId()) persistCliId(cliId);
+    if (Array.isArray(clis) && cliId && !readSavedCliId()) persistCliId(cliId);
   }, [clis, cliId]);
 
   function save() {
@@ -101,8 +105,6 @@ export function ConfigForm() {
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   }
-
-  const installed = clis?.filter((c) => c.installed) ?? [];
 
   return (
     <div className="mx-auto max-w-2xl px-6 py-10">
@@ -132,21 +134,24 @@ export function ConfigForm() {
               {t("career-ops uses an AI tool you already have — signed in, your own usage, nothing to paste.")}
             </p>
             <p className="mb-3 text-xs text-faint">{t("Works with Claude Code, Codex, OpenCode and more — free ones work great.")}</p>
-            {clis === null ? (
+            {clis === "loading" ? (
               <div className="flex items-center gap-2 text-sm text-muted">
-                <Loader2 className="size-4 animate-spin" /> {t("Checking what's on your computer…")}
+                <Loader2 className="size-4 animate-spin" /> {t("Checking for AI tools on the machine running career-ops…")}
               </div>
-            ) : installed.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-border bg-surface/30 p-4 text-sm text-muted">
-                {rich(t("No AI tool yet? Free options like <b>OpenCode</b> with Qwen or GLM work great."), {
-                  b: (c) => <span className="text-foreground">{c}</span>,
-                })}{" "}
-                <a href="https://career-ops.org/docs/free-ai-engine" target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-brand-text hover:underline">
-                  {t("Get one free")} <ExternalLink className="size-3" />
-                </a>
-              </div>
+            ) : clis === "error" ? (
+              <p role="alert" className="text-sm text-muted">
+                {t("Could not check which CLIs are installed. Reload this page to try again.")}
+              </p>
             ) : (
               <div className="space-y-2">
+                {!clis.some((c) => c.installed) && (
+                  <div className="rounded-xl border border-dashed border-border bg-surface/30 p-4 text-sm text-muted">
+                    {t("No supported CLI found on the machine running career-ops. Install one there, then reload this page.")}{" "}
+                    <a href="https://career-ops.org/docs/free-ai-engine" target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-brand-text hover:underline">
+                      {t("Get one free")} <ExternalLink className="size-3" />
+                    </a>
+                  </div>
+                )}
                 {clis.map((c) => {
                   const selected = c.id === cliId;
                   const rowClassName = cn(
@@ -208,11 +213,6 @@ export function ConfigForm() {
                     </div>
                   );
                 })}
-                {installed.length === 0 && (
-                  <p className="rounded-xl border border-dashed border-border bg-surface/30 p-4 text-xs text-muted">
-                    {t("No supported CLI found on your PATH. Install one (e.g. Claude Code, Gemini CLI, OpenCode) to get started.")}
-                  </p>
-                )}
                 <p className="mt-2 text-[11px] leading-relaxed text-faint">
                   {rich(t("Best on <b>Claude Code</b> (live progress, the agentic apply + AI search, reliable evaluation persistence). Other CLIs work for the core flows with reduced features."), {
                     b: (c) => <span className="text-muted">{c}</span>,

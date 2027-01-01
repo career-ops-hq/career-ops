@@ -43,11 +43,15 @@ const asList = (value) => (Array.isArray(value) ? value : []);
  * default: replace a section only when we know what it holds. Refusing a save is
  * recoverable in a way replacing one is not.
  *
- * @param {{readable: boolean, present: boolean}} stored
- * @returns {boolean} false only when a section exists and was not understood.
+ * The same goes for a section the panel could only show part of: the page would
+ * send back the part it has, and the rest would be deleted.
+ *
+ * @param {{readable: boolean, present: boolean, pastLimit?: string}} stored
+ * @returns {boolean} false only when a section exists and was not understood, or
+ *   holds more than the panel shows.
  */
-export function mayReplaceSection({ readable, present }) {
-  return readable === true || present !== true;
+export function mayReplaceSection({ readable, present, pastLimit = "" }) {
+  return present !== true || (readable === true && !pastLimit);
 }
 
 /**
@@ -104,11 +108,11 @@ export function buildSavePayload({ stored = {}, questions = [], state }) {
  * on screen are the edit the candidate is making, and the route's own merge
  * (answer-sync.mjs) is what protects keystrokes landed during the draft.
  *
- * @param {{readCurrent: () => Promise<StoredSnapshot & {readable?: boolean, present?: boolean}> | (StoredSnapshot & {readable?: boolean, present?: boolean}),
+ * @param {{readCurrent: () => Promise<StoredSnapshot & {readable?: boolean, present?: boolean, pastLimit?: string}> | (StoredSnapshot & {readable?: boolean, present?: boolean, pastLimit?: string}),
  *   questions: Array<{question: string, answer: string}>, state?: string}} opts
  *   `readCurrent` re-reads the stored section at save time.
  * @returns {Promise<{conflict: boolean, payload: ReturnType<typeof buildSavePayload> | null}>}
- *   `conflict: true` when the current section exists and could not be read;
+ *   `conflict: true` when the current section exists and may not be replaced;
  *   the caller answers 409 and writes nothing.
  */
 export async function buildSaveFromCurrent({ readCurrent, questions = [], state }) {

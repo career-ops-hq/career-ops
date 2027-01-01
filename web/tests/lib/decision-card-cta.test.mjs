@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { NB_MESSAGES } from "../../src/lib/i18n/nb.mjs";
 
 const src = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "../../src/components/home/decision-card.tsx"),
@@ -17,6 +18,11 @@ test("Today primary action opens the report, not Mark applied", () => {
   assert.ok(primary < mark, "report link must come before the Applied writer");
   // The label is either literal or routed through the UI translator (t("Review")).
   assert.match(src, />\s*(?:Review|\{t\("Review"\)\})\s*</);
+});
+
+test("the decision line says it is the report's call, not a button", () => {
+  assert.match(src, /\{t\("Report's call:"\)\} <span className=\{cn\("font-medium", DECISION_TONE\[reason\.decision\]/);
+  assert.ok(NB_MESSAGES["Report's call:"], "the label has a Norwegian translation");
 });
 
 test("Applied asks before it writes", () => {

@@ -18,7 +18,7 @@
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync, readFileSync, utimesSync } from 'node:fs';
+import fs, { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync, readFileSync, utimesSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -199,6 +199,74 @@ test('every wrapper stamps pid, token and started_at plus its own diagnostic fie
   assert.ok('followups' in stamp, 'follow-ups: followups');
 });
 
+// A folder this process cannot write to answers every mkdir with EACCES. That
+// was read as contention, so a command in a read-only data folder waited out
+// ten times its timeout (80 s) for a lock nobody held and then reported it
+// busy. Skipped where a mode cannot refuse a mkdir: as root, and on Windows.
+const cannotSeal = process.platform === 'win32' || process.getuid?.() === 0;
+
+function sealedFolder(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dir-lock-sealed-')));
+  t.after(() => {
+    chmodSync(dir, 0o700);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, lockDir: join(dir, 'x.lock'), seal: () => chmodSync(dir, 0o500) };
+}
+
+test('a folder that cannot be written fails at once with its own error', { skip: cannotSeal }, async (t) => {
+  const { lockDir, seal } = sealedFolder(t);
+  seal();
+  const denied = (err) => err.code === 'EACCES' && err.path === lockDir;
+  // Waiting would end in LOCK_TIMEOUT, so the code alone says it did not wait.
+  await assert.rejects(acquireDirLock(lockDir, { ...FAST, maxWaitMs: 1_000 }), denied);
+  assert.throws(() => tryAcquireDirLockSync(lockDir, { staleMs: 60_000 }), denied, 'not "busy" either');
+});
+
+test('a lock somebody holds in a folder that cannot be written is still waited for', { skip: cannotSeal }, async (t) => {
+  const { dir, lockDir, seal } = sealedFolder(t);
+  plantPeerLock(fs.writeFileSync, lockDir);
+  seal();
+  assert.equal(tryAcquireDirLockSync(lockDir, { staleMs: 60_000 }), null);
+  await assert.rejects(acquireDirLock(lockDir, FAST), (err) => err.code === 'LOCK_TIMEOUT');
+  const freed = setTimeout(() => {
+    chmodSync(dir, 0o700);
+    rmSync(lockDir, { recursive: true, force: true });
+  }, 100);
+  t.after(() => clearTimeout(freed));
+  const lock = await acquireDirLock(lockDir, { ...FAST, timeoutMs: 5_000 });
+  lock.release();
+});
+
+test('a folder whose access cannot be checked decides nothing: the refusal is retried', { skip: cannotSeal }, async (t) => {
+  const { dir, lockDir, seal } = sealedFolder(t);
+  seal();
+  const realAccess = fs.accessSync;
+  let checked = 0;
+  fs.accessSync = (path, mode) => {
+    if (String(path) !== dir) return realAccess(path, mode);
+    checked++;
+    throw errno('EIO', path);
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.accessSync = realAccess; syncBuiltinESMExports(); });
+  await assert.rejects(acquireDirLock(lockDir, { ...FAST, maxWaitMs: 300 }), (err) => err.code === 'LOCK_TIMEOUT');
+  assert.ok(checked > 0, 'the folder was asked');
+});
+
+test('on Windows a refused mkdir is contention, whatever the folder says', { skip: cannotSeal }, async (t) => {
+  const { lockDir, seal } = sealedFolder(t);
+  seal();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  await assert.rejects(
+    acquireDirLock(lockDir, { ...FAST, maxWaitMs: 300 }),
+    (err) => err.code === 'LOCK_TIMEOUT',
+  );
+  assert.equal(tryAcquireDirLockSync(lockDir, { staleMs: 60_000 }), null);
+});
+
 // The primitive with no caller-specific error still says what timed out and
 // why, so a new wrapper cannot ship a bare "timeout" by forgetting a factory.
 test('a timeout without a caller factory names the lock and its holder', async (t) => {
@@ -315,6 +383,90 @@ test('tryAcquireDirLockSync answers busy for a live holder and reclaims a crashe
   assert.equal(ownerToken(lockDir), lock.token);
   lock.release();
   assert.equal(existsSync(lockDir), false);
+});
+
+// A directory's inode number is no proof that it is the same directory: ext4
+// gives a freed number to the next directory at once. A waiter that judged a
+// lock whose holder had just released and exited could then delete the lock the
+// next process had taken since, and both were inside. Here the directory is
+// replaced while the waiter is judging it, under the same number and with the
+// same birth time, which a filesystem may record too coarsely to help.
+/**
+ * Report one inode number and birth time for every directory at `lockDir`, and
+ * run `afterLook(n)` once the lock has been looked at for the n-th time.
+ */
+function reuseInode(t, lockDir, afterLook = () => {}) {
+  const realStat = fs.statSync;
+  let looks = 0;
+  fs.statSync = (path, options) => {
+    const stats = realStat(path, options);
+    if (String(path) !== lockDir) return stats;
+    Object.assign(stats, { ino: 4242, birthtimeMs: 1 });
+    afterLook(++looks);
+    return stats;
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.statSync = realStat; syncBuiltinESMExports(); });
+}
+
+function plantCrashedLock(lockDir) {
+  const { pid } = spawnSync(process.execPath, ['-e', '']);
+  mkdirSync(lockDir);
+  fs.writeFileSync(join(lockDir, 'owner.json'), JSON.stringify({ pid, token: 'gone', started_at: new Date().toISOString() }));
+  return pid;
+}
+
+test('a lock taken while its predecessor is judged stale is left alone, even under the same inode number', (t) => {
+  const lockDir = join(scratch(t, 'dir-lock-inode-'), 'x.lock');
+  const gonePid = plantCrashedLock(lockDir);
+  // A whole second, so the replacement can be given exactly the same mtime and
+  // only its token tells the two apart.
+  const mtime = new Date(Math.floor(Date.now() / 1000) * 1000);
+  utimesSync(lockDir, mtime, mtime);
+  livePeerPid();
+  reuseInode(t, lockDir);
+  // The holder's liveness is asked after its stamp was read: the gap the
+  // release and the next acquisition fell into.
+  const realKill = process.kill;
+  let replaced = false;
+  process.kill = (pid, signal) => {
+    if (pid === gonePid && !replaced) {
+      replaced = true;
+      rmSync(lockDir, { recursive: true, force: true });
+      plantPeerLock(fs.writeFileSync, lockDir);
+      utimesSync(lockDir, mtime, mtime);
+    }
+    return realKill.call(process, pid, signal);
+  };
+  t.after(() => { process.kill = realKill; });
+  assert.equal(tryAcquireDirLockSync(lockDir, { staleMs: 60_000 }), null, 'busy, not a second holder');
+  assert.ok(replaced, 'the lock changed hands while it was judged');
+  assert.equal(ownerToken(lockDir), 'peer', 'the new holder keeps its lock');
+});
+
+test('an old ownerless lock replaced by a fresh one while it is judged is left alone', (t) => {
+  const lockDir = join(scratch(t, 'dir-lock-inode-'), 'x.lock');
+  mkdirSync(lockDir);
+  const dayAgo = new Date(Date.now() - 86_400_000);
+  utimesSync(lockDir, dayAgo, dayAgo);
+  // The second look is the one that reads the age.
+  reuseInode(t, lockDir, (look) => {
+    if (look !== 2) return;
+    rmSync(lockDir, { recursive: true, force: true });
+    mkdirSync(lockDir);
+  });
+  assert.equal(tryAcquireDirLockSync(lockDir, { staleMs: 60_000 }), null);
+  assert.ok(existsSync(lockDir), 'the directory another caller just made, about to be stamped, is still there');
+});
+
+test('a crashed lock nobody replaced is still reclaimed, whatever its inode number', (t) => {
+  const lockDir = join(scratch(t, 'dir-lock-inode-'), 'x.lock');
+  plantCrashedLock(lockDir);
+  reuseInode(t, lockDir);
+  const lock = tryAcquireDirLockSync(lockDir, { staleMs: 60_000 });
+  assert.ok(lock);
+  assert.equal(lock.staleRecovered, true);
+  lock.release();
 });
 
 // A plain FILE at the lock path is never a live lock under this protocol; it is

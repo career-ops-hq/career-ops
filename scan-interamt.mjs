@@ -109,10 +109,39 @@ if (existsSync(PORTALS_PATH)) {
   config = loadYaml(readFileSync(PORTALS_PATH, 'utf-8')) || {};
 }
 
-const interamtSearches = config.interamt_searches || DEFAULT_KEYWORDS.map(k => ({ was: k }));
-const keywords = SINGLE_KEYWORD
-  ? [SINGLE_KEYWORD]
-  : interamtSearches.map(s => s.was).filter(Boolean);
+/**
+ * The keywords one run searches. A bare string entry (`- Informatiker`) is a
+ * keyword — scan-seek reads its own list the same way — while `was:` stays the
+ * documented mapping form. Read as-is, a string entry mapped to `undefined`
+ * and was filtered out, so `interamt_searches: [Informatiker]` ran zero
+ * keywords to a green exit 0 and reported nothing; a non-list block crashed
+ * the module on `.map`. A bad block or entry is now a configuration error
+ * that names its position, returned for the caller to report before the
+ * browser starts.
+ *
+ * @param {unknown} searches - portals.yml `interamt_searches`, verbatim.
+ * @param {string|null} singleKeyword - The --keyword value, which replaces the list.
+ * @returns {{ keywords: string[] | null, error?: string }}
+ *   `keywords: null` with no error means "no block configured" — the caller
+ *   falls back to DEFAULT_KEYWORDS.
+ */
+export function resolveInteramtKeywords(searches, singleKeyword) {
+  if (singleKeyword) return { keywords: [singleKeyword] };
+  if (searches === undefined || searches === null) return { keywords: null };
+  if (!Array.isArray(searches)) {
+    return { keywords: null, error: 'interamt_searches must be a list of "- was: <keyword>" entries' };
+  }
+  const keywords = [];
+  for (let i = 0; i < searches.length; i++) {
+    const entry = searches[i];
+    const keyword = typeof entry === 'string' ? entry : entry?.was;
+    if (typeof keyword !== 'string' || !keyword.trim()) {
+      return { keywords: null, error: `interamt_searches[${i}] must be a "- was: <keyword>" entry with a non-empty keyword` };
+    }
+    keywords.push(keyword.trim());
+  }
+  return { keywords };
+}
 
 // ── Filters ──────────────────────────────────────────────────────────
 
@@ -318,6 +347,14 @@ async function searchInteramt(page, keyword, isFirst) {
 // ── Main ─────────────────────────────────────────────────────────────
 
 async function main() {
+  const resolved = resolveInteramtKeywords(config.interamt_searches, SINGLE_KEYWORD);
+  if (resolved.error) {
+    console.error(`Error: ${resolved.error}`);
+    process.exitCode = 1;
+    return;
+  }
+  const keywords = resolved.keywords ?? DEFAULT_KEYWORDS;
+
   mkdirSync(join(DATA_ROOT, 'data'), { recursive: true });
 
   const gate = createAdmissionGate({ config });
@@ -333,6 +370,10 @@ async function main() {
   let totalFound = 0;
   let keywordsRead = 0;
   const newOffers = [];
+  // What the pipeline took. Another scan may have added some of newOffers since
+  // this one read the pipeline.
+  const addedOffers = new Set();
+  let alreadyThere = 0;
   const titleSkipped = [];
   const locationSkipped = [];
   const dateSkipped = [];
@@ -403,7 +444,12 @@ async function main() {
         // same accumulated arrays plus new entries is safe — already-written
         // rows are simply skipped.
         if (!DRY_RUN) {
-          if (newOffers.length > 0) await appendToPipeline(newOffers);
+          if (newOffers.length > 0) {
+            await appendToPipeline(newOffers, { onWritten: (written) => written.forEach((o) => addedOffers.add(o)) });
+            // Set only once the write returned: an offer whose save failed is
+            // in the errors, not a duplicate.
+            alreadyThere = newOffers.length - addedOffers.size;
+          }
           if (newOffers.length > 0) await appendToScanHistory(newOffers, date, 'added');
           await appendUnrecordedToScanHistory(titleSkipped, date, 'skipped_title');
           await appendUnrecordedToScanHistory(locationSkipped, date, 'skipped_location');
@@ -431,6 +477,8 @@ async function main() {
     await withPipelineLock(SWEEP_STATE_PATH, () => recordSweepComplete(date));
   }
 
+  const reported = DRY_RUN ? newOffers : [...addedOffers];
+
   // Summary
   printScanSummaryHeader('Interamt Scan', date);
   console.log(`Keywords searched:  ${keywords.length}`);
@@ -439,17 +487,17 @@ async function main() {
   console.log(`Filtered location:  ${locationSkipped.length}`);
   console.log(`Blacklisted:        ${gate.counts.blacklisted}`);
   console.log(`Filtered by date:   ${dateSkipped.length}`);
-  console.log(`Duplicates:         ${dupeSkipped.length}`);
-  console.log(`New offers:         ${newOffers.length}`);
+  console.log(`Duplicates:         ${dupeSkipped.length + alreadyThere}`);
+  console.log(`New offers:         ${reported.length}`);
 
   if (errors.length > 0) {
     console.log(`\nErrors (${errors.length}):`);
     for (const e of errors) console.log(`  ✗ "${e.keyword}": ${e.error}`);
   }
 
-  if (newOffers.length > 0) {
+  if (reported.length > 0) {
     console.log('\nNew offers:');
-    for (const o of newOffers) {
+    for (const o of reported) {
       console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}`);
     }
     if (DRY_RUN) {

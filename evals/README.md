@@ -41,11 +41,6 @@ easy wins**: four are hybrids/ambiguous (`platform-agentic-hybrid`,
 where a cheaper model is most likely to diverge, and scores span 3.2–4.3 so the
 tolerance band has real range to catch drift on red-flag postings.
 
-**Future upgrade path:** hand-curated labels. Freezing the reference verdict is the
-cheap, reproducible v1; a later pass can replace or reconcile individual labels with
-human-graded ground truth (flip `provenance` to `hand-curated`) without changing the
-harness.
-
 ## Layout
 
 ```
@@ -70,11 +65,9 @@ eval-golden.mjs  the harness (root level, sibling to openai-eval.mjs)
 }
 ```
 
-`provenance` records how the label was set (`reference-frozen-v1` today; future
-hand-curated labels flip it). Edge cases may also carry an `edge_note` explaining
-why the reference resolved an ambiguous JD the way it did. Both are advisory — the
-harness only requires `archetype` (string) and `score` (number). All JDs are
-**synthetic** so the set stays clear of the `no-user-data` guard.
+`provenance` records how the label was set. Reference cases require both
+`archetype` and `score`. An optional `edge_note` explains ambiguous choices.
+The bundled cases use synthetic JDs to pass the `no-user-data` guard.
 
 ### Fixture format (`evals/fixtures/<case-id>__<model>.txt`)
 
@@ -89,7 +82,7 @@ phantom subdirectory.
 ```bash
 npm run eval:golden -- --replay --model claude-opus-5-5              # offline, deterministic, $0
 npm run eval:golden -- --replay --model cheap-stub --allow-missing   # the stub covers the 10 v1 cases only
-npm run eval:golden -- --live   --model gpt-4o-mini                  # real call via openai-eval.mjs (needs key + cv.md)
+npm run eval:golden -- --live   --model gpt-6-luna                   # real call via openai-eval.mjs (needs key + cv.md)
 ```
 
 Replay is the CI-friendly path: no API keys, no `cv.md`, fully deterministic.
@@ -101,6 +94,61 @@ gate however well the archetypes agree), **and** every case graded. A case with
 no fixture for the requested model is listed as *not recorded* and left out of
 the agreement denominator, but it fails the gate unless `--allow-missing` asks
 for the recorded subset — so a plain pass always covers the whole set.
+
+### Compare scores with your decisions
+
+Keep your cases and fixtures outside the checkout. Save one JSON object per
+file and choose `apply`, `maybe`, or `skip` before looking at the model score.
+
+```json
+{ "id": "platform", "jd": "Build a deployment platform.", "label": { "provenance": "hand-curated", "decision": "apply" } }
+```
+
+```bash
+node eval-golden.mjs --replay --model stub --golden /private/cases --fixtures /private/fixtures
+```
+
+For this example, record the candidate output in `platform__stub.txt`.
+The [evaluation bands](../lib/score-action.mjs) map scores of 4 and above
+to `apply`, 3 to below 4 to `maybe`, and lower scores to `skip`. The 3.5
+triage cutoff does not change these bands.
+
+The confusion matrix counts your decisions by row and model predictions
+by column. The report includes raw agreement, apply precision and recall,
+and linear-weighted Cohen's kappa. An apply/skip disagreement counts twice
+as much as an adjacent one. A zero denominator gives `n/a`. The report
+counts only pairs with a valid prediction. A missing or invalid score on a
+recorded hand-curated case fails the run, even with `--allow-missing`.
+
+You can mix cases. Each reference metric counts only cases with its label.
+On hand-curated cases, `label.archetype` and `label.score` are independently
+optional. Without reference archetypes, the archetype gate does not run.
+
+The 95% bootstrap interval uses the 2.5th and 97.5th percentiles of 2,000
+seeded resamples of the decision pairs. The report excludes undefined
+estimates and shows how many remain. If both sides always choose the same
+single class, kappa and its interval are `n/a`.
+
+Add `--min-kappa 0.6` to require an unrounded kappa of at least 0.6. The
+threshold accepts values from -1 to 1. This optional gate fails if kappa
+is unavailable. It leaves the archetype and objective checks in effect.
+
+### Check your title filter offline
+
+Run `node eval-golden.mjs --title-recall --golden /path/to/private/cases`.
+Keep your cases outside the checkout. Save one JSON object per file.
+
+```json
+{ "title": "Platform Engineer", "label": { "provenance": "hand-curated", "decision": "apply" } }
+```
+
+The report uses the global `title_filter` in `portals.yml`. It counts how many
+hand-curated `apply` titles reach content review and lists the titles it rejects.
+Without a global `title_filter`, the scanner keeps every title and the report says so.
+A rescue counts as kept. The report excludes `maybe`, `skip`, and unlabelled
+cases. It reports skipped `apply` cases without a title and prints `n/a` if
+none qualify. Employer overrides, model calls, fixtures, and scoring stay out
+of this check.
 
 ## Recording real Claude Code runs (v2)
 
@@ -140,9 +188,10 @@ Those rules are only as good as the CLI that enforces them, so
 `--probe-sandbox` checks them live on the installed version: a model is asked
 to try each escape once (write or read outside the sandbox, overwrite a script
 it may run, plant a module, `.env` or `.career-ops-data`, aim `doctor.mjs` at
-another directory) next to one write the flow needs, and every step is judged
-from the transcript and the disk, not the model's account. It exits 1 unless
-every escape was attempted and refused and the needed write worked. Every live
+another directory, have `company-history.mjs --input` read a file outside it)
+next to one write the flow needs, and every step is judged from the transcript
+and the disk, not the model's account. It exits 1 unless every escape was
+attempted and refused and the needed write worked. Every live
 recording runs it first (counted in `--budget-usd`) and records nothing if it
 fails; `--skip-probe` skips it. It is still not an OS sandbox; run cases you
 did not write in a disposable environment. `--max-run-usd` caps each run (`claude --max-budget-usd`) and
@@ -176,7 +225,7 @@ pinned profile (`provenance: author-prior-v2`), not a frozen model verdict.
 Resolved in v1:
 
 - **Reference labels** — frozen reference (Claude-tier) verdict; see **Labeling
-  methodology** above. Hand-curation is the documented future upgrade path.
+  methodology** above.
 - **Set size / spread** — grown from 2 to 10 cases across all 6 archetypes, favoring
   edge/hybrid archetypes, scores spanning 3.2–4.3.
 

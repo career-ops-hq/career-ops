@@ -83,6 +83,20 @@ try {
     pass('a bare [N] in the Report cell is not a reference for Check 10 either: orphan report flagged');
   } else fail('a bare [N] in the Report cell was read as a reference by the orphan-report check');
 
+  // Check 10 also reads the `Superseded report [N]` marker Check 9 reads (#8988):
+  // a re-evaluation's earlier report is on record, not an orphan.
+  const orphan1 = (notes) => {
+    writeFileSync(vpTracker, HEADER + row(1, L3, notes));
+    const out = run(NODE, ['verify-pipeline.mjs'], { env: vpEnv, stdio: ['pipe', 'pipe', 'pipe'] });
+    return out === null ? null : /Orphan report[^\n]*references #1: reports\/001-acme-/.test(out);
+  };
+  if (orphan1('Superseded report [1] (was 4.5/5)') === false) {
+    pass('a report kept in Notes as `Superseded report [N]` is not an orphan');
+  } else fail('a superseded report on record in Notes was flagged as an orphan');
+  if (orphan1('see [1] for the first pass') === true) {
+    pass('a bare [N] in Notes without the Superseded marker does not rescue an orphan');
+  } else fail('a bare [N] in Notes was read as a reference by the orphan-report check');
+
   // Two files that share a report NUMBER are a numbering collision, not a
   // re-evaluation, even when the one link covers both by number.
   writeFileSync(join(vpReports, '003-acme-2026-01-06.md'), report('Acme', 'Staff AI Engineer'));

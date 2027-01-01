@@ -25,9 +25,10 @@
  */
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
+import { isIP } from 'net';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { resolveAndValidate } from './_net.mjs';
+import { isLoopbackHost, normalizeHostEntry, resolveAndValidate } from './_net.mjs';
 import { normalizeUrl, aggregatorPostingId } from '../url-key.mjs';
 import { getCareerOpsRoot } from '../path-resolver.mjs';
 import { readLock, readLockForUpdate, writeLockEntry, diffPlugin, describeDrift, hashPluginTree, consentSurface, migrateLegacyLock } from './_lock.mjs';
@@ -54,6 +55,8 @@ export const RESERVED_ENV = new Set([
 
 export const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const DEFAULT_HOOK_TIMEOUT_MS = 15_000;
+const DEFAULT_GUARDED_TIMEOUT_MS = 10_000;
+const MAX_TIMER_MS = 2_147_483_647;
 const MAX_REDIRECTS = 5;
 // Same ceiling as the scanner's DEFAULT_MAX_BODY_BYTES (providers/_http.mjs):
 // one hostile or broken endpoint must not be able to pin the process's memory
@@ -278,13 +281,37 @@ export function validateManifest(m, dir, dirName) {
 
   const allowsLocalhost = m.allowsLocalhost === true;
   if (allowsLocalhost && allowedHosts.length === 0) { warnSkip(label, 'allowsLocalhost requires a non-empty allowedHosts'); return null; }
-  // Reject SSRF-shaped hosts in the allowlist (IP literals, cloud-metadata,
-  // *.internal, loopback) unless the plugin explicitly opted into localhost.
+  // Reject SSRF-shaped hosts in the allowlist (IPv4/IPv6 literals,
+  // cloud-metadata, *.internal/*.local, loopback, URLs/ports) unless the plugin
+  // explicitly opted into localhost for a loopback host.
   for (const h of allowedHosts) {
-    const isLoopback = /^(localhost|127\.\d+\.\d+\.\d+|::1|\[::1\])$/i.test(h);
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h) && !(allowsLocalhost && isLoopback)) { warnSkip(label, `allowedHosts must be hostnames, not IP literals: ${h}`); return null; }
-    if (/(^169\.254\.)|(^metadata\.google\.internal$)|(\.internal$)/i.test(h)) { warnSkip(label, `allowedHosts may not target metadata/internal hosts: ${h}`); return null; }
-    if (isLoopback && !allowsLocalhost) { warnSkip(label, `allowedHosts contains a loopback host without allowsLocalhost: ${h}`); return null; }
+    const trimmed = h.trim();
+    const hasBracket = trimmed.includes('[') || trimmed.includes(']');
+    if (hasBracket) {
+      const mBracket = trimmed.match(/^\[([^\]]+)\]$/);
+      if (!mBracket || isIP(mBracket[1]) !== 6) {
+        warnSkip(label, `allowedHosts contains invalid hostname entry: ${h}`);
+        return null;
+      }
+    }
+    const bare = normalizeHostEntry(trimmed);
+    if (!bare || /[\s/@?#\\%*]/.test(trimmed) || (!hasBracket && trimmed.includes(':') && isIP(bare) === 0)) {
+      warnSkip(label, `allowedHosts contains invalid hostname entry: ${h}`);
+      return null;
+    }
+    const isLoopback = isLoopbackHost(bare);
+    if (isIP(bare) !== 0 && !(allowsLocalhost && isLoopback)) {
+      warnSkip(label, `allowedHosts must be hostnames, not IP literals: ${h}`);
+      return null;
+    }
+    if (/^(?:169\.254\.|metadata\.google\.internal$)/i.test(bare) || bare.endsWith('.internal') || bare.endsWith('.local')) {
+      warnSkip(label, `allowedHosts may not target metadata/internal hosts: ${h}`);
+      return null;
+    }
+    if (isLoopback && !allowsLocalhost) {
+      warnSkip(label, `allowedHosts contains a loopback host without allowsLocalhost: ${h}`);
+      return null;
+    }
   }
 
   // Optional: the plugin's ingest/search results are job postings, so they get
@@ -490,20 +517,30 @@ export function pluginSettings(id, cfg) {
  * @param {string[]} allowedHosts
  */
 function makeGuardedFetch(allowedHosts, { allowsLocalhost = false } = {}) {
-  const allow = new Set(allowedHosts);
-  const isLoopbackHost = (h) => /^(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?)$/i.test(h);
+  const allow = new Set(allowedHosts.map(normalizeHostEntry).filter(Boolean));
   const hostOk = (u) => {
+    if (u.username || u.password) {
+      throw new Error('plugin egress URL must not include embedded credentials');
+    }
+    const host = normalizeHostEntry(u.hostname);
     if (u.protocol !== 'https:') {
       // Plain HTTP is allowed ONLY for an opted-in loopback host (local-AI
       // providers like Ollama/LM Studio serve http://localhost:11434).
-      if (!(allowsLocalhost && u.protocol === 'http:' && isLoopbackHost(u.hostname))) {
+      if (!(allowsLocalhost && u.protocol === 'http:' && isLoopbackHost(host))) {
         throw new Error(`plugin egress must use HTTPS: ${u.href}`);
       }
     }
-    if (allow.size > 0 && !allow.has(u.hostname)) throw new Error(`plugin egress to "${u.hostname}" is not in allowedHosts [${[...allow].join(', ')}]`);
+    if (allow.size > 0 && !allow.has(host)) throw new Error(`plugin egress to "${u.hostname}" is not in allowedHosts [${[...allow].join(', ')}]`);
+    if (!allowsLocalhost && isLoopbackHost(host)) {
+      throw new Error(`plugin egress to loopback host "${u.hostname}" requires allowsLocalhost`);
+    }
+    if (host === 'metadata.google.internal' || host.endsWith('.internal') || host.endsWith('.local')) {
+      throw new Error(`plugin egress to internal host "${u.hostname}" is blocked`);
+    }
   };
   return async function guardedFetch(url, opts = {}) {
-    const { timeoutMs = 10_000, headers = {}, method = 'GET', body = null } = opts;
+    const { timeoutMs = DEFAULT_GUARDED_TIMEOUT_MS, headers = {}, method = 'GET', body = null } = opts;
+    const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS ? timeoutMs : DEFAULT_GUARDED_TIMEOUT_MS;
     const bodyCap = resolveBodyCap(opts.maxBytes);
     let current = new URL(url);
     hostOk(current);
@@ -516,8 +553,7 @@ function makeGuardedFetch(allowedHosts, { allowsLocalhost = false } = {}) {
       // The timeout covers the whole exchange, body included: a host that sends
       // headers and then drips (or stalls) is cut off like one that never answers.
       // It is released once the body is read, cancelled or refused.
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      timer.unref?.();
+      const timer = setTimeout(() => controller.abort(), safeTimeoutMs);
       const release = () => clearTimeout(timer);
       let res;
       try {
@@ -532,12 +568,15 @@ function makeGuardedFetch(allowedHosts, { allowsLocalhost = false } = {}) {
         release();
         res.body?.cancel?.().catch(() => {});
         const next = new URL(res.headers.get('location'), current);
+        if (current.protocol === 'https:' && next.protocol === 'http:') {
+          throw new Error(`plugin egress refused HTTPS->HTTP downgrade redirect to ${next.href}`);
+        }
         hostOk(next); // re-validate the redirect target before following it
         await resolveAndValidate(next.hostname, { allowsLocalhost });
-        if (next.hostname !== current.hostname) {
-          // Don't forward credentials across a hostname change (what the
-          // platform fetch does for cross-origin redirects; we do it manually).
-          reqHeaders = Object.fromEntries(Object.entries(reqHeaders).filter(([k]) => !/^(authorization|cookie)$/i.test(k)));
+        if (next.origin !== current.origin) {
+          // Don't forward credentials across an origin (host, port, or scheme)
+          // change (what the platform fetch does for cross-origin redirects).
+          reqHeaders = Object.fromEntries(Object.entries(reqHeaders).filter(([k]) => !/^(authorization|proxy-authorization|cookie)$/i.test(k)));
         }
         current = next;
         continue;
@@ -822,7 +861,10 @@ export async function runHook(kind, payload, { root, dataRoot = root, dryRun = f
         ? Promise.resolve().then(() => hook(payload, hookCtx))
         : Promise.resolve().then(() => hook(hookCtx)); // ingest
     let timer;
-    const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`timed out after ${timeoutMs}ms`)), timeoutMs); });
+    const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS ? timeoutMs : DEFAULT_HOOK_TIMEOUT_MS;
+    const timeout = new Promise((_, rej) => {
+      timer = setTimeout(() => rej(new Error(`timed out after ${safeTimeoutMs}ms`)), safeTimeoutMs);
+    });
     try {
       const result = await Promise.race([invoke, timeout]);
       results.push({ id, ok: true, result });

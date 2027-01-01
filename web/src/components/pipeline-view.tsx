@@ -3,7 +3,7 @@
 import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState, useTransition, type MouseEvent, type PointerEvent } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Search, ChevronsUpDown, X, Compass, ArrowRight, ExternalLink, Download, FileText } from "lucide-react";
+import { Search, ChevronsUpDown, X, Compass, ArrowRight, ExternalLink, Download, FileText, Table, Kanban, Calendar, Archive, ArchiveRestore } from "lucide-react";
 import type { Application, AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
@@ -11,13 +11,16 @@ import { CANONICAL_STATES, scoreNum, scoreTone } from "@/lib/format";
 import { StatusSelect } from "@/components/status-select";
 import { applicationKey, applySavedStatus, saveStatuses } from "@/lib/pipeline-status.mjs";
 import { InboxTriage } from "@/components/inbox/inbox-triage";
+import { PipelineAddUrl } from "@/components/pipeline-add-url";
 import { cn } from "@/lib/cn";
 import { companyPresentation, companySearchText } from "@/lib/company-presentation.mjs";
 import { PipelineTableRowsSkeleton } from "@/components/page-loading-skeletons";
 import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
+import { isReposted, resolveSort } from "@/lib/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
+import { activeRows, applyArchiveChange, archivedRows, archivedTabRows, ARCHIVE_MAX_KEYS, inBatches } from "@/lib/pipeline-archive-view.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
 import { useListSearch } from "@/lib/use-list-search";
@@ -25,7 +28,8 @@ import { COMPARE_MAX } from "@/lib/pipeline-compare.mjs";
 import { postingHref, postingLabel } from "@/lib/posting-url.mjs";
 import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
-import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave } from "@/lib/status-save-hold.mjs";
+import { blockedStatusRows, clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "@/lib/status-save-hold.mjs";
+import type { RunningStatusSave } from "@/lib/status-save-hold.mjs";
 import { moveCursor, typingFromTarget } from "@/lib/inbox-keys.mjs";
 import { rangeKeys, selectionAfterFailedSave, trackerCommand, trackerCursorIndex } from "@/lib/tracker-keys.mjs";
 import { appliedPromptStale, appliedSelectionToken, appliedWriteAllowed } from "@/lib/applied-confirm.mjs";
@@ -37,11 +41,17 @@ import { pipelineFindRolesHref } from "@/lib/scan-on-load.mjs";
 import { useT } from "@/components/i18n-provider";
 import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
+import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
+import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, type CommuteCell } from "@/lib/pipeline-commute.mjs";
+import { shiftLabel, type ShiftFields } from "@/lib/shift.mjs";
+import { PipelineKanbanView, PipelineTimelineView } from "@/components/pipeline-board-views";
 
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
 
-const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied"] as const;
+const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied", "posted", "reposted", "changed"] as const;
+// The column headers sort on every key but the status-change date, which only the sort menu offers.
+const HEADER_SORT_KEYS = SORT_KEYS.filter((key) => key !== "changed");
 const VIEWS_KEY = "career-ops:pipeline-views";
 type SortKey = (typeof SORT_KEYS)[number];
 type TranslateFn = ReturnType<typeof useT>;
@@ -64,10 +74,41 @@ function sortColumnLabel(t: TranslateFn, key: SortKey): string {
       return t("evaluated");
     case "applied":
       return t("applied");
+    case "posted":
+      return t("posted");
+    case "reposted":
+      return t("reposted");
+    case "changed":
+      return t("last status change");
   }
 }
 
+// The column headers sort on a wide screen. Below that the date column is
+// hidden and on a phone most headers are, so the same sorts are a menu.
+const PHONE_SORTS = [
+  { value: "score:-1", label: "Score, best first" },
+  { value: "score:1", label: "Score, lowest first" },
+  { value: "date:-1", label: "Evaluated (newest)" },
+  { value: "date:1", label: "Evaluated (oldest)" },
+  { value: "applied:-1", label: "Applied (newest)" },
+  { value: "applied:1", label: "Applied (oldest)" },
+  { value: "posted:-1", label: "Posted (newest)" },
+  { value: "posted:1", label: "Posted (oldest)" },
+  { value: "reposted:-1", label: "Reposted (most recent)" },
+  { value: "reposted:1", label: "Reposted (oldest)" },
+  { value: "changed:-1", label: "Last status change (newest)" },
+  { value: "changed:1", label: "Last status change (oldest)" },
+  { value: "company:1", label: "Company, A to Z" },
+  { value: "role:1", label: "Role, A to Z" },
+  { value: "tracker:-1", label: "Number, highest first" },
+  { value: "status:1", label: "Status" },
+] as const;
+
 const NO_HIDDEN_ROWS: Record<string, string> = {};
+const NO_SHIFTS: Record<string, ShiftFields> = {};
+// The filter with no limit: every row passes. Used when the plugin is absent,
+// so a commute limit left in the URL cannot hide rows nobody can see a time for.
+const NO_COMMUTE_FILTER = { max: null, remote: true, unknown: true } as const;
 
 export function PipelineView({
   applications,
@@ -78,7 +119,12 @@ export function PipelineView({
   cvRows = [],
   inboxAges = {},
   hiddenRows = NO_HIDDEN_ROWS,
+  commute = null,
+  commuteError = null,
+  shifts = NO_SHIFTS,
   triage,
+  archivedKeys = [],
+  archiveError = null,
 }: {
   applications: Application[];
   inbox: InboxJob[] | null;
@@ -91,16 +137,35 @@ export function PipelineView({
   inboxAges?: Record<string, AwaitingAge>;
   /** Tracker rows whose posting is closed, by row number. Listed only on the Discarded and Skip tabs, or with `?closed=1`. */
   hiddenRows?: Record<string, string>;
+  /** Drive time per tracker row number from the commute plugin's data/commute.tsv; a row
+   *  with no entry is unknown. null when the plugin wrote no file: no column, no filter. */
+  commute?: Record<string, CommuteCell> | null;
+  /** Why data/commute.tsv could not be used, shown above the table. */
+  commuteError?: string | null;
+  /** The shift a row's report records, by row number; a row whose report has no shift fields has no entry. */
+  shifts?: Record<string, ShiftFields>;
   /** The candidate's own triage config (config/profile.yml) for the inbox's warnings. */
   triage?: TriageProfile;
+  /** applicationKey() of rows archived in data/pipeline-archive.json. */
+  archivedKeys?: string[];
+  /** Why data/pipeline-archive.json could not be read; archive actions are refused until it is fixed. */
+  archiveError?: string | null;
 }) {
   const hasCv = useMemo(() => new Set(cvRows), [cvRows]);
+  // Optimistic over the server list: an archive click hides the row at once,
+  // and the refreshed snapshot takes over once the transition settles.
+  const [archived, showArchived] = useOptimistic(
+    archivedKeys,
+    (current: string[], change: { keys: string[]; archived: boolean }) => applyArchiveChange(current, change),
+  );
+  const archivedSet = useMemo(() => new Set(archived), [archived]);
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const t = useT();
   const [isPending, startNavigation] = useTransition();
   const [pendingTab, setPendingTab] = useState<Tab | null>(null);
+  const [displayMode, setDisplayMode] = useState<"table" | "kanban" | "timeline">("table");
   // Starts AFTER the POST succeeds. React replays the confirmed save over
   // intervening snapshots and discards it when the refresh transition settles.
   const [visibleApplications, showSavedStatus] = useOptimistic(applications, applySavedStatus<Application>);
@@ -117,6 +182,7 @@ export function PipelineView({
   const appliedAskYesRef = useRef<HTMLButtonElement>(null);
   const appliedAskScope = useRef<{ selection: string; cursor: number; cursorKey: string } | null>(null);
   const [cursorAnchor, setCursorAnchor] = useState({ key: "", index: -1 });
+  const [showEmptyTabs, setShowEmptyTabs] = useState(false);
   const [views, setViews] = useState<SavedView[]>([]);
   const [naming, setNaming] = useState(false);
   const [draftName, setDraftName] = useState("");
@@ -127,7 +193,7 @@ export function PipelineView({
   const pendingWhileRejected = useRef(new Set<string>());
   const activeTab = useRef<HTMLButtonElement>(null);
   const anchor = useRef<string | null>(null);
-  const busyRef = useRef(false);
+  const runningSave = useRef<RunningStatusSave | null>(null);
 
   // The URL is the SINGLE source of truth for tab/min/sort/dir, so the home stat
   // tiles' deep links AND the assistant's filterPipeline/navigate actions drive
@@ -136,10 +202,12 @@ export function PipelineView({
   const visibleTab = isPending && pendingTab ? pendingTab : tab;
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
-  const pSort = params.get("sort") ?? "";
-  const sortKey: SortKey = (SORT_KEYS as readonly string[]).includes(pSort) ? (pSort as SortKey) : "score";
-  const sortDir: 1 | -1 = params.get("dir") === "1" ? 1 : -1;
+  const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS, visibleTab);
+  const sortKey = resolvedSort.key as SortKey;
+  const sortDir = resolvedSort.dir;
   const sort = { key: sortKey, dir: sortDir };
+  const commuteOn = commute != null;
+  const { max: maxCommute, remote: commuteRemote, unknown: commuteUnknown } = commuteOn ? commuteFilterFromParams(params) : NO_COMMUTE_FILTER;
 
   // Search filters locally. The URL catches up once typing pauses, so a
   // reload or the browser Back button still has it. Tab changes include the
@@ -332,7 +400,7 @@ export function PipelineView({
     (r: Application, status: string, restoreFocus: boolean) => {
       const key = applicationKey(r);
       const focusedRow = document.activeElement?.closest("tr");
-      if (tab !== "ALL" && !rowOnPipelineTab(status, tab) && (restoreFocus || focusedRow?.dataset.applicationKey === key)) {
+      if (tab !== "ALL" && tab !== "ARCHIVED" && !rowOnPipelineTab(status, tab) && (restoreFocus || focusedRow?.dataset.applicationKey === key)) {
         activeTab.current?.focus();
       }
       setAnnouncement(t("Application #{n} status saved as {status}.", { n: r.n, status: translateStatus(t, status) }));
@@ -341,12 +409,12 @@ export function PipelineView({
         router.refresh();
       });
     },
-    [tab, router, showSavedStatus],
+    [tab, router, showSavedStatus, t],
   );
   const onHeldSave = useCallback((
     key: string,
     n: string,
-    event: { type: "start"; status: string } | { type: "fail"; error: string } | { type: "clear" },
+    event: { type: "start"; status: string } | { type: "fail" | "refuse"; error: string } | { type: "clear" },
   ) => {
     // A clear event has no application number. Adding one
     // makes the object fail the event union.
@@ -400,10 +468,20 @@ export function PipelineView({
   // Tab counts depend on the row list alone, never on the query or the sort.
   const showHidden = params.get("closed") === "1";
   const tabCounts = useMemo(() => pipelineTabCounts(visibleApplications), [visibleApplications]);
+  const archivedCount = useMemo(
+    () => archivedTabRows(visibleApplications, archivedSet, hiddenRows, showHidden).length,
+    [visibleApplications, archivedSet, hiddenRows, showHidden],
+  );
   const hiddenCounts = useMemo(
     () => pipelineTabCounts(visibleApplications.filter((r) => isHiddenRow(r, hiddenRows))),
     [visibleApplications, hiddenRows],
   );
+  const tabCountOf = useMemo(() => {
+    const counts: Record<string, number> = { INBOX: inboxCount, ALL: listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).length };
+    for (const [t, n] of tabCounts) counts[t] = showHidden || !tabHidesRows(t) ? n : n - (hiddenCounts.get(t) ?? 0);
+    return counts;
+  }, [inboxCount, visibleApplications, archivedSet, tabCounts, hiddenCounts, hiddenRows, showHidden]);
+  const emptyTabs = useMemo(() => emptyStageTabs(tabCountOf, visibleTab), [tabCountOf, visibleTab]);
   const needle = query.toLowerCase();
   const matchesFilters = useCallback(
     (r: Application) => {
@@ -411,16 +489,18 @@ export function PipelineView({
         const n = scoreOf(r.score);
         if (Number.isNaN(n) || n < minFilter) return false;
       }
+      if (maxCommute != null && !commutePasses(commute?.[r.n], { max: maxCommute, remote: commuteRemote, unknown: commuteUnknown })) return false;
       return !needle || searchTextOf(r).includes(needle);
     },
-    [minFilter, needle, scoreOf, searchTextOf],
+    [minFilter, needle, scoreOf, searchTextOf, commute, maxCommute, commuteRemote, commuteUnknown],
   );
 
   const onTab = useMemo(() => {
     if (tab === "INBOX") return [];
-    if (tab === "ALL") return visibleApplications;
+    if (tab === "ALL") return activeRows(visibleApplications, archivedSet);
+    if (tab === "ARCHIVED") return archivedRows(visibleApplications, archivedSet);
     return visibleApplications.filter((r) => rowOnPipelineTab(r.status, tab));
-  }, [visibleApplications, tab]);
+  }, [visibleApplications, tab, archivedSet]);
   const tabRows = useMemo(() => listedRows(onTab, hiddenRows, tab, showHidden), [onTab, hiddenRows, tab, showHidden]);
   const hiddenOnTab = tabHidesRows(tab) ? onTab.length - listedRows(onTab, hiddenRows, tab, false).length : 0;
 
@@ -441,28 +521,32 @@ export function PipelineView({
   const cursor = trackerCursorIndex(filteredKeys, cursorAnchor);
   const cursorKey = filteredKeys[cursor] ?? "";
 
-  const filtering = query !== "" || minFilter != null;
+  const filtering = query !== "" || minFilter != null || maxCommute != null;
   const tabLabel = tab === "ALL" ? null : tab.charAt(0) + tab.slice(1).toLowerCase();
   // The empty state needs the All-tab match count. Memoize it with the same
   // inputs as the table filter so a keystroke, while the deferred query is
   // unchanged, does not scan the tracker again.
   const matchesInAll = useMemo(
-    () => listedRows(visibleApplications, hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
-    [visibleApplications, hiddenRows, showHidden, matchesFilters],
+    () => listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
+    [visibleApplications, hiddenRows, showHidden, matchesFilters, archivedSet],
   );
   const hiddenMatches = useMemo(
-    () => (showHidden ? 0 : listedRows(visibleApplications, hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
-    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll],
+    () => (showHidden ? 0 : listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
+    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll, archivedSet],
   );
   const emptyState =
     filtered.length > 0
       ? null
-      : trackerEmptyState({ tabLabel, query, minScore: minFilter, matchesInAll, hiddenMatches });
+      : trackerEmptyState({ tabLabel, query, minScore: minFilter, matchesInAll, hiddenMatches, maxCommute });
   const searchInput = useRef<HTMLInputElement>(null);
 
   function clearSearch() {
     setQ("");
     searchInput.current?.focus();
+  }
+
+  function clearCommute() {
+    setParams({ commute: null, noremote: null, nounknown: null });
   }
 
   const empty =
@@ -471,10 +555,12 @@ export function PipelineView({
       tabLabel,
       query,
       minFilter,
+      maxCommute,
       showAll: () => setParams({ tab: "ALL" }),
       showHidden: () => setParams({ tab: "ALL", closed: "1" }),
       clearSearch,
       clearMin: () => setParams({ min: null }),
+      clearCommute,
     });
   const filterStatus = isPending || !filtering
     ? ""
@@ -482,7 +568,7 @@ export function PipelineView({
       ? empty.heading
       : t("{shown} of {total} shown", { shown: filtered.length, total: tabRows.length });
 
-  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${filtered.length}`;
+  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${maxCommute ?? ""}|${commuteRemote}|${commuteUnknown}|${filtered.length}`;
   const [windowState, setWindowState] = useState<{ key: string; span: { start: number; end: number } } | null>(null);
   // Until the next measurement after a filter change, keep the last measured
   // rows (fitted to the new count) so a row on screen keeps its editor state.
@@ -499,8 +585,8 @@ export function PipelineView({
   const [rowPx, setRowPx] = useState(TRACKER_ROW_PX);
   const mountedRows = filtered.slice(span.start, span.end);
   const offscreenFailures = offscreenStatusFailures(heldSaves, mountedRows.map((row) => applicationKey(row)));
-  // The checkbox, the sortable columns and the resume column.
-  const columnCount = SORT_KEYS.length + 2;
+  // The checkbox, the sortable columns, the commute column when the plugin is there, and the resume column.
+  const columnCount = HEADER_SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
   // Same test as the selection bar's selectedRows.length > 0.
   const hasSelection = filtered.some((r) => selected.has(applicationKey(r)));
 
@@ -552,7 +638,7 @@ export function PipelineView({
       window.removeEventListener("scroll", measure);
       window.removeEventListener("resize", measure);
     };
-  }, [filterKey, filtered.length, rowPx, heldSaves, bulkError, hasSelection]);
+  }, [filterKey, filtered.length, rowPx, heldSaves, bulkError, hasSelection, displayMode]);
 
   const selectedRows = filtered.filter((r) => selected.has(applicationKey(r)));
   const allSelected = filteredKeys.length > 0 && filteredKeys.every((k) => selected.has(k));
@@ -593,12 +679,21 @@ export function PipelineView({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  // A key refused during the save is still not saved, so its line stays.
+  function showSaveError(running: RunningStatusSave, error: string) {
+    setBulkError(running.note ? `${error} ${running.note}` : error);
+  }
+
   async function commitStatus(rows: Application[], status: string) {
-    if (!status || rows.length === 0 || busyRef.current) return;
+    if (!status || rows.length === 0 || runningSave.current) return;
     const { write, inFlight } = excludeInFlightStatusRows(rows, heldSaves, applicationKey);
-    busyRef.current = true;
+    const running: RunningStatusSave = { status, keys: new Set(write.map((row) => applicationKey(row))), refusedKeys: new Set(), note: "" };
+    runningSave.current = running;
     setBulkBusy(true);
     setBulkError("");
+    // Nothing to save for a row that has the status already, so settle it now.
+    const settledKeys = write.filter((row) => row.status === status).map((row) => applicationKey(row));
+    setHeldSaves((prev) => clearHeldSaves(prev, settledKeys));
     try {
       const { saved, failed } = await saveStatuses(write, status);
       const notSaved = [
@@ -609,16 +704,18 @@ export function PipelineView({
       const savedNums = new Set(saved);
       setSelected((current) => new Set(selectionAfterFailedSave([...current], rows, failedNums, applicationKey)));
       if (notSaved.length > 0) {
-        setBulkError(t("{count} not saved: {details}", {
+        const failure = t("{count} not saved: {details}", {
           count: notSaved.length,
           details: notSaved.map((f) => `#${f.n} (${f.error})`).join(", "),
-        }));
+        });
+        showSaveError(running, failure);
       }
       if (saved.length > 0 || failed.length > 0) {
         setAnnouncement(t.n(saved.length, "{n} application set to {status}.", "{n} applications set to {status}.", { status: translateStatus(t, status) }));
       }
-      // A row saved here no longer has an older failure to show.
-      const savedKeys = write.filter((row) => savedNums.has(row.n)).map((row) => applicationKey(row));
+      // A row saved here no longer has an older failure to show. A key refused
+      // during this save is newer, so its message stays.
+      const savedKeys = write.filter((row) => savedNums.has(row.n)).map((row) => applicationKey(row)).filter((key) => !running.refusedKeys.has(key));
       setHeldSaves((prev) => clearHeldSaves(prev, savedKeys));
       startTransition(() => {
         for (const row of write) {
@@ -627,13 +724,116 @@ export function PipelineView({
         router.refresh();
       });
     } finally {
-      busyRef.current = false;
+      runningSave.current = null;
+      setBulkBusy(false);
+    }
+  }
+
+  // The key is not kept for later: checked rows stay checked until their save
+  // ends, so it could change rows nobody meant.
+  function refuseStatus(rows: Application[], status: string, running: RunningStatusSave) {
+    const { write, inFlight } = excludeInFlightStatusRows(rows, heldSaves, applicationKey);
+    const blocked = blockedStatusRows(inFlight, status, heldSaves, applicationKey);
+    const refused = refusedStatusRows(write, status, running, applicationKey);
+    const error = t("Another save was still running, so {status} was not saved for {rows}. Set it again there.", {
+      status: translateStatus(t, status),
+      rows: refused.map((row) => `#${row.n}`).join(", "),
+    });
+    if (rows.length === 1 && refused.length === 1) {
+      const key = applicationKey(refused[0]);
+      running.refusedKeys.add(key);
+      onHeldSave(key, refused[0].n, { type: "refuse", error });
+      return;
+    }
+    // Several checked rows share one line, like their other errors. So does a
+    // row whose own picker is saving, because its hold must stay.
+    const notes = refused.length > 0 ? [error] : [];
+    if (blocked.length > 0) {
+      notes.push(t("{count} not saved: {details}", {
+        count: blocked.length,
+        details: blocked.map((row) => `#${row.n} (${t("a status save is already in progress")})`).join(", "),
+      }));
+    }
+    if (notes.length === 0) return;
+    running.note = notes.join(" ");
+    setBulkError(running.note);
+  }
+
+  async function commitArchive(rows: Application[], archive: boolean, onlyDeselect = false) {
+    if (rows.length === 0 || runningSave.current) return;
+    const keys = rows.map((row) => applicationKey(row));
+    // It writes no status, so it has no rows a status key could agree with.
+    const running: RunningStatusSave = { status: "", keys: new Set(), refusedKeys: new Set(), note: "" };
+    runningSave.current = running;
+    setBulkBusy(true);
+    setBulkError("");
+    // Batches the server confirmed. Declared outside the try so a request that
+    // throws (network drop) reconciles them too, not only an HTTP error.
+    const doneKeys: string[] = [];
+    const reconcileDone = () => {
+      if (doneKeys.length === 0) return;
+      setSelected((current) => new Set([...current].filter((key) => !doneKeys.includes(key))));
+      startTransition(() => {
+        showArchived({ keys: doneKeys, archived: archive });
+        router.refresh();
+      });
+    };
+    try {
+      // The API takes at most ARCHIVE_MAX_KEYS keys per request: send big selections
+      // in batches and stop at the first failure, keeping what was not saved selected.
+      for (const batch of inBatches(keys, ARCHIVE_MAX_KEYS)) {
+        const response = await fetch("/api/pipeline/archive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keys: batch, archived: archive }),
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || result?.ok !== true) {
+          showSaveError(running, typeof result?.error === "string" ? result.error : t("Could not save the archive. Please try again."));
+          reconcileDone();
+          return;
+        }
+        doneKeys.push(...batch);
+      }
+      // A per-row action drops only its own row from the selection.
+      if (onlyDeselect) {
+        setSelected((current) => {
+          const next = new Set(current);
+          for (const key of keys) next.delete(key);
+          return next;
+        });
+      } else {
+        setSelected(new Set());
+      }
+      setAnnouncement(
+        archive
+          ? t.n(rows.length, "{n} application archived.", "{n} applications archived.")
+          : t.n(rows.length, "{n} application restored.", "{n} applications restored."),
+      );
+      startTransition(() => {
+        showArchived({ keys, archived: archive });
+        router.refresh();
+      });
+    } catch {
+      showSaveError(running, t("Could not save the archive. Please try again."));
+      reconcileDone();
+    } finally {
+      runningSave.current = null;
       setBulkBusy(false);
     }
   }
 
   function requestStatus(rows: Application[], status: string, confirmed = false) {
     const gate = appliedWriteAllowed({ status, confirmed });
+    const running = runningSave.current;
+    // Applied asks first, and its Yes button waits for the running save. For a
+    // row in that save the question would name a status it no longer has.
+    if (running && (gate.write || rows.some((row) => running.keys.has(applicationKey(row))))) {
+      appliedAskScope.current = null;
+      setAppliedAsk(null);
+      refuseStatus(rows, status, running);
+      return;
+    }
     if (!gate.write) {
       appliedAskScope.current = {
         selection: appliedSelectionToken(selectedRows.map((row) => applicationKey(row))),
@@ -648,12 +848,18 @@ export function PipelineView({
     void commitStatus(rows, status);
   }
 
-  const keyState = useRef({ visibleTab, filtered, filteredKeys, cursor, selectedRows, isPending });
+  const keyState = useRef({ visibleTab, displayMode, filtered, filteredKeys, cursor, selectedRows, isPending });
   const requestRef = useRef(requestStatus);
+  const archiveRef = useRef(commitArchive);
   useLayoutEffect(() => {
-    keyState.current = { visibleTab, filtered, filteredKeys, cursor, selectedRows, isPending };
+    keyState.current = { visibleTab, displayMode, filtered, filteredKeys, cursor, selectedRows, isPending };
     requestRef.current = requestStatus;
+    archiveRef.current = commitArchive;
   });
+  // Stable for the memoized rows; the ref always calls the latest closure.
+  const archiveRow = useCallback((row: Application, archive: boolean) => {
+    void archiveRef.current([row], archive, true);
+  }, []);
   const selectionToken = appliedSelectionToken(selectedRows.map((row) => applicationKey(row)));
   useEffect(() => {
     if (!appliedAsk || !appliedAskScope.current) return;
@@ -676,7 +882,7 @@ export function PipelineView({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const state = keyState.current;
-      if (state.visibleTab === "INBOX") return;
+      if (state.visibleTab === "INBOX" || state.displayMode !== "table") return;
       const target = event.target;
       const typing = typingFromTarget(target instanceof Element ? {
         tagName: target.tagName,
@@ -686,6 +892,7 @@ export function PipelineView({
       } : null);
       const command = trackerCommand({
         key: event.key,
+        displayMode: state.displayMode,
         typing,
         composing: event.isComposing || event.key === "Process",
         metaKey: event.metaKey,
@@ -796,6 +1003,44 @@ export function PipelineView({
                 </button>
               )}
             </div>
+            <div className="flex items-center rounded-md border border-border bg-surface/60 p-0.5" role="group" aria-label={t("Pipeline view mode")}>
+              <button
+                type="button"
+                aria-pressed={displayMode === "table"}
+                onClick={() => setDisplayMode("table")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  displayMode === "table" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
+                )}
+              >
+                <Table aria-hidden="true" className="size-3.5" />
+                <span className="max-sm:sr-only">{t("Table")}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={displayMode === "kanban"}
+                onClick={() => setDisplayMode("kanban")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  displayMode === "kanban" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
+                )}
+              >
+                <Kanban aria-hidden="true" className="size-3.5" />
+                <span className="max-sm:sr-only">{t("Kanban")}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={displayMode === "timeline"}
+                onClick={() => setDisplayMode("timeline")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  displayMode === "timeline" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
+                )}
+              >
+                <Calendar aria-hidden="true" className="size-3.5" />
+                <span className="max-sm:sr-only">{t("Timeline")}</span>
+              </button>
+            </div>
             <button
               type="button"
               onClick={downloadCsv}
@@ -828,6 +1073,71 @@ export function PipelineView({
             ))}
           </select>
         </label>}
+        {visibleTab !== "INBOX" && commuteOn && (
+          <fieldset className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+            <legend className="sr-only">{t("Commute filter")}</legend>
+            <label className="inline-flex items-center gap-2">
+              {t("Commute")}
+              <select
+                aria-label={t("Maximum commute")}
+                value={maxCommute ?? ""}
+                onChange={(event) => setParams({ commute: event.target.value === "" ? null : event.target.value })}
+                className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground"
+              >
+                <option value="">{t("Any")}</option>
+                {maxCommute != null && !COMMUTE_LIMITS.includes(maxCommute) && (
+                  <option value={String(maxCommute)}>{t("≤ {minutes} min", { minutes: maxCommute })}</option>
+                )}
+                {COMMUTE_LIMITS.map((limit) => (
+                  <option key={limit} value={String(limit)}>{t("≤ {minutes} min", { minutes: limit })}</option>
+                ))}
+              </select>
+            </label>
+            <label className={cn("inline-flex items-center gap-1.5 max-sm:min-h-[44px]", maxCommute == null && "opacity-60")} title={maxCommute == null ? t("Set a maximum commute first") : undefined}>
+              <input
+                type="checkbox"
+                checked={commuteRemote}
+                disabled={maxCommute == null}
+                onChange={(event) => setParams({ noremote: event.target.checked ? null : "1" })}
+              />
+              {t("Include remote")}
+            </label>
+            <label className={cn("inline-flex items-center gap-1.5 max-sm:min-h-[44px]", maxCommute == null && "opacity-60")} title={maxCommute == null ? t("Set a maximum commute first") : undefined}>
+              <input
+                type="checkbox"
+                checked={commuteUnknown}
+                disabled={maxCommute == null}
+                onChange={(event) => setParams({ nounknown: event.target.checked ? null : "1" })}
+              />
+              {t("Include unknown")}
+            </label>
+          </fieldset>
+        )}
+        {visibleTab !== "INBOX" && (
+          <label
+            className={cn("inline-flex items-center gap-2 text-xs text-muted", displayMode === "timeline" && "opacity-60")}
+            title={displayMode === "timeline" ? t("Timeline shows newest applications first") : undefined}
+          >
+            {t("Sort")}
+            <select
+              aria-label={t("Sort tracked roles")}
+              disabled={displayMode === "timeline"}
+              value={`${sort.key}:${sort.dir}`}
+              onChange={(event) => {
+                const [key, dir] = event.target.value.split(":");
+                setParams({ sort: key, dir: Number(dir) });
+              }}
+              className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground disabled:cursor-not-allowed"
+            >
+              {!PHONE_SORTS.some((option) => option.value === `${sort.key}:${sort.dir}`) && (
+                <option value={`${sort.key}:${sort.dir}`}>{sort.key}</option>
+              )}
+              {PHONE_SORTS.map((option) => (
+                <option key={option.value} value={option.value}>{t(option.label)}</option>
+              ))}
+            </select>
+          </label>
+        )}
         {views.map((view) => {
           const active = view.tab === tab && view.q === q && view.min === minFilter && view.sort === sort.key && view.dir === sort.dir;
           return (
@@ -875,17 +1185,22 @@ export function PipelineView({
             tabKey === "INBOX"
               ? inboxCount
               : tabKey === "ALL"
-                ? listedRows(visibleApplications, hiddenRows, "ALL", showHidden).length
-                : showHidden || !tabHidesRows(tabKey)
-                  ? (tabCounts.get(tabKey) ?? 0)
-                  : (tabCounts.get(tabKey) ?? 0) - (hiddenCounts.get(tabKey) ?? 0);
+                ? listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).length
+                : tabKey === "ARCHIVED"
+                  ? archivedCount
+                  : showHidden || !tabHidesRows(tabKey)
+                    ? (tabCounts.get(tabKey) ?? 0)
+                    : (tabCounts.get(tabKey) ?? 0) - (hiddenCounts.get(tabKey) ?? 0);
+          // ARCHIVED stays visible even when empty so the archive is always one click away.
           if (tabKey === "OTHER" && count === 0 && visibleTab !== "OTHER") return null;
+          if (!showEmptyTabs && emptyTabs.includes(tabKey)) return null;
           return (
             <button
               key={tabKey}
               type="button"
               ref={tab === tabKey ? activeTab : undefined}
               aria-pressed={visibleTab === tabKey}
+              title={tabMeaning(tabKey)}
               onClick={() => setParams({ tab: tabKey === "INBOX" ? null : tabKey })}
               className={cn(
                 // gap-1, not a whitespace text node: flex containers drop
@@ -893,13 +1208,25 @@ export function PipelineView({
                 "-mb-px inline-flex shrink-0 items-center justify-center gap-1 border-b-2 px-3 py-2 text-xs font-medium transition-colors max-sm:min-h-[44px]",
                 visibleTab === tabKey
                   ? "border-brand text-foreground"
-                  : "border-transparent text-muted hover:text-foreground",
+                  : count === 0
+                    ? "border-transparent text-faint hover:text-foreground"
+                    : "border-transparent text-muted hover:text-foreground",
               )}
             >
               {tabKey} <span className="text-faint tabular-nums">{count}</span>
             </button>
           );
         })}
+        {emptyTabs.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={showEmptyTabs}
+            onClick={() => setShowEmptyTabs((open) => !open)}
+            className="-mb-px inline-flex shrink-0 items-center border-b-2 border-transparent px-3 py-2 text-xs text-faint transition-colors hover:text-foreground max-sm:min-h-[44px]"
+          >
+            {showEmptyTabs ? "Hide empty stages" : `+ ${emptyTabs.length} empty ${emptyTabs.length === 1 ? "stage" : "stages"}`}
+          </button>
+        )}
       </div>
 
       {tab !== "INBOX" && hiddenOnTab > 0 && (
@@ -913,20 +1240,64 @@ export function PipelineView({
         </button>
       )}
 
+      {/* What the open tab means, in the reader's words, with the full key one tap away. */}
+      <details className="group mt-2 text-[13px] text-muted">
+        <summary className="flex cursor-pointer list-none items-baseline gap-2 py-1 max-sm:min-h-[44px] max-sm:items-center">
+          <span className="min-w-0 flex-1">
+            <span className="font-medium text-foreground">{visibleTab}:</span> {tabMeaning(visibleTab)}
+          </span>
+          <span className="shrink-0 text-xs text-brand-text group-open:hidden">What do these mean?</span>
+          <span className="hidden shrink-0 text-xs text-brand-text group-open:inline">Hide key</span>
+        </summary>
+        <div className="mb-2 mt-1 rounded-xl border border-border bg-surface/50 px-4 py-3">
+          <p>
+            <span className="font-medium text-foreground">Score</span> is the fit out of 5 from the evaluation report: {scoreLegendSentence()}.{" "}
+            <span className="font-medium text-foreground">No score</span> {NO_SCORE_KEY}
+          </p>
+          <dl className="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-2">
+            {PIPELINE_TABS.filter((t) => t !== "OTHER" || (tabCountOf.OTHER ?? 0) > 0).map((t) => (
+              <div key={t} className="flex gap-2">
+                <dt className="w-24 shrink-0 text-xs font-medium uppercase tracking-wide text-foreground">{t}</dt>
+                <dd className="min-w-0">{tabMeaning(t)}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </details>
+
       <p role="status" className="sr-only">{announcement}</p>
 
-      {visibleTab !== "INBOX" && minFilter != null && (
-        <div className="mt-3 flex items-center gap-2">
+      {visibleTab !== "INBOX" && commuteError && (
+        <p role="alert" className="mt-3 text-xs text-red-500">{commuteError}</p>
+      )}
+
+      {visibleTab !== "INBOX" && (minFilter != null || maxCommute != null) && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-xs text-faint">{t("Filtered:")}</span>
-          <button
-            type="button"
-            onClick={() => setParams({ min: null })}
-            className="inline-flex items-center gap-1.5 rounded-full border border-brand/40 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand-text transition-colors hover:bg-brand/15"
-            title={t("Clear score filter")}
-          >
-            {t("score ≥ {min}", { min: minFilter.toFixed(1) })}
-            <X className="size-3" />
-          </button>
+          {minFilter != null && (
+            <button
+              type="button"
+              onClick={() => setParams({ min: null })}
+              className="inline-flex items-center gap-1.5 rounded-full border border-brand/40 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand-text transition-colors hover:bg-brand/15"
+              title={t("Clear score filter")}
+            >
+              {t("score ≥ {min}", { min: minFilter.toFixed(1) })}
+              <X className="size-3" />
+            </button>
+          )}
+          {maxCommute != null && (
+            <button
+              type="button"
+              onClick={clearCommute}
+              className="inline-flex items-center gap-1.5 rounded-full border border-brand/40 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand-text transition-colors hover:bg-brand/15"
+              title={t("Clear commute filter")}
+            >
+              {t("commute ≤ {minutes} min", { minutes: maxCommute })}
+              {!commuteRemote && <span className="font-normal">{t("· no remote")}</span>}
+              {!commuteUnknown && <span className="font-normal">{t("· no unknown")}</span>}
+              <X className="size-3" />
+            </button>
+          )}
         </div>
       )}
 
@@ -959,6 +1330,21 @@ export function PipelineView({
           >
             {bulkBusy ? t("Saving…") : t("Apply")}
           </button>
+          {(() => {
+            const restore = selectedRows.every((r) => archivedSet.has(applicationKey(r)));
+            return (
+              <button
+                type="button"
+                onClick={() => void commitArchive(selectedRows, !restore)}
+                disabled={bulkBusy}
+                title={restore ? t("Show these again on the ALL tab") : t("Hide these from the ALL tab. Status and report are kept.")}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:border-brand/40 hover:text-brand-text disabled:opacity-50"
+              >
+                {restore ? <ArchiveRestore className="size-3.5" /> : <Archive className="size-3.5" />}
+                {restore ? t("Unarchive") : t("Archive")}
+              </button>
+            );
+          })()}
           {selectedRows.length >= 2 && selectedRows.length <= COMPARE_MAX && (
             <Link
               href={`/pipeline/compare?n=${selectedRows.map((r) => r.n).join(",")}${liveListQuery ? `&${liveListQuery}` : ""}`}
@@ -994,6 +1380,11 @@ export function PipelineView({
         </div>
       )}
 
+      {visibleTab !== "INBOX" && archiveError && (
+        <p role="alert" className="mt-2 text-xs text-red-500">
+          {t("The archive file could not be read, so archived rows show on the ALL tab. Fix data/pipeline-archive.json to restore it: {reason}", { reason: archiveError })}
+        </p>
+      )}
       {visibleTab !== "INBOX" && bulkError && (
         <p role="alert" className="mt-2 text-xs text-red-500">{bulkError}</p>
       )}
@@ -1002,14 +1393,16 @@ export function PipelineView({
         <div className="mt-3 space-y-1">
           {offscreenFailures.map((failure) => (
             <p key={failure.key} role="alert" className="text-xs text-red-500">
-              {t("Application #{n} was not saved. {error}", { n: failure.n, error: failure.error })}
+              {failure.refused ? failure.error : t("Application #{n} was not saved. {error}", { n: failure.n, error: failure.error })}
             </p>
           ))}
         </div>
       )}
 
-      {visibleTab !== "INBOX" && (
-        <p className="mt-2 text-xs text-faint">{t("j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.")}</p>
+      <PipelineAddUrl />
+
+      {visibleTab !== "INBOX" && displayMode === "table" && (
+        <p className="mt-2 text-xs text-faint max-sm:hidden">{t("j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.")}</p>
       )}
 
       {visibleTab === "INBOX" ? (
@@ -1035,6 +1428,27 @@ export function PipelineView({
           )}
         </>
       ) : isPending || filtered.length > 0 ? (
+        displayMode === "kanban" ? (
+          <PipelineKanbanView
+            apps={filtered}
+            detailQuery={detailQuery}
+            heldSaves={heldSaves}
+            onStatusSaved={onStatusSaved}
+            onHeldSave={onHeldSave}
+            onOpen={followDetail}
+            onArm={stampDetail}
+          />
+        ) : displayMode === "timeline" ? (
+          <PipelineTimelineView
+            apps={filtered}
+            detailQuery={detailQuery}
+            heldSaves={heldSaves}
+            onStatusSaved={onStatusSaved}
+            onHeldSave={onHeldSave}
+            onOpen={followDetail}
+            onArm={stampDetail}
+          />
+        ) : (
         /* ── Tracker table ──
            overflow-x-auto, not overflow-hidden: the rounded corners still clip,
            but a table too wide for the viewport can now be scrolled to instead
@@ -1044,7 +1458,15 @@ export function PipelineView({
           <table
             aria-label={t("Tracked applications")}
             aria-rowcount={filtered.length + 1}
-            className="w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(3)]:w-[26%] min-[1440px]:[&_th:nth-child(4)]:w-[28%] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(9)]:w-[4.75rem]"
+            className={cn(
+              "w-full text-sm sm:min-w-[44rem] min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem]",
+              // The commute column sits before the resume column, so the resume width
+              // sits after the Posted and Reposted columns. Fixed widths are laid out first and company and role
+              // split what is left, so the new column's width comes out of those two.
+              commuteOn
+                ? "min-[1440px]:[&_th:nth-child(3)]:w-[16%] min-[1440px]:[&_th:nth-child(4)]:w-[22%] min-[1440px]:[&_th:nth-child(9)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(10)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(11)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(12)]:w-[4.75rem]"
+                : "min-[1440px]:[&_th:nth-child(3)]:w-[20%] min-[1440px]:[&_th:nth-child(4)]:w-[24%] min-[1440px]:[&_th:nth-child(9)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(10)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(11)]:w-[4.75rem]",
+            )}
           >
             <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
               <tr aria-rowindex={1}>
@@ -1056,13 +1478,16 @@ export function PipelineView({
                     onChange={() => setSelected(allSelected ? new Set() : new Set(filteredKeys))}
                   />
                 </th>
-                {SORT_KEYS.map((k) => (
+                {HEADER_SORT_KEYS.map((k) => (
                   <th
                     key={k}
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
                     className={cn(
-                      "whitespace-nowrap px-4 py-2.5 font-medium",
-                      (k === "date" || k === "applied") && "hidden lg:table-cell",
+                      "whitespace-nowrap px-4 py-2.5 font-medium max-sm:px-1.5",
+                      (k === "date" || k === "applied" || k === "posted" || k === "reposted") && "hidden lg:table-cell",
+                      // On a phone the role sits under the company and the row
+                      // number is on that same line.
+                      (k === "tracker" || k === "role") && "max-sm:hidden",
                     )}
                   >
                     <button
@@ -1075,7 +1500,8 @@ export function PipelineView({
                     </button>
                   </th>
                 ))}
-                <th className="whitespace-nowrap px-4 py-2.5 font-medium">{t("resume")}</th>
+                {commuteOn && <th className="whitespace-nowrap px-4 py-2.5 font-medium">{t("commute")}</th>}
+                <th className="whitespace-nowrap px-4 py-2.5 font-medium max-sm:hidden">{t("resume")}</th>
               </tr>
             </thead>
             {/* Keep editors mounted while query navigation is pending: sorting
@@ -1098,6 +1524,11 @@ export function PipelineView({
                     selected={selected.has(key)}
                     isCursor={cursor === index}
                     hasCv={hasCv.has(r.n)}
+                    archived={archivedSet.has(key)}
+                    archiveBusy={bulkBusy}
+                    onArchive={archiveRow}
+                    commute={commuteOn ? (commute[r.n] ?? null) : undefined}
+                    shift={shifts[r.n]}
                     detailQuery={detailQuery}
                     heldSave={heldSaves.get(key)}
                     onToggle={toggleRow}
@@ -1121,6 +1552,7 @@ export function PipelineView({
             )}
           </table>
         </div>
+        )
       ) : trackerEmptyMessage({ shape: trackerShape, query, min: minFilter, tab }).kind === "filtered" ? (
         <div className="mt-4 rounded-2xl border border-dashed border-border bg-surface/30 px-6 py-12 text-center">
           <h2 className="font-display text-lg">{empty?.heading}</h2>
@@ -1157,6 +1589,11 @@ const TrackerRow = memo(function TrackerRow({
   selected,
   isCursor,
   hasCv,
+  archived,
+  archiveBusy,
+  onArchive,
+  commute,
+  shift,
   detailQuery,
   heldSave,
   onToggle,
@@ -1170,6 +1607,12 @@ const TrackerRow = memo(function TrackerRow({
   selected: boolean;
   isCursor: boolean;
   hasCv: boolean;
+  archived: boolean;
+  archiveBusy: boolean;
+  onArchive: (r: Application, archive: boolean) => void;
+  /** Drive time, or null when unknown. undefined: no commute plugin, so no cell. */
+  commute?: CommuteCell | null;
+  shift?: ShiftFields;
   detailQuery: string;
   heldSave?: { phase: "pending"; status: string } | { phase: "failed"; error: string };
   onToggle: (key: string, shift: boolean) => void;
@@ -1187,10 +1630,11 @@ const TrackerRow = memo(function TrackerRow({
   const key = applicationKey(r);
   const detailHref = `/pipeline/${encodeURIComponent(r.n)}${detailQuery ? `?${detailQuery}` : ""}`;
   const posting = postingHref(r.url);
+  const shiftText = shiftLabel(t, shift);
   const open = (event: MouseEvent<HTMLAnchorElement>) => onOpen(event, r.n);
   const arm = (event: PointerEvent<HTMLAnchorElement>) => onArm(event, r.n);
   return (
-    <tr data-application-key={key} aria-rowindex={rowIndex + 2} data-tracker-cursor={isCursor ? "true" : undefined} className={cn("group transition-colors hover:bg-surface/40", isCursor && "bg-brand-soft/60")}>
+    <tr data-application-key={key} aria-rowindex={rowIndex + 2} data-tracker-cursor={isCursor ? "true" : undefined} className={cn("group transition-colors hover:bg-surface/40 max-sm:[&>td]:px-1.5 max-sm:[&>td:first-child]:pl-3", isCursor && "bg-brand-soft/60")}>
       <td className="w-8 px-3 py-3">
         <input
           type="checkbox"
@@ -1202,23 +1646,51 @@ const TrackerRow = memo(function TrackerRow({
           }}
         />
       </td>
-      <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums">
+      <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums max-sm:hidden">
         <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="transition-colors group-hover:text-brand-text">
           #{r.n}
         </Link>
       </td>
-      <td className="px-4 py-3 font-medium">
+      <td className="px-4 py-3 font-medium max-sm:max-w-0 max-sm:w-full">
         <Link href={detailHref} onPointerDown={arm} onClick={open} className="flex items-center gap-2.5 min-w-0 transition-colors group-hover:text-brand-text min-[1440px]:w-full">
-          <CompanyLogo name={company.logoName} size={20} />
-          <span className="block max-w-64 truncate min-[1440px]:min-w-0 min-[1440px]:flex-1 min-[1440px]:max-w-none" title={company.label}>{company.label}</span>
+          <span className="shrink-0 max-sm:hidden"><CompanyLogo name={company.logoName} size={20} /></span>
+          <span className="min-w-0 max-sm:flex-1 max-sm:[&>span]:max-w-none">
+            <span className="block max-w-64 truncate min-[1440px]:min-w-0 min-[1440px]:flex-1 min-[1440px]:max-w-none" title={company.label}>{company.label}</span>
+            <span className="block h-4 truncate text-xs font-normal text-muted sm:hidden">{r.role}</span>
+          </span>
         </Link>
+        {/* Every phone row has these three one-line rows: the windowed table places rows by one row's height. */}
+        <span className="block truncate text-[11px] font-normal text-faint tabular-nums sm:hidden">
+          <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="hover:underline">
+            #{r.n}
+          </Link>
+          {r.date ? ` · ${t("Evaluated on {date}", { date: r.date })}` : ""}
+        </span>
+        <span className="block h-4 truncate text-[11px] font-normal text-faint tabular-nums sm:hidden">
+          {r.postedAt ? t("Posted {date}", { date: r.postedAt }) : ""}
+        </span>
+        <span className="flex h-6 min-w-0 items-center gap-2 overflow-hidden text-xs font-normal sm:hidden">
+          {r.closesAt ? <span className="shrink-0 text-[11px] text-faint tabular-nums">{t("Closes {date}", { date: r.closesAt })}</span> : null}
+          {isReposted(r) && <Badge tone="info" title={t("Reposted {date}", { date: r.repostedAt ?? "" })}>{t("Reposted")}</Badge>}
+          {posting && (
+            <a href={posting} target="_blank" rel="noreferrer" title={posting} className="inline-flex min-w-0 items-center gap-1 text-brand-text hover:underline">
+              <span className="truncate">{postingLabel(posting)}</span>
+              <ExternalLink className="size-3 shrink-0" />
+            </a>
+          )}
+        </span>
       </td>
-      <td className="min-w-0 px-4 py-3 text-muted min-[1440px]:overflow-hidden">
+      <td className="min-w-0 px-4 py-3 text-muted max-sm:hidden min-[1440px]:overflow-hidden">
         <div className="flex min-w-0 items-center gap-2">
           <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="block max-w-72 truncate min-[1440px]:min-w-[8rem] min-[1440px]:flex-1 min-[1440px]:max-w-none" title={r.role}>{r.role}</Link>
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">{t("Closes {date}", { date: r.closesAt })}</span>
           ) : null}
+          {shiftText && (
+            // On the role's own line: the table window needs rows of one height.
+            <span data-shift className="max-w-44 truncate text-xs text-faint" title={shiftText}>{shiftText}</span>
+          )}
+          {isReposted(r) && <Badge tone="info" title={t("Reposted {date}", { date: r.repostedAt ?? "" })}>{t("Reposted")}</Badge>}
           {posting && (
             <a
               href={posting}
@@ -1234,22 +1706,45 @@ const TrackerRow = memo(function TrackerRow({
         </div>
       </td>
       <td className="px-4 py-3">
-        <Badge tone={scoreTone(r.score)}>{r.score || "—"}</Badge>
+        {scoreCell(r.score).scored ? (
+          <Badge tone={scoreTone(r.score)}>{r.score}</Badge>
+        ) : (
+          <span title={NO_SCORE_TITLE} className="inline-block whitespace-nowrap rounded-md border border-dashed border-border px-1.5 py-0.5 text-xs text-muted">
+            No score
+          </span>
+        )}
       </td>
       <td className="whitespace-nowrap px-4 py-3 text-muted">
-        <StatusSelect
-          n={r.n}
-          current={r.status}
-          inline
-          applicationLabel={`${company.label} — ${r.role} (#${r.n})`}
-          heldSave={heldSave}
-          onHeldSave={(event) => onHeldSave(key, r.n, event)}
-          onSaved={(status, restoreFocus) => onSaved(r, status, restoreFocus)}
-        />
+        <div className="flex items-center gap-1.5">
+          <StatusSelect
+            n={r.n}
+            current={r.status}
+            inline
+            applicationLabel={`${company.label} — ${r.role} (#${r.n})`}
+            heldSave={heldSave}
+            onHeldSave={(event) => onHeldSave(key, r.n, event)}
+            onSaved={(status, restoreFocus) => onSaved(r, status, restoreFocus)}
+          />
+          <button
+            type="button"
+            disabled={archiveBusy}
+            onClick={() => onArchive(r, !archived)}
+            aria-label={t(archived ? "Unarchive {company}, {role} (#{n})" : "Archive {company}, {role} (#{n})", { company: company.label, role: r.role, n: r.n })}
+            title={archived ? t("Unarchive") : t("Archive")}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-surface hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-40"
+          >
+            {archived ? <ArchiveRestore aria-hidden="true" className="size-3.5" /> : <Archive aria-hidden="true" className="size-3.5" />}
+          </button>
+        </div>
       </td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.date}</td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.appliedDate || "—"}</td>
-      <td className="whitespace-nowrap px-4 py-3">
+      <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.postedAt || "—"}</td>
+      <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.repostedAt || "—"}</td>
+      {commute !== undefined && (
+        <td data-commute className="whitespace-nowrap px-4 py-3 text-muted tabular-nums">{commuteLabel(commute)}</td>
+      )}
+      <td className="whitespace-nowrap px-4 py-3 max-sm:hidden">
         {hasCv ? (
           <a
             href={`/api/cv-pdf?application=${encodeURIComponent(r.n)}`}
@@ -1274,18 +1769,21 @@ function emptyStateView(
     tabLabel: string | null;
     query: string;
     minFilter: number | null;
+    maxCommute: number | null;
     showAll: () => void;
     showHidden: () => void;
     clearSearch: () => void;
     clearMin: () => void;
+    clearCommute: () => void;
   },
 ): { heading: string; actions: { label: string; run: () => void }[] } {
-  const copy = trackerEmptyPresentation(state, { tabLabel: ctx.tabLabel, query: ctx.query, minScore: ctx.minFilter });
+  const copy = trackerEmptyPresentation(state, { tabLabel: ctx.tabLabel, query: ctx.query, minScore: ctx.minFilter, maxCommute: ctx.maxCommute });
   const run = {
     "show-all": ctx.showAll,
     "show-hidden": ctx.showHidden,
     "clear-search": ctx.clearSearch,
     "clear-min": ctx.clearMin,
+    "clear-commute": ctx.clearCommute,
   };
   return {
     heading: copy.heading,

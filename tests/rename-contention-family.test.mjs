@@ -42,8 +42,6 @@ const EXEMPT = {
   'lib/inbox-skip.mjs': 'shared verbatim with the web bundle',
   // Moves an inbox file into imported/ under a name the loop just proved free.
   'lib/linkedin-mail-drop.mjs': 'moves to a fresh destination',
-  // Moves a processed TSV into merged/, one fresh file per run.
-  'merge-tracker.mjs': 'moves to a fresh destination',
   // Renames inside a freshly created temp/scaffold directory, and the first
   // call already has a tolerant catch with an in-place fallback.
   'plugin-install.mjs': 'renames inside a directory it just created',

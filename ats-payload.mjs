@@ -340,10 +340,11 @@ export function foldCompetencies(payload) {
 
 // ── The three lints ─────────────────────────────────────────────────────────
 
-// Legal-form tokens that mark a substring as an organisation name rather than a
-// job title. Deliberately narrow: a suffix is near-conclusive evidence, whereas
-// a bare capitalized noun in a title is not.
-const CORPORATE_SUFFIX_RE = /\b(?:inc|llc|l\.l\.c|ltd|limited|gmbh|mbh|ag|s\.?a\.?s|sarl|s\.?a|s\.?l|b\.?v|n\.?v|plc|corp|corporation|co|company|pty|oy|ab|a\/s|aps|kk|k\.k|holdings|group)\b\.?/i;
+// Legal-form suffixes that follow an organisation name rather than starting or
+// naming a role. Trailing-only and stripped of bare `co`/`company`/`group` so
+// ordinary titles like `Co-Founder`, `Platform Group`, `Company Secretary` and
+// `(SA)` do not cry wolf.
+const CORPORATE_SUFFIX_RE = /[^\s(]\s+(?:inc|llc|l\.l\.c|ltd|limited|gmbh|mbh|ag|s\.?a\.?s|sarl|s\.?a|s\.?l|b\.?v|n\.?v|plc|corp|corporation|&\s*co|pty|oy|ab|a\/s|aps|kk|k\.k|holdings)\.?(?=\s*(?:[,)(]|$))/i;
 
 // Prepositions that attach an employer to a title. `at` and `@` only: " for "
 // reads just as naturally as a team or product ("Engineer for Payments"), and a
@@ -673,6 +674,36 @@ function runSelfTest() {
   eq('a corporate suffix in the role is reported', codes({
     experience: [{ company: 'Consultancy', role: 'Platform Lead, Initech Inc.', dates: '2020 - 2022' }],
   }), ['employer-in-role']);
+
+  const signals = (role) => lintPayload({
+    experience: [{ company: 'Consultancy', role, dates: '2020 - 2022' }],
+  }).flatMap((f) => f.signals ?? []);
+
+  for (const role of [
+    'Senior Engineer, Acme Inc.',
+    'Senior Engineer, Acme  Inc.',
+    'Senior Engineer, Acme Inc. (Remote)',
+    'Consultant at Globex GmbH',
+    'Developer, Initech Ltd',
+    'Partner, Smith & Co.',
+  ]) {
+    eq(`corporate suffix fires on "${role}"`, signals(role).includes('corporate-suffix'), true);
+  }
+
+  for (const role of [
+    'Co-Founder & CTO',
+    'Co-founder',
+    'Senior Engineer, Growth Group',
+    'Engineering Manager, Platform Group',
+    'Company Secretary',
+    'Solutions Architect (SA)',
+    'Solutions Architect ( SA )',
+    'Head of Co-op Program',
+  ]) {
+    eq(`ordinary title "${role}" produces no finding`, codes({
+      experience: [{ company: 'Zeta', role, dates: '2020 - 2022' }],
+    }), []);
+  }
 
   eq("another entry's employer appearing in a role is reported", codes({
     experience: [

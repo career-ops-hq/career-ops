@@ -31,6 +31,7 @@ const HEADINGS = [
   "## Pending", "## Processed",
   "## Pendientes", "## Procesadas",
   "## Pendentes", "## Processadas",
+  "## Väntande", "## Bearbetade",
   "## Offen", "## Verarbeitet",
   "## En attente", "## Traitees", "## Traitées",
   "## In attesa", "## Elaborati",
@@ -71,12 +72,21 @@ test("mirror processedHeadingFor matches the core for every Pending heading", { 
 
 test("mirror recognizes a Pending heading in every shipped language", () => {
   const pendings = [
-    "## Pending", "## Pendientes", "## Pendentes", "## Offen", "## En attente",
+    "## Pending", "## Pendientes", "## Pendentes", "## Väntande", "## Offen", "## En attente",
     "## In attesa", "## In afwachting", "## Afventer", "## Oczekujące",
     "## Bekleyenler", "## Menunggu", "## Ожидающие", "## Очікуючі",
     "## लंबित", "## 대기",
   ];
   for (const line of pendings) {
     assert.equal(mirror.sectionKind(line), "pending", `expected pending for ${JSON.stringify(line)}`);
+  }
+});
+
+test("mirror unescapeMarkdownField matches the core", { skip: core ? false : "core lib/pipeline-sections.mjs not resolvable" }, () => {
+  for (const cell of [
+    String.raw`https://example.com/\[eng\]/5`, String.raw`https://example.com/?q=a\\b`, String.raw`\\\[`, String.raw`a\b\(c\)`,
+    "https://example.com/plain", "local:jds/acme.md", "", null, undefined,
+  ]) {
+    assert.equal(mirror.unescapeMarkdownField(cell), core.unescapeMarkdownField(cell), JSON.stringify(cell));
   }
 });

@@ -173,9 +173,11 @@ test('a maybe score is Consider, not Apply', () => {
 });
 
 test('the CLI evaluators use the shared pay rule and run the normalizer', () => {
+  // The pay rule reaches every engine through lib/eval-context.mjs.
+  assert.match(read('lib/eval-context.mjs'), /\$\{NO_INVENTED_PAY_RULE\}/);
   for (const file of ['openai-eval.mjs', 'gemini-eval.mjs', 'ollama-eval.mjs']) {
     const src = read(file);
-    assert.match(src, /NO_INVENTED_PAY_RULE/, file);
+    assert.match(src, /evaluationRules\(evalContext\.languageInstruction\)/, file);
     assert.match(src, /normalizeEvaluationText/, file);
     assert.match(src, /lib\/eval-evidence\.mjs/, file);
     assert.doesNotMatch(src, /training-data salary estimates/, file);
