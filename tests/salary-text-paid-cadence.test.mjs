@@ -30,3 +30,31 @@ test('a review-timing phrase does not beat paid monthly', () => {
   assert.equal(parseAmount('$4,000 (reviewed twice a year; paid monthly)'), null);
   assert.equal(parseAnnualCompensation('$4,000 (reviewed twice a year; paid monthly)'), null);
 });
+test('an annual label before the amount keeps a trailing paid cadence from erasing it', () => {
+  assert.equal(compensationPeriod('Annual salary: $100,000, paid monthly'), 'annual');
+  assert.equal(mid('Annual salary: $100,000, paid monthly'), 100000);
+  assert.equal(parseAnnualCompensation('Annual salary: $100,000, paid monthly')?.mid, 100000);
+});
+test('hyphenated payout cadences after an annual salary keep it annual', () => {
+  for (const cadence of ['bi-weekly', 'biweekly', 'semi-monthly', 'semimonthly']) {
+    const raw = `$100,000 a year, paid ${cadence}`;
+    assert.equal(compensationPeriod(raw), 'annual', raw);
+    assert.equal(mid(raw), 100000, raw);
+  }
+});
+test('hyphenated payout cadences with no annual marker still name their own period', () => {
+  assert.equal(compensationPeriod('$4,000 paid bi-weekly'), 'weekly');
+  assert.equal(parseAmount('$4,000 paid bi-weekly'), null);
+  assert.equal(compensationPeriod('$4,000 paid semi-monthly'), 'monthly');
+  assert.equal(parseAmount('$4,000 paid semi-monthly'), null);
+});
+test('an earlier payout note does not override p.a. in a note', () => {
+  assert.equal(compensationPeriod('$100,000 (paid fortnightly; p.a.)'), 'annual');
+  assert.equal(mid('$100,000 (paid fortnightly; p.a.)'), 100000);
+  assert.equal(compensationPeriod('$100,000 (p.a.; paid fortnightly)'), 'annual');
+  assert.equal(mid('$100,000 (p.a.; paid fortnightly)'), 100000);
+});
+test('a bonus paid later in the year does not beat an explicit paid monthly', () => {
+  assert.equal(compensationPeriod('$4,000 paid monthly, bonus paid twice a year'), 'monthly');
+  assert.equal(parseAmount('$4,000 paid monthly, bonus paid twice a year'), null);
+});

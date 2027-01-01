@@ -219,9 +219,13 @@ export function parseAmount(raw) {
   if (period && period !== 'annual') return null;
   // A payroll cadence after an annual figure says how it is paid out, not the
   // period; it is the final bound's own period when that bound is not annual
-  // ("$80,000/yr - $100 paid hourly").
-  if (compensationPeriod(s.replace(/^.*\d/s, '').trim()) === 'annual') {
-    s = s.replace(/[\s,;]*\bpaid\s+(?:monthly|weekly|fortnightly|biweekly|daily|hourly|per\s+month)\b\s*$/i, '').trim();
+  // ("$80,000/yr - $100 paid hourly"). A label before a single figure
+  // ("Annual salary: $100,000, paid monthly") states that figure's period.
+  const firstDigit = s.search(/\d/);
+  const labelPeriod = firstDigit > 0 ? compensationPeriod(s.slice(0, firstDigit)) : null;
+  const figureCount = firstDigit === -1 ? 0 : (s.slice(firstDigit).match(/\d[\d.,' \u00a0\u202f]*(?:\s*[kKmM])?/g) ?? []).length;
+  if (compensationPeriod(s.replace(/^.*\d/s, '').trim()) === 'annual' || (labelPeriod === 'annual' && figureCount === 1)) {
+    s = s.replace(/[\s,;]*\bpaid\s+(?:(?:semi[-\s]?)?monthly|(?:bi[-\s]?)?weekly|fortnightly|daily|hourly|per\s+month)\b\s*$/i, '').trim();
   }
   // Strings copied verbatim from a JD carry a leading label ("Annual Salary
   // Range: $165,000 - $190,000") and a trailing bullet suffix ("$204.4K -
@@ -229,7 +233,6 @@ export function parseAmount(raw) {
   // number, so the separator logic only ever sees the amount itself. Only a
   // colon BEFORE the first digit is a label: one after it belongs to a note
   // ("$150,000 (note: negotiable)"), and cutting there would drop the amount.
-  const firstDigit = s.search(/\d/);
   const labelColon = firstDigit === -1 ? -1 : s.lastIndexOf(':', firstDigit);
   if (labelColon !== -1) s = s.slice(labelColon + 1).trim();
   const [amount, ...suffix] = s.split('•');
@@ -483,8 +486,8 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
   // UK postings write a monthly figure as "pcm" or "per calendar month".
   if (includePcm && pcmAfterMoneyIndex(withoutBonusInstallment) >= 0) return 'monthly';
-  if (/(?:\/\s*(?:month|mo|monat|mon\.?|mois|m[êe]s|mes|mese|mnd|maand|mies(?:i[ąa]c|\.)?|m[ěe]s(?:[íi]c|\.)?|m[åa]n(?:ad|ed)|h[óo])(?![\p{L}\p{N}])|(?<!paid )\bper\s+(?:month|mo|maand|mese|[åa]r\s*m[åa]nad|m[åa]nad|m[åa]ned(?:en)?)(?![\p{L}\p{N}])|\b(?:(?<!paid )monthly|monatsgehalt|monatslohn|pro\s+monat|im\s+monat|monatlich|salaire\s+mensuel|par\s+mois|mensuel(?:le|lement)?|salario\s+mensual|sueldo\s+mensual|al\s+mes|por\s+mes|mensual(?:es|mente)?|sal[áa]rio\s+mensal|por\s+m[êe]s|ao\s+m[êe]s|mensal(?:mente)?|maandelijks|maandsalaris|al\s+mese|mensile|mensilmente|miesi[ęe]cznie|na\s+miesi[ąa]c|m[åa]nedsl[øo]nn?|m[åa]nadsl[öo]n|m[åa]natligen|m[åa]nedlig|m[ěe]s[íi][čc]n[ěe]|havonta|havi)\b)/iu.test(withoutBonusInstallment)) return 'monthly';
-  if (/(?:\/\s*(?:week|wk|woche|semaine|semana|settimana|uke|uge|vecka|tydzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:week|wk|vecka)(?![\p{L}\p{N}])|\b(?:(?<!paid )weekly|pro\s+woche|w[öo]chentlich|par\s+semaine|hebdomadaire|semanal(?:mente)?|por\s+semana|a\s+la\s+semana|alla\s+settimana|settimanale|wekelijks)\b)/iu.test(value)) return 'weekly';
+  if (/(?:\/\s*(?:month|mo|monat|mon\.?|mois|m[êe]s|mes|mese|mnd|maand|mies(?:i[ąa]c|\.)?|m[ěe]s(?:[íi]c|\.)?|m[åa]n(?:ad|ed)|h[óo])(?![\p{L}\p{N}])|(?<!paid )\bper\s+(?:month|mo|maand|mese|[åa]r\s*m[åa]nad|m[åa]nad|m[åa]ned(?:en)?)(?![\p{L}\p{N}])|\b(?:(?<!paid\s+(?:semi[-\s]?)?)monthly|monatsgehalt|monatslohn|pro\s+monat|im\s+monat|monatlich|salaire\s+mensuel|par\s+mois|mensuel(?:le|lement)?|salario\s+mensual|sueldo\s+mensual|al\s+mes|por\s+mes|mensual(?:es|mente)?|sal[áa]rio\s+mensal|por\s+m[êe]s|ao\s+m[êe]s|mensal(?:mente)?|maandelijks|maandsalaris|al\s+mese|mensile|mensilmente|miesi[ęe]cznie|na\s+miesi[ąa]c|m[åa]nedsl[øo]nn?|m[åa]nadsl[öo]n|m[åa]natligen|m[åa]nedlig|m[ěe]s[íi][čc]n[ěe]|havonta|havi)\b)/iu.test(withoutBonusInstallment)) return 'monthly';
+  if (/(?:\/\s*(?:week|wk|woche|semaine|semana|settimana|uke|uge|vecka|tydzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:week|wk|vecka)(?![\p{L}\p{N}])|\b(?:(?<!paid\s+(?:bi[-\s]?)?)weekly|pro\s+woche|w[öo]chentlich|par\s+semaine|hebdomadaire|semanal(?:mente)?|por\s+semana|a\s+la\s+semana|alla\s+settimana|settimanale|wekelijks)\b)/iu.test(value)) return 'weekly';
   if (/(?:\/\s*(?:day|tag|jour|d[íi]a|dia|giorno|dag|dzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:day|dag)(?![\p{L}\p{N}])|\b(?:(?<!paid )daily|tagess?atz|pro\s+tag|t[äa]glich|tjm|par\s+jour|journalier|journali[èe]re|diari[oa]|por\s+d[íi]a|al\s+d[íi]a|por\s+dia|al\s+giorno|giornalier[oa]|dagelijks|dziennie)\b)/iu.test(value)) return 'daily';
   if (/(?:\/\s*(?:hour|hr|h|stunde|std\.?|heure|hora|ora|uur|godz(?:in[ęe]|\.)?|timme|tim)(?![\p{L}\p{N}])|\bper\s+(?:hour|hr|uur|timme)(?![\p{L}\p{N}])|\b(?:(?<!paid )hourly|stundenlohn|stundensatz|pro\s+stunde|st[üu]ndlich|par\s+heure|taux\s+horaire|horaire|por\s+hora|a\s+la\s+hora|all['’]ora|(?:paga|tariffa|compenso|retribuzione|stipendio|salario|costo|lordo)\s+orari[oa]|uurtarief|(?:na|za)\s+godzin[ęe]|i\s+timmen|pr\.\s*time)\b)/iu.test(value)) return 'hourly';
   // Weak hints, checked only after every explicit pay period: "a year" and
@@ -493,12 +496,12 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   // hour" and "$4,000 a month" read the same way, and the first one written
   // wins.
   const weak = [
-    [/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])/i, 'annual'],
-    [/\bpaid\s+(?:monthly|per\s+month)\b/i, 'monthly'],
-    [/\bpaid\s+(?:weekly|fortnightly|biweekly)\b/i, 'weekly'],
-    [/\bpaid\s+daily\b/i, 'daily'],
-    [/\bpaid\s+hourly\b/i, 'hourly'],
-    [/(?:\d{3}(?:[.,]\d\d)?|\d\s*(?:[km]|lakhs?))\s*(?:(?:\p{Sc}|(?:gbp|eur|usd|cad|aud|nzd|inr|sgd|zar|chf)\b)\s*)?pa\b/iu, 'annual'],
+    [/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])/i, 'annual', 'annual'],
+    [/\bpaid\s+(?:semi[-\s]?)?monthly\b/i, 'monthly', 'payout'],
+    [/\bpaid\s+(?:(?:bi[-\s]?)?weekly|fortnightly)\b/i, 'weekly', 'payout'],
+    [/\bpaid\s+daily\b/i, 'daily', 'payout'],
+    [/\bpaid\s+hourly\b/i, 'hourly', 'payout'],
+    [/(?:\d{3}(?:[.,]\d\d)?|\d\s*(?:[km]|lakhs?))\s*(?:(?:\p{Sc}|(?:gbp|eur|usd|cad|aud|nzd|inr|sgd|zar|chf)\b)\s*)?pa\b/iu, 'annual', 'annual'],
     [/\ban?\s+(?:hour|hr)\b/i, 'hourly'],
     [/\ba\s+day\b/i, 'daily'],
     [/\ba\s+week\b/i, 'weekly'],
@@ -506,9 +509,21 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   ];
   const weakText = withoutReviewTiming(value);
   let first = null;
-  for (const [re, period] of weak) {
-    const at = weakText.search(re);
-    if (at !== -1 && (first === null || at < first.at)) first = { at, period };
+  let annual = null;
+  const payouts = [];
+  for (const [re, period, kind] of weak) {
+    const match = weakText.match(re);
+    if (!match) continue;
+    const at = match.index;
+    const hit = { at, end: at + match[0].length, period };
+    if (first === null || at < first.at) first = hit;
+    if (kind === 'annual' && (annual === null || at < annual.at)) annual = hit;
+    if (kind === 'payout') payouts.push(hit);
+  }
+  // A payout note followed only by punctuation and an annual marker
+  // ("(paid fortnightly; p.a.)") is still an annual figure.
+  if (annual && payouts.some((p) => p.at < annual.at && /^[\s\p{P}]*$/u.test(weakText.slice(p.end, annual.at)))) {
+    return 'annual';
   }
   if (first) return first.period;
   return null;
