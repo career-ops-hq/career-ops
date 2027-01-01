@@ -50,6 +50,21 @@ else fail(`icims.id is ${JSON.stringify(icims.id)}`);
   else fail(`second card: ${JSON.stringify(fork)}`);
 }
 
+// A page cap above the ceiling still reads 30 pages: the entry setting narrows
+// the walk, it cannot widen it past the absolute ceiling.
+{
+  const card = (n) => `<li class="iCIMS_JobCardItem"><a href="${ORIGIN}/jobs/${n}/role-${n}/job"><h3>Role ${n}</h3></a></li>`;
+  let calls = 0;
+  const all = await icims.fetch(
+    { name: 'acmefreight', careers_url: `${ORIGIN}/jobs/search`, max_pages: 5000 },
+    { fetchText: async (url) => { calls += 1; return `<ul>${card(calls)}</ul>`; }, sleep: async () => {} },
+  );
+  if (calls === 30) pass('max_pages above the ceiling reads 30 pages');
+  else fail(`max_pages: 5000 made ${calls} requests (expected 30)`);
+  if (all.length === 30 && all.icimsTruncated === true) pass('a walk stopped by the ceiling says it was truncated');
+  else fail(`ceiling walk: ${all.length} jobs, icimsTruncated=${all.icimsTruncated}`);
+}
+
 // Relative posting hrefs must resolve against the origin, not be dropped.
 {
   const relCard = `<li class="iCIMS_JobCardItem"><div class="col-xs-12 title">

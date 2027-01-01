@@ -41,6 +41,40 @@ test('a currency symbol written after the figure still marks it as money', () =>
   assert.deepEqual(range('R$ 8.000 - 10.000 per month'), [96000, 120000, 'BRL', 'year']);
 });
 
+test('a trailing euro symbol keeps space-grouped ranges intact', () => {
+  assert.deepEqual(range('45 000 - 55 000 €'), [45000, 55000, 'EUR', 'year']);
+  assert.deepEqual(range('45 000 - 55 000 € brut annuel'), [45000, 55000, 'EUR', 'year']);
+  assert.deepEqual(range('1 200 - 1 500 € par mois'), [14400, 18000, 'EUR', 'year']);
+});
+
+test('a trailing zł keeps space-grouped ranges intact', () => {
+  assert.deepEqual(range('18 000 – 24 000 zł / month'), [216000, 288000, 'PLN', 'year']);
+  assert.deepEqual(range('18 000 - 24 000 zł brutto miesięcznie'), [216000, 288000, 'PLN', 'year']);
+  assert.deepEqual(range('UoP 18 000 - 24 000 zł / month, B2B 22 000 - 29 000 zł / month'), [216000, 348000, 'PLN', 'year']);
+  // A number before an hourly range is not its first digit group.
+  assert.deepEqual(range('Level 5 120 - 160 zł/h'), [120, 160, 'PLN', 'hour']);
+  assert.deepEqual(range('Level 5 500 - 1000 zł/day'), [130000, 260000, 'PLN', 'year']);
+  assert.deepEqual(range('Level 5 500 - 1 000 zł/day'), [130000, 260000, 'PLN', 'year']);
+  assert.deepEqual(range('5 500 - 1 000 zł/day'), range('5 500 - 1000 zł/day'));
+  assert.deepEqual(range('Level 1 500 - 2 000 zł/day'), [130000, 520000, 'PLN', 'year']);
+  assert.deepEqual(range('1 500 - 2 000 zł/day'), [390000, 520000, 'PLN', 'year']);
+  // One figure stays one figure, and a sign on each bound still reads as before.
+  assert.deepEqual(range('24 000 zł / month'), [288000, 288000, 'PLN', 'year']);
+  assert.deepEqual(range('18 000 zł - 24 000 zł / month'), [216000, 288000, 'PLN', 'year']);
+});
+
+test('a sign set against the next figure leaves the number before it alone', () => {
+  // A postcode, a zone or another figure before the sign is not part of the amount.
+  assert.deepEqual(range('Administration Clerk, London, NW10 £22,000 per annum'), [22000, 22000, 'GBP', 'year']);
+  assert.deepEqual(range('Leeds LS1 £30,000 - £35,000'), [30000, 35000, 'GBP', 'year']);
+  assert.deepEqual(range('Zone 2 €40.000 - €45.000 per year'), [40000, 45000, 'EUR', 'year']);
+  assert.equal(parseCompText('A competitive basic salary of £24,000 £8,000 (uncapped) OTE'), null);
+  // A sign after the figure, with a space or punctuation after it, still moves in front.
+  assert.deepEqual(range('45.000 € 30 Tage Urlaub'), [45000, 45000, 'EUR', 'year']);
+  assert.deepEqual(range('45.000€-60.000€ pro Jahr'), [45000, 60000, 'EUR', 'year']);
+  assert.deepEqual(range('8000 zł - 10000 zł brutto miesięcznie'), [96000, 120000, 'PLN', 'year']);
+});
+
 test('the word euro or euros names the currency', () => {
   assert.deepEqual(range('Sueldo 45.000 - 60.000 euros al año'), [45000, 60000, 'EUR', 'year']);
   assert.deepEqual(range('Gehalt 45.000 - 60.000 Euro'), [45000, 60000, 'EUR', 'year']);

@@ -103,7 +103,7 @@ Evalueringen scorer fem dimensjoner, samlet til én global score fra 1 til 5. (D
 |-----------|---------------|
 | Match con CV | Kompetanse, erfaring, samsvar med proof points |
 | North Star alignment | Hvor godt rollen passer brukerens målarketyper (fra _profile.md) |
-| Comp | Lønn mot markedet (5 = øverste kvartil, 1 = godt under) |
+| Comp | Bare oppgitt lønn mot `config/profile.yml`: se **Comp score** i `modes/_shared.md`; `unknown` når annonsen ikke oppgir lønn |
 | Cultural signals | Kultur, vekst, stabilitet, remote-policy |
 | Red flags | Blokkere og advarsler (negative justeringer) |
 | **Global** | Helhetsvurdering av de fem dimensjonene over (ingen regneformel) |

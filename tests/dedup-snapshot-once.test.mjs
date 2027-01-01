@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { performance } from 'node:perf_hooks';
 import {
   loadDedupSnapshot,
   collectSeenUrls,
@@ -15,6 +14,7 @@ import {
   collectPostingAttributes,
   companyRoleDedupKey,
 } from '../scan.mjs';
+import { startCpuTimer } from './helpers/cpu-time.mjs';
 
 const HEADER = [
   'url', 'first_seen', 'portal', 'title', 'company', 'status', 'location',
@@ -32,13 +32,13 @@ function snapshotOf(historyText) {
   writeFileSync(history, historyText);
   writeFileSync(pipeline, '');
   writeFileSync(apps, '');
-  const started = performance.now();
+  const cpuMs = startCpuTimer();
   const snap = loadDedupSnapshot({}, fold, {
     scanHistoryPath: history,
     pipelinePath: pipeline,
     applicationsPath: apps,
   });
-  const ms = performance.now() - started;
+  const ms = cpuMs();
   rmSync(root, { recursive: true, force: true });
   return { snap, ms, historyText };
 }
@@ -116,11 +116,11 @@ test('a 20k-row history keeps one key per posting', () => {
     ].join('\t'));
   }
   const { snap, ms } = snapshotOf(lines.join('\n') + '\n');
-  console.log(`loadDedupSnapshot 20k rows: ${ms.toFixed(1)} ms`);
+  console.log(`loadDedupSnapshot 20k rows: ${ms} ms of processor time`);
   assert.equal(snap.seen.size, 19999);
   assert.ok(snap.seen.has('https://jobs.example.com/j/0'));
   assert.ok(snap.seen.has('https://jobs.example.com/j/19998'));
   assert.equal(snap.seenCompanyRoles.size, 19999);
   assert.equal(snap.fingerprintHistory.length, 10000);
-  assert.ok(ms < 5000, `parse took ${ms.toFixed(1)} ms`);
+  assert.ok(ms < 5000, `parse took ${ms} ms of processor time`);
 });

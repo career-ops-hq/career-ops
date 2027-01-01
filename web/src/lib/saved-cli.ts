@@ -32,7 +32,7 @@ export { pickDefaultInstalled, pickSoleInstalled } from "./cli-pick.mjs";
 // and either throw or silently pick a CLI with no real id. One malformed
 // entry invalidates the whole response — we don't know what else is wrong
 // with it, so fall through to the same "can't check" path as a network error.
-function isCliEntry(c: unknown): c is { id: string; installed?: boolean } {
+export function isCliEntry(c: unknown): c is { id: string; installed?: boolean } {
   if (typeof c !== "object" || c === null) return false;
   const { id, installed } = c as { id?: unknown; installed?: unknown };
   return typeof id === "string" && id !== "" && (installed === undefined || typeof installed === "boolean");
@@ -52,6 +52,8 @@ function isCliEntry(c: unknown): c is { id: string; installed?: boolean } {
  * id that replaced it (or null). The replacement is persisted, so the old value
  * is otherwise gone without a trace — and a transient `installed: false` (a
  * reinstall in flight, a PATH not yet refreshed) is enough to trigger it.
+ * `onUnavailable` distinguishes an install from a choice or a failed check
+ * without a second request to the server.
  */
 // /api/clis is a synchronous PATH scan — no subprocesses — so this is slack,
 // not an estimate.
@@ -59,6 +61,7 @@ const CLIS_TIMEOUT_MS = 5000;
 
 export async function resolveCliId(
   onStale?: (stale: string, replacement: string | null) => void,
+  onUnavailable?: (reason: "missing" | "choose" | "unreachable") => void,
 ): Promise<string | null> {
   const saved = readSavedCliId();
   let clis: { id: string; installed?: boolean }[] | undefined;
@@ -78,6 +81,7 @@ export async function resolveCliId(
   if (!Array.isArray(clis) || !clis.every(isCliEntry)) {
     // /api/clis unreachable, errored, or malformed — can't check. Trust the
     // saved id rather than stranding a working setup on a transient failure.
+    if (!saved) onUnavailable?.("unreachable");
     return saved;
   }
   if (keepIfInstalled(saved, clis)) return saved;
@@ -86,5 +90,6 @@ export async function resolveCliId(
   // this pick, so it is kept rather than overwritten.
   if (fallback && readSavedCliId() === saved) persistCliId(fallback);
   if (saved) onStale?.(saved, fallback);
+  if (!fallback) onUnavailable?.(clis.some(c => c.installed) ? "choose" : "missing");
   return fallback;
 }

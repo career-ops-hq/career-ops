@@ -25,6 +25,7 @@ import {
   readSync,
   realpathSync,
 } from "fs";
+import { createHash } from "crypto";
 import { dirname, resolve, join, relative, isAbsolute, sep } from "path";
 import { fileURLToPath } from "url";
 import { parseArgs } from "util";
@@ -33,7 +34,7 @@ import { resolveTemplate } from "./cv-templates.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { PAGE_FORMATS, normalizePageFormat, pageFormatForCountry } from "./lib/page-format.mjs";
 import { getCareerOpsRoot } from "./path-resolver.mjs";
-import { buildOutputName, slugFromReport } from "./lib/output-names.mjs";
+import { buildOutputName, kebab, slugFromReport } from "./lib/output-names.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
@@ -668,8 +669,10 @@ export const DEFAULT_COVER_MAX_PAGES = 1;
  * the PDF still builds.
  *
  * Wording is allowed when cv.md, voice-dna.md, cv-facts.json or the candidate's
- * own answers for this letter already use it. Read before the ATS pass, which
- * replaces long dashes and would hide them.
+ * own answers for this letter already use it. The template connectors and the
+ * run of "-ed" bullets are about rhythm, so they are noted wherever the words
+ * come from, as in a CV. Read before the ATS pass, which replaces long dashes
+ * and would hide them.
  *
  * @param {string} html - The letter's HTML before the ATS text pass.
  * @param {{root?: string, payload?: object}} [options]
@@ -698,6 +701,10 @@ export async function coverLetterVoiceNotes(html, { root = getCareerOpsRoot(), p
       + "Cover mode bans long dashes. The PDF replaces them, but the draft and any text you paste elsewhere keep them.",
     );
   }
+  for (const issue of issues) {
+    if (issue.kind !== "connector" && issue.kind !== "bullet-verb-ed") continue;
+    notes.push(`Voice check warning for cover letter: ${issue.value}. The PDF still builds.`);
+  }
   return notes;
 }
 
@@ -711,9 +718,10 @@ function localDate() {
  * Default output basename when neither --out nor payload.output_path is set.
  * With --report and a report file to read the company slug from, this is the
  * standard artifact name (lib/output-names.mjs, #6667). Otherwise it is the
- * legacy `{company}-{role}-cover.pdf`, so a run without a report is unchanged.
+ * legacy `{company}-{role}-cover.pdf`, where a role over 30 characters is cut
+ * and carries a short hash of the whole role.
  */
-function defaultCoverName(payload, report) {
+export function defaultCoverName(payload, report) {
   if (report) {
     const company = slugFromReport(report, resolve(getCareerOpsRoot(), "reports"));
     const candidate = payload.candidate?.name;
@@ -725,14 +733,20 @@ function defaultCoverName(payload, report) {
       }
     }
   }
-  const company = (typeof payload.letter?.company === "string" ? payload.letter.company : "company")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-");
-  const role = (typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "role")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .slice(0, 30);
-  return `${company}-${role}-cover.pdf`;
+  // kebab() is what the standard name above uses: asciiFold (so Ørsted folds
+  // to orsted, Telefónica to telefonica) plus single dashes, no edge dashes.
+  // A name that folds to nothing (a CJK company) falls back, so two such
+  // letters no longer share the path `--{role}-cover.pdf` (#9546).
+  const company = kebab(typeof payload.letter?.company === "string" ? payload.letter.company : "") || "company";
+  const role = kebab(typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "") || "role";
+  if (role.length <= 30) return `${company}-${role}-cover.pdf`;
+  // Two long titles can share their first 30 characters, and the second letter
+  // then replaced the first. The hash keeps them apart, and the same title
+  // still gives the same name. The cut stays: web/src/lib/apply/cover.ts finds
+  // a long role by those 30 characters, and it would take a whole title in the
+  // name for the letter of any role whose words the title contains.
+  const digest = createHash("sha256").update(role).digest("hex").slice(0, 8);
+  return `${company}-${role.slice(0, 30).replace(/-+$/, "")}-${digest}-cover.pdf`;
 }
 
 const USAGE = `
@@ -750,6 +764,7 @@ Usage:
                   {NNN}-{company}-cover-{candidate}-{date}.pdf
   --max-pages     Preferred letter length in pages (default: ${DEFAULT_COVER_MAX_PAGES})
   --strict-pages  Fail instead of warning when the letter is longer than --max-pages
+  --allow-ask     Approve one ask-first entry id for this document (repeatable)
 `;
 
 /**
@@ -777,6 +792,7 @@ export function parseCoverArgs(argv) {
         report:         { type: "string" },
         "max-pages":    { type: "string" },
         "strict-pages": { type: "boolean" },
+        "allow-ask":    { type: "string", multiple: true },
         help:           { type: "boolean", short: "h" },
       },
       strict: true,
@@ -806,6 +822,9 @@ export function parseCoverArgs(argv) {
   if (values.out !== undefined && values.out.trim() === "") {
     return { ok: false, error: 'Invalid --out "". Give a path inside output/, e.g. --out output/acme-cover.pdf.' };
   }
+  if (values["allow-ask"]?.some(id => !id.trim())) {
+    return { ok: false, error: "--allow-ask requires a non-empty entry id." };
+  }
   const maxPagesInput = values["max-pages"];
   const maxPages = maxPagesInput === undefined ? DEFAULT_COVER_MAX_PAGES : Number(maxPagesInput);
   if (!Number.isInteger(maxPages) || maxPages < 1) {
@@ -818,6 +837,7 @@ export function parseCoverArgs(argv) {
       report: values.report,
       maxPages,
       strictPages: Boolean(values["strict-pages"]),
+      allowAsk: values["allow-ask"] ?? [],
     },
   };
 }
@@ -891,6 +911,8 @@ async function main() {
     const factOptions = {
       label: "cover letter",
       planTexts: letterInputTexts(payload),
+      targetIsHtml: true,
+      allowAsk: args.allowAsk,
     };
     const factCheck = assertFacts(html, factOptions);
     // Ahead of the verdict, because it qualifies it: with no config the phrase

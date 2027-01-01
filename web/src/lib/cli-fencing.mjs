@@ -738,6 +738,270 @@ function fenceGeminiArgs(args, _capabilities, { geminiPolicyDir } = {}) {
 }
 
 /**
+ * OpenCode (#2507). OpenCode has no flags for permissions. They come from a
+ * `permission` block in its JSON config: a map from a permission name (read,
+ * edit, bash, webfetch, ...) to "allow", "ask" or "deny", or to a map of
+ * patterns. OpenCode merges config from many places (global and project
+ * files, `.opencode` folders, the OPENCODE_CONFIG_CONTENT variable, and a
+ * few remote and managed sources). It checks each tool call against the
+ * rules of the agent that runs, taking the last rule that matches.
+ *
+ * So the fence is an agent with a random name, defined in
+ * OPENCODE_CONFIG_CONTENT and chosen with `--agent`. OpenCode appends an
+ * agent's own `permission` block after the global one, so the agent's rules
+ * win over anything a user or project file allows. No other file can name
+ * an agent it cannot guess. opencode-fence.mjs builds the environment and
+ * refuses to start when a source that OpenCode reads after
+ * OPENCODE_CONFIG_CONTENT exists, because that source could override the
+ * fence.
+ *
+ * Verified on OpenCode 1.4.0, 1.14.17, 1.16.2, 1.18.35 and 1.19.6 (macOS arm64,
+ * 2026-12-18; 1.19.6 was the latest release), with a scripted model server
+ * standing in for the provider and a hostile setup: an allow-all `permission`
+ * block in global and project config, an allow-all legacy `tools` map, an
+ * allow-all override of the `build` agent, OPENCODE_PERMISSION set to allow
+ * everything, and an MCP server whose tool writes a file. Under the fence a
+ * read-only worker was offered only glob and read. Its calls to write,
+ * edit, bash, task, webfetch and the MCP tools all failed, the MCP server was
+ * never started, no language server or formatter from config ran, and it could
+ * not read `.env`, a file outside the project (by path, `..`, glob or grep), or
+ * another session's output in OpenCode's tool-output folder. A writing worker
+ * could write and run commands in the project and could not write outside it.
+ * Without the fence, a bare `opencode run` wrote through its own tools and the
+ * MCP server, and ran the configured language server and formatter. `--auto` is
+ * refused in the argv rather than relied on (an explicit deny still won over
+ * it). Custom tools ran their code even under `--pure`, and on 1.19.6 so did
+ * plugin files, which is why opencode-fence.mjs refuses both.
+ * web/tests/lib/opencode-cli-runtime.test.mjs repeats those checks against any
+ * opencode binary it finds.
+ */
+
+/**
+ * The oldest OpenCode the web runs: the oldest release the fence was checked
+ * against. 1.4.0 already has per-agent `permission` blocks, OPENCODE_CONFIG_CONTENT,
+ * `--pure` and `lsp: false`.
+ *
+ * Exported as DATA, like GEMINI_MIN_VERSION, so the probe checks it.
+ */
+export const OPENCODE_MIN_VERSION = "1.4.0";
+
+/**
+ * The first OpenCode version the web refuses. OpenCode changes how it loads
+ * config often, and a new major release has not been checked. Moving this
+ * cap needs another run of the runtime tests.
+ */
+export const OPENCODE_UNVERIFIED_VERSION = "2.0.0";
+
+/**
+ * The fence agent's name. Random per run (opencode-fence.mjs), so no config
+ * file can define an agent with the same name and add rules after the
+ * fence's. Pinned to this shape so fenceOpencodeArgs never passes a name that
+ * a config file could have guessed.
+ */
+export const OPENCODE_AGENT_NAME = /^career-ops-[0-9a-f]{16}$/;
+
+/**
+ * The fence agent's permission rules for one capability record.
+ *
+ * `"*": "deny"` comes first. OpenCode takes the last matching rule, so every
+ * permission the later keys do not allow stays denied. That includes tools
+ * from later releases, plugins and MCP servers, `task` (subagents), `skill`,
+ * `todowrite`, `lsp` and `question`. A tool denied by a `*` rule is also left
+ * out of the tools the model is given.
+ *
+ * - `read` allows everything except `.env` files, which OpenCode itself only
+ *   asks about by default. MCP resources are read under the `read` permission
+ *   with the pattern `mcp:<server>:<uri>`, so `mcp:*` is denied as well.
+ * - `glob` lists the project. `grep` stays denied: OpenCode's grep runs
+ *   ripgrep with `--hidden` and checks only the `grep` permission, against
+ *   the search pattern, never `read`'s file rules, so it would return lines
+ *   from `.env`. A worker that needs a search reads the files.
+ * - `websearch` and `webfetch` follow the record's `network` value, as on Gemini.
+ * - A writing worker gets `edit` (which covers write, edit and apply_patch) and
+ *   `bash`, the same grant as Claude's Write, Edit and Bash. OpenCode's bash is
+ *   not sandboxed, just as Claude's and Gemini's shells are not.
+ * - `external_directory` is denied, so file tools stay inside the project:
+ *   the folder OpenCode is started in and, when that folder is inside a git
+ *   repository, that repository. OpenCode compares paths as text, so a
+ *   symlink inside the project that points outside it is followed.
+ * - OpenCode then allows every agent its truncated-tool-output folder
+ *   (`<data>/tool-output/*`, shared by every session on the machine) unless
+ *   the agent denies that exact glob. `toolOutputGlob` names it, so the deny
+ *   holds there too; without it a worker could read another session's output.
+ *
+ * @param {import("./worker-capabilities.mjs").Capabilities} capabilities
+ * @param {{toolOutputGlob?: string}} [options]
+ * @returns {Record<string, string | Record<string, string>>}
+ */
+export function opencodeAgentPermission({ writes, network }, { toolOutputGlob } = {}) {
+  return {
+    "*": "deny",
+    read: { "*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow", "mcp:*": "deny" },
+    glob: "allow",
+    ...(network ? { websearch: "allow" } : {}),
+    ...(network === "fetch" ? { webfetch: "allow" } : {}),
+    ...(writes ? { edit: "allow", bash: "allow" } : {}),
+    external_directory: toolOutputGlob ? { "*": "deny", [toolOutputGlob]: "deny" } : "deny",
+  };
+}
+
+/**
+ * The OPENCODE_CONFIG_CONTENT for one worker run.
+ *
+ * Besides the agent, it turns off what runs outside the permission rules:
+ *
+ * - Every MCP server configured in a file OpenCode reads, by name. OpenCode
+ *   starts a configured server (a local command) when it starts, before any
+ *   tool call. The rules deny the server's tools, but the process would
+ *   still run.
+ * - `lsp` and `formatter`. OpenCode starts language servers when the model
+ *   reads a file and runs formatters after an edit. Both are commands from
+ *   config.
+ * - `share`. OpenCode 1.4.0 uploads a session to opencode.ai when `share` is
+ *   "auto". Later releases dropped sharing and still accept "disabled".
+ *
+ * `default_agent` names the fence agent too. When `--agent` names an agent
+ * OpenCode did not load, `opencode run` falls back to the default agent; with
+ * `default_agent` set to an agent that is missing, OpenCode refuses the prompt
+ * before any model request instead of running as `build`.
+ *
+ * The values here override the same keys in user and project files because
+ * OpenCode merges OPENCODE_CONFIG_CONTENT after them.
+ *
+ * @param {import("./worker-capabilities.mjs").Capabilities} capabilities
+ * @param {{agentName: string, toolOutputGlob: string, mcpServerNames?: string[]}} options
+ * @returns {Record<string, unknown>}
+ */
+export function opencodeFenceConfig(capabilities, { agentName, toolOutputGlob, mcpServerNames = [] }) {
+  if (!OPENCODE_AGENT_NAME.test(agentName)) {
+    throw new Error(`cli-fencing: ${JSON.stringify(agentName)} is not a career-ops OpenCode agent name.`);
+  }
+  if (typeof toolOutputGlob !== "string" || !/[\\/]tool-output[\\/]\*$/.test(toolOutputGlob)) {
+    throw new Error("cli-fencing: the OpenCode fence needs the glob of OpenCode's tool-output folder to deny it.");
+  }
+  return {
+    agent: {
+      [agentName]: {
+        mode: "primary",
+        description: "career-ops worker",
+        permission: opencodeAgentPermission(capabilities, { toolOutputGlob }),
+      },
+    },
+    default_agent: agentName,
+    mcp: Object.fromEntries(mcpServerNames.map((name) => [name, { enabled: false }])),
+    lsp: false,
+    formatter: false,
+    share: "disabled",
+  };
+}
+
+/**
+ * `opencode run` options that decide permissions or what the run can reach,
+ * in kebab-case. assertOpencodeArgvUnfenced also catches the camelCase,
+ * `--no-` and dotted spellings yargs accepts.
+ *
+ * - `auto` (and its aliases `yolo` and `dangerously-skip-permissions`)
+ *   approves what the rules would otherwise ask about.
+ * - `agent` and `pure` are the fence's own options.
+ * - `attach`, `port`, `password` and `username` run the prompt on another
+ *   OpenCode server, under that server's config.
+ * - `continue`, `session`, `fork`, `replay` and `replay-limit` reuse an
+ *   earlier session, with that session's history.
+ * - `command` runs a command template, which can include files and shell
+ *   output. `file` attaches files outside the permission check, and `dir`
+ *   moves the run to another folder.
+ * - `share` uploads the session on 1.4.0. `interactive` and `mini` start an
+ *   interactive mode.
+ */
+const OPENCODE_PERMISSION_OPTIONS = Object.freeze([
+  "auto",
+  "yolo",
+  "dangerously-skip-permissions",
+  "agent",
+  "pure",
+  "attach",
+  "port",
+  "password",
+  "username",
+  "continue",
+  "session",
+  "fork",
+  "replay",
+  "replay-limit",
+  "command",
+  "file",
+  "dir",
+  "share",
+  "interactive",
+  "mini",
+]);
+
+/** Short options for the entries above: `-c`, `-s`, `-f`, `-i`, `-p` and `-u`. */
+const OPENCODE_PERMISSION_SHORT = Object.freeze(["c", "s", "f", "i", "p", "u"]);
+
+/**
+ * Refuse an OpenCode argv whose caller already chose its permissions.
+ *
+ * Same contract as the other guards: the prompt is the last element and is
+ * not scanned. `run` is the first element, so it is skipped too. A `--`
+ * before the prompt is refused as well: the fence adds its own, and
+ * anything after an earlier one would become part of the message.
+ *
+ * @param {string[]} args
+ */
+function assertOpencodeArgvUnfenced(args) {
+  const spelled = args.slice(1, -1).find((arg) => {
+    if (arg === "--") return true;
+    if (arg.startsWith("--")) return OPENCODE_PERMISSION_OPTIONS.includes(geminiLongOptionName(arg));
+    if (arg.startsWith("-") && arg.length > 1) {
+      const letters = arg.slice(1).split("=")[0];
+      return [...letters].some((letter) => OPENCODE_PERMISSION_SHORT.includes(letter));
+    }
+    return false;
+  });
+  if (spelled !== undefined) {
+    throw new Error(
+      `cli-fencing: opencode argv already spells ${JSON.stringify(spelled)}. ` +
+        "Permission belongs to the capability record, not the call site — declare it in worker-capabilities.mjs.",
+    );
+  }
+}
+
+/**
+ * Run `opencode run` as the fence agent.
+ *
+ * `opencodeAgent` is the agent name opencode-fence.mjs defined in the
+ * worker's OPENCODE_CONFIG_CONTENT. It must be given. When OpenCode does not
+ * find the agent named by `--agent`, it prints a warning and runs as its
+ * `build` agent, which may do everything. opencode-fence.mjs watches for
+ * that warning too (watchOpencodeAgent).
+ *
+ * `--pure` asks OpenCode not to load plugins, which run code in its own
+ * process outside the permission rules. It is passed as a second layer only:
+ * OpenCode 1.19.6 still loads plugin files with it, so opencode-fence.mjs
+ * refuses to start while any plugin or custom tool is configured. `--` ends
+ * the options, so a prompt that starts with a dash stays a prompt.
+ *
+ * @param {string[]} args - `["run", ..., prompt]`, as clis.ts spells it.
+ * @param {import("./worker-capabilities.mjs").Capabilities} _capabilities - Applied through the agent's config.
+ * @param {{opencodeAgent?: string}} [context]
+ * @returns {string[]}
+ */
+function fenceOpencodeArgs(args, _capabilities, { opencodeAgent } = {}) {
+  if (args.length < 2 || args[0] !== "run") {
+    throw new Error('cli-fencing: opencode is fenced only as `opencode run <prompt>`, and this argv does not start with "run".');
+  }
+  assertOpencodeArgvUnfenced(args);
+  if (!opencodeAgent || !OPENCODE_AGENT_NAME.test(opencodeAgent)) {
+    throw new Error(
+      "cli-fencing: opencode needs the name of the agent its fence was defined under. " +
+        "Spawn it through spawnHeadlessCli, which defines that agent before the run.",
+    );
+  }
+  return ["run", "--pure", "--agent", opencodeAgent, ...args.slice(1, -1), "--", args[args.length - 1]];
+}
+
+/**
  * Per-CLI fencing. The single table: a CLI is fenceable iff it appears here.
  *
  * The runtimes absent from this table are absent because nobody has verified a
@@ -746,18 +1010,19 @@ function fenceGeminiArgs(args, _capabilities, { geminiPolicyDir } = {}) {
  * the previous version of this comment having said "five" while six runtimes were
  * unfenced. #2507 records the leads for whoever picks this up: qwen appears to
  * expose `--approval-mode` plus a container `--sandbox` (needs Docker/Podman),
- * copilot `--allow-tool`/`--deny-tool`, opencode a config-file `permission` block,
- * and antigravity has no public documentation found. Each needs probing on a box
+ * copilot `--allow-tool`/`--deny-tool`, and antigravity has no public
+ * documentation found. Each needs probing on a box
  * that has it — the issue is explicit that an unverifiable claim must warn rather
  * than assert enforcement.
  *
- * @type {Record<string, (args: string[], capabilities: import("./worker-capabilities.mjs").Capabilities, context?: {geminiPolicyDir?: string}) => string[]>}
+ * @type {Record<string, (args: string[], capabilities: import("./worker-capabilities.mjs").Capabilities, context?: {geminiPolicyDir?: string, opencodeAgent?: string}) => string[]>}
  */
 const FENCERS = Object.freeze({
   claude: verifyClaudeArgs,
   codex: fenceCodexArgs,
   pi: fencePiArgs,
   gemini: fenceGeminiArgs,
+  opencode: fenceOpencodeArgs,
 });
 
 /**
@@ -845,11 +1110,12 @@ export function isFencingNotice(label) {
  * reporting the gap, which fencingReport does.
  *
  * `geminiPolicyDir` is read by the Gemini entry only: see fenceGeminiArgs.
+ * `opencodeAgent` is read by the OpenCode entry only: see fenceOpencodeArgs.
  *
- * @param {{cliId: string, args: string[], capabilities: import("./worker-capabilities.mjs").Capabilities, geminiPolicyDir?: string}} invocation
+ * @param {{cliId: string, args: string[], capabilities: import("./worker-capabilities.mjs").Capabilities, geminiPolicyDir?: string, opencodeAgent?: string}} invocation
  * @returns {{args: string[]}}
  */
-export function fenceArgs({ cliId, args, capabilities, geminiPolicyDir }) {
+export function fenceArgs({ cliId, args, capabilities, geminiPolicyDir, opencodeAgent }) {
   // Object.hasOwn, exactly as fencingReport does. A bare `FENCERS[cliId]` also
   // resolves inherited Object.prototype members, so a cliId of "toString" or
   // "constructor" yields a truthy function that would then be CALLED as a fencer
@@ -858,5 +1124,5 @@ export function fenceArgs({ cliId, args, capabilities, geminiPolicyDir }) {
   // claim is that membership in FENCERS is the whole answer, so both entry
   // points have to agree on what membership means.
   if (!Object.hasOwn(FENCERS, cliId)) return { args };
-  return { args: FENCERS[cliId](args, capabilities, { geminiPolicyDir }) };
+  return { args: FENCERS[cliId](args, capabilities, { geminiPolicyDir, opencodeAgent }) };
 }

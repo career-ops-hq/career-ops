@@ -13,6 +13,19 @@ const cases = [
   ['Jr. Developer', 'entry'],
   ['Jr Data Analyst', 'entry'],
   ['Software Developer (Jr.)', 'entry'],
+  // British and Australian postings write "Snr" and "Jnr". Unread, they fell
+  // to the 'mid' default, so skip_tiers: [mid] dropped them.
+  ['Snr Data Engineer', 'senior'],
+  ['Snr. Software Engineer', 'senior'],
+  ['Jnr Data Engineer', 'entry'],
+  ['Jnr. Developer', 'entry'],
+  // A leading Snr or Jnr is the role's level, ahead of a later marker.
+  ['Snr Intern Coordinator', 'senior'],
+  ['Jnr Staff Accountant', 'entry'],
+  // The guards read them as they read "Sr" and "Jr".
+  ['Jnr, Associate Dean of Students', 'entry'],
+  ['Intern Program Snr Manager', 'senior'],
+  ['Jnr, Office of the Intern Program Director', 'entry'],
   // Accented and translated level words.
   ['Desenvolvedor Sênior', 'senior'],
   ['Desarrollador Sénior', 'senior'],

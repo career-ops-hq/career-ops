@@ -15,8 +15,7 @@
 // walk ends on its own: an empty page, or a page with no posting not already
 // seen. No detail pages are fetched.
 
-import { decodeEntities } from './_html-entities.mjs';
-import { HTML_TAG_RE } from './_html-to-text.mjs';
+import { cellText } from './_cell-text.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
@@ -50,9 +49,6 @@ function resolveHost(entry) {
   }
   return null;
 }
-
-/** @param {string} html */
-const cellText = (html) => decodeEntities(html.replace(HTML_TAG_RE, ' ')).replace(/\s+/g, ' ').trim();
 
 /**
  * Parse one `/jobs` page. Exported for unit tests.

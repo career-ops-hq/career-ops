@@ -314,9 +314,10 @@ export function matchCompany(a, b) {
  * Company containing a comma ("Director, Strategic Accounts").
  *
  * @param {string} text
+ * @param {string} [separator] - The character between two cells.
  * @returns {string[][]}
  */
-export function parseCsv(text) {
+export function parseCsv(text, separator = ',') {
   const s = String(text || '').replace(/^﻿/, '');
   const rows = [];
   let row = [];
@@ -335,7 +336,7 @@ export function parseCsv(text) {
       field += c; i++; continue;
     }
     if (c === '"') { inQuotes = true; i++; continue; }
-    if (c === ',') { row.push(field); field = ''; i++; continue; }
+    if (c === separator) { row.push(field); field = ''; i++; continue; }
     if (c === '\r') { i++; continue; }
     if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; i++; continue; }
     field += c; i++;

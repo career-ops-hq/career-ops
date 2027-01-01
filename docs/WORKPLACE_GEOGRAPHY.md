@@ -35,7 +35,11 @@ as its default; a supplied nonempty country list must name a recognized country.
 - Structured applicant-country restrictions and explicit English eligibility
   clauses can narrow a broad label such as `Europe` or `Worldwide`; an explicit
   excluded home country or `UK only` restriction wins.
-- Location and structured country fields accept ISO country codes. Description
+- Location and structured country fields accept ISO country codes. For onsite
+  roles, a short word followed by another word inside a listed town name is part
+  of the name: with `La Rochelle` in `onsite_locations`, "La" is not Laos. A code
+  at the end of an `onsite_locations` entry, as in `Stuttgart, DE`, is still read
+  as a code, and so is the code of an allowed country. Description
   prose uses country names, aliases or an ISO token after explicit geography
   such as `must be based in PT` or `work remotely from PT`. Ordinary words such
   as `us` or `by` cannot establish remote-country eligibility.

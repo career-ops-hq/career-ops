@@ -14,7 +14,7 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { parseTrackerRow, resolveColumns, trackerRowIdentity } from '../tracker-parse.mjs';
 import { matchInvite, normalizeCompanyName, companySimilarity, extractCompany, extractInterviewer, extractDate, extractInterviewDate, formatInviteNote, extractReqId, extractPlatform, isAIInterviewerPlatform, classifyEmail, analyzeInvite, applyStatusUpdate, applyRejectionStatus, applyInviteStatus, selectApplyTarget } from '../invite-match.mjs';
 import { pass, fail } from './helpers.mjs';
@@ -647,6 +647,72 @@ eq('rejection language wins when both invite and rejection phrasing appear (refe
   eq('analyzeInvite exposes matchedPhrases for a rejection classification', Array.isArray(rejectionResult.matchedPhrases) && rejectionResult.matchedPhrases.length > 0, true);
 }
 
+{
+  const stripeRows = [{ num: 1, company: 'Stripe', role: 'Backend Engineer', status: 'Applied', date: '2026-06-01', notes: '' }];
+  const rejection = 'Unfortunately, we have decided not to move forward.';
+  const cases = [
+    ['interest in', 'Thank you for your interest in Stripe. After careful review, we have decided to move forward with other candidates.', 'rejection'],
+    ['applying to role', 'Thank you for applying to the Backend Engineer position at Stripe. Unfortunately, we will not be moving forward with your application.', 'rejection'],
+    ['subject application to', `Subject: Your application to Stripe\nHi Jane, ${rejection}`, 'rejection'],
+    ['past interview', `Thanks for taking the time to interview with Stripe. ${rejection}`, 'rejection'],
+    ['application at', `We have reviewed your application at Stripe. ${rejection}`, 'rejection'],
+    ['application with', `We have reviewed your application with Stripe. ${rejection}`, 'rejection'],
+    ['recruiting signature', `${rejection}\nThe Stripe Recruiting Team`, 'rejection'],
+    ['talent signature', `${rejection}\nThe Stripe Talent Team`, 'rejection'],
+    ['confirmed interview', 'Your interview with Stripe is confirmed for 12/22/2026', 'invite'],
+    ['interview has', 'Your interview with Stripe has been scheduled for 12/22/2026', 'invite'],
+    ['interview will', 'Your interview with Stripe will take place on 12/22/2026', 'invite'],
+    ['interview was', 'Your interview with Stripe was confirmed for 12/22/2026', 'invite'],
+  ];
+  for (const [label, text, classification] of cases) {
+    const result = analyzeInvite(text, stripeRows, { clarificationDraft: false });
+    eq(`${label}: classifies the email`, result.classification, classification);
+    eq(`${label}: extracts the company`, result.signals.company, 'Stripe');
+    eq(`${label}: finds one exact match`, result.candidates.map(({ appNumber, nameScore }) => [appNumber, nameScore]), [[1, 1]]);
+  }
+  const strong = analyzeInvite(cases[0][1], stripeRows, { clarificationDraft: false });
+  eq('strong rejection with an exact company: selects the tracker row', selectApplyTarget(strong, null).target?.appNumber, 1);
+  const weak = analyzeInvite('Thank you for applying to the Backend Engineer position at Stripe. Unfortunately, you were not successful.', stripeRows, { clarificationDraft: false });
+  eq('weak rejection with an exact company: classifies the email', [weak.classification, weak.phraseStrength], ['rejection', 'weak']);
+  eq('weak rejection with an exact company: still refuses auto-apply', selectApplyTarget(weak, null).code, 2);
+  const unnamed = analyzeInvite(`Thank you for your interest. ${rejection}`, stripeRows, { clarificationDraft: false });
+  eq('rejection with no company: extracts no company', unnamed.signals.company, null);
+  eq('rejection with no company: refuses auto-apply', selectApplyTarget(unnamed, null).code, 2);
+  eq('applying to: does not take a company from a separate sentence', extractCompany('Thank you for applying to our role. We work at Stripe.'), null);
+}
+
+{
+  const start = performance.now();
+  const company = extractCompany(`applying to ${' '.repeat(2000)}x`);
+  const elapsed = performance.now() - start;
+  eq('applying to: no company without at', company, null);
+  eq('applying to: long whitespace without at fails within one second', elapsed < 1_000, true);
+}
+
+{
+  const company = 'Smith, Jones & Co';
+  const row = { num: 1, company, status: 'Applied' };
+  for (const phrase of ['your interest in', 'applying to the Backend Engineer position at']) {
+    const text = `Thank you for ${phrase} ${company}. Unfortunately, we have decided not to move forward.`;
+    const full = analyzeInvite(text, [row], { clarificationDraft: false });
+    eq(`${phrase}: preserves the comma in the company name`, full.signals.company, company);
+    eq(`${phrase}: selects the full company name`, selectApplyTarget(full, null).target?.appNumber, 1);
+    const partial = analyzeInvite(text, [{ ...row, company: 'Smith' }], { clarificationDraft: false });
+    eq(`${phrase}: refuses auto-apply to a sole first-segment match`, selectApplyTarget(partial, null).code, 2);
+    eq(`${phrase}: keeps a conjunction inside a company name`, extractCompany(`Thank you for ${phrase} Smith, And Jones & Co.`), 'Smith, And Jones & Co');
+
+    for (const starter of ['and we', 'but we', 'we', 'unfortunately we', 'however, we', 'Unfortunately, we']) {
+      const clause = analyzeInvite(
+        `Thank you for ${phrase} Acme, ${starter} have decided not to move forward.`,
+        [{ ...row, company: 'Acme' }],
+        { clarificationDraft: false },
+      );
+      eq(`${phrase}: stops before the comma-led clause (${starter})`, clause.signals.company, 'Acme');
+      eq(`${phrase}: selects the exact company before a clause (${starter})`, selectApplyTarget(clause, null).target?.appNumber, 1);
+    }
+  }
+}
+
 // classifyEmail phraseStrength & demoted phrases
 eq('a strong rejection phrase reports phraseStrength "strong"', classifyEmail('We are sorry to inform you that we have decided not to move forward with your application.').phraseStrength, 'strong');
 eq('an interview-specific invite reports strong phraseStrength', classifyEmail('We would like to invite you to schedule your phone screen.').phraseStrength, 'strong');
@@ -915,7 +981,56 @@ for (const schedule of ['10 a.m. on June 20, 2026', '10 a.m. 20 June 2026']) {
   eq('a webinar invitation cannot automatically update the tracker', selectApplyTarget(webinar, null).code, 2);
 }
 
-for (const status of ['**Rejected**', 'Rejected 2026-06-20', '**Discarded**', 'Skip 2026-06-20']) {
-  const result = { classification: 'invite', phraseStrength: 'strong', candidates: [{ appNumber: 900, nameScore: 1, status }] };
-  eq(`closed display status ${status} needs explicit confirmation`, selectApplyTarget(result, null).code, 2);
+for (const [status, canonical] of [
+  ['Rejected', 'Rejected'],
+  ['Discarded', 'Discarded'],
+  ['SKIP', 'SKIP'],
+  ['**Rejected**', 'Rejected'],
+  ['Rejected 2026-06-20', 'Rejected'],
+  ['**Discarded**', 'Discarded'],
+  ['Skip 2026-06-20', 'SKIP'],
+  ['rechazado', 'Rejected'],
+  ['descartado', 'Discarded'],
+  ['Rejected (2026-06-20)', 'Rejected'],
+  ['SKIP: 2026-06-20', 'SKIP'],
+]) {
+  const row = { num: 900, company: 'Fabrikam', role: 'Engineer', status };
+  const result = analyzeInvite('Company: Fabrikam\nSchedule your interview with Fabrikam.', [row]);
+  const selection = selectApplyTarget(result, null);
+  eq(`closed display status ${status} needs explicit confirmation`, selection.code, 2);
+  eq(`closed display status ${status} exposes the refused row`, selection.candidate?.appNumber, 900);
+  eq(`closed display status ${status} honors explicit --id`, selectApplyTarget(result, 900).target?.appNumber, 900);
+  const canonicalMatch = matchInvite({ company: 'Fabrikam' }, [{ ...row, status: canonical }]);
+  eq(`closed display status ${status} ranks like ${canonical}`, result.candidates[0].matchConfidence, canonicalMatch[0].matchConfidence);
+}
+
+for (const status of ['Applied', 'aplicado', 'Applied (2026-06-20)']) {
+  const result = analyzeInvite('Company: Fabrikam\nSchedule your interview with Fabrikam.', [
+    { num: 900, company: 'Fabrikam', role: 'Engineer', status },
+  ]);
+  eq(`active display status ${status} still auto-applies`, selectApplyTarget(result, null).target?.appNumber, 900);
+  eq(`active display status ${status} keeps Applied ranking`, result.candidates[0].matchConfidence, 1.05);
+}
+
+for (const status of ['rechazado', 'descartado', 'Rejected (2026-06-20)', 'SKIP: 2026-06-20']) {
+  const sb = makeSandboxTracker([
+    `| 1 | 2026-06-01 | Fabrikam | Engineer | 4.0/5 | ${status} | ❌ | — | — |`,
+  ]);
+  try {
+    const before = readFileSync(sb.tracker, 'utf8');
+    const options = {
+      encoding: 'utf8',
+      cwd: dirname(SCRIPT_PATH),
+      env: { ...process.env, CAREER_OPS_TRACKER: sb.tracker },
+      input: 'Company: Fabrikam\nSchedule your interview with Fabrikam.',
+    };
+    const refused = spawnSync(process.execPath, [SCRIPT_PATH, '--apply'], options);
+    eq(`CLI: ${status} refuses automatic reopening`, refused.status, 2);
+    eq(`CLI: ${status} refusal leaves tracker unchanged`, readFileSync(sb.tracker, 'utf8'), before);
+    const confirmed = spawnSync(process.execPath, [SCRIPT_PATH, '--apply', '--id', '1'], options);
+    eq(`CLI: ${status} accepts explicit --id`, confirmed.status, 0);
+    eq(`CLI: ${status} explicit --id writes Interview`, /\|\s*Interview\s*\|/.test(readFileSync(sb.tracker, 'utf8')), true);
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
 }

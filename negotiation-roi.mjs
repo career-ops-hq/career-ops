@@ -21,6 +21,12 @@
  *   answer. This is deliberately the narrowest possible check — direct
  *   substring match, no fuzzy scoring, no new infrastructure.
  *
+ *   cv.md must state the unit on both numbers. When it states the same two
+ *   numbers with no unit on the second ("8 hours to 2"), the claim stays
+ *   excluded, and a warning quotes that cv.md line and says to write the unit
+ *   there if the number is a duration. The warning quotes cv.md, never the
+ *   story.
+ *
  *   A story whose `**Provenance:**` marker reads `user-cannot-confirm` is
  *   excluded before that check runs, whatever cv.md says: the user has said
  *   they don't know whether its figures hold, and AGENTS.md's confirmation
@@ -87,19 +93,35 @@ const CV_PATH = join(DATA_ROOT, 'cv.md');
 // would talk about a recurring work task, not calendar days).
 const FREQUENCY_MAP = {
   daily: 260, weekly: 52, biweekly: 26, 'bi-weekly': 26,
-  monthly: 12, quarterly: 4, annually: 1, yearly: 1,
+  semimonthly: 24, monthly: 12, quarterly: 4, semiannually: 2, annually: 1, yearly: 1,
 };
 
 // Ordered so the first match wins; longer/more-specific phrases first so
 // "every other week" isn't swallowed by a looser "week" pattern.
+// A cadence word with a count in front ("semi-monthly", "twice weekly",
+// "bi-monthly", "half-yearly") is not the bare cadence: read as one, it
+// annualizes at the wrong rate. The two unambiguous ones have their own rows.
+// The rest match nothing here ("bi-monthly" is every two months or twice a
+// month), so the frequency comes from --frequency/--occurrences or not at all.
+// The count check guards every row and every form of a cadence ("twice every
+// week", "three times every two weeks", "a couple of times daily"). It names the count words rather than any word before
+// "times", so "we review response times weekly" still reads weekly.
+const COUNT_PREFIX = String.raw`(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|dozens?|couple|few|several|multiple|many|numerous)(?:\s+of)?\s+times)[\s-]*)`;
+const counted = (forms) => new RegExp(`${COUNT_PREFIX}(?:${forms.source})`, 'i');
 const FREQUENCY_TEXT_PATTERNS = [
-  { re: /\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/i, key: 'biweekly' },
-  { re: /\bdaily\b|\bevery\s+day\b|\beach\s+day\b/i, key: 'daily' },
-  { re: /\bweekly\b|\bevery\s+week\b|\beach\s+week\b|\bonce\s+a\s+week\b/i, key: 'weekly' },
-  { re: /\bmonthly\b|\bevery\s+month\b|\beach\s+month\b|\bonce\s+a\s+month\b/i, key: 'monthly' },
-  { re: /\bquarterly\b|\bevery\s+quarter\b/i, key: 'quarterly' },
-  { re: /\bannually\b|\byearly\b|\bevery\s+year\b|\bonce\s+a\s+year\b/i, key: 'annually' },
+  { re: counted(/\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/), key: 'biweekly' },
+  { re: counted(/\bsemi-?monthly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?month(?:ly)?\b/), key: 'semimonthly' },
+  { re: counted(/\bsemi-?annual(?:ly)?\b|\bbi-?annual(?:ly)?\b|\bhalf-?yearly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?year(?:ly)?\b|\bevery\s+six\s+months\b/), key: 'semiannually' },
+  { re: counted(/\bdaily\b|\bevery\s+day\b|\beach\s+day\b/), key: 'daily' },
+  { re: counted(/\bweekly\b|\bevery\s+week\b|\beach\s+week\b|\bonce\s+a\s+week\b/), key: 'weekly' },
+  { re: counted(/\bmonthly\b|\bevery\s+month\b|\beach\s+month\b|\bonce\s+a\s+month\b/), key: 'monthly' },
+  { re: counted(/\bquarterly\b|\bevery\s+quarter\b/), key: 'quarterly' },
+  { re: counted(/\b(?:annually|yearly)\b|\bevery\s+year\b|\bonce\s+a\s+year\b/), key: 'annually' },
 ];
+
+// Hyphen look-alikes (U+2010-U+2015, minus sign, small/fullwidth hyphen-minus)
+// read as "-", so "semi\u2013monthly" with an en dash is semi-monthly.
+const DASH_LIKE_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
 
 const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 
@@ -109,6 +131,17 @@ const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 // example this issue was filed with). `[^.\n\d]{0,40}?` keeps the connector
 // short so unrelated numbers elsewhere in the sentence aren't bridged.
 const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?)?\b/gi;
+
+// A time reduction in cv.md with no unit on its second number ("8 hours to
+// 2"). The gate wants the unit on both numbers, so this phrase verifies
+// nothing: unitHints() only uses it to tell the user which cv.md line to edit.
+// It reads loosely on purpose, since "to 2 engineers" matches as well, and the
+// warning leaves the judgement to the user. A longer number ("2.5", "2,000",
+// "2:30", "20") or a fraction after it ("2/3", "2½", "2⅜", "2 1/2", "2 and a
+// half", "2 and one eighth") is another number, not this one. Any fraction
+// character counts (\p{No}), and so does "and" before "a", a digit or a number
+// word, whatever follows: a missing hint costs nothing.
+const CV_NO_SECOND_UNIT_RE = /(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?![.,:]?\d)(?!\s*[/⁄\p{No}]|\s+\d+\s*[/⁄]\s*\d|[\s-]+and[\s-]+(?:(?:an?|one|two|three|four|five|six|seven|eight|nine)\b|\d|\p{No}))(?!\s*(?:hours?|hrs?|h|minutes?|mins?)\b)/giu;
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
@@ -231,6 +264,24 @@ export function verifyClaim(claim, cvText) {
   return { verified: false, checkedVariants: [] };
 }
 
+/**
+ * The cv.md sentences that state an unverified time reduction's two numbers
+ * with no unit on the second ("from 8 hours to 2"), for the warning that says
+ * to write the unit there. Verifies nothing: the claim stays excluded.
+ * @param {object} claim
+ * @param {string} cvText
+ * @returns {string[]}
+ */
+export function unitHints(claim, cvText) {
+  if (claim.type !== 'time-reduction') return [];
+  return cvSentences(String(cvText || ''))
+    .filter((sentence) => [...sentence.matchAll(CV_NO_SECOND_UNIT_RE)]
+      // The digits as the gate will look for them: "8.0 hours to 2" would still
+      // not verify an "8 hours" claim once the unit is written.
+      .some((m) => m[1] === String(claim.before.value) && m[2] === String(claim.after.value)))
+    .map((sentence) => sentence.trim().replace(/^[-*+]\s+/, ''));
+}
+
 // ── ROI calculation ───────────────────────────────────────────────────
 
 /**
@@ -238,8 +289,9 @@ export function verifyClaim(claim, cvText) {
  * @returns {{ occurrencesPerYear: number, source: string } | null}
  */
 export function resolveFrequency(storyText, opts) {
+  const text = storyText.replace(DASH_LIKE_RE, '-');
   for (const { re, key } of FREQUENCY_TEXT_PATTERNS) {
-    if (re.test(storyText)) {
+    if (re.test(text)) {
       return { occurrencesPerYear: FREQUENCY_MAP[key], source: `story text ("${key}")` };
     }
   }
@@ -285,7 +337,7 @@ export function computeCalculation(claim, storyText, opts) {
 
   const freqResolved = resolveFrequency(storyText, opts);
   if (!freqResolved) {
-    return { calculation: null, reason: 'missing task frequency — supply --frequency <daily|weekly|biweekly|monthly|quarterly|annually> / --occurrences <N>, or state it in the story ("this happens weekly")' };
+    return { calculation: null, reason: 'missing task frequency — supply --frequency <daily|weekly|biweekly|semimonthly|monthly|quarterly|semiannually|annually> / --occurrences <N>, or state it in the story ("this happens weekly")' };
   }
 
   const annualValue = hoursSaved * wageResolved.hourlyWage * freqResolved.occurrencesPerYear;
@@ -355,6 +407,7 @@ export function analyze(storyBankText, cvText, opts = {}) {
   let claimsFound = 0;
   let excludedUnverified = 0;
   let excludedCannotConfirm = 0;
+  const missingUnit = new Map(); // cv.md sentence -> the unit to write there
   const calculable = [];
   const uncalculable = [];
 
@@ -374,7 +427,13 @@ export function analyze(storyBankText, cvText, opts = {}) {
 
     for (const claim of claims) {
       const { verified } = verifyClaim(claim, cvText);
-      if (!verified) { excludedUnverified += 1; continue; } // v1 safety gate — silently excluded, not flagged
+      if (!verified) { // v1 safety gate — silently excluded, not flagged
+        excludedUnverified += 1;
+        for (const sentence of unitHints(claim, cvText)) {
+          if (!missingUnit.has(sentence)) missingUnit.set(sentence, `${claim.after.value} ${isMinutes(claim.after.unit) ? 'minutes' : 'hours'}`);
+        }
+        continue;
+      }
 
       const { calculation, reason } = computeCalculation(claim, storyText, opts);
       if (calculation) {
@@ -393,6 +452,9 @@ export function analyze(storyBankText, cvText, opts = {}) {
 
   if (excludedUnverified > 0) {
     warnings.push(`${excludedUnverified} quantified claim${excludedUnverified === 1 ? '' : 's'} found in story-bank.md ${excludedUnverified === 1 ? 'was' : 'were'} excluded: no matching figure found verbatim in cv.md (v1 safety gate).`);
+  }
+  for (const [sentence, withUnit] of missingUnit) {
+    warnings.push(`cv.md states the same two numbers with no unit on the second: "${sentence}" The gate needs a unit on both. If the second number is a duration too, write its unit in that line of cv.md (for example "${withUnit}") and run this again.`);
   }
   if (excludedCannotConfirm > 0) {
     warnings.push(`${excludedCannotConfirm} quantified claim${excludedCannotConfirm === 1 ? '' : 's'} ${excludedCannotConfirm === 1 ? 'was' : 'were'} excluded: the story is marked **Provenance:** user-cannot-confirm, so its figures are never used as a talking point.`);
@@ -756,7 +818,7 @@ const USAGE = `Usage:
 
   --summary             human-readable output instead of JSON
   --wage <n>            wage used for the annualized estimate
-  --frequency <unit>    daily|weekly|biweekly|monthly|quarterly|annually|yearly
+  --frequency <unit>    daily|weekly|biweekly|semimonthly|monthly|quarterly|semiannually|annually|yearly
   --occurrences <n>     occurrences per year, instead of --frequency
   --self-test           run the built-in checks
   --help, -h   print this and exit`;

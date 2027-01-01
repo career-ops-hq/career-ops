@@ -15,6 +15,12 @@ import { hasPendingSection, parsePending } from '../sync-batch-input.mjs';
 import { pendingPipelineUrls } from '../liveness-core.mjs';
 import { readHistory } from '../filter-audit.mjs';
 import { scanHistoryDataLines } from '../lib/scan-history-columns.mjs';
+import { loadYaml } from '../lib/yaml-document.mjs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const BOM = '\uFEFF';
 
@@ -56,4 +62,29 @@ test('scan history: a BOM header row is a header, not a posting', () => {
   const headerless = 'https://boards.greenhouse.io/x/jobs/1\t2026-01-01\tgh\tEng\tX\tadded\n';
   assert.equal(readHistory(BOM + headerless).length, 1);
   assert.equal(scanHistoryDataLines(BOM + headerless)[0].startsWith('https://'), true);
+});
+
+test('yaml: a BOM before a leading comment does not hide the document', () => {
+  // portals.yml and profile.yml both open with a comment line from their templates.
+  const text = '# Portal Scanner Configuration\ntitle_filter:\n  positive: [Operations]\n';
+  const want = loadYaml(text);
+  assert.deepEqual(loadYaml(BOM + text), want);
+  assert.deepEqual(loadYaml(BOM + text.replace(/\n/g, '\r\n')), want);
+  // A BOM-only or BOM-plus-comments file is still an empty document.
+  assert.equal(loadYaml(BOM), null);
+  assert.equal(loadYaml(BOM + '# only a comment\n'), null);
+  // The BOM only ever leads the file: one inside a value is left alone.
+  assert.equal(loadYaml(`a: "x${BOM}y"\n`).a, `x${BOM}y`);
+});
+
+test('validate-portals: the portals.yml template saved with a BOM validates', (t) => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const dataRoot = mkdtempSync(join(tmpdir(), 'co-bom-portals-'));
+  t.after(() => rmSync(dataRoot, { recursive: true, force: true, maxRetries: 10 }));
+  writeFileSync(join(dataRoot, 'portals.yml'), BOM + readFileSync(join(root, 'templates', 'portals.example.yml'), 'utf8'));
+  const r = spawnSync(process.execPath, [join(root, 'validate-portals.mjs')], {
+    cwd: dataRoot, encoding: 'utf8', timeout: 60_000, windowsHide: true,
+    env: { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: join(dataRoot, 'portals.yml') },
+  });
+  assert.equal(r.status, 0, `validate-portals exited ${r.status}: ${r.stdout}${r.stderr}`);
 });

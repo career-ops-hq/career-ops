@@ -4,6 +4,10 @@
  * behind an autosave that is still in flight, so the two requests race. Each
  * tab numbers its PUTs, and a write older than one already applied from the
  * same tab is dropped.
+ *
+ * Every save carries all the edits, so a tab that loaded before another tab
+ * saved would replace that tab's edits. Each save therefore names the revision
+ * it started from, and is refused when another tab has written since.
  */
 
 const MAX_TABS = 500;
@@ -53,7 +57,7 @@ export function inflightEdits(saving, posting, current) {
  * True when Save for apply stored the edits before it answered.
  * A PDF render failure is 422 after that write, so it still counts.
  * unreadable-layout is the same status and returns before the write.
- * A superseded response, or a stale or busy 409, means it did not.
+ * A superseded response, or a stale, changed or busy 409, means it did not.
  *
  * @param {number} status
  * @param {boolean} superseded
@@ -134,7 +138,35 @@ export function withPdfExport(edits, stored, next) {
 export function createPutOrder() {
   /** @type {Map<string, number>} */
   const last = new Map();
+  /** @type {Map<string, { tab: string, revision: string }>} */
+  const writers = new Map();
   return {
+    /**
+     * Remember which tab wrote the stored edits, so its next save is not
+     * taken for a conflict while the reply to this one is still on its way.
+     *
+     * @param {string} key - The report the edits belong to.
+     * @param {unknown} tab - The sending tab's id.
+     * @param {string} revision - The revision this write stored.
+     */
+    wrote(key, tab, revision) {
+      writers.delete(key);
+      if (typeof tab === "string" && tab.length > 0 && tab.length <= 64) writers.set(key, { tab, revision });
+      if (writers.size > MAX_TABS) writers.delete(writers.keys().next().value);
+    },
+    /**
+     * Whether another tab changed the stored edits since this one read them.
+     *
+     * @param {string} key - The report the edits belong to.
+     * @param {unknown} tab - The sending tab's id.
+     * @param {unknown} seen - The revision the tab last read or wrote. Without one the write is applied.
+     * @param {string} stored - The revision on disk now.
+     */
+    changedElsewhere(key, tab, seen, stored) {
+      if (typeof seen !== "string" || seen === stored) return false;
+      const writer = writers.get(key);
+      return !(writer && writer.tab === tab && writer.revision === stored);
+    },
     /**
      * Call right before the write, with no await in between.
      *

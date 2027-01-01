@@ -39,9 +39,11 @@ function setup(t, from, saved) {
 }
 
 const nicknameHeader = String.raw`"Alex \"AJ\" Morgan" <team@example.test>`;
+const commentedHeader = `Jordan <${email}> (Recruiting)`;
 for (const [label, from, oldRow, name] of [
   ['escaped backslash', sender, row(oldName), decodedName],
   ['escaped nickname', nicknameHeader, row(nicknameHeader, { address: '' }), 'Alex "AJ" Morgan'],
+  ['mailbox comment', commentedHeader, row(commentedHeader, { address: '' }), 'Jordan'],
 ]) {
   test(`reimporting a pre-upgrade ${label} preserves one contact and its saved details`, (t) => {
     const { importMessage } = setup(t, from, [oldRow]);
@@ -58,10 +60,37 @@ for (const [label, from, oldRow, name] of [
   });
 }
 
+test('an empty display name with a rejected mailbox leaves the contacts file untouched', (t) => {
+  const { file, importMessage } = setup(t, '"" <team>', [row('Existing person')]);
+  const before = readFileSync(file);
+  importMessage();
+  assert.deepEqual(readFileSync(file), before);
+});
+
+for (const [from, name] of [
+  [String.raw`"Alex \"AJ\" Morgan" <team>`, 'Alex "AJ" Morgan'],
+  ['Jordan <team> (Recruiting)', 'Jordan'],
+]) {
+  for (const savedName of [name, from]) {
+    test(`reimporting a rejected mailbox retains the existing ${savedName} contact`, (t) => {
+      const { importMessage } = setup(t, from, [row(savedName, { address: '' })]);
+      for (let n = 0; n < 2; n++) {
+        const contacts = importMessage();
+        assert.equal(contacts.length, 1);
+        const [contact] = contacts;
+        assert.equal(contact.name, name);
+        assert.equal(contact.email, '');
+        assert.equal(contact.tracker, '12');
+        assert.equal(contact.phone, '5550101');
+        assert.equal(contact.notes, note);
+      }
+    });
+  }
+}
+
 for (const [reason, oldRow] of [
   ['a shared mailbox alone', row('Other recruiter')],
   ['a matching sender at another company', row(oldName, { company: 'Other company' })],
-  ['a conflicting saved address', row(oldName, { address: 'different@example.test' })],
   ['a missing address with no address in the old name', row(oldName, { address: '' })],
 ]) {
   test(`${reason} cannot identify an old contact`, (t) => {
@@ -69,6 +98,39 @@ for (const [reason, oldRow] of [
     assert.deepEqual(original, parseContacts(oldRow).contacts[0]);
     assert.deepEqual([added?.name, added?.email, added?.phone], [decodedName, email, '']);
     assert.equal(extra.length, 0);
+  });
+}
+
+test('a rejected mailbox keeps a canonical contact and its existing address', (t) => {
+  const { file, importMessage } = setup(t, 'Jordan <team> (Recruiting)', [row('Jordan')]);
+  const before = readFileSync(file);
+  assert.equal(importMessage().length, 1);
+  assert.deepEqual(readFileSync(file), before);
+});
+
+for (const address of ['', email]) {
+  test(`a rejected mailbox cannot reassign a canonical contact ${address ? 'with' : 'without'} an address`, (t) => {
+    const { file, importMessage } = setup(t, 'Jordan <team> (Recruiting)', [row('Jordan', { address, tracker: '13' })]);
+    const before = readFileSync(file);
+    assert.throws(importMessage, (error) => {
+      assert.equal(error.status, 1);
+      assert.match(error.stderr.toString(), /valid sender email is required/i);
+      return true;
+    });
+    assert.deepEqual(readFileSync(file), before);
+  });
+}
+
+for (const [from, previousName] of [[sender, oldName], [commentedHeader, commentedHeader]]) {
+  test(`conflicting legacy address for ${previousName} stops the import`, (t) => {
+    const { file, importMessage } = setup(t, from, [row(previousName, { address: 'different@example.test' })]);
+    const before = readFileSync(file);
+    assert.throws(importMessage, (error) => {
+      assert.equal(error.status, 1);
+      assert.match(error.stderr.toString(), /previous sender name has a different email address/i);
+      return true;
+    });
+    assert.deepEqual(readFileSync(file), before);
   });
 }
 
@@ -101,13 +163,21 @@ test('a decoded-name contact with a different address conflicts with a matching 
   assert.deepEqual(readFileSync(file), before);
 });
 
-test('a decoded-name contact can update its address when no old row matches', (t) => {
-  const existing = [row(decodedName, { address: 'other@example.test' })];
-  const saved = setup(t, sender, existing).importMessage();
-  assert.equal(saved.length, 1);
-  assert.equal(saved[0].email, email);
-  assert.equal(saved[0].phone, '5550101');
-});
+for (const [label, from, name] of [
+  ['quoted display name', sender, decodedName],
+  ['mailbox comment', commentedHeader, 'Jordan'],
+]) {
+  test(`a different address for a canonicalized ${label} leaves the existing contact intact`, (t) => {
+    const { file, importMessage } = setup(t, from, [row(name, { address: 'other@example.test' })]);
+    const before = readFileSync(file);
+    assert.throws(importMessage, (error) => {
+      assert.equal(error.status, 1);
+      assert.match(error.stderr.toString(), /different email address/i);
+      return true;
+    });
+    assert.deepEqual(readFileSync(file), before);
+  });
+}
 
 for (const priorType of ['Interview', 'Need Action']) {
   test(`a generated ${priorType} note refreshes when a legacy row is renamed`, (t) => {

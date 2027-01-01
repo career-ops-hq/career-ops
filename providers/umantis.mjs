@@ -30,6 +30,7 @@
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
+import { isPublicNamedHost } from './_public-host.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const VENDOR_HOST_RE = /^recruitingapp-\d+\.(?:[a-z]{2}\.)?umantis\.com$/;
@@ -50,12 +51,6 @@ function hostOf(raw) {
   } catch {
     return null;
   }
-}
-
-/** @param {string} h */
-function isPublicNamedHost(h) {
-  return h.includes('.') && !h.startsWith('[') && !/^\d+(?:\.\d+){0,3}$/.test(h) && !/^0x[0-9a-f]+$/i.test(h)
-    && !/(^|\.)(localhost|local|internal|localdomain|home\.arpa|lan)$/.test(h);
 }
 
 /** @param {any} entry */

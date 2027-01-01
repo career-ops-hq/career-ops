@@ -178,7 +178,9 @@ function text(value) {
 
 /**
  * The board's timestamps are Turkish local wall-clock with no offset.
- * `showTime` is "YYYY-MM-DDTHH:mm"; `postingDate` is a date-only fallback.
+ * `showTime` is "YYYY-MM-DDTHH:mm"; `postingDate` is a date-only fallback,
+ * read at UTC midnight, since Turkish midnight is still the day before in UTC
+ * (see _posted-date.mjs).
  * @param {any} item
  * @returns {number|undefined}
  */
@@ -191,7 +193,7 @@ export function kariyerPostedAt(item) {
   }
   const date = text(item?.postingDate);
   if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    const parsed = Date.parse(`${date}T00:00:00+03:00`);
+    const parsed = Date.parse(`${date}T00:00:00Z`);
     if (!Number.isNaN(parsed)) return parsed;
   }
   return undefined;

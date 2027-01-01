@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto";
 // ./pipeline-sections.mjs is lib/pipeline-sections.mjs in the core and
 // web/src/lib/core/pipeline-sections.mjs in the web copy: two files, kept
 // equal by web/tests/lib/pipeline-sections-parity.test.mjs.
-import { sectionKind } from "./pipeline-sections.mjs";
+import { sectionKind, unescapeMarkdownField } from "./pipeline-sections.mjs";
 
 const MAX_URL_LEN = 2048;
 const CHECKBOX_LINE = /^(\s*-\s*)\[([ xX])\](.*)$/;
@@ -129,7 +129,9 @@ function candidateLines(lines) {
 }
 
 /**
- * Flip `- [ ]` ↔ `- [x]` on Pending rows whose job URL equals `url`.
+ * Flip `- [ ]` ↔ `- [x]` on Pending rows whose job URL equals `url`. scan.mjs
+ * stores `[`, `]` and `\` in a URL with a backslash in front; both the posting's
+ * own URL and the cell as stored match.
  *
  * @param {string} text pipeline.md contents
  * @param {string} url posting URL or `local:jds/` reference (inboxRowTarget)
@@ -150,6 +152,16 @@ export function applyInboxSkip(text, url, done) {
   const lines = lineOffsets.map((at) => parts[at]);
 
   const candidate = candidateLines(lines);
+  // Rows go by the posting's own address, without the escapes scan.mjs stores.
+  // Only when none has it is `url` read as the stored text (planPendingExpiry,
+  // or a URL copied out of pipeline.md).
+  const rowTarget = (line) => {
+    const m = line.match(CHECKBOX_LINE);
+    return m && inboxRowTarget(unescapeMarkdownField(m[3].split("|")[0]));
+  };
+  const target = lines.some((line, i) => candidate[i] && rowTarget(line) === parsed)
+    ? parsed
+    : inboxRowTarget(unescapeMarkdownField(parsed)) ?? parsed;
   const want = done ? "x" : " ";
   let matched = 0;
   let changed = 0;
@@ -159,8 +171,7 @@ export function applyInboxSkip(text, url, done) {
     const m = lines[i].match(CHECKBOX_LINE);
     if (!m) continue;
     const rest = m[3];
-    const target = inboxRowTarget(rest.split("|")[0]);
-    if (target !== parsed) continue;
+    if (rowTarget(lines[i]) !== target) continue;
     matched += 1;
     const currentlyDone = m[2].toLowerCase() === "x";
     if (currentlyDone === done) continue;

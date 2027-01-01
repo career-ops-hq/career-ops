@@ -38,6 +38,23 @@ test('duplicate CV terms are listed once, keeping the first spelling', () => {
   assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## Skills\nTerraform, terraform\n- TERRAFORM\n## Core Competencies\nTerraform | Hiring'), ['Terraform', 'Hiring']);
 });
 
+test('a skills heading ending in a colon is read like the bare heading', () => {
+  // ## Skills: / ## Technical Skills: / ## Core Competencies： / ## Skills : (a
+  // trailing colon is punctuation, as isExperienceHeading() reads it) — before
+  // #9545 these sections were skipped and the review list came back empty.
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '# Jane Doe\n\n## Skills:\n- Python, Rust, Terraform\n\n## Experience\nBuilt services.\n'), ['Rust', 'Terraform']);
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## Technical Skills:\nPython, Rust'), ['Rust']);
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## Core Competencies：\nPython | Rust'), ['Rust']);
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## Skills :\nPython, Rust'), ['Rust']);
+  // The colon may sit outside the emphasis: toPlainText keeps the asterisks of
+  // `*Skills*:` once the colon is gone, so the wrapper is stripped as well.
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## *Skills*:\nPython, Rust'), ['Rust']);
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## *Skills:*\nPython, Rust'), ['Rust']);
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## **Technical Skills**:\nPython, Rust'), ['Rust']);
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## _Core Competencies_:\nPython, Rust'), ['Rust']);
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## Skills:\nPython, Rust\n## Education:\nTerraform'), ['Rust']);
+});
+
 test('Pandoc headings, nested skill headings and categories remain readable', () => {
   assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## **[Technical Skills]{.smallcaps}**\r\n### Languages\r\n- **Programming:** Python, Rust\r\n## Education\r\nTerraform'), ['Rust']);
 });

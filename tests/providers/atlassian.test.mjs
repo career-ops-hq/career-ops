@@ -1,7 +1,6 @@
 // tests/providers/atlassian.test.mjs — atlassian provider contract.
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
-import { readFileSync } from 'fs';
 import { pathToFileURL } from 'url';
 
 console.log('\nProvider — atlassian');
@@ -43,125 +42,170 @@ try {
   if (typeof provider.fetch === 'function') pass('atlassian.fetch() is callable');
   else fail('atlassian.fetch() is not a function');
 
-  // Following a redirect lets a compromised host bounce the scanner to an
-  // internal address and have the response parsed as job data.
-  // ── behaviour: drive fetch() against a realistic feed payload ─────────────
+  // ── behaviour: drive fetch() against a page shaped like the live one ──────
   const recordingCtx = (respond) => {
     const calls = [];
-    const fetchJson = async (url, opts = {}) => { const call = { url, opts, n: calls.length }; calls.push(call); return respond(call); };
-    return { calls, ctx: { transport: 'http', fetchJson, fetchText: async () => { throw new Error('atlassian must not call fetchText'); } } };
+    const fetchText = async (url, opts = {}) => { const call = { url, opts, n: calls.length }; calls.push(call); return respond(call); };
+    return { calls, ctx: { transport: 'http', fetchText, fetchJson: async () => { throw new Error('atlassian must not call fetchJson'); } } };
   };
-  const ENTRY = { name: 'Atlassian', careers_url: 'https://www.atlassian.com/company/careers/all-jobs' };
-  const LISTING = {
-    id: 25583,
-    title: 'Principal Strategy Manager',
+  const ENTRY = { name: 'ExampleCo', careers_url: 'https://www.atlassian.com/company/careers/all-jobs' };
+  // The live listing item's shape: the job is under `fields`, wrapped with a
+  // CMS `sys` id. applyUrl is the iCIMS application form.
+  const FIELDS = {
+    applyUrl: 'https://careers-australia-atlassian.icims.com/jobs/25583/principal-strategy-manager/job?mode=apply',
+    category: 'Strategy',
+    id: '25583',
     locations: ['San Francisco - United States -   San Francisco, California 94104 United States', 'Remote'],
-    // The live feed's shapes (2026-09-24): both are iCIMS, the posting page and
-    // its application form.
-    applyUrl: 'https://globalcareers-atlassian.icims.com/jobs/25583/principal-strategy-manager/job?mode=apply',
-    portalJobPost: { id: 25583, portalUrl: 'https://globalcareers-atlassian.icims.com/jobs/25583/principal-strategy-manager/job', updatedDate: '2026-09-11 01:00 AM' },
+    portalId: '3473754',
+    title: 'Principal Strategy Manager',
+    type: null,
   };
+  const item = (fields) => ({ sys: { id: `sys-${fields?.id}` }, fields });
+  // The composition nests the gallery a few levels deep, next to other
+  // components, the way the live page does. A string value with braces and an
+  // escaped quote checks that the object scan is string-aware.
+  const composition = (value) => ({
+    _name: 'Jobs Gallery',
+    parameters: { pageTitle: { type: 'text', value: 'Jobs { "open" } \\" }' } },
+    slots: {
+      nav: [{ type: 'navBar', parameters: {} }],
+      content: [{
+        type: 'blockContainer',
+        slots: { component: [{ type: 'careersGallery', parameters: { data: { type: 'json', value } } }] },
+      }],
+    },
+  });
+  const page = (comp) => [
+    '<html><head><script>',
+    '    window.SSR_region="eu-central-1";',
+    `    window._uniformPreloadedComposition=${JSON.stringify(comp)}`,
+    '    window._contextualBanditsServerState=undefined;',
+    '</script></head><body></body></html>',
+  ].join('\n');
+  const board = (items) => page(composition(items));
 
   {
-    const { ctx, calls } = recordingCtx(() => [LISTING]);
+    const { ctx, calls } = recordingCtx(() => board([item(FIELDS)]));
     const jobs = await provider.fetch(ENTRY, ctx);
     const j = jobs[0];
     jobs.length === 1
       && j.title === 'Principal Strategy Manager'
-      && j.url === 'https://globalcareers-atlassian.icims.com/jobs/25583/principal-strategy-manager/job'
-      && j.company === 'Atlassian'
+      && j.url === 'https://www.atlassian.com/company/careers/details/25583'
+      && j.company === 'ExampleCo'
       && j.location === 'San Francisco - United States - San Francisco, California 94104 United States; Remote'
       && j.externalId === '25583'
-      ? pass('atlassian.fetch() maps title/url/company/collapsed location/externalId')
+      ? pass('atlassian.fetch() maps title/details-page url/company/collapsed location/externalId')
       : fail(`atlassian mapping: ${JSON.stringify(jobs)}`);
 
-    'postedAt' in (j || {})
-      ? fail(`atlassian set postedAt from an edit date: ${j.postedAt}`)
-      : pass('atlassian.fetch() omits postedAt — the feed carries only a last-edited date');
+    const id = j?.listingIdentity;
+    id?.ats_provider === 'atlassian' && id.board_slug === 'atlassian' && id.posting_id === '25583' && Object.keys(id).length === 3
+      ? pass('atlassian.fetch() returns the atlassian/atlassian/<id> listingIdentity')
+      : fail(`atlassian identity: ${JSON.stringify(id)}`);
 
-    calls.length === 1 && calls[0].opts?.redirect === 'error'
-      ? pass('atlassian.fetch() reads the whole board in one request with redirect:"error"')
+    // The same posting reached at a second URL is one listing.
+    const { isOfferSeen, markOfferSeen } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    const seen = new Set();
+    markOfferSeen(j, seen);
+    isOfferSeen({ ...j, url: FIELDS.applyUrl }, seen)
+      ? pass('atlassian: the same posting at its iCIMS URL is already seen')
+      : fail('atlassian: the same posting id at a second URL should be one listing');
+
+    'postedAt' in (j || {})
+      ? fail(`atlassian set postedAt: ${j.postedAt}`)
+      : pass('atlassian.fetch() omits postedAt — the listing carries no publication date');
+
+    calls.length === 1
+      && calls[0].url === 'https://www.atlassian.com/company/careers/all-jobs'
+      && calls[0].opts?.redirect === 'error'
+      ? pass('atlassian.fetch() reads the whole board from the jobs page in one request with redirect:"error"')
       : fail(`atlassian requests: ${JSON.stringify(calls.map((c) => [c.url, c.opts]))}`);
   }
 
-  // A feed that stops being an array is an API change, not an empty board.
+  // The live page writes "&" in titles as the JSON escape \u0026; the title
+  // must come out as plain text.
   {
-    const { ctx } = recordingCtx(() => ({ listings: [LISTING], total: 1 }));
-    let msg = '';
-    await provider.fetch(ENTRY, ctx).catch((e) => { msg = e.message; });
-    /did not return an array/.test(msg) && /listings/.test(msg)
-      ? pass('atlassian.fetch() throws and names the keys it got when the feed shape changes')
-      : fail(`atlassian shape error was ${JSON.stringify(msg)}`);
+    const html = board([item({ ...FIELDS, title: 'Finance Manager, R&D Finance' })]).replace(/&/g, '\\u0026');
+    const { ctx } = recordingCtx(() => html);
+    const jobs = await provider.fetch(ENTRY, ctx);
+    jobs[0]?.title === 'Finance Manager, R&D Finance'
+      ? pass('atlassian.fetch() decodes the \\u0026 escape in titles')
+      : fail(`atlassian escaped title: ${JSON.stringify(jobs[0]?.title)}`);
   }
 
-  // A bare non-object body is the same API change: name its type, never read 0.
-  for (const [label, body] of [['null', null], ['a string', 'maintenance'], ['a number', 0]]) {
-    const { ctx } = recordingCtx(() => body);
+  // A page with no composition, an unparseable one, or one without the
+  // gallery component is a markup change, not an empty board.
+  for (const [label, html, re] of [
+    ['has no composition', '<html><body>Maintenance</body></html>', /_uniformPreloadedComposition/],
+    ['has a truncated composition', `<script>window._uniformPreloadedComposition=${JSON.stringify(composition([])).slice(0, 40)}`, /did not parse/],
+    ['has no careersGallery component', page({ slots: { content: [{ type: 'hero', parameters: {} }] } }), /careersGallery/],
+    ['is not a string', null, /_uniformPreloadedComposition/],
+  ]) {
+    const { ctx } = recordingCtx(() => html);
     let msg = '';
     await provider.fetch(ENTRY, ctx).catch((e) => { msg = e.message; });
-    /did not return an array/.test(msg)
-      ? pass(`atlassian.fetch() throws when the feed body is ${label}`)
-      : fail(`atlassian ${label} body: ${JSON.stringify(msg)}`);
+    re.test(msg)
+      ? pass(`atlassian.fetch() throws when the page ${label}`)
+      : fail(`atlassian page that ${label}: ${JSON.stringify(msg)}`);
+  }
+
+  // A gallery whose data is not an array is the same change: name what arrived.
+  for (const [label, value, re] of [['null', null, /got null/], ['an object', { listings: [] }, /got object/]]) {
+    const { ctx } = recordingCtx(() => board(value));
+    let msg = '';
+    await provider.fetch(ENTRY, ctx).catch((e) => { msg = e.message; });
+    /no listing array/.test(msg) && re.test(msg)
+      ? pass(`atlassian.fetch() throws when the gallery data is ${label}`)
+      : fail(`atlassian gallery data ${label}: ${JSON.stringify(msg)}`);
   }
 
   // An empty board is a legitimate answer and must stay quiet.
   {
-    const { ctx } = recordingCtx(() => []);
+    const { ctx } = recordingCtx(() => board([]));
     const jobs = await provider.fetch(ENTRY, ctx);
     Array.isArray(jobs) && jobs.length === 0
-      ? pass('atlassian.fetch() returns [] for an empty feed without throwing')
-      : fail(`atlassian empty feed: ${JSON.stringify(jobs)}`);
+      ? pass('atlassian.fetch() returns [] for an empty gallery without throwing')
+      : fail(`atlassian empty gallery: ${JSON.stringify(jobs)}`);
   }
 
-  // The posting page wins over the application form; the form is only the
-  // fallback for a row that carries no posting page.
+  // The details page needs a numeric id; without one the iCIMS apply form is
+  // the fallback.
   {
-    const { ctx } = recordingCtx(() => [{ ...LISTING, id: 9, portalJobPost: { id: 9 } }]);
+    const { ctx } = recordingCtx(() => board([item({ ...FIELDS, id: 'abc' }), item({ ...FIELDS, id: undefined, title: 'No id' })]));
     const jobs = await provider.fetch(ENTRY, ctx);
-    jobs[0]?.url === LISTING.applyUrl
-      ? pass('atlassian.fetch() falls back to applyUrl when the row has no posting page')
-      : fail(`atlassian url fallback: ${jobs[0]?.url}`);
+    jobs.length === 2 && jobs.every((j) => j.url === FIELDS.applyUrl) && jobs[0].externalId === 'abc' && !('externalId' in jobs[1])
+      && jobs[0].listingIdentity?.posting_id === 'abc' && !('listingIdentity' in jobs[1])
+      ? pass('atlassian.fetch() falls back to applyUrl when the id is not numeric or missing; no listingIdentity without an id')
+      : fail(`atlassian url fallback: ${JSON.stringify(jobs)}`);
   }
 
-  // A null or primitive row is a malformed listing: skip it, keep the board.
+  // A null, primitive or field-less item is a malformed listing: skip it,
+  // keep the board.
   {
-    const { ctx } = recordingCtx(() => [null, 'x', 7, LISTING]);
+    const { ctx } = recordingCtx(() => board([null, 'x', 7, { sys: { id: 'a' } }, { sys: { id: 'b' }, fields: 'x' }, item(FIELDS)]));
     let jobs = null; let msg = '';
     try { jobs = await provider.fetch(ENTRY, ctx); } catch (e) { msg = e.message; }
-    jobs && jobs.length === 1 && jobs[0].title === LISTING.title
-      ? pass('atlassian.fetch() skips null and primitive feed rows and keeps the valid listing')
-      : fail(`atlassian non-object rows: ${msg || JSON.stringify(jobs)}`);
+    jobs && jobs.length === 1 && jobs[0].title === FIELDS.title
+      ? pass('atlassian.fetch() skips malformed items and keeps the valid listing')
+      : fail(`atlassian malformed items: ${msg || JSON.stringify(jobs)}`);
   }
 
-  // Job.title and Job.url are strings, and url is absolute: a truthy non-string
-  // title, a non-string URL or a relative/non-http one drops that row only.
+  // Job.title and Job.url are strings, and url is absolute: a truthy
+  // non-string title, a non-string URL or a relative/non-http one drops that
+  // row only.
   {
-    const { ctx } = recordingCtx(() => [
-      { ...LISTING, id: 11, title: { text: 'Obj' } },
-      { ...LISTING, id: 12, title: '   ' },
-      { ...LISTING, id: 13, portalJobPost: { portalUrl: 42 }, applyUrl: undefined },
-      { ...LISTING, id: 14, portalJobPost: { portalUrl: '/job/14' }, applyUrl: undefined },
-      { ...LISTING, id: 15, portalJobPost: { portalUrl: 'javascript:alert(1)' }, applyUrl: undefined },
-      { ...LISTING, id: 16, title: 'Fallback', portalJobPost: { portalUrl: '/rel' }, applyUrl: 'https://jobs.atlassian.com/job/16?mode=apply' },
-    ]);
+    const { ctx } = recordingCtx(() => board([
+      item({ ...FIELDS, id: '11', title: { text: 'Obj' } }),
+      item({ ...FIELDS, id: '12', title: '   ' }),
+      item({ ...FIELDS, id: undefined, applyUrl: 42 }),
+      item({ ...FIELDS, id: undefined, applyUrl: '/job/14' }),
+      item({ ...FIELDS, id: undefined, applyUrl: 'javascript:alert(1)' }),
+      item({ ...FIELDS, id: undefined, applyUrl: '' }),
+      item({ ...FIELDS, id: 16, title: 'Kept' }),
+    ]));
     const jobs = await provider.fetch(ENTRY, ctx);
-    jobs.length === 1 && jobs[0].title === 'Fallback' && jobs[0].url === 'https://jobs.atlassian.com/job/16?mode=apply'
-      ? pass('atlassian.fetch() keeps only string titles and absolute http(s) URLs, falling back to applyUrl')
+    jobs.length === 1 && jobs[0].title === 'Kept' && jobs[0].url === 'https://www.atlassian.com/company/careers/details/16'
+      ? pass('atlassian.fetch() keeps only string titles and absolute http(s) URLs')
       : fail(`atlassian title/url validation: ${JSON.stringify(jobs)}`);
-  }
-
-  // Rows missing the fields the scanner contract requires are dropped, not
-  // emitted with empty strings.
-  {
-    const { ctx } = recordingCtx(() => [
-      { ...LISTING, title: '' },
-      { ...LISTING, id: 2, applyUrl: '', portalJobPost: { id: 2 } },
-      { ...LISTING, id: 3, applyUrl: 'https://jobs.atlassian.com/job/3', title: 'Kept' },
-    ]);
-    const jobs = await provider.fetch(ENTRY, ctx);
-    jobs.length === 1 && jobs[0].title === 'Kept'
-      ? pass('atlassian.fetch() drops rows with no title or no apply URL')
-      : fail(`atlassian row filter: ${JSON.stringify(jobs)}`);
   }
 
 } catch (e) {

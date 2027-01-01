@@ -16,7 +16,7 @@ import { CoverageMeter } from "./coverage-meter";
 
 export type StudioReference = { jd: ReactNode; report: ReactNode };
 
-type Loaded = { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; hasBase: boolean; pdfExport?: { ok: false; error: string } | null };
+type Loaded = { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; revision: string; stale: boolean; hasBase: boolean; pdfExport?: { ok: false; error: string } | null };
 type LoadState = { kind: "loading" } | { kind: "error"; reason: string } | { kind: "ready"; data: Loaded };
 type SaveState =
   | { kind: "idle" }
@@ -33,6 +33,7 @@ const REASONS: Record<string, { title: string; body: string }> = {
 
 const STALE = "This CV was regenerated in another tab. Reload the Studio.";
 const KEEPALIVE_BYTES = 60_000;
+const CHANGED = "These edits were changed in another tab, so your latest changes here are not saved. Reload the Studio to continue from the other tab's version.";
 const SAVE_ERRORS: Record<string, string> = { stale: STALE, busy: "This CV is already being saved. Wait for that save to finish." };
 
 export function CvStudio({ n, reference }: { n: string; reference: StudioReference }) {
@@ -108,16 +109,19 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
 
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const send = useCallback(
-    (method: "PUT" | "POST", body: object, keepalive = false) => {
-      const payload = JSON.stringify(body);
-      const bytes = new TextEncoder().encode(payload).length;
-      const start = () =>
-        fetch(`/api/cv-studio/${encodeURIComponent(n)}`, {
+    (method: "PUT" | "POST", body: object | Promise<object>, keepalive = false) => {
+      const post = (ready: object) => {
+        const payload = JSON.stringify(ready);
+        const bytes = new TextEncoder().encode(payload).length;
+        return fetch(`/api/cv-studio/${encodeURIComponent(n)}`, {
           method,
           headers: { "Content-Type": "application/json" },
           body: payload,
           keepalive: keepalive && bytes < KEEPALIVE_BYTES,
         });
+      };
+      // A body that needs an earlier reply still takes its place in line now.
+      const start = () => (body instanceof Promise ? body.then(post) : post(body));
       // A keepalive request is the page-exit flush. It starts now: queued
       // behind an autosave, it might never start before the page is gone.
       // The server drops it if an older PUT from this tab lands after it.
@@ -137,25 +141,35 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
   const postingJsonRef = useRef<string | null>(null);
   const tabRef = useRef(Math.random().toString(36).slice(2, 12));
   const revRef = useRef(0);
+  const revisionRef = useRef(data.revision); // the stored edits this tab last read or wrote
   const [, rerender] = useState(0);
   const showStatus = useCallback(() => rerender((n) => n + 1), []);
+  // The file holds another tab's edits, so nothing on this screen counts as saved, even after an undo.
+  const showChanged = useCallback(() => {
+    autosaveUncertainRef.current = true;
+    setAutosaveError(CHANGED);
+  }, []);
 
+  // Resolves to the server's answer, or to {} when nothing was sent or no answer came.
   const putEdits = useCallback(
-    (payload: StudioEdits, keepalive: boolean) => {
+    async (payload: StudioEdits, keepalive: boolean, always = false): Promise<{ error?: string; revision?: string }> => {
       const serialized = JSON.stringify(payload);
       const inflight = inflightEdits(savingJsonRef.current, postingJsonRef.current, serialized);
-      if (!shouldSendEdits(savedJsonRef.current, serialized, inflight, keepalive, autosaveUncertainRef.current)) return;
+      if (!always && !shouldSendEdits(savedJsonRef.current, serialized, inflight, keepalive, autosaveUncertainRef.current)) return {};
       savingJsonRef.current = serialized;
       showStatus();
       revRef.current += 1;
-      send("PUT", { edits: payload, tab: tabRef.current, rev: revRef.current }, keepalive)
-        .then((r) => {
-          if (savingJsonRef.current !== serialized) return;
+      return send("PUT", { edits: payload, tab: tabRef.current, rev: revRef.current, revision: revisionRef.current }, keepalive)
+        .then(async (r) => {
+          const body = (await r.json().catch(() => ({}))) as { error?: string; revision?: string };
+          if (body.revision) revisionRef.current = body.revision;
+          if (savingJsonRef.current !== serialized) return body;
           savingJsonRef.current = null;
           if (!r.ok) {
-            setAutosaveError(r.status === 409 ? STALE : "Autosave failed. Your latest changes are not saved yet.");
+            if (body.error === "changed") showChanged();
+            else setAutosaveError(SAVE_ERRORS[body.error ?? ""] ?? "Autosave failed. Your latest changes are not saved yet.");
             showStatus();
-            return;
+            return body;
           }
           // The server now holds this payload. If the edits moved on, even back
           // to what was saved before it, send them.
@@ -165,6 +179,7 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
           autosaveUncertainRef.current = false;
           if (latest !== serialized) putEdits(editsRef.current, keepalive);
           showStatus();
+          return body;
         })
         .catch(() => {
           if (savingJsonRef.current === serialized) savingJsonRef.current = null;
@@ -173,9 +188,10 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
           autosaveUncertainRef.current = true;
           setAutosaveError("Autosave failed. Is the dashboard still running?");
           showStatus();
+          return {};
         });
     },
-    [showStatus, send],
+    [showChanged, showStatus, send],
   );
 
   useEffect(() => {
@@ -217,8 +233,9 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
     postingJsonRef.current = serialized;
     try {
       revRef.current += 1;
-      const r = await send("POST", { op: "save", edits: sent, tab: tabRef.current, rev: revRef.current });
-      const body = (await r.json()) as { pdf?: string; indexed?: boolean; warnings?: string[]; error?: string; superseded?: boolean };
+      const r = await send("POST", { op: "save", edits: sent, tab: tabRef.current, rev: revRef.current, revision: revisionRef.current });
+      const body = (await r.json()) as { pdf?: string; indexed?: boolean; warnings?: string[]; error?: string; superseded?: boolean; revision?: string };
+      if (body.revision) revisionRef.current = body.revision;
       const wrote = postWroteEdits(r.status, body.superseded === true, body.error);
       // Drop the in-flight Save for apply before the follow-up PUT. Otherwise
       // the same payload looks like it is already on the wire and is skipped.
@@ -227,6 +244,11 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
         savedJsonRef.current = serialized;
         autosaveUncertainRef.current = false;
         setAutosaveError(null);
+      }
+      if (body.error === "changed") {
+        showChanged();
+        publishStatus({ kind: "idle" });
+        return;
       }
       if (shouldPutAfterPost(wrote, serialized, JSON.stringify(editsRef.current))) putEdits(editsRef.current, false);
       if (body.superseded) {
@@ -251,7 +273,7 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
       if (postingJsonRef.current === serialized) postingJsonRef.current = null;
       publishStatus({ kind: "failed", error: "Saving failed. Is the dashboard still running?" });
     }
-  }, [edits, putEdits, send]);
+  }, [edits, putEdits, send, showChanged]);
 
   useEffect(() => {
     const undoShortcut = (event: KeyboardEvent) => {
@@ -270,22 +292,34 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
     const epoch = statusEpoch.current;
     recordEdit({ type: "reset" });
     setSave({ kind: "idle" });
-    void send("POST", { op: "restore-full-pdf" }).then(async (r) => {
+    // The PDF changes only after the cleared edits are stored, and only while
+    // they are still the stored ones. Another tab's save in between stops it.
+    const cleared = putEdits(editsRef.current, false, true);
+    const restore = cleared.then(({ revision }) => {
+      if (!revision) throw new Error("the cleared edits were not stored");
+      return { op: "restore-full-pdf", tab: tabRef.current, revision };
+    });
+    void send("POST", restore).then(async (r) => {
       if (!ownsStatus(epoch, statusEpoch.current)) return;
+      const body = (await r.json().catch(() => ({}))) as { restored?: boolean; reason?: string; error?: string };
+      if (!ownsStatus(epoch, statusEpoch.current)) return;
+      if (body.error === "changed") {
+        showChanged();
+        return;
+      }
       if (!r.ok) throw new Error("restore-full-pdf failed");
-      const body = (await r.json().catch(() => ({}))) as { restored?: boolean; reason?: string };
-      if (!ownsStatus(epoch, statusEpoch.current)) return;
       if (body.reason === "missing") {
         setSave({ kind: "failed", error: "Reset cleared the preview. Apply still has the shortened PDF, because the full PDF is not on disk." });
         return;
       }
       setPdfRejected(false);
       setSave({ kind: "idle" });
-    }).catch(() => {
-      if (!ownsStatus(epoch, statusEpoch.current)) return;
+    }).catch(async () => {
+      const refused = (await cleared).error === "changed"; // that notice is already up
+      if (refused || !ownsStatus(epoch, statusEpoch.current)) return;
       setSave({ kind: "failed", error: "Reset cleared the preview. Apply may still have the shortened PDF." });
     });
-  }, [recordEdit, send]);
+  }, [putEdits, recordEdit, send, showChanged]);
 
   const changed = doc.sections.flatMap((s) => s.items.flatMap((i) => i.bullets)).filter((b) => b.change !== "same").length;
   const pdfHref = `/api/cv-pdf?n=${encodeURIComponent(data.reportNum)}`;

@@ -20,7 +20,7 @@ import { ROOT, NODE } from './helpers.mjs';
 // exported CAREER_OPS_PROFILE would otherwise put their profile in the prompt.
 function childEnv(dataRoot) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CAREER_OPS_|OLLAMA_)/.test(key)));
-  return { ...env, CAREER_OPS_ROOT: dataRoot, OLLAMA_BASE_URL: 'http://127.0.0.1:9', OLLAMA_NUM_CTX: '32768' };
+  return { ...env, CAREER_OPS_ROOT: dataRoot, OLLAMA_BASE_URL: 'http://127.0.0.1:9', OLLAMA_NUM_CTX: '65536' };
 }
 
 async function runAgainstMock(argsFor) {

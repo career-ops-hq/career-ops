@@ -8,6 +8,7 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
+import { postedDateMs } from './_posted-date.mjs';
 
 const TALEO_HOST_RE = /^[a-z0-9-]+\.taleo\.net$/i;
 const TALEO_BUSINESS_EDITION_HOST = 'tre.taleo.net';
@@ -140,12 +141,6 @@ function parseColumns(row, headings) {
   return { title, location, posted };
 }
 
-function toEpochMs(value) {
-  if (!value) return undefined;
-  const n = Date.parse(value);
-  return Number.isNaN(n) ? undefined : n;
-}
-
 /** @param {any} json @param {{url:URL,section:string}} board @param {string[]} headings @param {string} company */
 export function parseTaleoResponse(json, board, headings, company) {
   if (json == null || Array.isArray(json)) return [];
@@ -172,7 +167,7 @@ export function parseTaleoResponse(json, board, headings, company) {
     detail.searchParams.set('job', String(id));
     detail.searchParams.set('lang', lang);
     const job = { title: parsed.title, url: detail.href, company: company || '', location: parsed.location };
-    const postedAt = toEpochMs(parsed.posted);
+    const postedAt = postedDateMs(parsed.posted);
     if (postedAt !== undefined) job.postedAt = postedAt;
     out.push(job);
   }

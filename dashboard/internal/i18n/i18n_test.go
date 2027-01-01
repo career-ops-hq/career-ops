@@ -160,8 +160,13 @@ func TestRuntimeLanguageManagement(t *testing.T) {
 	}
 
 	ToggleLang()
+	if Current != &Nb || GetLang() != "nb" {
+		t.Errorf("after ToggleLang() from Es, GetLang() = %q; want \"nb\"", GetLang())
+	}
+
+	ToggleLang()
 	if Current != &En || GetLang() != "en" {
-		t.Errorf("after ToggleLang() from Es, GetLang() = %q; want \"en\"", GetLang())
+		t.Errorf("after ToggleLang() from Nb, GetLang() = %q; want \"en\"", GetLang())
 	}
 }
 

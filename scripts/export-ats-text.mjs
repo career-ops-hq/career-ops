@@ -100,7 +100,12 @@ function firstList(primary, fallback) {
 }
 
 function exportSectionKey(title) {
-  const plain = headingTextWithoutLinks(`## ${unwrapPandocLine(title)}`, 2) ?? title;
+  // A trailing colon ("## Kenntnisse:", "## 技能：", "## **Profil:**") is
+  // punctuation, not part of the name the alias table matches whole.
+  const plain = (headingTextWithoutLinks(`## ${unwrapPandocLine(title)}`, 2) ?? title)
+    .trim()
+    .replace(/[:\uFF1A](?=[*_`~]*$)/, '')
+    .trim();
   const alias = aliasSectionKey(plain);
   if (alias) return alias === 'competencies' ? 'skills' : alias;
   if (isExperienceHeading(plain)) return 'experience';

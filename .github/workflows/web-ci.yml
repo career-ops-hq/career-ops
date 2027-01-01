@@ -47,7 +47,12 @@ jobs:
       # informative by design: a red here blocks nothing, it is one more
       # place an advisory gets seen before it ships.
       - run: npm audit --audit-level=high
+      # The apply suites that launch Chrome skip on a machine without it. The
+      # ubuntu-latest image ships it, so here a failed launch is a failure
+      # (tests/required-tools.mjs).
       - run: npm test
+        env:
+          CAREER_OPS_REQUIRE_BROWSER: "1"
       - run: npx tsc --noEmit
       - run: npm run build
       # The tests/lib/*.browser.test.mjs suites skip in `npm test` above: each

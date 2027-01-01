@@ -8,6 +8,30 @@ test('a net annual amount is not read as gross annual pay', () => {
   assert.equal(mid('65.000 EUR netto pro Jahr'), null);
   assert.equal(mid('65.000 EUR brutto pro Jahr'), 65000);
 });
+test('a gross word before any annual marker still reads as annual pay', () => {
+  for (const raw of [
+    '88,000 - 102,000 EUR gross/year',
+    '88,000 - 102,000 EUR gross annual',
+    '88,000 - 102,000 EUR gross p.a.',
+    '88,000 - 102,000 EUR gross per year',
+    '88.000 - 102.000 EUR brutto/Jahr',
+    '88.000 - 102.000 EUR brutto jährlich',
+    '88 000 - 102 000 EUR brut par an',
+    '88 000 - 102 000 EUR brut annuel',
+    '88.000 - 102.000 EUR bruto per jaar',
+    '88.000 - 102.000 EUR bruto al año',
+    '88.000 - 102.000 EUR bruto por ano',
+    '88.000 - 102.000 EUR lordo annuo',
+    '88.000 - 102.000 PLN brutto rocznie',
+  ]) {
+    assert.equal(mid(raw), 95000, raw);
+  }
+  // Net pay and a gross word with no period stay unread.
+  assert.equal(mid('88.000 - 102.000 EUR netto/Jahr'), null);
+  assert.equal(mid('88,000 - 102,000 EUR net annual'), null);
+  assert.equal(mid('4.000 - 5.000 EUR brutto'), null);
+  assert.equal(mid('4.000 - 5.000 EUR brutto/Monat'), null);
+});
 test('a lowercase local currency marker is still a marker', () => {
   assert.equal(mid('ft 800 000'), 800000);
   assert.equal(mid('Ft 800 000'), 800000);

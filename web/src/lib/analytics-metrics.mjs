@@ -2,6 +2,7 @@ import { canonStatus } from "./status-alias.mjs";
 // One definition of "a rate with no denominator is absent", shared with the
 // Progress view rather than copied: web/src/lib/analytics/view-model.mjs.
 import { rateOrNull } from "./analytics/view-model.mjs";
+import { scoreNum } from "./report-sections.mjs";
 
 const STAGE_ORDER = ["TRACKED", "APPLIED", "RESPONDED", "INTERVIEW", "OFFER"];
 const SCORE_BUCKETS = [
@@ -14,8 +15,7 @@ const SCORE_BUCKETS = [
 
 function scoreValue(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
-  const match = String(value ?? "").match(/(\d+(?:\.\d+)?)/);
-  return match ? Number(match[1]) : NaN;
+  return scoreNum(value);
 }
 
 function percentage(part, whole) {
@@ -65,7 +65,7 @@ export function computeProgressMetrics(applications = [], achievements) {
   // Go dashboard. SKIP is not an applied/active stage; do not silently change
   // this denominator into an eligible-to-apply subset.
   const tracked = apps.length;
-  const applied = achievements?.applied ?? count("APPLIED") + count("RESPONDED") + count("ASSESSMENT") + count("INTERVIEW") + count("OFFER") + count("HIRED") + count("REJECTED");
+  const applied = achievements?.applied ?? count("APPLIED") + count("TIMEOUT") + count("OFFLINE") + count("RESPONDED") + count("ASSESSMENT") + count("INTERVIEW") + count("OFFER") + count("HIRED") + count("REJECTED");
   const responded = achievements?.responded ?? count("RESPONDED") + count("ASSESSMENT") + count("INTERVIEW") + count("OFFER") + count("HIRED") + count("REJECTED");
   // Upstream's ledger-aware core helper recovers prior interview/offer stages
   // for applications that are now rejected or discarded.
@@ -290,7 +290,6 @@ export function computeStatsMetrics(applications, profileArchetypes) {
   let locationTotal = 0;
   let seniorityTotal = 0;
   let postedCount = 0;
-  let estimatedCount = 0;
   let scoredCount = 0;
 
   for (const app of apps) {
@@ -321,12 +320,12 @@ export function computeStatsMetrics(applications, profileArchetypes) {
       const tier = score >= 4.5 ? "Elite (≥4.5)" : score >= 4 ? "Strong (4.0–4.4)" : score >= 3.5 ? "Viable (3.5–3.9)" : score >= 3 ? "Moderate (3.0–3.4)" : "Below Bar (<3.0)";
       quality.set(tier, quality.get(tier) + 1);
     }
+    // Only posted pay counts; anything else is no pay value.
     const pay = Number(app?.payMax);
-    if (Number.isFinite(pay) && pay > 0) {
+    if (Number.isFinite(pay) && pay > 0 && String(app?.paySource).toUpperCase() === "POSTED") {
       payValues.push(pay);
       payBands.set(payBand(pay), payBands.get(payBand(pay)) + 1);
-      if (String(app?.paySource).toUpperCase() === "POSTED") postedCount += 1;
-      else if (String(app?.paySource).toLowerCase() === "est") estimatedCount += 1;
+      postedCount += 1;
     }
   }
 
@@ -355,7 +354,6 @@ export function computeStatsMetrics(applications, profileArchetypes) {
     pay: {
       count: payValues.length,
       postedCount,
-      estimatedCount,
       avgPayMax: payValues.length ? payValues.reduce((sum, value) => sum + value, 0) / payValues.length : 0,
       medianPayMax: median(payValues),
       maxPayMax: payValues.length ? Math.max(...payValues) : 0,
