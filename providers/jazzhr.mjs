@@ -33,6 +33,7 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
+import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.applytojob\.com$/i;
 const MAX_JOBS = 1000; // generous cap; a single tenant's board is never this large
@@ -84,10 +85,7 @@ function parseJsonLd(html) {
   const out = [];
   for (const match of String(html).matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
     try {
-      const parsed = JSON.parse(match[1].trim());
-      if (Array.isArray(parsed)) out.push(...parsed);
-      else if (Array.isArray(parsed?.['@graph'])) out.push(...parsed['@graph']);
-      else out.push(parsed);
+      out.push(...flattenJsonLd(JSON.parse(match[1].trim())));
     } catch { /* unrelated analytics JSON */ }
   }
   return out;
@@ -194,7 +192,7 @@ export function parseJazzHRList(html, boardHref, companyName) {
 
 /** @param {string} html @param {any} job */
 export function parseJazzHRDetail(html, job) {
-  const node = parseJsonLd(html).find((item) => item && (item['@type'] === 'JobPosting' || (Array.isArray(item['@type']) && item['@type'].includes('JobPosting'))));
+  const node = parseJsonLd(html).find(isJobPosting);
   if (!node) return job;
   if (!job.title && typeof node.title === 'string') job.title = clean(node.title);
   const description = clean(node.description);
