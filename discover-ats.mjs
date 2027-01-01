@@ -58,6 +58,7 @@ import rippling from './providers/rippling.mjs';
 import joinProvider from './providers/join.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { LEGAL } from './lib/company-legal-forms.mjs';
 import { DEFAULT_SMALL_THRESHOLD, isSmallBoard, smallBoardDetail } from './lib/small-board.mjs';
 import { findBlacklistEntry, loadBlacklist } from './scan.mjs';
 import { BOARD_URL_BUILDERS, OWN_DOMAIN_ATS, SLUG_RE } from './lib/ats-board-url.mjs';
@@ -103,9 +104,9 @@ function readRegistryRows(boardsDir) {
   return registryRowsCache.get(boardsDir);
 }
 
-// Trailing legal forms, stripped so "Acme Labs, Inc." and "Acme Labs" are one
-// name. Same rule as confirm-at-employer.mjs; a substring is never a match.
-const LEGAL = /(?:[\s,]+(?:GmbH(?:\s*&\s*Co\.?\s*KG)?|mbH|AG|SE|KGaA|KG|Inc\.?|Ltd\.?|LLC|B\.V\.|S\.A\.|Holding|Group))+\s*$/i;
+// Trailing legal forms come from lib/company-legal-forms.mjs, the same LEGAL
+// confirm-at-employer.mjs strips, so both keys read "Acme Labs, Inc." as
+// "Acme Labs"; a substring is never a match.
 // The matching key keeps word boundaries and every word that is not a legal
 // suffix: "AB" is not "A B", and a leading "The" is part of the name ("The A B"
 // is not "A B"). normalizeCompany() would drop the separators and the leading
@@ -844,6 +845,21 @@ export async function probeRegistryBoard(company, board, ctx) {
   }
 }
 
+/**
+ * The `--summary` note on a guessed board. A guess is not the registry entry;
+ * when the registry does list the company under its name but that board could
+ * not be confirmed, it says so instead of "not in the employer registry".
+ * @param {{guessed?: boolean, registryBoard?: {careers_url: string, status: string}}} r
+ * @returns {string} empty when the board is not a guess
+ */
+export function guessOwnershipNote(r) {
+  if (!r?.guessed) return '';
+  const board = r.registryBoard;
+  if (!board) return 'guess — not in the employer registry; verify ownership';
+  const what = board.status === 'empty' ? 'lists no open jobs today' : 'did not answer';
+  return `guess — the employer registry lists ${board.careers_url}, which ${what}; verify ownership`;
+}
+
 /** One registry board as the JSON report lists it. */
 function registryBoardReport(board, result) {
   return {
@@ -887,9 +903,11 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
   const allRegistryMatches = registryBoards(company.name, boardsDir ? { boardsDir } : {});
   const allowedAts = new Set(vendors.map((v) => VENDORS[v]?.id).filter(Boolean));
   if (includeWorkday) allowedAts.add('workday');
-  const registryMatches = allRegistrySystems
-    ? allRegistryMatches
-    : allRegistryMatches.filter((b) => allowedAts.has(b.ats));
+  // includeWorkday: false means no Workday probe at all — the registry included.
+  // allRegistrySystems only widens the match to the other systems a restricted
+  // --vendors run would skip; it does not re-enable Workday.
+  const registryMatches = allRegistryMatches.filter((b) =>
+    (allRegistrySystems || allowedAts.has(b.ats)) && (includeWorkday || b.ats !== 'workday'));
   let registryAttempt = null;
   if (registryMatches.length > 1) {
     const checked = await Promise.all(registryMatches.map(async (board) => {
@@ -936,6 +954,10 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
         guessed: true,
         registryChecked: true,
       };
+      // A registry board that matched the name but could not be confirmed: the
+      // board below is still a guess, yet "not in the employer registry" would
+      // be false about this company, so record what that board answered.
+      if (registryAttempt) resolved.registryBoard = registryBoardReport(registryAttempt.board, registryAttempt.result);
       if (cfg.api) resolved.api = cfg.api(candidate.slug);
       return { resolved };
     }
@@ -1181,7 +1203,7 @@ function printSummary({ resolved, unresolved, duplicates, blacklisted = [] }) {
     for (const r of resolved) {
       console.log('  ' + String(r.name).substring(0, 22).padEnd(24)
         + String(r.vendor).padEnd(12) + String(r.jobCount).padEnd(7) + r.careers_url
-        + (r.guessed ? `  [guess — not in the employer registry; verify ownership]` : '')
+        + (r.guessed ? `  [${guessOwnershipNote(r)}]` : '')
         + (r.smallBoard ? `  [small board — verify ownership]` : ''));
     }
     console.log('');

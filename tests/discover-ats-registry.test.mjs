@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { registryBoards, resolveCompany, probeRegistryBoard } from '../discover-ats.mjs';
+import { registryBoards, resolveCompany, probeRegistryBoard, guessOwnershipNote } from '../discover-ats.mjs';
 
 const boardsDir = mkdtempSync(join(tmpdir(), 'discover-registry-'));
 process.on('exit', () => rmSync(boardsDir, { recursive: true, force: true }));
@@ -35,6 +35,7 @@ shard('greenhouse', 't', [
   row('greenhouse', 'twinco-two', 'https://job-boards.greenhouse.io/twinco-two', 'Twin Co'),
 ]);
 shard('paylocity', 'r', [row('paylocity', 'restricted-co', 'https://recruiting.paylocity.com/Recruiting/Jobs/All/restricted-co', 'Restricted Co')]);
+shard('workday', 'w', [row('workday', 'wdco/wd1/External', 'https://wdco.wd1.myworkdayjobs.com/External', 'Workday Co')]);
 
 // A fake HTTP context: only the listed needles answer; everything else is a 404.
 function fakeCtx(answers = {}) {
@@ -120,6 +121,11 @@ test('resolveCompany: a registry board that is empty is not treated as live', as
   assert.equal(result.resolved.source, 'guess');
   assert.equal(result.resolved.guessed, true);
   assert.equal(result.resolved.careers_url, 'https://job-boards.greenhouse.io/registry-only-co');
+  // The registry does list the company; its board is empty, not missing.
+  assert.equal(result.resolved.registryBoard.careers_url, 'https://job-boards.greenhouse.io/registryonly');
+  assert.equal(result.resolved.registryBoard.status, 'empty');
+  assert.equal(guessOwnershipNote(result.resolved),
+    'guess — the employer registry lists https://job-boards.greenhouse.io/registryonly, which lists no open jobs today; verify ownership');
 });
 
 test('resolveCompany: an unconfirmed registry board is reported when no guess resolves', async () => {
@@ -131,6 +137,32 @@ test('resolveCompany: an unconfirmed registry board is reported when no guess re
   assert.equal(result.unresolved.registryBoards[0].careers_url, 'https://job-boards.greenhouse.io/registryonly');
   assert.equal(result.unresolved.registryBoards[0].status, 'error');
   assert.match(result.unresolved.registryBoards[0].error, /404/);
+});
+
+// ── The guess note says what the registry board answered ───────────────
+test('a guess names the registry board that did not answer instead of saying the registry has no row', async () => {
+  const { ctx } = fakeCtx({ '/v1/boards/registry-only-co/jobs': ghJobs('registry-only-co') });
+  const result = await resolveCompany({ name: 'Registry Only Co' }, { boardsDir, ctx, includeWorkday: false, vendors: ['gh'] });
+  assert.equal(result.resolved.source, 'guess');
+  assert.equal(result.resolved.registryBoard.careers_url, 'https://job-boards.greenhouse.io/registryonly');
+  assert.equal(result.resolved.registryBoard.status, 'error');
+  assert.equal(guessOwnershipNote(result.resolved),
+    'guess — the employer registry lists https://job-boards.greenhouse.io/registryonly, which did not answer; verify ownership');
+  // A company the registry really does not list keeps the plain sentence.
+  assert.equal(guessOwnershipNote({ guessed: true }), 'guess — not in the employer registry; verify ownership');
+  // A registry board or a hint is not a guess and carries no note.
+  assert.equal(guessOwnershipNote({ guessed: false }), '');
+});
+
+// ── includeWorkday:false covers the registry too ────────────────────────
+test('resolveCompany: includeWorkday:false never probes a Workday registry board', async () => {
+  const { ctx, requested } = fakeCtx({});
+  // allRegistrySystems stays at its default (true), so only includeWorkday
+  // stands between this company and a Workday probe.
+  const result = await resolveCompany({ name: 'Workday Co' }, { boardsDir, ctx, includeWorkday: false, vendors: ['gh'] });
+  assert.equal(requested.some((u) => u.includes('myworkdayjobs')), false, requested.join('\n'));
+  assert.equal(result.resolved, undefined);
+  assert.equal(result.unresolved.registryBoards, undefined, 'the Workday board was not tried, so it is not reported');
 });
 
 // ── Several boards matching ────────────────────────────────────────────

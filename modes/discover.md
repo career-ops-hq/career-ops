@@ -15,10 +15,12 @@ being silently dropped.
 slug). **Workday** is different: its board lives at
 `<tenant>.<instance>.myworkdayjobs.com/<site>`, and the site name is not
 derivable from a name (e.g. `NVIDIAExternalCareerSite` vs `External_Career_Site`).
-So Workday resolves from a **hint** the user supplies — a full careers URL, or
-`{tenant, site}` coordinates — which discover-ats then confirms live and adds. If
-only the instance (`wd5`, `wd12`, …) is missing, it is auto-probed from a small
-common-instance list.
+So Workday resolves from an **exact name match in the employer registry**
+(`employers/boards`, confirmed live like any other registry board) or from a
+**hint** the user supplies — a full careers URL, or `{tenant, site}` coordinates
+— which discover-ats then confirms live and adds. If only the instance (`wd5`,
+`wd12`, …) is missing, it is auto-probed from a small common-instance list. A
+site name is never guessed from the company name.
 
 This generalizes a one-off "which of these companies can I scan?" probe into a
 reusable tool that feeds the scanner.
@@ -123,7 +125,7 @@ Parse the JSON envelope:
 | Key | Contents |
 |-----|----------|
 | `metadata` | Counts (`resolved`, `unresolved`, `duplicatesSkipped`, `blacklistedSkipped`, `fresh`, `freshWritten`), `written` flag, `previewOnly`, `portalsPath`, `warnings` |
-| `resolved` | Per company: `name`, `vendor`, `slug`, `careers_url`, `api` (Greenhouse guessed boards only), `provider` (Workday or an own-domain system), `jobCount`, `source` (`registry`, `guess` or `hint`), `guessed` (`true` for a board guessed from the name), `registryChecked`, and `smallBoard: true` on a board at or under the small-board threshold |
+| `resolved` | Per company: `name`, `vendor`, `slug`, `careers_url`, `api` (Greenhouse guessed boards only), `provider` (Workday or an own-domain system), `jobCount`, `source` (`registry`, `guess` or `hint`), `guessed` (`true` for a board guessed from the name), `registryChecked`, `registryBoard` (on a guess: the registry board that matched the name but could not be confirmed), and `smallBoard: true` on a board at or under the small-board threshold |
 | `unresolved` | Per company: `name`, `triedVendors`, `reason`, `registryChecked`, and (when present) `registryBoards` (each registry board matching the name, with `status`: `live`, `empty` or `error`, and `jobCount` or `error`), `emptyBoards`, `errors`, `skippedUnsafeSlug`, `unsupportedSlugShape`, `website` |
 | `blacklisted` | Per company skipped for `data/blacklist.md`: `name`, `entry` (the matching blacklist company), `reason` |
 | `pendingEntries` | The rendered YAML block — present whenever nothing was written (i.e. on a preview run, the default) so the user can paste it manually |
@@ -195,9 +197,11 @@ When the user wants other career-ops users to find a company too
 - **Registry before guesses:** check `employers/boards` for an exact name match
   and confirm the board live before probing slug vendors; list several matches
   instead of picking one, and mark guessed boards `guessed: true`.
-- **Workday needs a hint, never a guess:** resolve Workday only from a
+- **Workday needs a hint or a registry entry, never a guess:** resolve Workday
+  from an exact name match in `employers/boards` (confirmed live) or from a
   user-supplied URL or `{tenant, site}` — never brute-force site names. The
-  instance (and only the instance) may be auto-probed from a bounded list.
+  instance (and only the instance) may be auto-probed from a bounded list, and
+  only when a hint leaves it out.
 - **portals.yml is user-layer — never auto-written:** the run is preview-only by
   default and touches nothing; only an explicit `--write` appends entries (via a
   comment-preserving, atomic text splice). Show the user the preview and let them
