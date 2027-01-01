@@ -51,11 +51,13 @@ function fixture(t) {
     assert.equal(r.status, 0, `merge-tracker failed:\n${r.stdout}\n${r.stderr}`);
   };
   const verify = () => spawnSync(NODE, [join(ROOT, 'verify-pipeline.mjs'), '--no-hints'], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
-  const addTsv = (row) => writeFileSync(join(additions, '1.tsv'), `${TSV_HEADER}\n${row}\n`, 'utf8');
+  const addTsv = (row, { location = false } = {}) =>
+    writeFileSync(join(additions, '1.tsv'), `${TSV_HEADER}${location ? '\tlocation' : ''}\n${row}\n`, 'utf8');
   return { tracker, merge, verify, addTsv };
 }
 
 const row = (over = {}) => {
+  const { location, ...rest } = over;
   const f = {
     num: '2',
     date: '2026-01-01',
@@ -68,9 +70,11 @@ const row = (over = {}) => {
     report: '-',
     notes: 'agency was not confirmed',
     url: 'https://jobs.example.test/agency-skip',
-    ...over,
+    ...rest,
   };
-  return [f.num, f.date, f.company, f.via, f.role, f.status, f.score, f.pdf, f.report, f.notes, f.url].join('\t');
+  const cells = [f.num, f.date, f.company, f.via, f.role, f.status, f.score, f.pdf, f.report, f.notes, f.url];
+  if (location !== undefined) cells.push(location);
+  return cells.join('\t');
 };
 
 test('a merged unconfirmed-agency SKIP row with Company ? and no Via passes verification', (t) => {
@@ -107,4 +111,19 @@ test('control: a SKIP ? row with no Via but a different note still fails', (t) =
   const out = `${r.stdout}\n${r.stderr}`;
   assert.equal(r.status, 1, `verify-pipeline should have failed the SKIP row with another note:\n${out}`);
   assert.match(out, /#2: unknown employer \(\?\) with no Via channel/);
+});
+
+test('a SKIP row with a TSV location and no tracker Location column passes verification', (t) => {
+  const fx = fixture(t);
+  fx.addTsv(row({ location: 'Remote' }), { location: true });
+  fx.merge();
+  const merged = readFileSync(fx.tracker, 'utf8');
+  assert.ok(
+    merged.includes('| 2 | 2026-01-01 | ? | — | Staff Engineer | N/A | SKIP | ❌ | - | agency was not confirmed; Location: Remote |'),
+    `the merged SKIP row was not written as expected:\n${merged}`,
+  );
+  const r = fx.verify();
+  const out = `${r.stdout}\n${r.stderr}`;
+  assert.equal(r.status, 0, `verify-pipeline failed on the location-carrying skip row:\n${out}`);
+  assert.doesNotMatch(out, /unknown employer/);
 });
