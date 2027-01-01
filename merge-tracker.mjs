@@ -393,9 +393,13 @@ function isLinkableDestination(href) {
 }
 
 /**
- * The `local:jds/…` reference a pasted job description's report leaves in
- * Notes (`; JD: local:jds/{file}.md`, written by web/src/lib/report-persist.mjs),
- * or null when there is none.
+ * The `local:jds/…` reference that identifies a pasted job description. A
+ * writer-owned clause leads Notes (`JD: local:jds/{file}.md; …`, written by
+ * web/src/lib/report-persist.mjs for a dealbreaker SKIP row); older rows keep
+ * it among the notes (`; JD: local:jds/{file}.md`). Quoted evidence a
+ * dealbreaker stop copies from the posting (`Dealbreaker: "rule" vs "JD:
+ * local:jds/other.md has details."`) is never posting identity, so a
+ * reference inside double quotes is ignored. Null when there is none.
  *
  * @param {string} notes
  * @returns {string|null}
@@ -403,7 +407,20 @@ function isLinkableDestination(href) {
 function jdReferenceNote(notes) {
   // The name ends in .md or .txt. A period after it is mergeNotes() closing the
   // clause (`JD: local:jds/a.md. Re-eval …`), not part of the name.
-  const m = String(notes ?? '').match(/(?:^|[;\s])JD:\s*(local:jds\/[^\s;|]+?\.(?:md|txt))(?=\.?(?:[\s;|]|$))/);
+  const text = String(notes ?? '');
+  // The leading writer-owned clause wins.
+  const lead = text.match(/^[;\s]*JD:\s*(local:jds\/[^\s;|]+?\.(?:md|txt))(?=\.?(?:[\s;|]|$))/);
+  if (lead) return lead[1];
+  // Legacy rows keep the clause among the notes. Read the cell with double-quoted
+  // spans blanked, so a `JD:` reference quoted in the rule or JD sentence of a
+  // dealbreaker stop cannot pass for it.
+  let outside = '';
+  let quoted = false;
+  for (const ch of text) {
+    if (ch === '"') { quoted = !quoted; outside += ' '; continue; }
+    outside += quoted ? ' ' : ch;
+  }
+  const m = outside.match(/(?:^|[;\s])JD:\s*(local:jds\/[^\s;|]+?\.(?:md|txt))(?=\.?(?:[\s;|]|$))/);
   return m ? m[1] : null;
 }
 

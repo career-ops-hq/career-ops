@@ -138,7 +138,7 @@ test("the SKIP row builder writes the headless shape, including a pasted JD refe
     rule: "No on-site roles", jdLine: "On site five days.", url: "", jdReference: "local:jds/x.md",
   });
   assert.doesNotMatch(pasted, /\turl\n/);
-  assert.match(pasted, /Dealbreaker: "No on-site roles" vs "On site five days\."; JD: local:jds\/x\.md/);
+  assert.match(pasted, /JD: local:jds\/x\.md; Dealbreaker: "No on-site roles" vs "On site five days\."/);
 });
 
 test("a dealbreaker stop writes the SKIP row, and evaluating it anyway updates that row only", async () => {
@@ -236,7 +236,7 @@ test("a dealbreaker stop from a pasted JD updates the same row on a nine-column 
       assert.equal(stopped.ok, true, stopped.error);
       let rows = trackerRows(dir);
       assert.equal(rows.length, 1, "one SKIP row is in the tracker");
-      assert.ok(rows[0].includes(`; JD: ${JD_REF}`), rows[0]);
+      assert.ok(rows[0].includes(`JD: ${JD_REF}; Dealbreaker:`), rows[0]);
 
       // The re-run names the company and the role differently; the JD reference
       // is what identifies the posting, so the SKIP row is still the one updated.
@@ -251,6 +251,56 @@ test("a dealbreaker stop from a pasted JD updates the same row on a nine-column 
       assert.ok(rows[0].includes(`[${saved.num}](../reports/${saved.reportFile})`), rows[0]);
       assert.ok(rows[0].includes("Dealbreaker:"), "the original SKIP reason stays in the notes");
       assert.ok(existsSync(join(dir, "reports", saved.reportFile)), "the report was written");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a quoted JD reference in the JD sentence is not the SKIP row's posting identity", async () => {
+  const REAL = "local:jds/fabrikam-product-designer.md";
+  const OTHER = "local:jds/other-company-designer.md";
+  const dir = workspace(HEADER_NINE);
+  try {
+    await withRoot(dir, async () => {
+      const stopped = await persistDealbreakerSkip({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        url: REAL, today: "2027-01-01", company: "Fabrikam", role: "Product Designer",
+        rule: "No fully on-site roles",
+        jdLine: `On site. JD: ${OTHER} has details.`,
+      });
+      assert.equal(stopped.ok, true, stopped.error);
+      let rows = trackerRows(dir);
+      assert.equal(rows.length, 1, "one SKIP row is in the tracker");
+      const notesCell = rows[0].split('|').map((cell) => cell.trim()).at(-2);
+      assert.ok(notesCell.startsWith(`JD: ${REAL}; Dealbreaker: "No fully on-site roles" vs "On site. JD: ${OTHER} has details."`), notesCell);
+
+      // The reference quoted in the JD sentence is another posting: its
+      // evaluation adds its own row and never selects or overwrites the SKIP
+      // row, even under another company name.
+      const quoted = await persistEvaluation({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        markdown: evaluationMarkdown("OtherCo", "Product Designer"), url: OTHER, today: "2027-01-02",
+      });
+      assert.equal(quoted.ok, true, quoted.error);
+      rows = trackerRows(dir);
+      assert.equal(rows.length, 2, rows.join("\n"));
+      const skipped = rows.find((row) => row.includes("Dealbreaker:"));
+      assert.ok(skipped.includes(`JD: ${REAL};`), skipped);
+      assert.match(skipped, /\| N\/A \| SKIP \|/, "the SKIP row keeps its stop");
+      assert.ok(!skipped.includes("4.2/5"), "the quoted reference did not overwrite the SKIP row");
+
+      // Evaluating the pasted JD the stop named updates its SKIP row.
+      const saved = await persistEvaluation({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        markdown: evaluationMarkdown("Fabrikam Labs", "Senior Product Designer"), url: REAL, today: "2027-01-02",
+      });
+      assert.equal(saved.ok, true, saved.error);
+      rows = trackerRows(dir);
+      assert.equal(rows.length, 2, "evaluating the real JD updates the SKIP row and adds no row");
+      const updated = rows.find((row) => row.includes("Dealbreaker:"));
+      assert.ok(updated.includes(`JD: ${REAL};`), updated);
+      assert.match(updated, /\| 4\.2\/5 \| SKIP \|/);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

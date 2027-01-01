@@ -207,7 +207,11 @@ export function trackerTsvLine({ num, today, company, role, score, reportFile, n
 export function dealbreakerSkipTsv({ num, today, company, role, rule, jdLine, url, jdReference }) {
   const clean = (value) => String(value ?? "").replace(/[\t\r\n]+/g, " ").trim();
   const labels = ["num", "date", "company", "role", "status", "score", "pdf", "report", "notes"];
-  const notes = `Dealbreaker: "${clean(rule)}" vs "${clean(jdLine)}"` + (jdReference ? `; JD: ${jdReference}` : "");
+  // The writer-owned JD reference leads the cell, ahead of the quoted rule and
+  // JD sentence: quoted evidence copied from the posting can itself mention a
+  // `JD: local:jds/…` reference, and posting identity must never come from it.
+  const notes = (jdReference ? `JD: ${jdReference}; ` : "")
+    + `Dealbreaker: "${clean(rule)}" vs "${clean(jdLine)}"`;
   const fields = [num, today, clean(company), clean(role), "SKIP", "N/A", "❌", "-", notes];
   if (url) {
     labels.push("url");
