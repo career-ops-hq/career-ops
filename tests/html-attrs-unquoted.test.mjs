@@ -34,3 +34,19 @@ test('an unquoted value stops before a closing slash and leaves later attributes
     type: 'application/rss+xml/',
   });
 });
+
+test('keeps = and backticks inside an unquoted value and reads query-string URLs whole', () => {
+  assert.deepEqual(attrsOf('<a href=/jobs?id=123&href=y>'), {
+    href: '/jobs?id=123&href=y',
+  });
+  assert.deepEqual(attrsOf('<a title=a`b href=/x>'), {
+    title: 'a`b',
+    href: '/x',
+  });
+});
+
+test('an unterminated quoted value consumes the rest of the tag without reading attributes inside it', () => {
+  assert.deepEqual(attrsOf('<link href="/real" data=" href=/wrong>'), {
+    href: '/real',
+  });
+});
