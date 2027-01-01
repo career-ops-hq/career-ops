@@ -1,0 +1,102 @@
+name: pally-verify
+on:
+  push:
+    paths:
+      - '.github/workflows/pally-verify.yml'
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Apply patch
+        run: |
+          python3 - <<'PY'
+          import pathlib
+
+          lib = pathlib.Path('lib/jd-page-fetch.mjs')
+          src = lib.read_text(encoding='utf-8')
+
+          def rep(old, new):
+              global src
+              assert src.count(old) == 1, 'expected one match: ' + old[:60]
+              src = src.replace(old, new, 1)
+
+          rep("/** Stable form of a JSON value: object keys sorted at every depth, strings whitespace-collapsed. */",
+              "/** Stable form of a JSON value: object keys sorted at every depth, strings whitespace-collapsed. Sets state.truncated when a value is cut at the depth cap. */")
+          rep("function canon(v, depth = 0) {", "function canon(v, depth = 0, state = null) {")
+          rep("  if (depth > MAX_CANON_DEPTH) return null;",
+              "  if (depth > MAX_CANON_DEPTH) {\n    if (state) state.truncated = true;\n    return null;\n  }")
+          rep("  if (Array.isArray(v)) return v.map((item) => canon(item, depth + 1));",
+              "  if (Array.isArray(v)) return v.map((item) => canon(item, depth + 1, state));")
+          rep("  if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k], depth + 1)]));",
+              "  if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k], depth + 1, state)]));")
+          rep("  let distinctLd;",
+              "  let distinctLd;\n  const canonState = { truncated: false };")
+          rep("node.jobLocation ?? ''")))).size;",
+              "node.jobLocation ?? ''], 0, canonState)))).size;")
+          rep("  if (distinctLd > 1) return { found: null, ambiguous: true };",
+              "  if (distinctLd > 1) return { found: null, ambiguous: true };\n  // A value cut at the depth cap became null, so two postings differing only below the cap would\n  // look identical. With more than one posting, truncated fields cannot dedupe them: the page\n  // proves nothing. A single deeply nested posting is still one posting and keeps its behavior.\n  if (postings.length > 1 && canonState.truncated) return { found: null, ambiguous: true };")
+
+          lib.write_text(src, encoding='utf-8')
+          PY
+          cat >> tests/jd-page-fetch-jsonld-type.test.mjs <<'EOF'
+
+          test('two postings differing only below the canonicalization depth cap are ambiguous, not deduplicated', () => {
+            const deepOrg = (name) => {
+              let org = { name };
+              for (let i = 0; i < 40; i += 1) org = { parentOrganization: org };
+              return org;
+            };
+            const expired = posting({ hiringOrganization: deepOrg('Old Co'), validThrough: '2020-01-01T00:00:00Z' });
+            const live = posting({ hiringOrganization: deepOrg('New Co'), validThrough: '2099-01-01T00:00:00Z' });
+            const html = page(expired, [live]);
+            const res = inspectPage(html, NOW, 'https://careers.example.com/job/1');
+            assert.equal(res.ambiguous, true);
+            assert.equal(res.found, null);
+            assert.equal(jdFromPageHtml(html, NOW), null);
+            assert.equal(pageClosureEvidence(html, 'https://careers.example.com/job/1'), null);
+          });
+
+          test('a single posting with deeply nested fields keeps its closure evidence', () => {
+            const deepOrg = (name) => {
+              let org = { name };
+              for (let i = 0; i < 40; i += 1) org = { parentOrganization: org };
+              return org;
+            };
+            const html = page(posting({ hiringOrganization: deepOrg('Old Co'), validThrough: '2020-01-01T00:00:00Z' }));
+            const res = inspectPage(html, NOW, 'https://careers.example.com/job/1');
+            assert.equal(res.ambiguous, false);
+            assert.equal(res.found?.closed, true);
+            assert.match(pageClosureEvidence(html, 'https://careers.example.com/job/1') ?? '', /validThrough 2020-01-01/);
+          });
+          EOF
+      - name: Baseline (unpatched) must fail
+        run: |
+          cp lib/jd-page-fetch.mjs /tmp/patched-jd-page-fetch.mjs
+          git show HEAD~1:lib/jd-page-fetch.mjs > lib/jd-page-fetch.mjs
+          if node --test tests/jd-page-fetch-jsonld-type.test.mjs; then
+            echo "baseline unexpectedly passed"
+            exit 1
+          fi
+          echo "baseline failed as expected"
+          cp /tmp/patched-jd-page-fetch.mjs lib/jd-page-fetch.mjs
+      - name: Patched tests must pass
+        run: |
+          node --check lib/jd-page-fetch.mjs
+          node --test tests/jd-page-fetch-jsonld-type.test.mjs tests/jd-page-fetch.test.mjs
+      - name: Commit and push fix
+        run: |
+          git config user.name "adityajai119"
+          git config user.email "139571373+adityajai119@users.noreply.github.com"
+          git add lib/jd-page-fetch.mjs tests/jd-page-fetch-jsonld-type.test.mjs
+          git commit -m "fix(jd-page-fetch): treat truncated canonical postings as ambiguous"
+          git push origin HEAD:refs/heads/fix/jd-page-fetch-jsonld-type
