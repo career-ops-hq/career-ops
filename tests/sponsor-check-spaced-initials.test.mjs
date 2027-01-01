@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRegisterIndex, lookupSponsor, parseRegister } from '../sponsor-check.mjs';
 
-const NAMES = ['J D Sports Fashion PLC', 'AS SPORTS LTD', 'The Sports Consultancy Ltd', 'JPMorgan Chase Bank, National Association', 'Morgan Group Associates Ltd', 'A.G. Barr PLC'];
+const NAMES = ['J D Sports Fashion PLC', 'AS SPORTS LTD', 'The Sports Consultancy Ltd', 'JPMorgan Chase Bank, National Association', 'Morgan Group Associates Ltd', 'Morgan & Morgan Ltd', 'A.G. Barr PLC'];
 const csv = ['Organisation Name,Town/City,County,Type & Rating,Route',
   ...NAMES.map((name) => `${JSON.stringify(name)},London,,Worker (A rating),Skilled Worker`)].join('\n');
 const index = buildRegisterIndex(parseRegister(csv).organisations);

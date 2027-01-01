@@ -742,7 +742,7 @@ export function lookupSponsor(index, company) {
       // A row that opens with the query, spaced differently, has all of them.
       sharedWords: leadingIds.has(id)
         ? queryTokens.size
-        : index.tokensById[id].distinctive.filter((t) => queryTokens.has(t)).length,
+        : new Set(index.tokensById[id].distinctive.filter((t) => queryTokens.has(t))).size,
       // Which direction the containment runs tells the reader what they are
       // looking at: a longer register name (likely the same employer's legal
       // entity) or a shorter one (likely a different, broader organisation).
