@@ -1008,12 +1008,14 @@ export function rememberFact(fact: string): "ok" | "deduped" | "error" {
     if (block) {
       // Trimmed on both sides: a CRLF file or an editor may change line ends.
       if (md.slice(block.start, block.end).split("\n").some((line) => line.trim() === note.trim())) return "deduped";
-      atomicWrite(p, md.slice(0, block.end) + `${note}\n` + md.slice(block.end));
+      // Follow a linked modes/_profile.md so the save updates the shared file
+      // instead of replacing the link with a regular copy.
+      atomicWrite(resolveUserFileWriteTarget(p), md.slice(0, block.end) + `${note}\n` + md.slice(block.end));
       return "ok";
     }
     const section = `\n\n## Notes from the web assistant\n${NOTES_START}\n${note}\n${NOTES_END}\n`;
     const base = md.trim() ? md.replace(/\n*$/, "\n") : "# Profile customization\n";
-    atomicWrite(p, base + section);
+    atomicWrite(resolveUserFileWriteTarget(p), base + section);
     return "ok";
   } catch {
     return "error";
