@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyAtsComp, backfillReports } from '../backfill-comp.mjs';
+import { releaseOrWarn } from '../lib/dir-lock.mjs';
+import { acquireReportLock } from '../lib/report-lock.mjs';
 
 function report(summary) {
   return ['# Evaluation: Fixture', '', '## Machine Summary', '', '```yaml', ...summary, '```', ''].join('\n');
@@ -23,19 +25,19 @@ const POSTED = report([
 ]);
 const UNPOSTED = report(['company: Contoso Staffing', 'role: Analyst', 'advertised_comp: "Not stated"']);
 
-function withDir(fn) {
+async function withDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'backfill-comp-'));
   try {
-    return fn(dir);
+    return await fn(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-test('dry run reports the change and leaves every report untouched', () => {
-  withDir((dir) => {
+test('dry run reports the change and leaves every report untouched', async () => {
+  await withDir(async (dir) => {
     writeFileSync(join(dir, '001-northwind.md'), POSTED);
-    const { counts } = backfillReports(dir);
+    const { counts } = await backfillReports(dir);
     assert.equal(counts.parsed, 1);
     assert.equal(counts.would_change, 1);
     assert.equal(counts.written, 0);
@@ -43,10 +45,10 @@ test('dry run reports the change and leaves every report untouched', () => {
   });
 });
 
-test('--apply writes the posted range as a jd_stated record', () => {
-  withDir((dir) => {
+test('--apply writes the posted range as a jd_stated record', async () => {
+  await withDir(async (dir) => {
     writeFileSync(join(dir, '001-northwind.md'), POSTED);
-    const { counts } = backfillReports(dir, { apply: true });
+    const { counts } = await backfillReports(dir, { apply: true });
     assert.equal(counts.written, 1);
     const out = readFileSync(join(dir, '001-northwind.md'), 'utf8');
     assert.match(out, /comp_min: 180000/);
@@ -55,47 +57,47 @@ test('--apply writes the posted range as a jd_stated record', () => {
   });
 });
 
-test('an ambiguous report is rejected: counted and never written', () => {
-  withDir((dir) => {
+test('an ambiguous report is rejected: counted and never written', async () => {
+  await withDir(async (dir) => {
     writeFileSync(join(dir, '002-contoso.md'), UNPOSTED);
-    const { counts } = backfillReports(dir, { apply: true });
+    const { counts } = await backfillReports(dir, { apply: true });
     assert.equal(counts.ambiguous, 1);
     assert.equal(counts.written, 0);
     assert.equal(readFileSync(join(dir, '002-contoso.md'), 'utf8'), UNPOSTED);
   });
 });
 
-test('an ATS figure is kept out when the report already has a posted range', () => {
-  withDir((dir) => {
+test('an ATS figure is kept out when the report already has a posted range', async () => {
+  await withDir(async (dir) => {
     const path = join(dir, '001-northwind.md');
     writeFileSync(path, POSTED);
-    backfillReports(dir, { apply: true });
-    const r = applyAtsComp(path, '90000-100000 USD', { apply: true });
+    await backfillReports(dir, { apply: true });
+    const r = await applyAtsComp(path, '90000-100000 USD', { apply: true });
     assert.equal(r.status, 'kept');
     assert.match(readFileSync(path, 'utf8'), /comp_min: 180000/);
   });
 });
 
-test('an ATS figure never replaces pay the report text states', () => {
-  withDir((dir) => {
+test('an ATS figure never replaces pay the report text states', async () => {
+  await withDir(async (dir) => {
     const path = join(dir, '001-northwind.md');
     writeFileSync(path, POSTED);
-    assert.equal(applyAtsComp(path, '90000-100000 USD', { apply: true }).status, 'kept');
+    assert.equal((await applyAtsComp(path, '90000-100000 USD', { apply: true })).status, 'kept');
     assert.equal(readFileSync(path, 'utf8'), POSTED);
   });
 });
 
-test('--apply keeps a private report private', { skip: process.platform === 'win32' }, () => {
+test('--apply keeps a private report private', { skip: process.platform === 'win32' }, async () => {
   const umask = process.umask(0o022);
   try {
-    withDir((dir) => {
+    await withDir(async (dir) => {
       const posted = join(dir, '001-northwind.md');
       writeFileSync(posted, POSTED, { mode: 0o600 });
-      backfillReports(dir, { apply: true });
+      await backfillReports(dir, { apply: true });
       assert.equal(statSync(posted).mode & 0o777, 0o600);
       const path = join(dir, '003-contoso.md');
       writeFileSync(path, report(['company: Contoso Staffing', 'role: Analyst', 'comp_source: none']), { mode: 0o600 });
-      assert.equal(applyAtsComp(path, '90000-100000 USD', { apply: true }).status, 'written');
+      assert.equal((await applyAtsComp(path, '90000-100000 USD', { apply: true })).status, 'written');
       assert.equal(statSync(path).mode & 0o777, 0o600);
     });
   } finally {
@@ -103,8 +105,8 @@ test('--apply keeps a private report private', { skip: process.platform === 'win
   }
 });
 
-test('--apply --file=REPORT --ats=TEXT writes that report and no other', () => {
-  withDir((root) => {
+test('--apply --file=REPORT --ats=TEXT writes that report and no other', async () => {
+  await withDir(async (root) => {
     const reports = join(root, 'reports');
     mkdirSync(reports);
     writeFileSync(join(reports, '001-northwind.md'), POSTED);
@@ -118,8 +120,8 @@ test('--apply --file=REPORT --ats=TEXT writes that report and no other', () => {
   });
 });
 
-test('relative --file and --reports resolve from the data root', () => {
-  withDir((root) => {
+test('relative --file and --reports resolve from the data root', async () => {
+  await withDir(async (root) => {
     mkdirSync(join(root, 'reports'));
     writeFileSync(join(root, 'reports', '001-northwind.md'), POSTED);
     const script = fileURLToPath(new URL('../backfill-comp.mjs', import.meta.url));
@@ -133,20 +135,20 @@ test('relative --file and --reports resolve from the data root', () => {
   });
 });
 
-test('a data root with no reports directory has nothing to backfill', () => {
-  withDir((root) => {
-    assert.equal(backfillReports(join(root, 'reports')).counts.total, 0);
+test('a data root with no reports directory has nothing to backfill', async () => {
+  await withDir(async (root) => {
+    assert.equal((await backfillReports(join(root, 'reports'))).counts.total, 0);
     writeFileSync(join(root, 'not-a-directory'), '');
-    assert.throws(() => backfillReports(join(root, 'not-a-directory')), { code: 'ENOTDIR' });
+    await assert.rejects(backfillReports(join(root, 'not-a-directory')), { code: 'ENOTDIR' });
   });
 });
 
-test('an ATS figure is held back when Block D has an unattributed range', () => {
-  withDir((dir) => {
+test('an ATS figure is held back when Block D has an unattributed range', async () => {
+  await withDir(async (dir) => {
     const path = join(dir, '003-unclear.md');
     const md = `${report(['role: Analyst', 'advertised_comp: null', 'comp_source: none'])}\n## D) Compensation and Demand\n\nRange $100K-$130K mentioned in an old thread.\n`;
     writeFileSync(path, md);
-    assert.equal(applyAtsComp(path, '90000-100000 USD', { apply: true }).status, 'kept');
+    assert.equal((await applyAtsComp(path, '90000-100000 USD', { apply: true })).status, 'kept');
     assert.equal(readFileSync(path, 'utf8'), md);
   });
 });
@@ -159,8 +161,8 @@ for (const [name, args] of [
   ['a report named without --file', ['--apply', 'reports/002-contoso.md']],
   ['--ats without --file', ['--apply', '--ats=90000-100000 USD']],
 ]) {
-  test(`${name} is refused before any report is written`, () => {
-    withDir((root) => {
+  test(`${name} is refused before any report is written`, async () => {
+    await withDir(async (root) => {
       mkdirSync(join(root, 'reports'));
       const path = join(root, 'reports', '001-northwind.md');
       writeFileSync(path, POSTED);
@@ -172,8 +174,8 @@ for (const [name, args] of [
   });
 }
 
-test('a correct --apply --reports still writes the folder', () => {
-  withDir((root) => {
+test('a correct --apply --reports still writes the folder', async () => {
+  await withDir(async (root) => {
     mkdirSync(join(root, 'reports'));
     const path = join(root, 'reports', '001-northwind.md');
     writeFileSync(path, POSTED);
@@ -183,3 +185,32 @@ test('a correct --apply --reports still writes the folder', () => {
     assert.match(readFileSync(path, 'utf8'), /comp_min: 180000/);
   });
 });
+
+for (const [name, apply] of [
+  ['the bulk pass', (dir) => backfillReports(dir, { apply: true })],
+  ['the ATS path', (dir) => applyAtsComp(join(dir, '001-northwind.md'), '90000-100000 USD', { apply: true })],
+]) {
+  test(`${name} waits for the report lock and keeps the other command's edit`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'backfill-comp-'));
+    try {
+      const path = join(dir, '001-northwind.md');
+      writeFileSync(path, report(['company: Northwind Labs', 'role: Platform Engineer', 'advertised_comp: null']));
+      const lock = await acquireReportLock(path);
+      let pending;
+      try {
+        // The other command has read the report and not yet written it back.
+        const held = readFileSync(path, 'utf8');
+        pending = apply(dir);
+        writeFileSync(path, `${held}\n## Notes\n\nAdded by another command.\n`);
+      } finally {
+        releaseOrWarn(lock);
+      }
+      await pending;
+      const out = readFileSync(path, 'utf8');
+      assert.match(out, /Added by another command/);
+      assert.match(out, /comp_source:/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

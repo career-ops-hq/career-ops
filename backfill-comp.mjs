@@ -33,6 +33,8 @@ import {
 } from './lib/comp-fields.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
+import { releaseOrWarn } from './lib/dir-lock.mjs';
+import { acquireReportLock } from './lib/report-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
 const USAGE = `Usage:
@@ -45,7 +47,7 @@ const KNOWN_FLAGS = ['--apply', '--json', ...VALUE_FLAGS, '--help', '-h'];
 const REPORT_NAME_RE = /^\d{3,}-(?!\d{2}-\d{2}-).+\.md$/;
 
 /** Scan a reports directory. Pure except for the optional write. */
-export function backfillReports(dir, { apply = false } = {}) {
+export async function backfillReports(dir, { apply = false } = {}) {
   let names = [];
   try {
     names = readdirSync(dir);
@@ -57,26 +59,32 @@ export function backfillReports(dir, { apply = false } = {}) {
   const rows = [];
   for (const f of files) {
     const path = join(dir, f);
-    const md = readFileSync(path, 'utf-8');
-    const r = compFromReport(md);
-    counts[r.status]++;
-    if (r.clearedEstimate) counts.estimate_cleared++;
-    if (r.fields && (r.fields.comp_source === 'jd_stated' || r.fields.comp_source === 'jd_transparency_law')) counts.posted++;
-    const row = { file: f, status: r.status, reason: r.reason, fields: r.fields, evidence: r.evidence ?? [] };
-    if (r.status === 'parsed' || r.status === 'none' || (r.status === 'structured' && r.relabel)) {
-      const next = writeCompFields(md, r.fields);
-      if (next === null) {
-        counts.no_machine_summary++;
-        row.unwritable = true;
-      } else if (next !== md && !apply) {
-        counts.would_change++;
-      } else if (apply && next !== md) {
-        writeFileAtomic(path, next, { mode: statSync(path).mode & 0o777 });
-        counts.written++;
-        if (r.relabel) counts.relabelled = (counts.relabelled ?? 0) + 1;
+    // Held from the read to the write, so another command's edit is not lost.
+    const lock = apply ? await acquireReportLock(path) : null;
+    try {
+      const md = readFileSync(path, 'utf-8');
+      const r = compFromReport(md);
+      counts[r.status]++;
+      if (r.clearedEstimate) counts.estimate_cleared++;
+      if (r.fields && (r.fields.comp_source === 'jd_stated' || r.fields.comp_source === 'jd_transparency_law')) counts.posted++;
+      const row = { file: f, status: r.status, reason: r.reason, fields: r.fields, evidence: r.evidence ?? [] };
+      if (r.status === 'parsed' || r.status === 'none' || (r.status === 'structured' && r.relabel)) {
+        const next = writeCompFields(md, r.fields);
+        if (next === null) {
+          counts.no_machine_summary++;
+          row.unwritable = true;
+        } else if (next !== md && !apply) {
+          counts.would_change++;
+        } else if (apply && next !== md) {
+          writeFileAtomic(path, next, { mode: statSync(path).mode & 0o777 });
+          counts.written++;
+          if (r.relabel) counts.relabelled = (counts.relabelled ?? 0) + 1;
+        }
       }
+      rows.push(row);
+    } finally {
+      if (lock) releaseOrWarn(lock);
     }
-    rows.push(row);
   }
   return { counts, rows };
 }
@@ -86,16 +94,21 @@ export function backfillReports(dir, { apply = false } = {}) {
  * parses and the report has no JD figure of its own.
  * @returns {{status:'written'|'would_write'|'kept'|'unparsed'|'no_machine_summary', fields:object|null}}
  */
-export function applyAtsComp(path, atsText, { apply = false } = {}) {
+export async function applyAtsComp(path, atsText, { apply = false } = {}) {
   const fields = compFromAts(atsText);
   if (!fields) return { status: 'unparsed', fields: null };
-  const md = readFileSync(path, 'utf-8');
-  const next = applyAtsCompToReport(md, atsText);
-  if (next === null) {
-    return writeCompFields(md, fields) === null ? { status: 'no_machine_summary', fields } : { status: 'kept', fields: null };
+  const lock = apply ? await acquireReportLock(path) : null;
+  try {
+    const md = readFileSync(path, 'utf-8');
+    const next = applyAtsCompToReport(md, atsText);
+    if (next === null) {
+      return writeCompFields(md, fields) === null ? { status: 'no_machine_summary', fields } : { status: 'kept', fields: null };
+    }
+    if (apply && next !== md) writeFileAtomic(path, next, { mode: statSync(path).mode & 0o777 });
+    return { status: apply ? 'written' : 'would_write', fields };
+  } finally {
+    if (lock) releaseOrWarn(lock);
   }
-  if (apply && next !== md) writeFileAtomic(path, next, { mode: statSync(path).mode & 0o777 });
-  return { status: apply ? 'written' : 'would_write', fields };
 }
 
 function fmt(fields) {
@@ -104,7 +117,7 @@ function fmt(fields) {
   return `${lo}-${hi} ${c ?? 'currency not stated'}/${p ?? 'period not stated'} ${t} [${s}]`;
 }
 
-function main() {
+async function main() {
   const args = process.argv.slice(2);
   // A flag this script cannot read must stop it: without --file it writes to every report.
   validateFlags(args, KNOWN_FLAGS, USAGE, {
@@ -117,13 +130,13 @@ function main() {
       console.error('usage: node backfill-comp.mjs [--apply] --file REPORT --ats "<salary text>"');
       process.exit(2);
     }
-    const r = applyAtsComp(resolveUserPath(file, getCareerOpsRoot()), flagValue(args, '--ats') ?? '', { apply });
+    const r = await applyAtsComp(resolveUserPath(file, getCareerOpsRoot()), flagValue(args, '--ats') ?? '', { apply });
     console.log(`ats-comp ${r.status} ${file}${r.fields ? '  ' + fmt(r.fields) : ''}`);
     return;
   }
   const reportsDir = flagValue(args, '--reports');
   const dir = reportsDir ? resolveUserPath(reportsDir, getCareerOpsRoot()) : join(getCareerOpsRoot(), 'reports');
-  const { counts, rows } = backfillReports(dir, { apply });
+  const { counts, rows } = await backfillReports(dir, { apply });
 
   if (args.includes('--json')) {
     process.stdout.write(JSON.stringify({ dir, apply, counts, rows }, null, 2) + '\n');
@@ -143,4 +156,4 @@ function main() {
   if (!apply) console.log('dry-run: nothing written. Re-run with --apply to write.');
 }
 
-if (isMainModule(import.meta.url)) main();
+if (isMainModule(import.meta.url)) await main();
