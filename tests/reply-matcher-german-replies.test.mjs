@@ -98,7 +98,12 @@ const NEITHER = [
   'Es ist noch offen, ob wir uns für einen anderen Kandidaten entschieden haben.',
   'Wir haben Ihre Bewerbung erhalten. Bitte senden Sie uns Ihre Zeugnisse.',
   'Wir haben Ihre Bewerbung erhalten. Senden Sie uns bitte Ihre Zeugnisse.',
+  'Wir haben Ihre Bewerbung erhalten. Bitte übersenden Sie uns Ihre Zeugnisse.',
+  'Wir haben Ihre Bewerbung erhalten. Bitte lassen Sie uns Ihre Zeugnisse zukommen.',
+  'Wir haben Ihre Bewerbung erhalten. Wir bitten Sie, uns Ihre Zeugnisse zu senden.',
+  'Wir haben Ihre Bewerbung erhalten. Wir bitten um Zusendung Ihrer Zeugnisse.',
   'Leider können wir den Eingang Ihrer Bewerbung nicht bestätigen.',
+  'Leider können wir den Eingang Ihrer Bewerbung und Ihrer Zeugnisse nicht bestätigen.',
   'Wir können Ihnen noch keine positive Rückmeldung geben.',
   'Wir können Ihnen derzeit keine positive Rückmeldung geben.',
   'Derzeit können wir Ihnen keine positive Rückmeldung geben.',
@@ -157,4 +162,20 @@ test('a long hostile text stays fast', () => {
   const started = performance.now();
   for (const unit of ['ihre bewerbung ', 'ihnen leider ', 'für andere bewerber ', 'die stelle ist ', 'z. b. ', 'sie nicht ']) classify(unit.repeat(8000));
   assert.ok(performance.now() - started < 3000);
+});
+
+test('a negation about something else leaves the receipt alone', () => {
+  for (const body of [
+    'Hiermit bestätigen wir den Eingang Ihrer Bewerbung und benötigen keine weiteren Unterlagen.',
+    'Wir haben Ihre Bewerbung erhalten. Wir bitten Sie um Geduld.',
+    'Wir haben Ihre Bewerbung erhalten. Wir bitten Sie, von Rückfragen abzusehen.',
+  ]) assert.equal(classify(body).type, 'Auto-confirmation', body);
+});
+
+test('an older rejection quoted below the reply does not reject', () => {
+  const quoted = '> Wir haben uns für einen anderen Bewerber entschieden.';
+  assert.equal(classify(`Wir möchten Sie zu einem Vorstellungsgespräch einladen.\n${quoted}`).type, 'Interview');
+  assert.equal(classify(`Leider müssen wir Ihnen absagen.\n> Wir laden Sie zu einem Gespräch ein.`).type, 'Rejected');
+  // A mail that is nothing but the quote is a forwarded one.
+  assert.equal(classify(quoted).type, 'Rejected');
 });
