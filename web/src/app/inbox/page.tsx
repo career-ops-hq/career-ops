@@ -241,6 +241,7 @@ export default function InboxPage() {
           body: JSON.stringify({
             action: "delete",
             id: liveItem.id,
+            done: liveItem.done,
             expectExact: liveItem.request,
             expectTimestamp: liveItem.timestamp,
           }),

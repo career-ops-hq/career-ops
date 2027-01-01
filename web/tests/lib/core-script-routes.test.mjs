@@ -155,7 +155,6 @@ test("the six analytics routes launch with process.execPath and windowsHide", as
 // fails here until it is driven there too. version execFiles git rather than a
 // core script, so it is driven for the launch shape alone.
 const DRIVEN_ROUTES = [
-  "answers",
   "company-history",
   "doctor",
   "followups",
@@ -199,6 +198,38 @@ test("answers saves through the section writer with process.execPath and windows
   // This writer has no applicationAnswersSectionIdentity, like an older checkout's
   assert.ok(!made[0].args.includes("--expect-section"), "answers: an older writer gets no option it would reject");
   assert.equal(made[0].options?.windowsHide, true, "answers: launched with windowsHide");
+});
+
+test("answers hands a full list to the writer whole", async () => {
+  // Given a writer that keeps what it was sent
+  const received = join(dataRoot, "received.json");
+  standIn("application-answers", `import { readFileSync, writeFileSync } from "node:fs";
+    export function parseApplicationAnswersSection() { return null; }
+    if (process.argv.includes("--report")) writeFileSync(${JSON.stringify(received)}, readFileSync(0));`);
+  mkdirSync(join(dataRoot, "reports"), { recursive: true });
+  writeFileSync(join(dataRoot, "reports", "1-acme.md"), "# Acme - Engineer\n");
+  const questions = Array.from({ length: 40 }, (_, i) => ({ question: `Pourquoi nous, ${i} ?`, answer: "Été 漢字 🙂 ".repeat(1_500) }));
+  const { POST } = await route("answers");
+  const { body } = await call(POST, new Request("http://localhost/api/answers", { method: "POST", body: JSON.stringify({ n: "1", questions }) }));
+  assert.ok(body.ok, JSON.stringify(body).slice(0, 200));
+  assert.deepEqual(JSON.parse(readFileSync(received, "utf8")).freeText, questions);
+});
+
+test("answers reports why the writer failed, also when it never read them", async () => {
+  // More than a pipe holds, so the route is still sending when the writer is gone
+  const questions = [{ question: "Why us?", answer: "fit ".repeat(5_000) }, ...Array.from({ length: 30 }, (_, i) => ({ question: `Q${i}`, answer: "fit ".repeat(5_000) }))];
+  mkdirSync(join(dataRoot, "reports"), { recursive: true });
+  writeFileSync(join(dataRoot, "reports", "1-acme.md"), "# Acme - Engineer\n");
+  const { POST } = await route("answers");
+  for (const [script, error] of [
+    ['console.error("report is busy"); process.exit(1);', "could not save: report is busy"],
+    ["process.exit(1);", "could not save: the save script failed"],
+  ]) {
+    standIn("application-answers", `export function parseApplicationAnswersSection() { return null; }
+      if (process.argv.includes("--report")) { ${script} }`);
+    const { body } = await call(POST, new Request("http://localhost/api/answers", { method: "POST", body: JSON.stringify({ n: "1", questions }) }));
+    assert.deepEqual(body, { error });
+  }
 });
 
 test("inbox runs the queue CLI with process.execPath and windowsHide", async () => {

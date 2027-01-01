@@ -35,13 +35,13 @@ if (gateFn && /check-liveness\.mjs/.test(gateFn) && /--no-record/.test(gateFn)) 
 }
 
 const gateAt = SRC.indexOf('liveness_gate_check "$url"');
-const apiAt = SRC.indexOf('local jd_api_tmp');
+const apiAt = SRC.indexOf('cat "$jd_api_tmp" > "$jd_file"');
 const thinAt = SRC.indexOf('local jd_thin_skip=0');
 const promptAt = SRC.indexOf('Build the prompt with placeholders replaced');
-if (gateAt > 0 && gateAt < apiAt && apiAt < thinAt && thinAt < promptAt) {
-  pass('the gate runs before the ATS API fallback and before any prompt or worker');
+if (apiAt > 0 && apiAt < gateAt && gateAt < thinAt && thinAt < promptAt) {
+  pass('the gate runs after the ATS API fallback and before any prompt or worker');
 } else {
-  fail('the gate must run before the ATS API fallback, the thin-JD handling and the prompt');
+  fail('the gate must run after the ATS API fallback and before the thin-JD handling and the prompt');
 }
 if (/jd_closed_note="posting closed \(liveness\): /.test(SRC)) {
   pass('a dead posting reuses the closed-posting skip path (terminal skipped, no worker)');

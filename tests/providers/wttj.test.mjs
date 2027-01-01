@@ -10,6 +10,7 @@ try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/wttj.mjs')).href);
   const wttj = mod.default;
   const { parseEnvPayload, normalizeWttjHit } = mod;
+  const { buildLocationFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
 
   if (wttj.id === 'wttj') pass('wttj.id is "wttj"');
   else fail(`wttj.id is ${JSON.stringify(wttj.id)}`);
@@ -106,10 +107,44 @@ try {
     fail(`normalizeWttjHit() job = ${JSON.stringify(j1)}`);
   }
 
-  if (j1 && j1.location === 'Paris, France, Remote') {
-    pass('normalizeWttjHit() joins first-office city+country and appends Remote for fulltime-remote posts');
+  if (
+    j1 &&
+    j1.location === 'Paris, France · Lyon, France · Remote' &&
+    JSON.stringify(j1.locations) === JSON.stringify(['Paris, France', 'Lyon, France'])
+  ) {
+    pass('normalizeWttjHit() keeps every office and appends Remote for fulltime-remote posts');
   } else {
-    fail(`normalizeWttjHit() location = ${JSON.stringify(j1 && j1.location)}`);
+    fail(`normalizeWttjHit() location = ${JSON.stringify(j1 && [j1.location, j1.locations])}`);
+  }
+
+  // `offices.country_code:FR` matches a hit when any of its offices is in
+  // France, so the office the user filtered for is often not the first.
+  const multi = normalizeWttjHit({
+    ...fullHit,
+    remote: 'no',
+    offices: [
+      { city: 'London', country: 'United Kingdom' },
+      { city: 'Paris', country: 'France' },
+      { city: 'Paris', country: 'France' },
+      { city: 'paris', country: 'FRANCE' },
+      null,
+    ],
+  });
+  if (
+    multi &&
+    multi.location === 'London, United Kingdom · Paris, France' &&
+    buildLocationFilter({ allow: ['France'] })(multi.location)
+  ) {
+    pass('normalizeWttjHit() lets location_filter see an office that is not the first');
+  } else {
+    fail(`normalizeWttjHit() multi-office location = ${JSON.stringify(multi && multi.location)}`);
+  }
+
+  const single = normalizeWttjHit({ ...fullHit, offices: [{ city: 'Paris', country: 'France' }] });
+  if (single && single.location === 'Paris, France, Remote') {
+    pass('normalizeWttjHit() keeps the single-office location unchanged');
+  } else {
+    fail(`normalizeWttjHit() single-office location = ${JSON.stringify(single && single.location)}`);
   }
 
   if (j1 && j1.postedAt === 1751500800000) {

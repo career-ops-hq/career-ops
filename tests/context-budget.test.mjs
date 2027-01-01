@@ -109,18 +109,18 @@ console.log('\n--- 4. compressSharedContext — priority ordering ---');
 const sharedWithP1 = makeSharedContent([
   { name: 'Scoring System', body: 'Core scoring logic.' },
   { name: 'Global Rules', body: 'NEVER/ALWAYS rules.' },
-  { name: 'Company Type and Compensation Reliability', body: 'Taxonomy for comp.\n'.repeat(30) },
+  { name: 'Company Type and Posted Pay', body: 'Taxonomy for comp.\n'.repeat(30) },
   { name: 'Voice DNA (writing guardrail)', body: 'Guardrail text.\n'.repeat(30) },
 ]);
 
 // Small target: should only remove P2 first
 const partialResult = compressSharedContext(sharedWithP1, 30);
 ok('small target: P2 removed first', partialResult.removed.includes('Voice DNA (writing guardrail)'));
-ok('small target: P1 preserved', !partialResult.removed.includes('Company Type and Compensation Reliability'));
+ok('small target: P1 preserved', !partialResult.removed.includes('Company Type and Posted Pay'));
 
 // Large target: should remove both P2 and P1
 const fullResult = compressSharedContext(sharedWithP1, 9999);
-ok('large target: P1 also removed', fullResult.removed.includes('Company Type and Compensation Reliability'));
+ok('large target: P1 also removed', fullResult.removed.includes('Company Type and Posted Pay'));
 
 // ============================================================================
 // 5. compressSharedContext — edge cases

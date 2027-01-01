@@ -3,10 +3,11 @@
 // looks finished, and no copy may be readable by more people than the original.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { register } from "node:module";
+import { register, syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
 
@@ -130,13 +131,50 @@ function answersFixture(t) {
   return { temp, report, save: () => saveAnswers(new Request("http://fixture.invalid/api/answers", { method: "POST", body })) };
 }
 
-test("answers cut off by a full disk do not stay in the temp folder", async (t) => {
+/** Calls `instead` for every program start, with the real start to run or leave out. */
+function replaceExecFile(t, instead) {
+  const real = childProcess.execFile;
+  t.mock.method(childProcess, "execFile", (...args) => instead(() => real(...args)));
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+}
+
+test("saving answers puts no copy of them in the temp folder", async (t) => {
+  const { temp, report, save } = answersFixture(t);
+  const whileSaving = [];
+  replaceExecFile(t, (run) => {
+    whileSaving.push(fs.readdirSync(temp));
+    return run();
+  });
+  assert.equal((await save()).status, 200);
+  assert.deepEqual(whileSaving, [[]], "a server that stops during the save would leave this behind");
+  assert.match(fs.readFileSync(report, "utf8"), /A private answer\./);
+});
+
+test("answers are not saved, and leave no copy, when the save script cannot be started", async (t) => {
   const { temp, report, save } = answersFixture(t);
   const before = fs.readFileSync(report, "utf8");
-  const error = fillDisk(t, /co-answers-/);
-  await assert.rejects(save(), (e) => e === error);
+  replaceExecFile(t, () => {
+    throw Object.assign(new Error("spawn E2BIG"), { code: "E2BIG" });
+  });
+  const res = await save();
+  assert.equal(res.status, 500);
+  assert.deepEqual(await res.json(), { error: "could not save: spawn E2BIG" });
   assert.deepEqual(fs.readdirSync(temp), []);
   assert.equal(fs.readFileSync(report, "utf8"), before);
+});
+
+test("the reason is true when the Node serving the page is gone, as after an upgrade", async (t) => {
+  const { temp, save } = answersFixture(t);
+  const node = process.execPath;
+  t.after(() => {
+    process.execPath = node;
+  });
+  process.execPath = path.join(temp, "gone", "node");
+  assert.deepEqual(await (await save()).json(), { error: "could not save: the save script could not be run, or was stopped" });
 });
 
 // Windows has no group or other permissions to keep.
@@ -187,20 +225,6 @@ test("a save through a link to a private file opens neither copy to others", pos
   fs.symlinkSync(file, link);
   const backup = atomicWriteWithBackup(link, "REPLACED");
   assert.deepEqual([modeOf(link), modeOf(backup)], [0o600, 0o600]);
-});
-
-test("the answers in the temp folder are readable by their owner only", posix, async (t) => {
-  umask(t, 0o022);
-  const { temp, save } = answersFixture(t);
-  const modes = [];
-  const unlink = t.mock.method(fs, "unlinkSync", (target) => {
-    modes.push(modeOf(target));
-    fs.rmSync(target);
-  });
-  assert.equal((await save()).status, 200);
-  unlink.mock.restore();
-  assert.deepEqual(modes, [0o600]);
-  assert.deepEqual(fs.readdirSync(temp), []);
 });
 
 test("a new file gets the permissions any new file gets", posix, (t) => {

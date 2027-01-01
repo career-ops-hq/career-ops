@@ -70,7 +70,7 @@ import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 // drifted — no flush, no mode — so the copy is gone and this imports the one
 // implementation (tests/followup-seed-atomic-write.test.mjs pins that).
 import { containedReportFile, makeCliFailWith, replaceUserFile, reportUrlToken, resolveWorkspaceRoot, userFileWriteTarget } from './tracker-utils.mjs';
-import { isLossyPostingKey, postingUrlRelation } from './url-key.mjs';
+import { fragmentRouteKey, isLossyPostingKey, postingUrlRelation } from './url-key.mjs';
 import { tmpdir } from 'os';
 import { isUnsetUrlCell, markedNotesReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -264,10 +264,13 @@ function readTrackerRows(trackerPath) {
 function isSameJob(a, b, trackerPath) {
   if (a.company === b.company && a.role === b.role) return true;
   // The URL cell, else the report's URL, as merge-tracker.mjs reads it. A URL
-  // that may stand for several openings, such as a list of them, proves nothing.
+  // that may stand for several openings, such as a list of them, proves nothing,
+  // unless both are one `#/jobs/` link, query included.
   const [urlA, urlB] = [a, b].map(({ url, report, notes = '' }) => (isUnsetUrlCell(url)
     ? reportUrlToken(containedReportFile(isUnsetUrlCell(report) ? markedNotesReportLinks(notes).at(-1)?.link : report, resolveWorkspaceRoot(trackerPath)))
     : url));
+  const route = fragmentRouteKey(urlA);
+  if (route && route === fragmentRouteKey(urlB)) return true;
   return !isLossyPostingKey(urlA) && !isLossyPostingKey(urlB) && postingUrlRelation(urlA, urlB) === 'same';
 }
 

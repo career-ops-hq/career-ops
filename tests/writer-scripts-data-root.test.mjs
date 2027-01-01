@@ -167,6 +167,7 @@ const CLOSURE = {
     // their own lib/ helpers.
     'check-jd-archive.mjs', 'jd-capture.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs',
     'lib/jd-archive-section.mjs', 'lib/ascii-fold.mjs', 'lib/machine-summary-section.mjs',
+    'lib/output-names.mjs',
     // Runtime assets, not imports: an import scan does not see these and each
     // one only announces itself by crashing the child.
     'tracker-aliases.json',
@@ -176,7 +177,7 @@ const CLOSURE = {
     'tracker-parse.mjs', 'theme-style.mjs', 'lib/page-format.mjs', 'lib/cv-section-aliases.mjs', 'lib/is-main-module.mjs', 'lib/yaml-document.mjs', 'lib/cv-markdown.mjs',
     'lib/browser-launch.mjs',
     'lib/pdf-verify.mjs',
-    'cv-sections-core.mjs', 'cv-experience-order.mjs', 'lib/local-today.mjs',
+    'cv-sections-core.mjs', 'cv-experience-order.mjs', 'lib/local-today.mjs', 'lib/template-manifest.mjs',
     'tracker-aliases.json',
   ],
 };

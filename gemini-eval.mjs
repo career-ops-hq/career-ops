@@ -63,6 +63,7 @@ import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { buildCavemanOutputRule, resolveCavemanMode } from './lib/token-optimizer.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 
 // ---------------------------------------------------------------------------
@@ -327,6 +328,7 @@ const profileYml     = redactIfEnabled(profileYmlRaw, profileYmlRaw);
 // ---------------------------------------------------------------------------
 // Build the system prompt with token budget management
 // ---------------------------------------------------------------------------
+const cavemanMode = noCompress ? 'off' : resolveCavemanMode();
 const { contextBody, budgetReport } = buildBudgetedPrompt({
   sharedContent: evalContext.sharedContent,
   ofertaContent: evalContext.evaluationContent,
@@ -341,6 +343,9 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   jdInContext: false,
   noCompress,
   maxTokens: 1_048_576, // gemini-3.6-flash input token limit
+  cavemanMode,
+  pruneGenerationSections: cavemanMode !== 'off',
+  headlessToolless: cavemanMode !== 'off',
 });
 
 if (contextOnly) {
@@ -367,7 +372,7 @@ Your evaluation methodology is defined below. Follow it exactly.
 
 ${contextBody}
 
-${evaluationRules(evalContext.languageInstruction)}`;
+${[evaluationRules(evalContext.languageInstruction), buildCavemanOutputRule(cavemanMode)].filter(Boolean).join('\n\n')}`;
 
 // --context-only shows the whole prompt, so a test can compare what each engine sends.
 if (contextOnly) {

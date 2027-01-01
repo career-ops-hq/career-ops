@@ -156,6 +156,9 @@ var canonicalDiscardReasons = []string{
 	"size_mismatch",
 	"company_culture",
 	"posting_closed",
+	"role_mismatch",
+	"industry_mismatch",
+	"product_fit",
 }
 
 type reportSummary struct {
@@ -3152,14 +3155,14 @@ func (m PipelineModel) overlayDiscardPicker(body string) string {
 	} else {
 		numPredicted := m.discardPredictedCount
 
-		heading := i18n.Current.DiscardReasonHeading
-		picker = append(picker, padStyle.Render(titleStyle.Render(heading)))
+		var rows []string
+		cursorRow := 0
 		if numPredicted > 0 {
-			picker = append(picker, padStyle.Render(hintStyle.Render(i18n.Current.DiscardPredicted)))
+			rows = append(rows, padStyle.Render(hintStyle.Render(i18n.Current.DiscardPredicted)))
 		}
 		for i, opt := range m.discardOptions {
 			if i == numPredicted && numPredicted > 0 {
-				picker = append(picker, padStyle.Render(hintStyle.Render(i18n.Current.DiscardOther)))
+				rows = append(rows, padStyle.Render(hintStyle.Render(i18n.Current.DiscardOther)))
 			}
 			style := lipgloss.NewStyle().Foreground(m.theme.Text).Width(pickerWidth)
 			if i == m.discardCursor {
@@ -3168,6 +3171,7 @@ func (m PipelineModel) overlayDiscardPicker(body string) string {
 			prefix := "  "
 			if i == m.discardCursor {
 				prefix = "> "
+				cursorRow = len(rows)
 			}
 			label := opt
 			if i < numPredicted {
@@ -3176,8 +3180,22 @@ func (m PipelineModel) overlayDiscardPicker(body string) string {
 			// A label wider than the row would wrap, and MaxHeight(1) would keep
 			// only its first line. Cut it to the row instead.
 			label = ansi.Truncate(label, max(1, pickerWidth-2), "...")
-			picker = append(picker, padStyle.Render(style.Render(prefix+label)))
+			rows = append(rows, padStyle.Render(style.Render(prefix+label)))
 		}
+
+		// Draw only the rows that fit under the heading and one body row. The
+		// window follows from the cursor on every draw, so a resize or a search
+		// row cannot leave the selected reason outside it.
+		heading := i18n.Current.DiscardReasonHeading
+		visible := max(1, m.height-m.chromeRowsFixed()-1)
+		if len(rows) > visible {
+			start := min(max(0, cursorRow-visible/2), len(rows)-visible)
+			rows = rows[start : start+visible]
+			position := fmt.Sprintf(" %d/%d", m.discardCursor+1, len(m.discardOptions))
+			heading = ansi.Truncate(heading, max(0, m.width-4-len(position)), "") + position
+		}
+		picker = append(picker, padStyle.Render(titleStyle.Render(heading)))
+		picker = append(picker, rows...)
 	}
 
 	bodyLines = append(bodyLines, picker...)

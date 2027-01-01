@@ -251,7 +251,7 @@ console.log('\n🧪 Testing updater apply target manifest guards (#3825)...');
 // ── 5. Checkout literal pathspecs symmetry across updater checkouts ──
 {
   const applyStart = updaterSource.indexOf('async function apply() {');
-  const applyEnd = updaterSource.indexOf('\nfunction rollback(', applyStart);
+  const applyEnd = updaterSource.indexOf('\nasync function rollback(', applyStart);
   check(
     applyStart !== -1 && applyEnd !== -1,
     'located apply() in update-system.mjs',
@@ -312,7 +312,7 @@ console.log('\n🧪 Testing updater apply target manifest guards (#3825)...');
 // checkout, with the rest of the update completing.
 {
   const applyStart = updaterSource.indexOf('async function apply() {');
-  const applyEnd = updaterSource.indexOf('\nfunction rollback(', applyStart);
+  const applyEnd = updaterSource.indexOf('\nasync function rollback(', applyStart);
   const applyBody = updaterSource.slice(applyStart, applyEnd);
 
   const fatalTargetValidation = /assertSafeManifestPaths\(\s*remoteSystemPaths,\s*manifestUserPaths,/;

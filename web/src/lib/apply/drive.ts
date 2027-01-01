@@ -4,7 +4,7 @@ import { resolveCli } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { dropNewTabs } from "./diagnose";
 import { isSubmitControl, snapshotLabel } from "./submit-guard.mjs";
-import { endDrive, executeAction, factsOf, listedFieldLabel, snapshotChoiceLine, takeDrive, takeLateStops, type DriveRun } from "./drive-action.mjs";
+import { endDrive, executeAction, factsOf, listedFieldLabel, snapshotChoiceLine, stillHeld, takeDrive, takeLateStops, type DriveRun } from "./drive-action.mjs";
 import { listedDriveClick, listedDriveText } from "./blank-unknown.mjs";
 import { driveGoalText } from "./drive-goal.mjs";
 import type { DriveStep } from "./issue";
@@ -23,7 +23,8 @@ export type { DriveStep };
 //     be named, and we re-check the element before every action that names one.
 //     A page can still turn an allowed control into the submit button after that
 //     check, or submit from its handler, so the page's own form submission is
-//     blocked from each action until the page navigates or the drive ends. What
+//     blocked from each action until the page navigates, or until the drive has
+//     ended and the page no longer tries. What
 //     that does NOT construct away is listed on armSubmitBlock. The human submits
 //     every path this loop does cover.
 //   • everything stays in OUR session (screenshots, handoff, the streamed UI).
@@ -33,7 +34,9 @@ export type { DriveStep };
 
 // unsupported: the page moved onto a refused host (Workday, iCIMS, UKG or
 // apply.handoff_hosts); the drive stopped there and its window is closed.
-export type DriveResult = { reached: boolean; turns: number; reason: string; steps: DriveStep[]; unsupported?: { vendor: string; label: string; postingUrl: string } };
+// held: the page was still trying to submit when the drive ended, or could not be
+// read, so it is blocked. unblockable: it could not be blocked, so the drive stopped.
+export type DriveResult = { reached: boolean; turns: number; reason: string; steps: DriveStep[]; unsupported?: { vendor: string; label: string; postingUrl: string }; held?: boolean; unblockable?: boolean; /** Another fill or drive has started on the page since. */ takenOver?: () => boolean };
 
 /** Controls tagged per turn. The planner reads every one of them. */
 const MAX_REFS = 70;
@@ -175,19 +178,31 @@ function parseAction(out: string): Action | null {
  *  appears (hybrid hand-back). `emit` streams each step to the UI. */
 export async function driveSession(page: Page, ...rest: DriveArgs): Promise<DriveResult> {
   const run = await takeDrive(page);
+  if (await stillHeld(page)) return { reached: false, turns: 0, reason: "held", steps: [], held: true };
   let late = 0;
-  let result: DriveResult;
+  let result: DriveResult | undefined;
+  let failure: unknown;
   try {
     result = await driveLoop(run, page, ...rest);
+  } catch (error) {
+    failure = error;
   } finally {
-    // The human submits from this page next, so the block never outlives the drive.
+    // The human submits from this page next, so the block outlives the drive only on
+    // a page that is still trying to submit, which is not handed over.
     late = await endDrive(page, run);
+  }
+  if (!result) {
+    // That the page is still blocked matters more to the human than what failed.
+    if (!run.held) throw failure;
+    result = { reached: false, turns: 0, reason: "failed", steps: [] };
   }
   if (late) {
     const s = lateStop(result.turns);
     result.steps.push(s);
     rest[3](s);
   }
+  if (run.held) result.held = true;
+  result.takenOver = () => run.ended;
   // Checked once here, after every way out of the loop and after the cleanup: a
   // drive that lost the page has no result to finalize, whatever it last saw.
   return run.ended ? { ...result, reached: false, reason: "ended" } : result;
@@ -343,6 +358,8 @@ Reply ONE action JSON.`;
     const s: DriveStep = { turn, action: act.action, detail, thumb: await shot(), note: note || undefined, refusal };
     steps.push(s);
     emit(s);
+    // Every later action would be refused for the same reason.
+    if (refusal === "unblockable") return { reached: false, turns: turn, reason: "unblockable", steps, unblockable: true };
   }
   const refusedAtEnd = await stopIfRefused(budget);
   if (refusedAtEnd) return refusedAtEnd;

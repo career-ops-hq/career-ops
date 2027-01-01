@@ -22,12 +22,13 @@
 //
 // Run (from web/):  node --test tests/lib/apply-drive.test.mjs
 
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { endDrive, executeAction, factsOf, handOver, listedFieldLabel, releaseSubmitBlock, snapshotChoiceLine, takeDrive, takeLateStops } from "../../src/lib/apply/drive-action.mjs";
+import { endDrive, executeAction, factsOf, handOver, listedFieldLabel, releaseSubmitBlock, snapshotChoiceLine, takeDrive, takeLateStops, watchFrame } from "../../src/lib/apply/drive-action.mjs";
 import { isSubmitControl, snapshotLabel } from "../../src/lib/apply/submit-guard.mjs";
 
 // ── The fake page ──
@@ -39,6 +40,8 @@ const FILLABLE = new Set(["", "text", "email", "tel", "url", "search", "number",
 class FakeWindow {
   constructor() {
     this.listeners = [];
+    class Document { open() {} write() {} writeln() {} }
+    this.document = new (class HTMLDocument extends Document {})();
     this.HTMLFormElement = class {
       submit() { this.submits++; }
       requestSubmit() { this.submits++; }
@@ -390,7 +393,7 @@ test("a page that cannot be blocked is not acted on", async () => {
   const outcome = await act(page, { action: "click", ref: page.ref("next") });
 
   // Then nothing is clicked unprotected
-  assert.equal(outcome.refusal, "gone");
+  assert.equal(outcome.refusal, "unblockable");
   assertUntouched(page);
 });
 
@@ -404,7 +407,7 @@ test("a block that only half fits is taken off again, so the human can submit", 
   const outcome = await act(page, { action: "click", ref: page.ref("next") });
 
   // Then nothing is clicked, and no listener is left to swallow a submit
-  assert.equal(outcome.refusal, "gone");
+  assert.equal(outcome.refusal, "unblockable");
   assertUntouched(page);
   assert.deepEqual(page.window.listeners, []);
   assert.equal(page.window.__coSubmitBlock, undefined);
@@ -453,6 +456,43 @@ const frameOf = (page) => ({
     globalThis.window = page.window;
     try { return fn(arg); } finally { delete globalThis.window; }
   },
+});
+
+test("a page that cannot be looked at is not counted as unblocked", async (t) => {
+  // Given a page that is still blocked, and cannot be read for a moment
+  const page = applicationForm();
+  await act(page, { action: "click", ref: page.ref("next") });
+  let failures = 3;
+  const { evaluate } = frameOf(page);
+  const frame = { isDetached: () => false, page: () => ({ isClosed: () => false }), evaluate: async (fn, arg) => {
+    if (failures-- > 0) throw new Error("Execution context was destroyed");
+    return evaluate(fn, arg);
+  } };
+  assert.equal((await releaseSubmitBlock(frame, 0)).held, false);
+  page.form.submit();
+  assert.equal(page.form.submits, 1, "the block is off");
+
+  // One that never can be is held, so that the next handoff looks again
+  let now = 0;
+  t.mock.method(Date, "now", () => (now += 4000));
+  failures = Infinity;
+  assert.equal((await releaseSubmitBlock(frame, 0)).held, true);
+
+  // A frame that is gone took its block along
+  assert.equal((await releaseSubmitBlock({ ...frame, isDetached: () => true }, 0)).held, false);
+  assert.equal((await releaseSubmitBlock({ ...frame, page: () => ({ isClosed: () => true }) }, 0)).held, false);
+});
+
+test("a page that never answers does not keep the cleanup waiting", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const releasing = releaseSubmitBlock({ evaluate: () => new Promise(() => {}), isDetached: () => false, page: () => ({ isClosed: () => false }) });
+  let outcome;
+  releasing.then((result) => { outcome = result; });
+  for (let second = 0; second < 12 && !outcome; second++) {
+    t.mock.timers.tick(1000);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(outcome, { late: 0, held: true });
 });
 
 test("a submit kept from an earlier action is stopped during a later one, and works after the release", async () => {
@@ -561,7 +601,7 @@ test("a submit stopped during the settling time is handed to the drive's cleanup
 });
 
 test("a submit stopped right before the block comes off is reported too", async () => {
-  // Given a page that submits between any two evaluations of the cleanup
+  // Given a page that submits just as the cleanup looks for the first time
   const page = applicationForm();
   const run = await takeDrive(page);
   await act(page, { action: "click", ref: page.ref("next") });
@@ -570,15 +610,18 @@ test("a submit stopped right before the block comes off is reported too", async 
   const { evaluate } = frameOf(page);
   page.mainFrame = () => ({
     evaluate: async (fn, arg) => {
-      if (page.window.__coSubmitBlock) { page.form.requestSubmit(); stops++; }
+      if (!stops) { page.form.requestSubmit(); stops++; }
       return evaluate(fn, arg);
     },
   });
 
-  // When the drive cleans up, then every one of those stops is reported
-  assert.equal(await endDrive(page, run), stops);
-  assert.ok(stops > 0);
+  // When the drive cleans up, then that stop is reported, and it started the
+  // settling time again
+  const started = Date.now();
+  assert.equal(await endDrive(page, run), 1);
+  assert.ok(Date.now() - started >= 2900);
   assert.equal(page.form.submits, 0);
+  assert.equal(page.window.__coSubmitBlock, undefined);
 });
 
 test("a drive that starts while the window is being shown is ended before it acts", async () => {
@@ -1187,8 +1230,9 @@ test("driveSession hands every action to executeAction, with this turn's actiona
 });
 
 test("driveSession lifts the submit block on every way out", () => {
-  // Left on, the block would stop the human's own submit.
-  assert.match(DRIVE_CODE, /const run = await takeDrive\(page\);[^{}]*try \{\s*result = await driveLoop\(run, page, \.\.\.rest\);\s*\} finally \{\s*late = await endDrive\(page, run\);/);
+  // Left on, the block would stop the human's own submit. Only a page that an earlier
+  // fill left blocked, and that does not answer, keeps it.
+  assert.match(DRIVE_CODE, /const run = await takeDrive\(page\);\s*if \(await stillHeld\(page\)\) return \{[^{}]*held: true \};[^{}]*try \{\s*result = await driveLoop\(run, page, \.\.\.rest\);\s*\} catch \(error\) \{\s*failure = error;\s*\} finally \{\s*late = await endDrive\(page, run\);/);
   assert.equal((DRIVE_CODE.match(/\bdriveLoop\(/g) ?? []).length, 2, "the loop is defined once and called once");
   assert.doesNotMatch(DRIVE_CODE, /export async function driveLoop/);
   // A planner that is not told would repeat the stopped click until the budget ends.
@@ -1201,6 +1245,53 @@ test("driveSession lifts the submit block on every way out", () => {
   assert.match(DRIVE_CODE, /if \(run\.ended\) return ended\(turn - 1\);\s*const acting = executeAction\(/);
   const session = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src/lib/apply/session.ts"), "utf8");
   assert.match(session, /await handOver\(s\.page, async \(\) => \{\s*try \{\s*const cdp[\s\S]*?bringToFront\(\)\.catch\(\(\) => \{\}\);\s*\}\);/, "the human gets the page only once the drive is off it");
+});
+
+test("the watcher tells a page that moved from one that only changed its address", () => {
+  const FORM = "https://jobs.example.test/form";
+  /** Plays the browser's events in its order: the request, its answer, the new address. */
+  const play = (steps, start = FORM) => {
+    const page = new EventEmitter();
+    let url = start;
+    const frame = { url: () => url };
+    const watch = watchFrame(page, frame);
+    const events = page.eventNames();
+    steps({
+      request() {
+        const request = { answer: null, isNavigationRequest: () => true, frame: () => frame, existingResponse: () => request.answer };
+        page.emit("request", request);
+        return request;
+      },
+      fail: (request) => page.emit("requestfailed", request),
+      lands(next) {
+        url = next;
+        page.emit("framenavigated", frame);
+      },
+      emit: (name) => page.emit(name, name === "framedetached" ? frame : page),
+    });
+    watch.stop();
+    assert.equal(events.reduce((left, name) => left + page.listenerCount(name), 0), 0, "stop() leaves no listener");
+    return [watch.replaced, watch.moved];
+  };
+  const answered = (request) => { request.answer = {}; };
+  /** [what happens, new document, moved, how, where it starts] */
+  const CASES = [
+    ["reloads itself, or posts back to its own address", true, true, ({ request, lands }) => { answered(request()); lands(FORM); }],
+    ["changes only its fragment or query", false, false, ({ lands }) => { lands(`${FORM}#a`); lands(`${FORM}?step=2`); }],
+    ["changes its path without a new document", false, true, ({ lands }) => lands("https://jobs.example.test/thanks")],
+    ["cancels a load, then changes its fragment", false, false, ({ request, fail, lands }) => { fail(request()); lands(`${FORM}#a`); }],
+    ["starts a download, then changes its fragment", false, false, ({ request, fail, lands }) => { const file = request(); answered(file); fail(file); lands(`${FORM}#a`); }],
+    ["changes its fragment while a page still loads", false, false, ({ request, lands }) => { request(); lands(`${FORM}#a`); }],
+    ["changes its fragment, and then the page comes", true, true, ({ request, lands }) => { const next = request(); lands(`${FORM}#a`); answered(next); lands(FORM); }],
+    ["lands on an error page", true, true, ({ request, fail, lands }) => { fail(request()); lands("chrome-error://chromewebdata/"); }],
+    ["goes blank, without a request", true, true, ({ lands }) => lands("about:blank")],
+    ["is a frame with its form in srcdoc, and gets a new one", true, true, ({ lands }) => lands("about:srcdoc"), "about:srcdoc"],
+    ["is such a frame and changes its fragment", false, false, ({ lands }) => lands("about:srcdoc#a"), "about:srcdoc"],
+    ["is closed", true, true, ({ emit }) => emit("close")],
+    ["loses its frame", true, true, ({ emit }) => emit("framedetached")],
+    ["starts another load before the first is answered", true, true, ({ request, lands }) => { request(); answered(request()); lands(FORM); }],
+  ];
+  for (const [name, replaced, moved, how, start] of CASES) assert.deepEqual(play(how, start), [replaced, moved], `a page that ${name}`);
 });
 
 test("drive.ts does nothing to an element itself", () => {

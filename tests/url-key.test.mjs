@@ -600,6 +600,26 @@ ok('a recognized #/job/{id} route is kept in the key, so it is not lossy', () =>
   assert.equal(isLossyPostingKey('https://careers.acme.example/#!/job/101/'), false);
   assert.equal(isLossyPostingKey('https://acme.ripplehire.com/candidate/?token=t#detail/job/1001'), false);
 });
+ok('a #/jobs/{word}?{query} route is lossy: the id is in the query the key drops', () => {
+  const a = 'https://careers.acme.example/#/jobs/detail?id=101';
+  const b = 'https://careers.acme.example/#/jobs/detail?id=202';
+  assert.equal(normalizeUrl(a), normalizeUrl(b));
+  for (const url of [a, b, 'https://careers.acme.example/#!/job/view/?jobId=101&lang=en',
+    'https://careers.acme.example/#/jobs/detail?101', 'https://acme.example/careers?x=1#detail/job/show?id=101']) {
+    assert.equal(isLossyPostingKey(url), true, url);
+  }
+});
+ok('a #/jobs/{id} route stays not lossy whatever its query says', () => {
+  for (const url of ['https://careers.acme.example/#/jobs/123?tab=a', 'https://careers.acme.example/#/jobs/R-123/?tab=a&id=5']) {
+    assert.equal(isLossyPostingKey(url), false, url);
+  }
+  assert.equal(postingUrlRelation('https://careers.acme.example/#/jobs/123?tab=a', 'https://careers.acme.example/#/jobs/123'), 'same');
+});
+ok('a language or tracking query after a #/jobs/{word} route is not lossy', () => {
+  for (const query of ['', '?', '?lang=de', '?Locale=en_GB', '?utm_source=x', '?lang=de&gclid=x']) {
+    assert.equal(isLossyPostingKey(`https://careers.acme.example/#/jobs/data-engineer${query}`), false, query);
+  }
+});
 ok('an index page with no query is lossy', () => {
   assert.equal(isLossyPostingKey('https://careers.acme.example/'), true);
   assert.equal(isLossyPostingKey('https://careers.acme.example'), true);

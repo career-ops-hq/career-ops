@@ -89,6 +89,8 @@ import {
   matchedTitleKeywords,
   loadBlacklist,
   PORTALS_PATH,
+  saveOrWarn,
+  SCAN_HISTORY_PATH,
 } from './scan.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -787,15 +789,17 @@ async function main() {
   let addedOffers = dryRun ? newOffers : [];
   if (!dryRun) {
     if (newOffers.length > 0) await appendToPipeline(newOffers, { onWritten: (written) => { addedOffers = written; } });
-    if (newOffers.length > 0) await appendToScanHistory(newOffers, date, 'added');
-    // Every run hands the same skipped postings back, so each is recorded
-    // once per status, not once per run (#2695, as scan.mjs records its own).
-    await appendUnrecordedToScanHistory(titleSkipped, date, 'skipped_title');
-    await appendUnrecordedToScanHistory(locationSkipped, date, 'skipped_location');
-    await appendUnrecordedToScanHistory(contentSkipped, date, 'skipped_content');
-    await appendUnrecordedToScanHistory(countryEligibilitySkipped, date, 'skipped_country_eligibility');
-    await appendUnrecordedToScanHistory(visaSkipped, date, 'skipped_visa');
-    await appendUnrecordedToScanHistory(dupeSkipped, date, 'skipped_dup');
+    await saveOrWarn(SCAN_HISTORY_PATH, async () => {
+      if (newOffers.length > 0) await appendToScanHistory(newOffers, date, 'added');
+      // Every run hands the same skipped postings back, so each is recorded
+      // once per status, not once per run (#2695, as scan.mjs records its own).
+      await appendUnrecordedToScanHistory(titleSkipped, date, 'skipped_title');
+      await appendUnrecordedToScanHistory(locationSkipped, date, 'skipped_location');
+      await appendUnrecordedToScanHistory(contentSkipped, date, 'skipped_content');
+      await appendUnrecordedToScanHistory(countryEligibilitySkipped, date, 'skipped_country_eligibility');
+      await appendUnrecordedToScanHistory(visaSkipped, date, 'skipped_visa');
+      await appendUnrecordedToScanHistory(dupeSkipped, date, 'skipped_dup');
+    });
   }
 
   printScanSummaryHeader('Dayforce Scan', date);
