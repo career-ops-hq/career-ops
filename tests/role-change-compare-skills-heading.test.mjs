@@ -140,20 +140,19 @@ test('an ordinary blank line keeps the inherited section', () => {
   assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
 });
 
-
-test('numbered children under a paired parent heading keep its skills section', () => {
+test('a numbered-list child under a paired parent list item activates its skills section', () => {
   const result = compareDescriptions(
-    '- Skills and Qualifications\n  1. Excel, Tableau\n',
-    '- Skills and Qualifications\n  1. Excel, Tableau, Power BI\n',
+    '## Responsibilities\n- Skills and Qualifications\n  1. Excel, Tableau\n',
+    '## Responsibilities\n- Skills and Qualifications\n  1. Excel, Tableau, Power BI\n',
   );
   assert.equal(result.changes.length, 1);
   assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
 });
 
-test('a nested single-name heading restores the paired section for a later child', () => {
+test('a child after a nested single-name heading returns to the paired section', () => {
   const result = compareDescriptions(
-    '## Responsibilities\n- Skills and Qualifications\n  - Location\n    - Berlin\n  - Excel, Tableau\n',
-    '## Responsibilities\n- Skills and Qualifications\n  - Location\n    - Berlin\n  - Excel, Tableau, Power BI\n',
+    '## Responsibilities\n- Skills and Qualifications\n  - Location\n    - Bengaluru\n  - Excel, Tableau\n',
+    '## Responsibilities\n- Skills and Qualifications\n  - Location\n    - Bengaluru\n  - Excel, Tableau, Power BI\n',
   );
   assert.equal(result.changes.length, 1);
   assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
