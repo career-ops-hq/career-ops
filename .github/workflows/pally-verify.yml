@@ -127,16 +127,16 @@ jobs:
           import { structuredAssociationClaims } from '../verify-cv-facts.mjs';
 
           const source = `## Experience
-### Acme - Health — Remote
-**Senior Engineer**
-2021 – 2024
-- Built the billing service.
+          ### Acme - Health — Remote
+          **Senior Engineer**
+          2021 – 2024
+          - Built the billing service.
 
-### Globex — Remote
-**Principal Engineer**
-2017 – 2021
-- Led the platform team.
-`;
+          ### Globex — Remote
+          **Principal Engineer**
+          2017 – 2021
+          - Led the platform team.
+          `;
 
           function job(role, dates) {
             return `<div class="job"><span class="job-company">Acme - Health</span>
