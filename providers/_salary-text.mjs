@@ -463,13 +463,16 @@ export function joinPcmWraps(text) {
 // in "60.000 €, buoni pasto mensili" and "60.000 €, buoni pasto da 150 € mensili"
 // the vouchers are monthly, not the pay.
 const PLURAL_CURRENCY = String.raw`(?:R?\p{Sc}|(?<!\p{L})(?:eur(?:os?)?|reais|brl|chf|usd)(?!\p{L}))`;
-const PLURAL_FIGURE = String.raw`${PLURAL_CURRENCY}?\s?\d[\d.,' \u00a0\u202f]{0,14}k?\s?${PLURAL_CURRENCY}?\s?(?:(?:brut[oi]?s?|nett?[oi]?s?|lordi|(?:il)?l[íi]quidos)\s)?`;
+// One number: a comma or a space inside it must separate a group of thousands or the cents.
+// The lengths are bounded, so a long run of groups is still read in linear time.
+const PLURAL_NUMBER = String.raw`(?:\d{1,3}(?:[.,' \u00a0\u202f]\d{3}){1,3}(?!\d)|\d{1,9})(?:[.,]\d{1,2}(?!\d))?`;
+const PLURAL_FIGURE = String.raw`${PLURAL_CURRENCY}?\s?${PLURAL_NUMBER}\s?k?\s?${PLURAL_CURRENCY}?\s?(?:(?:brut[oi]?s?|nett?[oi]?s?|lordi|(?:il)?l[íi]quidos)\s)?`;
 const MONTHLY_PLURAL_RE = new RegExp(String.raw`(?<![\d.,])${PLURAL_FIGURE}\s?(?:(?:[-/\u2012-\u2015]|(?:a|à|até)\s)\s?${PLURAL_FIGURE})?(?:mensais|mensuels|mensili)(?![\p{L}\p{N}])`, 'iu');
 // An amount of thousands (but not a year) or one next to its currency.
 const EARLIER_PAY_RE = new RegExp(String.raw`\d[.,' \u00a0\u202f]\d{3}(?!\d)|(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{4}|\dk\b|${PLURAL_CURRENCY}\s?\d|\d\s?${PLURAL_CURRENCY}`, 'iu');
 
 // "Entreprise de 1 000 salariés" counts people, not pay.
-const HEADCOUNT_RE = /(?:\d[\d.,' \u00a0\u202f]*(?:[-\u2012-\u2015]|(?:a|à|até)\s)\s?)?\d[\d.,' \u00a0\u202f]*\+?\s?(?:salari[ée]s|employ[ée]s|collabora(?:teurs|trices|tori)|personnes|dipendenti|addetti|persone|colaborador[ea]s|funcion[áa]rios|empregados|pessoas)(?!\p{L})/giu;
+const HEADCOUNT_RE = new RegExp(String.raw`(?<![\d.,]|\p{Sc}\s?)(?:${PLURAL_NUMBER}\s?(?:[-\u2012-\u2015]|(?:a|à|até)\s)\s?)?${PLURAL_NUMBER}\+?\s?(?:salari[ée]s|employ[ée]s|collabora(?:teurs|trices|tori)|personnes|dipendenti|addetti|persone|colaborador[ea]s|funcion[áa]rios|empregados|pessoas)(?!\p{L})`, 'giu');
 
 /** @param {string} text */
 function hasMonthlyPluralPay(text) {
