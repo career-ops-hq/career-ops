@@ -31,13 +31,11 @@ function clean(s) {
   return decodeEntities(s.replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
 }
 
-/** Resolve the widget URL: explicit /widgets/jobs URLs pass through, any other
- * *.softgarden.io URL defaults to the German jobs widget. */
-export function resolveWidgetUrl(entry) {
-  const raw = entry.api || entry.careers_url || '';
+/** @param {unknown} raw @returns {string | null} */
+function widgetUrlFrom(raw) {
   let u;
   try {
-    u = new URL(raw);
+    u = new URL(/** @type {string} */ (raw));
   } catch {
     return null;
   }
@@ -51,6 +49,19 @@ export function resolveWidgetUrl(entry) {
   if (/\/widgets\/jobs\/?$/.test(u.pathname)) return `${u.origin}${u.pathname.replace(/\/$/, '')}`;
   const lang = (u.pathname.match(/^\/([a-z]{2})(\/|$)/) || [])[1] || 'de';
   return `${u.origin}/${lang}/widgets/jobs`;
+}
+
+/** Resolve the widget URL: explicit /widgets/jobs URLs pass through, any other
+ * *.softgarden.io URL defaults to the German jobs widget. */
+export function resolveWidgetUrl(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  // Try each configured field: a malformed or foreign `api` must not hide a
+  // valid `careers_url`. A valid `api` still wins.
+  for (const raw of [entry.api, entry.careers_url]) {
+    const url = widgetUrlFrom(raw);
+    if (url) return url;
+  }
+  return null;
 }
 
 // Widget dates are the locale's SHORT form: de widgets emit D.M.YY with dots,
@@ -142,9 +153,10 @@ export default {
   id: 'softgarden',
 
   detect(entry) {
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
-    return resolveWidgetUrl({ api: url }) ? { url } : null;
+    for (const raw of [entry?.api, entry?.careers_url]) {
+      if (typeof raw === 'string' && widgetUrlFrom(raw)) return { url: raw };
+    }
+    return null;
   },
 
   async fetch(entry, ctx) {
