@@ -38,6 +38,7 @@
 //       detailLimit: 25      # optional: max detail fetches per sweep (1..100, default 25)
 
 import { intInRange } from './_config-utils.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
@@ -143,7 +144,8 @@ export function isZohoRecordClosed(record) {
 
 /**
  * Location from the tenant-configured fields: city, state and country as
- * given, then "Remote" when the posting is flagged remote.
+ * given, then "Remote" when the posting is flagged remote. The same
+ * Remote_Job flag sets workplaceType 'remote' on the normalized record.
  * @param {any} record
  */
 function locationOf(record) {
@@ -173,6 +175,7 @@ function normalizeRecord(record, board, company) {
     url: `${board.origin}${BOARD_PATH}/${seg}`,
     company,
     location: locationOf(record),
+    ...workplaceField(record.Remote_Job === true ? 'remote' : undefined),
     externalId: id,
   };
   const postedAt = toEpochMs(record.Date_Opened);
