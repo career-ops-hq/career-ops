@@ -87,3 +87,37 @@ test('a parent list item heading with a nested bullet keeps its section', () => 
   assert.equal(result.changes.length, 1);
   assert.deepEqual(result.changes[0].categories, ['Responsibilities']);
 });
+
+test('a flat bulleted heading keeps its section for following flat bullets', () => {
+  const responsibilities = compareDescriptions(
+    '• Responsibilities\n• Prepare reports\n',
+    '• Responsibilities\n• Prepare weekly reports\n',
+  );
+  assert.equal(responsibilities.changes.length, 1);
+  assert.deepEqual(responsibilities.changes[0].categories, ['Responsibilities']);
+
+  const skills = compareDescriptions(
+    '- Skills\n- Excel\n',
+    '- Skills\n- Excel, Power BI\n',
+  );
+  assert.equal(skills.changes.length, 1);
+  assert.deepEqual(skills.changes[0].categories, ['Skills and qualifications']);
+});
+
+test('nested bullets under a paired parent list item keep its skills section', () => {
+  const result = compareDescriptions(
+    '## Responsibilities\n- Skills and Qualifications\n  - Excel, Tableau\n',
+    '## Responsibilities\n- Skills and Qualifications\n  - Excel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
+});
+
+test('a sibling after a nested paired heading restores the enclosing section', () => {
+  const result = compareDescriptions(
+    '## Responsibilities\n- Skills and Qualifications\n  - Excel, Tableau\n- Prepare reports\n',
+    '## Responsibilities\n- Skills and Qualifications\n  - Excel, Tableau\n- Prepare weekly reports\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Responsibilities']);
+});
