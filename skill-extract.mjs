@@ -390,6 +390,11 @@ const AMBIGUOUS_SKILL_PHRASES = [
 const AMBIGUOUS_SKILL_OPENER = new RegExp(
   String.raw`${SENTENCE_START}(Rails|Swift|Rust|Scala|Spark|Spring|React)(?!\w)`, 'gm'
 );
+
+// A hard-wrapped line after a comma or clear continuation word continues the
+// same sentence ("We build services in\nRust daily"), so its capital does not
+// make an ambiguous name a sentence opener. Bullets and blank lines still do.
+const WRAPPED_CONTINUATION_END = /(?:[,;]|\b(?:a|about|across|after|among|an|as|at|before|between|by|for|from|in|including|into|like|of|on|onto|our|over|per|the|their|these|this|those|through|to|under|upon|using|via|with|within|without|your))$/i;
 const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|for|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|expertise|knowledge|framework|frameworks|skills?|runtime|toolchain|compiler|library|libraries|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine|hooks?|components?|states?|props|contexts?|jobs?|clusters?|streams?|dataframes?|pipelines?|modules?|plugins?|extensions?|packages?|tools?|queries|query|templates?|functions?|classes?|scripts?|projects?|deployments?|containers?|endpoints?|models?|agents?|workflows?|integrations?|implementations?|configurations?|config|setups?|patterns?|concepts?|fundamentals?|basics?|internals?|sdks?|cli|tests?|testing|dashboards?|interfaces?|systems?|platforms?|architectures?|solutions?|ios|macos|watchos|tvos|swiftui|uikit|(?:server|client)[ -]side(?:[ \t]+rendering)?|dependency(?:[ \t]+injection)?)\b/i;
 
 // A list or annotation delimiter after optional spaces still introduces the
@@ -496,13 +501,28 @@ function listEntryAmbiguousSkills(text) {
   return found;
 }
 
+function isWrappedSkillContinuation(text, skillStart) {
+  const before = text.slice(0, skillStart);
+  const indent = /(?:^|[\r\n\u2028\u2029])([ \t]*)$/.exec(before);
+  if (!indent) return false; // not at a physical line start, or a bullet precedes the name
+  const beforeLineBreak = before.slice(0, before.length - indent[1].length);
+  const lineBreak = /(?:\r\n|[\r\n\u2028\u2029])$/.exec(beforeLineBreak);
+  if (!lineBreak) return false;
+  const previous = beforeLineBreak.slice(0, beforeLineBreak.length - lineBreak[0].length);
+  if (!previous || /[\r\n\u2028\u2029]$/.test(previous)) return false; // blank line
+  const previousLine = /[^\r\n\u2028\u2029]*$/.exec(previous)[0].trimEnd();
+  return Boolean(previousLine) && WRAPPED_CONTINUATION_END.test(previousLine);
+}
+
 // The skill names from AMBIGUOUS_SKILL_PATTERN found in `text`, with the
 // sentence-opening prose uses left out.
 function ambiguousSkillsIn(text) {
   const prose = new Set();
   for (const m of text.matchAll(AMBIGUOUS_SKILL_OPENER)) {
     const wordEnd = m.index + m[0].length;
-    if (isProseAmbiguousOpener(text, wordEnd)) prose.add(wordEnd - m[1].length);
+    const skillStart = wordEnd - m[1].length;
+    if (isWrappedSkillContinuation(text, skillStart)) continue;
+    if (isProseAmbiguousOpener(text, wordEnd)) prose.add(skillStart);
   }
   const found = [];
   for (const m of text.matchAll(AMBIGUOUS_SKILL_PATTERN)) {

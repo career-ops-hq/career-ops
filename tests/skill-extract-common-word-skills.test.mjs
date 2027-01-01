@@ -250,3 +250,37 @@ test('non-English requirement markers after the name keep the skill', () => {
   ];
   for (const [text, skill] of cases) assert.ok(extractSkills(text).has(skill), skill + ': ' + text);
 });
+
+test('wrapped mid-sentence ambiguous skills are not sentence openers', () => {
+  const cases = [
+    ['We build our services in Rust daily', 'Rust'],
+    ['We build our services in\nRust daily', 'Rust'],
+    ['We build our services in\r\nRust daily', 'Rust'],
+    ['We build our services in\n  Rust daily', 'Rust'],
+    ['in\nReact every day.', 'React'],
+    ['We build services with\nRust daily', 'Rust'],
+    ['We build services with Rust daily', 'Rust'],
+    ['We build services in,\nReact daily', 'React'],
+    ['We build services on\nSpring daily', 'Spring'],
+    ['We build services in the\nRust ecosystem', 'Rust'],
+  ];
+  for (const [text, skill] of cases) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
+
+  for (const text of [
+    'React to incidents quickly',
+    '- React to incidents quickly',
+    '- React daily',
+    '- Rust daily',
+    'Responsibilities\nReact to incidents quickly',
+    'About us\nRust daily',
+    'We build services in\n\nRust daily',
+  ]) {
+    assert.deepEqual([...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill)), [], text);
+  }
+
+  assert.deepEqual(keywordsFromJdText('Requirements\nWe build our services in\nRust daily'), ['Rust']);
+  const unwrapped = classifySkillGaps(['Rust'], '# Experience\nWe build our services in Rust daily');
+  const wrapped = classifySkillGaps(['Rust'], '# Experience\nWe build our services in\nRust daily');
+  assert.deepEqual(wrapped, unwrapped);
+  assert.deepEqual(wrapped.gap, []);
+});
