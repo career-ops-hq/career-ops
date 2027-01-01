@@ -40,6 +40,7 @@
 // uses it; scan-ats-full.mjs does, as its Workable source.
 
 import { employmentTypeField } from './_employment-type.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 import { sourceLabel } from './_department-team.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { replaceScriptStyleBlocks } from './_html-to-text.mjs';
@@ -256,7 +257,7 @@ function toPlainText(html) {
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
       .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag)),
-  ).replace(/[ \t ]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  ).replace(/[ \t ]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 // Opaque board and posting ids, per docs/listing-fingerprint.md: a nonempty
@@ -314,6 +315,12 @@ export function workableListingIdentity(slug, shortcode) {
  * The markdown fallback in parseWorkableMarkdown cannot be fixed the same way:
  * it does not fan out, it just prints the primary location and drops the rest
  * at the source, so nothing is left in its rows to accumulate.
+ *
+ * workplaceType: 'remote' when the posting's `telecommuting` flag is true —
+ * the widget's boolean, or the XML feed's `<remote>true</remote>` handed
+ * through feedRowToWidgetRow — set once on the folded posting when any of its
+ * location rows carried the flag. False or absent leaves the key off: the
+ * flag says whether the role is remote, not that a non-remote role is onsite.
  *
  * listingIdentity belongs to the folded posting, not to each location row.
  * It is attached once, after the fold, from the first entry's `shortcode`
@@ -386,6 +393,9 @@ export function parseWorkableWidget(payload, companyName, boardSlug) {
       location = location ? `${location}${LOCATION_SEPARATOR}Remote` : 'Remote';
     }
     job.location = location;
+    // telecommuting is the payload's own work-model flag, folded across the
+    // posting's location rows the same way the "Remote" word above is.
+    Object.assign(job, workplaceField(tele ? 'remote' : undefined));
     const listingIdentity = workableListingIdentity(boardSlug, shortcode);
     if (listingIdentity) job.listingIdentity = listingIdentity;
   }
