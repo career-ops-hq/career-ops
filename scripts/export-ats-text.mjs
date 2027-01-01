@@ -161,7 +161,7 @@ export function parseCvMarkdown(markdown) {
   }
 
   // 3. Split by H2 sections
-  const sectionRegex = /^##\s+(.+)$/gm;
+  const sectionRegex = /^ {0,3}##\s+(.+)$/gm;
   let match;
   const sections = [];
   while ((match = sectionRegex.exec(markdown)) !== null) {
@@ -182,7 +182,7 @@ export function parseCvMarkdown(markdown) {
     if (sectionKey === 'summary') {
       result.summary = body;
     } else if (sectionKey === 'experience') {
-      const h3Regex = /^###\s+(.+)$/gm;
+      const h3Regex = /^ {0,3}###\s+(.+)$/gm;
       let h3Match;
       const h3Sections = [];
       while ((h3Match = h3Regex.exec(body)) !== null) {
@@ -260,7 +260,7 @@ export function parseCvMarkdown(markdown) {
     } else if (sectionKey === 'certifications') {
       result.certifications = bulletItems(rawBody);
     } else if (sectionKey === 'projects') {
-      const h3Regex = /^###\s+(.+)$/gm;
+      const h3Regex = /^ {0,3}###\s+(.+)$/gm;
       let h3Match;
       const h3Sections = [];
       while ((h3Match = h3Regex.exec(body)) !== null) {
