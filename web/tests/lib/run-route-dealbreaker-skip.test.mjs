@@ -98,23 +98,39 @@ globalThis.__routeSpawn = (execPath, args, options) => {
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
   child.stdin = new PassThrough();
-  child.stdin.resume();
   child.kill = () => true;
   let stdout = "";
   const name = path.basename(script);
+  let stdin = "";
+  child.stdin.on("data", (chunk) => { stdin += chunk.toString(); });
   if (name === "reserve-report-num.mjs" && !args.includes("--release")) stdout = "007\n";
+  if (name === "persist-evaluation-report.mjs") {
+    child.stdin.on("end", () => {
+      const payload = JSON.parse(stdin);
+      const labels = ["num", "date", "company", "role", "status", "score", "pdf", "report", "notes"];
+      const notes = `${payload.jdReference ? `JD: ${payload.jdReference}; ` : ""}Dealbreaker: "${payload.rule}" vs "${payload.jdLine}"`;
+      const fields = [payload.num, payload.today, payload.company, payload.role, "SKIP", "N/A", "❌", "-", notes];
+      if (payload.url) { labels.push("url"); fields.push(payload.url); }
+      fs.writeFileSync(path.join(DATA, "batch", "tracker-additions", `${payload.num}-${payload.slug}.tsv`), `${labels.join("\t")}\n${fields.join("\t")}\n`);
+    });
+  }
+  let exitCode = 0;
   if (name === "merge-tracker.mjs") {
-    const dir = path.join(DATA, "batch", "tracker-additions");
-    for (const file of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
-      if (!file.endsWith(".tsv")) continue;
-      capturedTsv = fs.readFileSync(path.join(dir, file), "utf8");
-      fs.rmSync(path.join(dir, file));
+    if (globalThis.__mergeExit) {
+      exitCode = 1;
+    } else {
+      const dir = path.join(DATA, "batch", "tracker-additions");
+      for (const file of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+        if (!file.endsWith(".tsv")) continue;
+        capturedTsv = fs.readFileSync(path.join(dir, file), "utf8");
+        fs.rmSync(path.join(dir, file));
+      }
     }
   }
   setTimeout(() => {
     child.stdout.end(stdout);
-    child.stderr.end();
-    setTimeout(() => child.emit("close", 0, null), 5);
+    child.stderr.end(exitCode ? "merge failed\n" : "");
+    setTimeout(() => child.emit("close", exitCode, null), 5);
   }, 5);
   return child;
 };
@@ -142,6 +158,7 @@ test("a dealbreaker stop writes the SKIP row and still reports a gated stop", as
   assert.equal(events.some((e) => e.type === "done" || e.type === "error"), false, JSON.stringify(events));
   assert.deepEqual(launches, [
     { script: "reserve-report-num.mjs", cwd: DATA },
+    { script: "persist-evaluation-report.mjs", cwd: DATA },
     { script: "merge-tracker.mjs", cwd: DATA },
     { script: "reserve-report-num.mjs", cwd: DATA },
   ]);
@@ -163,4 +180,22 @@ test("a non-boolean evaluateAnyway is refused before any worker starts", async (
   const { status } = await run({ evaluateAnyway: "yes" });
   assert.equal(status, 400);
   assert.deepEqual(launches, []);
+});
+
+test("a pending SKIP row is not reported as a tracker row", async () => {
+  globalThis.__mergeExit = 1;
+  try {
+    const { status, events } = await run();
+    assert.equal(status, 200);
+    const gated = events.find((e) => e.type === "gated");
+    assert.equal(gated.reason, "dealbreaker");
+    assert.equal(gated.trackerRow, undefined);
+    assert.ok(events.some((e) => e.type === "text" && e.text.includes("merge-tracker.mjs failed")), JSON.stringify(events));
+    assert.equal(fs.readdirSync(path.join(DATA, "batch", "tracker-additions")).filter((f) => f.endsWith(".tsv")).length, 1);
+  } finally {
+    globalThis.__mergeExit = 0;
+    for (const file of fs.readdirSync(path.join(DATA, "batch", "tracker-additions"))) {
+      if (file.endsWith(".tsv")) fs.rmSync(path.join(DATA, "batch", "tracker-additions", file));
+    }
+  }
 });

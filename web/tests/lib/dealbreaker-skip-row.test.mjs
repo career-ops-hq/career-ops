@@ -151,6 +151,7 @@ test("a dealbreaker stop writes the SKIP row, and evaluating it anyway updates t
         rule: "No fully on-site roles", jdLine: "This role is on site five days a week.",
       });
       assert.equal(stopped.ok, true, stopped.error);
+      assert.equal(stopped.trackerRow, true);
       assert.deepEqual(stopped.warnings, []);
       let rows = trackerRows(dir);
       assert.equal(rows.length, 1, "one SKIP row is in the tracker");
@@ -315,6 +316,7 @@ test("a stop without company/role/rule details writes nothing and says why", asy
       url: URL_ONE, today: "2027-01-01", company: "Fabrikam", role: "", rule: "No on-site", jdLine: "On site.",
     }));
     assert.equal(result.ok, false);
+    assert.equal(result.trackerRow, false);
     assert.match(result.error, /did not name its role/);
     assert.equal(trackerRows(dir).length, 0);
   } finally {
@@ -409,6 +411,47 @@ test("a quoted Posting clause in the JD sentence is not the SKIP row's posting i
       const updated = rows.find((row) => row.includes("Dealbreaker:"));
       assert.ok(updated.includes(`Posting: ${REAL};`), updated);
       assert.match(updated, /\| 4\.2\/5 \| SKIP \|/);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed merge leaves the earlier SKIP row for the next save instead of colliding", async () => {
+  const dir = workspace();
+  try {
+    await withRoot(dir, async () => {
+      const args = {
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        url: URL_ONE, today: "2027-01-01", company: "Fabrikam", role: "Product Designer",
+        rule: "No fully on-site roles", jdLine: "This role is on site five days a week.",
+      };
+      let failMerge = true;
+      const flakySpawn = (execPath, spawnArgs, options) => {
+        if (failMerge && String(spawnArgs[0]).endsWith("merge-tracker.mjs")) {
+          failMerge = false;
+          return spawn(execPath, ["-e", "process.exit(1)"], options);
+        }
+        return spawn(execPath, spawnArgs, options);
+      };
+      const failed = await persistDealbreakerSkip({ ...args, spawnFn: flakySpawn });
+      assert.equal(failed.ok, false);
+      assert.equal(failed.trackerRow, false);
+      assert.match(failed.error, /merge-tracker\.mjs failed/);
+      assert.equal(trackerRows(dir).length, 0, "the row did not reach the tracker");
+      const waiting = readdirSync(join(dir, "batch", "tracker-additions")).filter((f) => f.endsWith(".tsv"));
+      assert.equal(waiting.length, 1, "the SKIP addition is waiting");
+
+      const later = await persistDealbreakerSkip({
+        ...args, url: URL_TWO, role: "Data Analyst", rule: "No contract roles", jdLine: "Contract only.",
+      });
+      assert.equal(later.ok, true, later.error);
+      assert.equal(later.trackerRow, true);
+      const rows = trackerRows(dir);
+      assert.equal(rows.length, 2, rows.join("\n"));
+      assert.ok(rows.some((row) => row.includes("Product Designer") && row.includes("No fully on-site roles")), rows.join("\n"));
+      assert.ok(rows.some((row) => row.includes("Data Analyst")), rows.join("\n"));
+      assert.deepEqual(readdirSync(join(dir, "batch", "tracker-additions")).filter((f) => f.endsWith(".tsv")), []);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -7,7 +7,7 @@ import { closeSync, fstatSync, lstatSync, existsSync, mkdirSync, mkdtempSync, li
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { trackerTsvLine as coreLine } from "../lib/tracker-addition.mjs";
+import { dealbreakerSkipTsv as coreSkip, trackerTsvLine as coreLine } from "../lib/tracker-addition.mjs";
 import { writeEvaluationArtifacts } from "../persist-evaluation-report.mjs";
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
@@ -78,7 +78,7 @@ test("tracker addition builders in lib and web agree", async (t) => {
     t.skip("web/ not present");
     return;
   }
-  const { trackerTsvLine: webLine } = await import("../web/src/lib/report-persist.mjs");
+  const { trackerTsvLine: webLine, dealbreakerSkipTsv: webSkip } = await import("../web/src/lib/report-persist.mjs");
   const rows = [
     ROW,
     { ...ROW, via: "Hays", url: "https://example.com/jobs/2" },
@@ -87,6 +87,13 @@ test("tracker addition builders in lib and web agree", async (t) => {
   ];
   for (const row of rows) {
     assert.equal(coreLine(row), webLine(row));
+  }
+  const skips = [
+    { num: "007", today: "2027-01-01", company: "Fabrikam", role: "Product Designer", rule: "No on-site roles", jdLine: "On site five days.", url: "https://example.com/jobs/7", jdReference: "" },
+    { num: "008", today: "2027-01-01", company: "Fabrikam", role: "Product Designer", rule: "No\troles", jdLine: "On\nsite.", url: "", jdReference: "local:jds/x.md" },
+  ];
+  for (const row of skips) {
+    assert.equal(coreSkip(row), webSkip(row));
   }
 });
 
@@ -199,6 +206,26 @@ test("cleanup ignores ENOENT when the new report is already gone", () => {
     assert.equal(result.ok, false);
     assert.match(result.error, /not writable/);
     assert.doesNotMatch(result.error, /gone/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the script writes a dealbreaker SKIP addition", () => {
+  const root = mkdtempSync(join(tmpdir(), "co-persist-skip-"));
+  try {
+    const skip = {
+      kind: "dealbreaker-skip", num: "007", today: "2027-01-01", company: "Fabrikam",
+      role: "Product Designer", rule: "No fully on-site roles", jdLine: "On site five days.",
+      url: "https://example.com/jobs/7", jdReference: "", slug: "fabrikam",
+    };
+    const result = spawnSync(process.execPath, [SCRIPT], {
+      cwd: root, input: JSON.stringify(skip), encoding: "utf8",
+    });
+    assert.equal(result.status, 0, describeSpawn(result));
+    const file = join(root, "batch", "tracker-additions", "007-fabrikam.tsv");
+    assert.equal(readFileSync(file, "utf8"), coreSkip(skip));
+    assert.equal(existsSync(join(root, "reports")), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

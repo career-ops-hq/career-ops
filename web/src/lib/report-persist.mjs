@@ -227,42 +227,43 @@ export function dealbreakerSkipTsv({ num, today, company, role, rule, jdLine, ur
  * Never throws: the route keeps the stop and reports any failure as a warning.
  *
  * @param {{spawnFn: Function, execPath: string, root: string, coreRoot?: string, url: string, today: string, company: string, role: string, rule: string, jdLine: string}} args
- * @returns {Promise<{ok: true, num: string, warnings: string[]} | {ok: false, error: string}>}
+ * @returns {Promise<{ok: true, num: string, warnings: string[], trackerRow: boolean} | {ok: false, error: string, trackerRow: boolean}>}
  */
 export async function persistDealbreakerSkip({ spawnFn, execPath, root, coreRoot = root, url, today, company, role, rule, jdLine }) {
+  const failed = (error) => ({ ok: false, error, trackerRow: false });
   if (!ISO_DATE_RE.test(String(today ?? ""))) {
-    return { ok: false, error: `Invalid evaluation date "${today}" — expected YYYY-MM-DD.` };
+    return failed(`Invalid evaluation date "${today}" — expected YYYY-MM-DD.`);
   }
   for (const [name, value] of [["company", company], ["role", role], ["rule", rule], ["jd line", jdLine]]) {
     if (typeof value !== "string" || !value.replace(/[\t\r\n]+/g, " ").trim()) {
-      return { ok: false, error: `The dealbreaker stop did not name its ${name}, so no SKIP row was written.` };
+      return failed(`The dealbreaker stop did not name its ${name}, so no SKIP row was written.`);
     }
   }
   if (tsvUnsafe(String(url ?? ""))) {
-    return { ok: false, error: "The posting URL has a tab or newline, so the SKIP row cannot be built." };
+    return failed("The posting URL has a tab or newline, so the SKIP row cannot be built.");
   }
   const postingUrl = /^https?:\/\//i.test(String(url ?? "")) ? String(url) : "";
   const jdReference = isJdRef(url) ? String(url) : "";
 
   const reserved = await spawnScript({ spawnFn, execPath, root: coreRoot, cwd: root, script: "reserve-report-num.mjs" });
   if (!reserved.ok) {
-    return { ok: false, error: `Could not reserve a report number: ${reserved.stderr || "reserve-report-num.mjs failed"}.` };
+    return failed(`Could not reserve a report number: ${reserved.stderr || "reserve-report-num.mjs failed"}.`);
   }
   const num = reserved.stdout.trim();
   if (!/^\d{3,}$/.test(num)) {
-    return { ok: false, error: `reserve-report-num.mjs returned an unusable number: "${num}".` };
+    return failed(`reserve-report-num.mjs returned an unusable number: "${num}".`);
   }
   const release = () => spawnScript({
     spawnFn, execPath, root: coreRoot, cwd: root, script: "reserve-report-num.mjs", args: ["--release", num],
   });
-  const finish = async (error) => {
+  const finish = async (error, trackerRow = false) => {
     const released = await release();
     if (!released.ok) {
       const releaseError = `The reservation ${num} was not released: ${released.stderr || "reserve-report-num.mjs --release failed"}.`;
-      if (error) return { ok: false, error: `${error} ${releaseError}` };
-      return { ok: false, error: `The SKIP row was saved but the reservation was not released. ${releaseError}` };
+      if (error) return { ok: false, error: `${error} ${releaseError}`, trackerRow };
+      return { ok: false, error: `The SKIP row was saved but the reservation was not released. ${releaseError}`, trackerRow };
     }
-    if (error) return { ok: false, error };
+    if (error) return { ok: false, error, trackerRow };
     return null;
   };
 
@@ -272,28 +273,41 @@ export async function persistDealbreakerSkip({ spawnFn, execPath, root, coreRoot
   if (path.dirname(tsvPath) !== additionsDir) {
     return finish("Refusing to persist outside batch/tracker-additions/.");
   }
-  const tsv = dealbreakerSkipTsv({ num, today, company, role, rule, jdLine, url: postingUrl, jdReference });
-  try {
-    fs.mkdirSync(additionsDir, { recursive: true });
-    fs.writeFileSync(tsvPath, tsv, { flag: "wx" });
-  } catch (e) {
-    return finish(`Could not write the SKIP row: ${e instanceof Error ? e.message : String(e)}.`);
+  const written = await spawnScript({
+    spawnFn, execPath, root: coreRoot, cwd: root,
+    script: "persist-evaluation-report.mjs",
+    input: JSON.stringify({
+      kind: "dealbreaker-skip",
+      num,
+      today,
+      company,
+      role,
+      rule,
+      jdLine,
+      url: postingUrl,
+      jdReference,
+      slug,
+    }),
+  });
+  if (!written.ok) {
+    return finish(`Could not write the SKIP row: ${written.stderr || "persist-evaluation-report.mjs failed"}.`);
   }
 
   const merged = await spawnScript({ spawnFn, execPath, root: coreRoot, cwd: root, script: "merge-tracker.mjs" });
   if (!merged.ok) {
     return finish(`The SKIP row was written but merge-tracker.mjs failed: ${merged.stderr || "non-zero exit"}.`);
   }
-  const held = await finish(null);
+  const pending = fs.existsSync(tsvPath);
+  const held = await finish(null, !pending);
   if (held) return held;
   const warnings = [];
   if (merged.stderr) warnings.push(merged.stderr);
-  if (fs.existsSync(tsvPath)) {
+  if (pending) {
     warnings.push(
       `The SKIP row was written but merge-tracker.mjs did not add it to the tracker: `
       + `batch/tracker-additions/${path.basename(tsvPath)} is still waiting${merged.stderr ? " (see the warning above)" : ""}.`,
     );
-    return { ok: true, num, warnings };
+    return { ok: true, num, warnings, trackerRow: false };
   }
   const pipelinePath = path.join(root, "data", "pipeline.md");
   const inboxTarget = postingUrl || jdReference;
@@ -309,7 +323,7 @@ export async function persistDealbreakerSkip({ spawnFn, execPath, root, coreRoot
       warnings.push("SKIP row saved, but the inbox checkbox could not be updated.");
     }
   }
-  return { ok: true, num, warnings };
+  return { ok: true, num, warnings, trackerRow: true };
 }
 
 // Scripts live in the checkout (`root` here is where the script is) but run

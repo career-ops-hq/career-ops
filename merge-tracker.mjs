@@ -416,8 +416,14 @@ function jdReferenceNote(notes) {
   // dealbreaker stop cannot pass for it.
   let outside = '';
   let quoted = false;
-  for (const ch of text) {
-    if (ch === '"') { quoted = !quoted; outside += ' '; continue; }
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (quoted) { quoted = false; outside += ' '; continue; }
+      // A quote with no later closing quote is literal text (an inch mark),
+      // not an opening quote: it must not blank the rest of the cell.
+      if (text.indexOf('"', i + 1) !== -1) { quoted = true; outside += ' '; continue; }
+    }
     outside += quoted ? ' ' : ch;
   }
   const m = outside.match(/(?:^|[;\s])JD:\s*(local:jds\/[^\s;|]+?\.(?:md|txt))(?=\.?(?:[\s;|]|$))/);

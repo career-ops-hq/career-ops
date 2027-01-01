@@ -781,7 +781,7 @@ export async function POST(req: Request) {
             if (event?.type === "gated" && outcome.reason === "dealbreaker") {
               evaluatePersistPromise = (async () => {
                 send({ type: "status", label: "Saving SKIP row…" });
-                let saved = false;
+                let trackerRow = false;
                 try {
                   const result = await persistDealbreakerSkip({
                     spawnFn: spawn,
@@ -795,8 +795,8 @@ export async function POST(req: Request) {
                     rule: outcome.rule ?? "",
                     jdLine: outcome.jdLine ?? "",
                   });
+                  trackerRow = result.trackerRow === true;
                   if (result.ok) {
-                    saved = true;
                     sendWarnings(result.warnings);
                   } else {
                     send({ type: "text", text: `⚠️ ${result.error}\n` });
@@ -804,7 +804,7 @@ export async function POST(req: Request) {
                 } catch (e) {
                   send({ type: "text", text: `⚠️ The SKIP row could not be saved: ${e instanceof Error ? e.message : String(e)}\n` });
                 }
-                send(saved ? { ...event, trackerRow: true } : event);
+                send(trackerRow ? { ...event, trackerRow: true } : event);
                 close();
               })();
               return;

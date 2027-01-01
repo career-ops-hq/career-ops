@@ -49,6 +49,14 @@ export function PipelineProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("focus", onFocus);
   }, [refetch]);
 
+  // A finished evaluate/pdf run (or a gated dealbreaker stop that saved its
+  // SKIP row) announces a new tracker row; refresh so the snapshot includes it.
+  useEffect(() => {
+    const onJobDone = () => refetch();
+    window.addEventListener("co-job-done", onJobDone);
+    return () => window.removeEventListener("co-job-done", onJobDone);
+  }, [refetch]);
+
   return (
     <PipelineContext.Provider value={{ inbox, applications, loading, refetch }}>
       {children}

@@ -167,3 +167,17 @@ test('a legacy trailing JD clause is read outside quoted evidence', async (t) =>
   assert.match(skipped, /\| N\/A \| SKIP \|/);
   assert.ok(!skipped.includes('4.0/5'), 'the quoted trailing reference did not claim the SKIP row');
 });
+
+test('an unbalanced literal quote in a legacy note does not hide its JD reference', async (t) => {
+  const ws = workspace(t);
+  writeFileSync(ws.tracker, `${HEADER}\n${SEP}\n`
+    + `| 101 | 2026-10-01 | ExampleCo | Product Designer | N/A/5 | SKIP | ❌ | - | Requires 5" displays; JD: ${JD_REAL} |\n`);
+  // The inch mark is literal text, not an opening quote: the trailing JD
+  // reference still identifies the row, so this evaluation updates it.
+  jdEvaluation(ws.root, { num: '102', ref: JD_REAL, score: '4.2', company: 'OtherCo' });
+  assert.equal(await ws.merge(), 0);
+  const rows = ws.rows();
+  assert.equal(rows.length, 1, rows.join('\n'));
+  assert.match(rows[0], /\| 4\.2\/5 \| SKIP \|/);
+  assert.ok(rows[0].includes(`JD: ${JD_REAL}`), rows[0]);
+});
