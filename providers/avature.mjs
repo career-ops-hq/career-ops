@@ -104,20 +104,47 @@ const RESERVED_PAGINATION_KEYS = new Set(
   [PRIMARY_OFFSET_PARAM, FALLBACK_OFFSET_PARAM, FOLDER_OFFSET_PARAM].map((key) => key.toLowerCase()),
 );
 
+/**
+ * The candidate URLs an entry points at, in priority order (api, then
+ * careers_url), each validated and parsed once: a non-empty string, an absolute
+ * http(s) URL with no credentials and a host. Shared by detect() and
+ * resolveConfig() so the URL auto-detection accepted is the URL fetch()
+ * requests.
+ * @param {import('./_types.js').PortalEntry} entry
+ */
+function validCandidates(entry) {
+  if (!entry || typeof entry !== 'object') return [];
+  const out = [];
+  for (const raw of [entry.api, entry.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let u;
+    try {
+      u = new URL(raw);
+    } catch {
+      continue;
+    }
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) continue;
+    const host = u.hostname.replace(/\.$/, '').toLowerCase();
+    if (!host) continue;
+    out.push({ raw, u, host, avatureHost: host === 'avature.net' || host.endsWith('.avature.net') });
+  }
+  return out;
+}
+
 /** @param {import('./_types.js').PortalEntry} entry */
 function resolveConfig(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const raw = entry.api || entry.careers_url || '';
-  if (typeof raw !== 'string' || !raw.trim()) return null;
-  let u;
-  try {
-    u = new URL(raw);
-  } catch {
-    return null;
-  }
-  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return null;
-  const host = u.hostname.replace(/\.$/, '').toLowerCase();
-  if (!host) return null;
+  const candidates = validCandidates(entry);
+  if (candidates.length === 0) return null;
+  // Same pick as detect(): the first avature.net candidate. An entry the
+  // registry auto-detected through its careers_url therefore fetches that URL
+  // and never a foreign `api:`. An explicit `provider: avature` may point
+  // `api:` at a branded custom domain that proxies Avature, so there the
+  // api-first order stays (and when no candidate is an avature.net host the
+  // first valid candidate still wins, for direct fetch() callers).
+  const chosen = entry.provider === 'avature'
+    ? candidates[0]
+    : candidates.find((c) => c.avatureHost) ?? candidates[0];
+  const { u, host } = chosen;
   const origin = `${u.protocol}//${host}${u.port ? `:${u.port}` : ''}`;
   // Honour an explicit list path: a SearchJobs path (branded tenants may prefix
   // a locale, e.g. /en_US/searchjobs/SearchJobs) or a per-country opening page
@@ -341,18 +368,8 @@ export default {
   id: 'avature',
 
   detect(entry) {
-    if (!entry || typeof entry !== 'object') return null;
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
-    try {
-      const parsed = new URL(url);
-      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return null;
-      const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
-      if (host === 'avature.net' || host.endsWith('.avature.net')) return { url };
-    } catch {
-      /* not absolute */
-    }
-    return null;
+    const hit = validCandidates(entry).find((c) => c.avatureHost);
+    return hit ? { url: hit.raw } : null;
   },
 
   async fetch(entry, ctx) {
