@@ -19,21 +19,21 @@ jobs:
           set -euo pipefail
           cat > /tmp/old_a.txt <<'EOF'
               for (const { url, company, role } of targets) {
-                    const urlCompany = extractCompanyFromUrl(url);
+                const urlCompany = extractCompanyFromUrl(url);
           EOF
           cat > /tmp/new_a.txt <<'EOF'
               const previewed = new Set();
               for (const { url, company, role } of targets) {
-                    const urlCompany = extractCompanyFromUrl(url);
+                const urlCompany = extractCompanyFromUrl(url);
           EOF
           cat > /tmp/old_b.txt <<'EOF'
                 for (let attempt = 1; existsSync(join(JDS_DIR, filename)); attempt++) {
-                      filename = baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`);
+                  filename = baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`);
                 }
           EOF
           cat > /tmp/new_b.txt <<'EOF'
                 for (let attempt = 1; previewed.has(filename) || existsSync(join(JDS_DIR, filename)); attempt++) {
-                      filename = baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`);
+                  filename = baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`);
                 }
                 previewed.add(filename);
           EOF
