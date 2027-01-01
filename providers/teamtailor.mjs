@@ -77,28 +77,34 @@ function assertFeedUrl(url, { explicit = false } = {}) {
 }
 
 // Derive the RSS feed URL from a tracked_companies entry by normalizing any
-// path on the configured host to /jobs.rss. Auto-detection (explicit=false)
-// only claims *.teamtailor.com hosts; an explicit `provider: teamtailor` entry
+// path on the configured host to /jobs.rss. `api` and `careers_url` are each
+// validated on their own, and the first one that names a usable host wins: an
+// `api` value that is malformed or belongs to another provider no longer hides
+// a valid Teamtailor `careers_url` on the same entry (jazzhr.mjs resolves its
+// candidates the same way). Auto-detection (explicit=false) only claims
+// *.teamtailor.com hosts; an explicit `provider: teamtailor` entry
 // (explicit=true) may use a branded careers host. Returns null otherwise.
 /**
  * @param {import('./_types.js').PortalEntry} entry
  * @param {{ explicit?: boolean }} [opts]
  */
 function resolveFeedUrl(entry, { explicit = false } = {}) {
-  const raw = entry?.api || entry?.careers_url || '';
-  if (typeof raw !== 'string' || !raw) return null;
-  let parsed;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return null;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let parsed;
+    try {
+      parsed = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:') continue;
+    if (!explicit) {
+      const tenant = TEAMTAILOR_HOST_RE.exec(parsed.hostname);
+      if (!tenant || VENDOR_SHELL_LABELS.has(tenant[1].toLowerCase())) continue;
+    }
+    return `https://${parsed.hostname}/jobs.rss`;
   }
-  if (parsed.protocol !== 'https:') return null;
-  if (!explicit) {
-    const tenant = TEAMTAILOR_HOST_RE.exec(parsed.hostname);
-    if (!tenant || VENDOR_SHELL_LABELS.has(tenant[1].toLowerCase())) return null;
-  }
-  return `https://${parsed.hostname}/jobs.rss`;
+  return null;
 }
 
 const PAGE_SIZE = 100;           // items `/jobs.rss` serves per request

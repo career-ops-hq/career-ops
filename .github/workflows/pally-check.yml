@@ -1,0 +1,17 @@
+name: pally-check
+on:
+  push:
+    branches:
+      - fix/teamtailor-feed-url-fallback
+      - pally/check-teamtailor-main
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/teamtailor-feed-url-fallback.test.mjs
