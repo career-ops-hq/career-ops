@@ -80,3 +80,65 @@ test('weekday labels do not carry ranges past a sentence break or another label 
     assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'clear', text);
   }
 });
+
+
+test('list layouts keep mixed ranges in one schedule (#10706)', () => {
+  for (const text of [
+    'Shifts: 6am-2pm,\n10pm-6am shifts',
+    'Shifts: 6am - 2pm | 2pm - 10pm | 10pm - 6am',
+    'Shifts: 6am-2pm (Mon-Fri), 10pm-6am (Sat)',
+    'Shifts: 1st 6am-2pm, 2nd 2pm-10pm',
+    'Shifts: 6am-2pm; 2pm-10pm; 10pm-6am',
+  ]) {
+    const r = parseShiftFields(text);
+    assert.equal(r.shift_class, 'rotating', text);
+    assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'hit', text);
+  }
+});
+
+test('employee status hours are not discarded as operating hours (#10706)', () => {
+  const cases = [
+    ['On-site hours: 9am-5pm', 'day', '09:00', '17:00', 'clear'],
+    ['Job site hours: 7am-3pm', 'day', '07:00', '15:00', 'clear'],
+    ['Warehouse hours: 10pm-6am', 'night', '22:00', '06:00', 'hit'],
+    ['Our warehouse is open for the 10pm-6am shift.', 'night', '22:00', '06:00', 'hit'],
+    ['You will work during store hours: 3pm-11pm', 'evening', '15:00', '23:00', 'hit'],
+  ];
+  for (const [text, cls, start, end, state] of cases) {
+    const r = parseShiftFields(text);
+    assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], [cls, start, end], text);
+    assert.equal(shiftDealbreaker(['1st shift only'], r).state, state, text);
+  }
+  assert.equal(parseShiftFields('Store hours: 11am-11pm').shift_class, 'not stated');
+});
+
+test('operating-hours context covers its list and resets at a new label (#10706)', () => {
+  const store = parseShiftFields('Store hours: Mon-Fri 9am-9pm, Sat 10am-6pm');
+  assert.deepEqual([store.shift_class, store.shift_start, store.shift_end], ['not stated', null, null]);
+  assert.equal(shiftDealbreaker(['1st shift only'], store).state, 'not_stated');
+  const work = parseShiftFields('We are open 9am-9pm Mon-Fri, 10am-6pm Sat. Work hours: 10pm-6am');
+  assert.deepEqual([work.shift_class, work.shift_start, work.shift_end], ['night', '22:00', '06:00']);
+  assert.equal(shiftDealbreaker(['1st shift only'], work).state, 'hit');
+});
+
+test('weekday-labeled ranges joined by "or" are a choice, not a rotation (#10706)', () => {
+  for (const text of [
+    'Work hours: Monday 6am-2pm or Tuesday 10pm-6am',
+    'Shifts: Mon-Fri 7am-3pm or Sat-Sun 3pm-11pm',
+  ]) {
+    const r = parseShiftFields(text);
+    assert.equal(r.shift_class, 'not stated', text);
+    assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'not_stated', text);
+  }
+});
+
+test('a split day ending after 18:00 stays a day shift (#10706)', () => {
+  for (const text of [
+    'Work hours: 9am-1pm and 2pm-6:30pm',
+    'Work hours: 8am-12pm and 1pm-7pm',
+  ]) {
+    const r = parseShiftFields(text);
+    assert.equal(r.shift_class, 'day', text);
+    assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'clear', text);
+  }
+});
