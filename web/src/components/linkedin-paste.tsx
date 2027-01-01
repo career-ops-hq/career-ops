@@ -53,13 +53,16 @@ export function LinkedInPaste() {
     <section className="mt-4 rounded-2xl border border-border bg-surface/40 p-5" aria-label="LinkedIn job alerts">
       <h2 className="text-sm font-medium text-foreground">LinkedIn job alerts</h2>
       <p className="mt-1 max-w-xl text-sm text-muted">
-        Open a LinkedIn job alert. Select all, copy, and paste it here. CareerOps adds the jobs to your Pipeline inbox. You do not need a Google account.
+        Paste the email LinkedIn sends you about new jobs. Every LinkedIn job link in it becomes a pending item in your Pipeline. CareerOps does not open LinkedIn and applies for nothing.
+      </p>
+      <p className="mt-1 max-w-xl text-xs text-muted">
+        Works: the alert email text, a saved .eml or .txt file, or a plain list of linkedin.com/jobs/view links. In Gmail, use the message menu (⋮) and choose "Show original", then copy that text — the normal view hides the links. A LinkedIn search-results page does not work: its links are relative, so copying the page loses them. No Gmail connection is needed.
       </p>
       <textarea
         value={text}
         onChange={(event) => setText(event.target.value)}
         rows={5}
-        placeholder="Paste the alert email, or a list of LinkedIn job links"
+        placeholder="Paste the alert email, or the job links from it"
         className="mt-3 w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-foreground"
       />
       <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -69,10 +72,10 @@ export function LinkedInPaste() {
           disabled={busy || !text.trim()}
           className="rounded-full bg-brand px-4 py-2 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:opacity-50"
         >
-          {busy ? "Adding…" : "Add these jobs"}
+          {busy ? "Adding…" : "Add to Pipeline"}
         </button>
         <label className="cursor-pointer text-sm text-muted">
-          Or choose a saved email
+          Or choose a saved .eml / .txt file
           <input
             type="file"
             accept=".eml,.txt,.mbox,text/plain,message/rfc822"

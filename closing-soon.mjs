@@ -56,7 +56,7 @@ import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { resolveColumns, parseTrackerRow, linkedReportNumbers } from './tracker-parse.mjs';
-import { stripStatusDecoration } from './tracker-utils.mjs';
+import { foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
 import { findCaptureForReport, captureSlug } from './jd-capture.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -140,7 +140,7 @@ const LAST_DATE_CLAIM_RE = new RegExp(
 // before the date is read, so the date behind it is read (CodeRabbit on #8960).
 const CONTINUATION_RE = /^\s*\(?\s*(?:to\s+(?:apply|submit|register|enter|send)|for\s+(?:applications?|submissions?|entries|roles?|consideration))\s*\)?/i;
 const LEAD_IN_RE = new RegExp(
-  '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
+  '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)(?:\\s*:\\s*|\\s+))*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
   'i',
 );
@@ -362,7 +362,7 @@ export function loadStateLookup(statesFile = STATES_FILE) {
   for (const s of doc.states || []) {
     const label = String(s.label);
     for (const key of [s.id, s.label, ...(s.aliases || [])]) {
-      lookup.set(String(key).trim().toLowerCase(), label);
+      lookup.set(foldStatusInput(key), label);
     }
   }
   return lookup;
@@ -372,7 +372,7 @@ export function loadStateLookup(statesFile = STATES_FILE) {
 export function resolveStatusFilter(value, lookup = loadStateLookup()) {
   const labels = new Set();
   for (const part of String(value).split(',')) {
-    const key = part.trim().toLowerCase();
+    const key = foldStatusInput(part);
     if (!key) continue;
     const label = lookup.get(key);
     if (!label) {
@@ -500,7 +500,7 @@ function readCaptureText(jdsDir, row) {
 export function computeClosingSoon(trackerMd, { today, within = DEFAULT_WITHIN_DAYS, statuses, jdsDir = null, lookup = loadStateLookup() }) {
   const lines = String(trackerMd || '').replace(/\r\n/g, '\n').split('\n');
   const colmap = resolveColumns(lines);
-  const wanted = new Set([...statuses].map(s => s.toLowerCase()));
+  const wanted = new Set([...statuses].map(s => foldStatusInput(s)));
 
   const closingSoon = [];
   const overdue = [];
@@ -513,8 +513,8 @@ export function computeClosingSoon(trackerMd, { today, within = DEFAULT_WITHIN_D
     // Bold and a date (`**Applied** 2026-01-02`) are no part of the state.
     const rawStatus = stripStatusDecoration(row.status);
     // Same states.yml lookup as --status, so an alias cell (e.g. `evaluada`) matches.
-    const status = lookup.get(rawStatus.toLowerCase()) ?? rawStatus;
-    if (!wanted.has(status.toLowerCase())) continue;
+    const status = lookup.get(foldStatusInput(rawStatus)) ?? rawStatus;
+    if (!wanted.has(foldStatusInput(status))) continue;
     rowsChecked++;
 
     let source = 'notes';

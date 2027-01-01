@@ -19,7 +19,7 @@ function salaryFrame(start) {
     url: () => "https://jobs.example/apply",
     locator(selector) {
       return {
-        count: async () => 0,
+        count: async () => (selector.includes("password") ? 0 : 1),
         first() {
           return {
             getAttribute: async (name) => (name === "type" ? "text" : null),
@@ -35,7 +35,7 @@ function salaryFrame(start) {
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
   const page = {
-    screenshot: async () => Buffer.from("fixture"),
+    on() {}, off() {}, screenshot: async () => Buffer.from("fixture"),
     frames: () => [frame],
     waitForTimeout: async () => {},
     keyboard: { insertText: async () => {}, press: async () => {} },

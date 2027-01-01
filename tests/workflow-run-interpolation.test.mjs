@@ -201,13 +201,23 @@ export function offendingExpressions(source) {
   }
   const found = [];
   const jobs = doc?.jobs ?? {};
+  const scanText = (where, text) => {
+    for (const expression of expressionsIn(text)) {
+      if (EVENT_OWNED.test(withoutStringLiterals(expression))) found.push(where + ': ${{ ' + expression + ' }}');
+    }
+  };
   for (const [jobId, job] of Object.entries(jobs)) {
     const steps = Array.isArray(job?.steps) ? job.steps : [];
     steps.forEach((step, index) => {
-      if (typeof step?.run !== 'string') return;
       const where = `${jobId}/${step.name ?? `step ${index + 1}`}`;
-      for (const expression of expressionsIn(step.run)) {
-        if (EVENT_OWNED.test(withoutStringLiterals(expression))) found.push(where + ': ${{ ' + expression + ' }}');
+      if (typeof step?.run === 'string') scanText(where, step.run);
+      // actions/github-script's `script:` is executed as JavaScript with the
+      // expression substituted into it before the run — the same footgun as
+      // run:. Other actions' `with:` inputs (actions/checkout `ref:`, for
+      // example) take these values as data by design.
+      const uses = typeof step?.uses === 'string' ? step.uses.toLowerCase() : '';
+      if (uses.startsWith('actions/github-script') && step?.with && typeof step.with === 'object') {
+        if (typeof step.with.script === 'string') scanText(where, step.with.script);
       }
     });
   }
@@ -335,6 +345,29 @@ test('the detector catches an event field in run: and ignores the safe forms', (
     '      - run: echo "${{ format(\'github.event is {0}\', github.event.issue.title) }}"',
   ].join('\n');
   assert.equal(offendingExpressions(literalBesideReference).length, 1, 'a literal must not hide the reference next to it');
+});
+
+test('offendingExpressions catches an event expression in uses:/with: too', () => {
+  const workflow = [
+    'jobs:',
+    '  triage:',
+    '    steps:',
+    '      - uses: actions/github-script@v7',
+    '        with:',
+    '          script: |',
+    "            const t = '${{ github.event.issue.title }}';",
+  ].join('\n');
+  assert.equal(offendingExpressions(workflow).length, 1, 'a with: script expression must be caught');
+
+  const safeWith = [
+    'jobs:',
+    '  build:',
+    '    steps:',
+    '      - uses: actions/setup-node@v4',
+    '        with:',
+    '          node-version: ${{ matrix.node }}',
+  ].join('\n');
+  assert.deepEqual(offendingExpressions(safeWith), [], 'a repo-owned expression in with: must pass');
 });
 
 test('no workflow interpolates an event field into a run: block', () => {

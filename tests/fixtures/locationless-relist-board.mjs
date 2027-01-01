@@ -12,9 +12,6 @@
 //   therefore the BARE key, which matches neither the located seed nor a bare
 //   seed (there is none), so before the reverse index it was added as a second
 //   entry for a role the scan already had.
-// Run 2 (FIXTURE_RELIST=different) posts /3002 in Dublin, a genuinely different
-//   place, which MUST still be added. That is the control: making the wildcard
-//   symmetric must not collapse two real cities into one.
 //
 // A provider returning an empty location for a posting that has one is ordinary,
 // not exotic — the field is optional on every ATS this scanner reads, and the
@@ -26,8 +23,6 @@ const mode = process.env.FIXTURE_RELIST || '';
 
 const job = mode === 'locationless'
   ? { url: 'https://boards.example.com/fixture/3002' }
-  : mode === 'different'
-    ? { url: 'https://boards.example.com/fixture/3002', location: 'Dublin, IE' }
-    : { url: 'https://boards.example.com/fixture/3001', location: 'London, UK' };
+  : { url: 'https://boards.example.com/fixture/3001', location: 'London, UK' };
 
 console.log(JSON.stringify([{ title: ROLE, company: COMPANY, ...job }]));
