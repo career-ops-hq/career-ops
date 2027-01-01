@@ -1,0 +1,22 @@
+name: pally-verify
+on:
+  push:
+    branches: [fix/clean-markers-keycap-vs16]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: patched passes
+        run: node --test tests/clean-markers-keycap-vs16.test.mjs
+      - name: baseline fails
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/bc7b036820413ed328dfce1dd9bfc92fc273b316/clean-markers.mjs -o clean-markers.mjs
+          if node --test tests/clean-markers-keycap-vs16.test.mjs; then
+            echo "baseline unexpectedly passed"; exit 1
+          else
+            echo "baseline failed as expected"
+          fi
