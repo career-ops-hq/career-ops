@@ -595,7 +595,11 @@ export default {
       return await fetchFromEmbed(entry, ctx);
     }
     const apiUrl = resolveApiUrl(entry);
-    if (!apiUrl) throw new Error(`ashby: cannot derive API URL for ${entry.name}`);
+    if (!apiUrl) {
+      const explicitApi = typeof entry?.api === 'string' ? entry.api.trim() : '';
+      if (explicitApi) assertAshbyUrl(explicitApi);
+      throw new Error(`ashby: cannot derive API URL for ${entry.name}`);
+    }
     assertAshbyUrl(apiUrl);
     // Shared retry rather than a local loop (#3072). The local one caught
     // EVERY error, so a board that is gone was asked three times: 404, 401 and
