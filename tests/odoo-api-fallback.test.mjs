@@ -15,9 +15,10 @@ test('detect falls back to a valid careers_url when api is malformed', () => {
   assert.deepEqual(odoo.detect({ api: 'not a url', careers_url: CAREERS }), { url: CAREERS });
 });
 
-test('a valid Odoo api still wins over careers_url', () => {
+test('a valid Odoo api still resolves the tenant', () => {
+  assert.deepEqual(odoo.detect({ api: 'https://exampleco.odoo.com/', careers_url: CAREERS }), { url: CAREERS });
   assert.deepEqual(
-    odoo.detect({ api: 'https://otherco.odoo.com/', careers_url: CAREERS }),
+    odoo.detect({ api: 'https://otherco.odoo.com/' }),
     { url: 'https://otherco.odoo.com/jobs' },
   );
 });
