@@ -160,16 +160,17 @@ export default {
 
   detect(entry) {
     if (!entry || typeof entry !== 'object') return null;
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
-    // Match the host, not a path segment, so evil.com/x.3ds.com can't spoof it.
-    try {
-      const parsed = new URL(url);
-      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return null;
-      const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
-      if (host === '3ds.com' || host.endsWith('.3ds.com')) return { url };
-    } catch {
-      /* not an absolute URL */
+    for (const raw of [entry.api, entry.careers_url]) {
+      if (typeof raw !== 'string' || !raw) continue;
+      // Match the host, not a path segment, so evil.com/x.3ds.com can't spoof it.
+      try {
+        const parsed = new URL(raw);
+        if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) continue;
+        const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+        if (host === '3ds.com' || host.endsWith('.3ds.com')) return { url: raw };
+      } catch {
+        /* not an absolute URL */
+      }
     }
     return null;
   },
