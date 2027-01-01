@@ -408,6 +408,20 @@ function jdReferenceNote(notes) {
 }
 
 /**
+ * The posting URL a report-less row keeps in its Notes when the tracker has
+ * no URL column (a dealbreaker SKIP row: report `-`, score `N/A`). buildRow()
+ * writes the `Posting: …` clause; postingUrl() reads it so a later evaluation
+ * of the same posting finds that row by its URL, like a URL-column row.
+ *
+ * @param {string} notes
+ * @returns {string} The URL, or '' when there is no clause.
+ */
+function postingNoteUrl(notes) {
+  const m = String(notes ?? "").match(/(?:^|[;\s])Posting:\s*(https?:\/\/[^\s;|]+?)(?=\.?(?:[\s;|]|$))/);
+  return m ? m[1] : "";
+}
+
+/**
  * Render the tracker's URL cell (#3516).
  *
  * merge-tracker is the ONLY writer of this form. The TSV additions it reads
@@ -795,7 +809,7 @@ export async function mergeTracker(options = {}) {
     if (!isUnsetUrlCell(app.url)) return app.url;
     const reportField = reportFieldForMetadata(app);
     if (!reportUrls.has(reportField)) reportUrls.set(reportField, resolveReportUrl(reportField).url);
-    return reportUrls.get(reportField);
+    return reportUrls.get(reportField) || postingNoteUrl(app.notes);
   }
 
   // An explicitly declared employer posting in the report's top metadata is
@@ -1343,7 +1357,7 @@ export async function mergeTracker(options = {}) {
     // (copied from `o.raw` above, '—' for a new row) is passed through so an
     // unchanged posting keeps the exact cell it had.
     const prevUrlCell = COLMAP.url != null ? (cells[COLMAP.url - 1] ?? '') : '';
-    put('url', formatUrlCell(o.url, prevUrlCell));
+    const urlWritten = put('url', formatUrlCell(o.url, prevUrlCell));
 
     // A layout with no dedicated Report column keeps the link in Notes, mirroring
     // how extractReportNum already READS it back. Without this the link would be
@@ -1362,6 +1376,16 @@ export async function mergeTracker(options = {}) {
     // the next `;` or the end of the cell.
     if (!locationWritten && location && location !== '—' && !/\blocation:/i.test(notes)) {
       notes = notes ? `${notes.replace(/[\s;]*$/, '')}; Location: ${location}` : `Location: ${location}`;
+    }
+    // A tracker with no URL column has nowhere to key a report-less row. A
+    // dealbreaker SKIP row (report `-`, score `N/A`) is that row, so its
+    // posting URL is kept in Notes: a later evaluation of the same posting
+    // reads it back through postingUrl() like a URL cell, and updates the row
+    // instead of adding a second one. Written once.
+    if (!urlWritten && normalizeUrl(o.url) && !postingNoteUrl(notes)
+        && ['skip', 'discarded'].includes(resolveCanonicalStateId(o.status, _canonicalStates))) {
+      const key = cell(o.url);
+      if (!/\s/.test(key)) notes = notes ? `${notes.replace(/[\s;]*$/, '')}; Posting: ${key}` : `Posting: ${key}`;
     }
     put('notes', notes);
 
@@ -2632,6 +2656,19 @@ export async function mergeTracker(options = {}) {
           duplicate = existingApps.find(app => resolveReportTarget(app.report) === addPath && !urlDiffers(app));
           if (duplicate) { dupReason = 'report-file'; reportNumMatched = true; }
         }
+      }
+
+      // Pass 0.6 — the same pasted-JD reference names the same posting (#7854). A
+      // pasted job description has no posting URL; its `JD: local:jds/…` note is
+      // the posting's identity, so an evaluation of that JD finds the row the
+      // dealbreaker stop wrote even when the re-run names the company or role
+      // differently. Two different references stay two postings (jdRefDiffers),
+      // and a row with no reference is not matched here.
+      if (!csvImport && !duplicate && additionJdRef) {
+        duplicate = existingApps.find(app =>
+          jdReferenceNote(app.notes) === additionJdRef
+          && !urlDiffers(app) && !declaredEmployerConflict(app, addition));
+        if (duplicate) { dupReason = 'jd-ref'; reportNumMatched = true; }
       }
 
       if (!csvImport && !duplicate && reportNum) {
