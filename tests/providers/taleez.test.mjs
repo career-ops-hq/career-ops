@@ -146,8 +146,8 @@ try {
     else fail(`parse row 0 location = ${JSON.stringify(a?.location)}`);
     if (b?.location === 'Toulouse, Occitanie, France, Remote') pass('parse: remote: true appends "Remote"');
     else fail(`parse row 1 location = ${JSON.stringify(b?.location)}`);
-    if (!('workplaceType' in (b || {}))) pass('parse: workplaceType is not inferred from the remote flag');
-    else fail(`parse row 1 workplaceType = ${JSON.stringify(b?.workplaceType)}`);
+    if (b?.workplaceType === 'remote' && !('workplaceType' in (a || {}))) pass('parse: remote: true sets workplaceType remote, remote: false leaves it off');
+    else fail(`parse workplaceType a=${JSON.stringify(a?.workplaceType)} b=${JSON.stringify(b?.workplaceType)}`);
     if (a?.postedAt === 1787747773000) pass('parse: postedAt is creationDate, not the later re-publication publishDate');
     else fail(`parse row 0 postedAt = ${JSON.stringify(a?.postedAt)}`);
     if (b?.postedAt === 1789376901000) pass('parse: postedAt falls back to publishDate when creationDate is absent');

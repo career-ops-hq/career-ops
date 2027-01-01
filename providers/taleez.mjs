@@ -2,6 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { countryNameFromIso } from './_country.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 
 // Taleez provider — single-company ATS adapter for `tracked_companies:`.
@@ -140,7 +141,9 @@ function toEpochMs(value) {
  *   naming the keys (or the type) received.
  * - A row without a usable `label` or `slug` is dropped, not fatal.
  * - `remote: true` appends "Remote" to the location string (as breezy does
- *   for `is_remote`); `workplaceType` is not set from it.
+ *   for `is_remote`) and sets `workplaceType: 'remote'` from the same flag;
+ *   `remote: false` or an absent flag leaves workplaceType off rather than
+ *   reading as onsite.
  * - postedAt is `creationDate`, falling back to `publishDate`. Taleez bumps
  *   `publishDate` every time a posting is re-published (observed live: 10 of
  *   42 postings on one board more than a day apart, the widest 377 days),
@@ -174,6 +177,7 @@ export function parseTaleezResponse(json, companyName, tenant) {
       url: APPLY_BASE + seg,
       company: companyName,
       location,
+      ...workplaceField(j.remote === true ? 'remote' : undefined),
     };
     const postedAt = toEpochMs(j.creationDate) ?? toEpochMs(j.publishDate);
     if (postedAt !== undefined) job.postedAt = postedAt;
