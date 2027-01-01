@@ -14,6 +14,7 @@
 import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, resolveDefaultTimeoutMs, sleep, providerInfo } from './_http.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // Why one paginated pass (the unfaceted root crawl, or one facet-split slice)
 // stopped. COMPLETE covers both "ran out of pages" and "hit the offset
@@ -969,6 +970,23 @@ function withFullyRemote(location, remoteType) {
   if (!fully || /remote/i.test(location)) return location;
   return location ? `${location} · Remote` : 'Remote';
 }
+/**
+ * Workday's list endpoint names the work model in `remoteType` ("On-site",
+ * "In Person", "Hybrid", "Remote", "Fully Remote", "Partially Remote").
+ * "Fully Remote" is the same remote model as "Remote", "Partially Remote"
+ * is hybrid, and "In Person" is the same onsite model as "On-site";
+ * normalizeWorkplaceType() reads the rest.
+ * @param {unknown} remoteType
+ * @returns {string | undefined}
+ */
+function workplaceFromRemoteType(remoteType) {
+  if (typeof remoteType !== 'string') return undefined;
+  const t = remoteType.trim().toLowerCase();
+  if (t === 'fully remote') return 'remote';
+  if (t === 'partially remote') return 'hybrid';
+  if (t === 'in person') return 'onsite';
+  return t;
+}
 
 // How many detail GETs one entry may spend to resolve placeholders — every
 // request the tenant sees, retries included, not one per posting. The
@@ -1154,6 +1172,7 @@ export function parseWorkdayResponse(json, entry) {
       requisitionId: reqFromWorkday(j),
       ...(listingIdentityOf(ep, j.externalPath)),
       location: withFullyRemote(stripAreaSuffix(j.locationsText) || locationFromPath(j.externalPath), j.remoteType),
+      ...workplaceField(workplaceFromRemoteType(j.remoteType)),
       postedAt: parsePostedOn(j.postedOn),
       ...(minAgeDays !== undefined && { minAgeDays }),
     });
