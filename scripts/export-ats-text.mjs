@@ -36,7 +36,7 @@ export function sanitizeAtsText(text) {
     // use U+200D to form letters (\u0D28\u0D4D\u200D).
     // Extended_Pictographic also covers ordinary text symbols such as ©, ®, ™
     // and ↔; keep those when bare and remove them only in emoji presentation.
-    .replace(/(?:[\p{Extended_Pictographic}\p{Regional_Indicator}\u2600-\u26FF\u2700-\u27BF][\u{FE0F}\u{1F3FB}-\u{1F3FF}\u{20E3}]?(?:\u{200D}[\p{Extended_Pictographic}\p{Regional_Indicator}\u2600-\u26FF\u2700-\u27BF][\u{FE0F}\u{1F3FB}-\u{1F3FF}\u{20E3}]?)*|[\u{FE0F}\u{20E3}])/gu, (match) => (/^[\u00A9\u00AE\u203C\u2049\u2122\u2139\u2194-\u2199\u21A9\u21AA]$/u.test(match) ? match : ''))
+    .replace(/(?:[\p{Extended_Pictographic}\p{Regional_Indicator}\u2600-\u26FF\u2700-\u27BF][\uFE0F]?[\u{1F3FB}-\u{1F3FF}\u{20E3}]?(?:\u{200D}[\p{Extended_Pictographic}\p{Regional_Indicator}\u2600-\u26FF\u2700-\u27BF][\uFE0F]?[\u{1F3FB}-\u{1F3FF}\u{20E3}]?)*|[\u{FE0F}\u{20E3}\u{1F3FB}-\u{1F3FF}])/gu, (match) => (/^[\u00A9\u00AE\u203C\u2049\u2122\u2139\u2194-\u2199\u21A9\u21AA]$/u.test(match) ? match : ''))
     .trim();
 }
 

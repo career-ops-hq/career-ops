@@ -33,6 +33,8 @@ test('sanitizeAtsText keeps a joiner outside emoji and strips emoji ZWJ sequence
   assert.equal(sanitizeAtsText('👨‍👩‍👧'), '');
   assert.equal(sanitizeAtsText('👩🏽‍💻'), '');
   assert.equal(sanitizeAtsText('❤️‍🔥'), '');
+  assert.equal(sanitizeAtsText('Ready ⛹️🏽‍♀️'), 'Ready');
+  assert.equal(sanitizeAtsText('Ready 🏽'), 'Ready');
 });
 
 test('sanitizeAtsText strips emoji outside the old 1F300-1F9FF block, keeping text', () => {
