@@ -3,6 +3,7 @@
 /** @typedef {import('./_types.js').Job} Job */
 
 import { employmentTypeField } from './_employment-type.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // Welcome to the Jungle provider — queries WTTJ's public Algolia search index
 // (the same one the welcometothejungle.com jobs UI calls). The Algolia app id
@@ -51,12 +52,6 @@ const SITE_ORIGIN = 'https://www.welcometothejungle.com';
 const INDEX = 'wttj_jobs_production_en';
 const DEFAULT_MAX_HITS = 100;
 const MAX_HITS_CAP = 200;
-// An unfiltered keyword query matches a large slice of a global board — "product
-// manager" alone returns ~14k hits — so Algolia's own relevance ranking, not the
-// scanner's filters, decides which 200 are seen. A server-side `filters`
-// expression cuts the result set to something a single request can actually
-// exhaust (e.g. product-management + France + full_time is ~450), so the cap is
-// raised to Algolia's per-request ceiling for this index when one is configured.
 const FILTERED_MAX_HITS_CAP = 1000;
 const FILTERS_MAX_LEN = 1000;
 
@@ -93,12 +88,7 @@ export function parseEnvPayload(text) {
   }
   const appId = typeof env.PUBLIC_ALGOLIA_APPLICATION_ID === 'string' ? env.PUBLIC_ALGOLIA_APPLICATION_ID.trim() : '';
   const apiKey = typeof env.PUBLIC_ALGOLIA_API_KEY_CLIENT === 'string' ? env.PUBLIC_ALGOLIA_API_KEY_CLIENT.trim() : '';
-  // App ids are short alphanumerics; validating keeps the derived Algolia
-  // hostname from being attacker-shaped if the env payload ever changes.
   if (!/^[A-Z0-9]{6,16}$/i.test(appId)) throw new Error(`wttj: unexpected Algolia app id "${appId}"`);
-  // The key is only ever sent as a request header (never used to build a
-  // host), so don't over-constrain its format — WTTJ may rotate to a longer
-  // or non-hex (e.g. secured/base64) client key. Length bounds only.
   if (!apiKey || apiKey.length < 16 || apiKey.length > 500) {
     throw new Error('wttj: unexpected Algolia api key shape');
   }
@@ -123,6 +113,8 @@ function officePlace(office) {
  *   - location: city+country of every office, joined with " · ", with "Remote"
  *               appended when the posting allows fulltime remote
  *   - locations: the same places, one entry per distinct place
+ *   - workplaceType: 'remote' when `remote` is 'fulltime', 'hybrid' when
+ *               'partial'; unset for 'no' or a missing value
  *   - postedAt: `published_at_timestamp` (epoch seconds → ms)
  *   - salary:   {min, max, currency} from salary_yearly_minimum/salary_maximum
  *   - employmentType: `contract_type`, normalized (_employment-type.mjs); absent when unknown
@@ -136,7 +128,6 @@ export function normalizeWttjHit(h) {
   const slug = typeof h.slug === 'string' ? h.slug.trim() : '';
   const orgSlug = typeof h.organization?.slug === 'string' ? h.organization.slug.trim() : '';
   if (!title || !slug || !orgSlug) return null;
-  // Slugs feed straight into a URL path — keep them to safe path characters.
   if (!/^[a-z0-9_-]+$/i.test(slug) || !/^[a-z0-9_-]+$/i.test(orgSlug)) return null;
 
   const url = `${SITE_ORIGIN}/en/companies/${orgSlug}/jobs/${slug}`;
@@ -166,14 +157,13 @@ export function normalizeWttjHit(h) {
     location,
     ...(locations.length > 0 ? { locations } : {}),
     ...employmentTypeField(h.contract_type),
+    ...workplaceField(h.remote === 'fulltime' ? 'remote' : h.remote === 'partial' ? 'hybrid' : undefined),
   };
 
   const ts = h.published_at_timestamp;
   if (Number.isFinite(ts) && ts > 0) job.postedAt = ts * 1000;
 
   const min = Number.isFinite(h.salary_yearly_minimum) && h.salary_yearly_minimum > 0 ? h.salary_yearly_minimum : 0;
-  // salary_maximum is per salary_period; only trust it as an annual bound when
-  // the period is yearly — otherwise keep just the annualized minimum.
   const max =
     h.salary_period === 'yearly' && Number.isFinite(h.salary_maximum) && h.salary_maximum > 0
       ? h.salary_maximum
@@ -203,9 +193,6 @@ function resolveConfig(entry) {
       'wttj: the WTTJ board is global — narrow it with `wttj: { filters: "…" }` and/or `wttj: { queries: ["…"] }`',
     );
   }
-  // A filter expression already narrows the board server-side, so the empty query
-  // ("match everything that passes the filter") is the useful default. Without a
-  // filter there is nothing to narrow the board, so a query list stays mandatory.
   const effectiveQueries = queries.length > 0 ? queries : [''];
   const cap = filters ? FILTERED_MAX_HITS_CAP : MAX_HITS_CAP;
   const maxHits =
@@ -245,9 +232,6 @@ export default {
         attributesToRetrieve:
           'name,slug,organization,offices,remote,published_at_timestamp,salary_yearly_minimum,salary_maximum,salary_period,salary_currency,contract_type',
       });
-      // Algolia parses `filters` as a filter expression against the index's
-      // faceted attributes; it never reaches a URL or host, so the assertHost
-      // guard above still covers every request target.
       if (filters) params.set('filters', filters);
       const json = /** @type {any} */ (
         await ctx.fetchJson(url, {
@@ -256,7 +240,6 @@ export default {
           headers: {
             'x-algolia-application-id': appId,
             'x-algolia-api-key': apiKey,
-            // The client search key is referer-locked to the WTTJ site.
             referer: `${SITE_ORIGIN}/`,
             'content-type': 'application/json',
           },
