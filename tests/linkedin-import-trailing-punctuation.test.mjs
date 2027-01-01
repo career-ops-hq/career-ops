@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { linkedInJobsFromText, planLinkedInImport } from '../lib/linkedin-import.mjs';
+import { linkedInJobsFromText, planLinkedInImport, linkedInOfferFields } from '../lib/linkedin-import.mjs';
 
 const A = '4000000021';
 const B = '4000000022';
 const C = '4000000023';
 const D = '4000000024';
+const E = '4000000025';
 
 test('a job URL followed by a colon in prose still yields the job', () => {
   const text = `Apply here: https://www.linkedin.com/jobs/view/${A}/: see the listing`;
@@ -32,4 +33,20 @@ test('the same stripping applies on the link line of a pasted card', () => {
   ].join('\n');
   const plan = planLinkedInImport(text, '');
   assert.deepEqual(plan.added.map((job) => job.id), [A]);
+  const fields = linkedInOfferFields(text, { id: A });
+  assert.deepEqual(fields, {
+    title: 'Senior Widget Director',
+    company: 'Example Corp',
+    location: 'Dallas, TX',
+  });
+});
+
+test('every trailing mark in the trimming set is dropped from a job URL', () => {
+  const text = 'https://www.linkedin.com/jobs/view/' + E + '/),.;:!?]}*`';
+  assert.deepEqual(linkedInJobsFromText(text).map((job) => job.id), [E]);
+});
+
+test('a long run of trailing marks before a non-mark is scanned without backtracking', () => {
+  const text = `https://www.linkedin.com/jobs/view/${E}?trk=${'*'.repeat(50000)}x`;
+  assert.deepEqual(linkedInJobsFromText(text).map((job) => job.id), [E]);
 });
