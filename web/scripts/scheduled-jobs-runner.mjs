@@ -361,7 +361,8 @@ export function completionOutput(claim, result) {
  * Keep the temporary portal overlay scoped to each retry. A thrown setup or
  * spawn error is retryable just like a non-zero scanner exit, while cleanup
  * still runs before the next attempt. A scanner that ran into the timeout is
- * not retried: the same sweep would hit the same limit, three times over.
+ * not retried: the same sweep would hit the same limit, three times over. A
+ * sweep the resolver stopped is not retried either, whether it exits 0 or 2.
  */
 
 export function executeJob(root, job, options = {}) {
@@ -370,6 +371,9 @@ export function executeJob(root, job, options = {}) {
   const startedAt = Date.now();
   let lastError = "Scan failed";
   let finalAttempt = MAX_ATTEMPTS;
+  // Roles a sweep saved from its kept copy of the Workable feed before it
+  // exited 2. They are in the pipeline, so the failed run still counts them.
+  let savedRoles = 0;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     let tempPortals = null;
@@ -474,6 +478,11 @@ export function executeJob(root, job, options = {}) {
           message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
         };
       }
+      // Exit 2 is a sweep that got no answer from any board. Its result is on
+      // stdout all the same, and a stop by the resolver is the stop above.
+      const unanswered = result.status === 2 && command.script === "scan-ats-full.mjs" ? parseFullScanResult(result.stdout || "") : null;
+      if (unanswered?.stoppedByOutage === true) return outageStoppedResult(startedAt, attempt, unanswered);
+      if (unanswered?.saved === true && Number(unanswered.postingsKept) > 0) savedRoles += Number(unanswered.postingsKept);
       lastError = scanFailureMessage(result, { timeoutMs });
       if (result.error?.code === "ETIMEDOUT") {
         finalAttempt = attempt;
@@ -495,9 +504,9 @@ export function executeJob(root, job, options = {}) {
   return {
     state: "failed",
     attempt: finalAttempt,
-    rolesFound: 0,
+    rolesFound: savedRoles,
     durationMs: Date.now() - startedAt,
-    message: lastError,
+    message: savedRoles ? `${lastError} Saved ${savedRoles} matching role${savedRoles === 1 ? "" : "s"}.` : lastError,
   };
 }
 

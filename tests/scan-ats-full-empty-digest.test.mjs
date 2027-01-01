@@ -120,7 +120,8 @@ test('a dry run writes no digest', () => {
 
 test('a stopped sweep with no matches writes no digest', () => {
   withSweep(({ sweep, out }) => {
-    assert.equal(sweep().stoppedByOutage, true);
+    // No board answered before the stop, so the sweep exits 2.
+    assert.equal(sweep([], {}, { status: 2 }).stoppedByOutage, true);
     assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
   }, { boards: 120, fail: true });
 });
@@ -226,7 +227,7 @@ test('a short --since window is not rounded away', () => {
 
 test('a continued sweep names the date window it searched', () => {
   withSweep(({ sweep, out, dir }) => {
-    assert.equal(sweep().outageCheckpointWritten, true);
+    assert.equal(sweep([], {}, { status: 2 }).outageCheckpointWritten, true);
     const file = join(dir, 'data', 'cache', 'ats-full-checkpoint.json');
     const checkpoint = JSON.parse(readFileSync(file, 'utf8'));
     for (const days of [10, 3.5, 0.25]) {

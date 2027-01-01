@@ -239,6 +239,35 @@ test('a parked source whose company list cannot be downloaded stays parked', () 
   }
 });
 
+test('a resumed run that only a parked source leaves unfinished exits 0, whatever its boards did', () => {
+  const dir = makeSandbox({
+    greenhouse: Array.from({ length: 30 }, (_, i) => `gh-co-${i}`),
+    lever: Array.from({ length: 90 }, (_, i) => `lever-co-${i}`),
+  });
+  const logFile = join(dir, 'requests.log');
+  try {
+    // Run 1: Greenhouse is parked, then a refusing resolver stops Lever.
+    const first = runIn(dir, { preloadBody: loggingPreload(logFile, 429, 'dns'), ats: 'greenhouse,lever' });
+    assert.equal(first.status, 0, first.stderr);
+    rmSync(join(dir, 'data', 'cache', 'ats-companies', 'greenhouse.json'));
+    // Run 2: every connection is refused, the directory download too, so
+    // Greenhouse stays parked. No lookup fails: Lever runs to its end.
+    const refuseAll = `globalThis.fetch = async () => {
+  const cause = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+  throw Object.assign(new TypeError('fetch failed'), { cause });
+};
+`;
+    const resumed = runIn(dir, { preloadBody: refuseAll, ats: 'greenhouse,lever', args: ['--resume'] });
+    assert.equal(resumed.status, 0, resumed.stderr);
+    const summary = JSON.parse(resumed.stdout);
+    assert.deepEqual(summary.parkedSources, ['greenhouse'], resumed.stdout);
+    assert.equal(summary.companiesScanned, 90, resumed.stdout);
+    assert.doesNotMatch(resumed.stderr, /^Error: /m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a stop inside a parked source keeps the resume point of the source interrupted before it', () => {
   // Run 1: Greenhouse is parked, then a refusing resolver stops the sweep
   // inside Lever, so the checkpoint holds both a parked Greenhouse and a
@@ -258,7 +287,8 @@ test('a stop inside a parked source keeps the resume point of the source interru
     const leverResumeAt = firstCheckpoint.current.resumeAt;
 
     const resumed = runIn(dir, { preloadBody: loggingPreload(logFile, 'dns', 'dns'), ats: 'greenhouse,lever', args: ['--resume'] });
-    assert.equal(resumed.status, 0, resumed.stderr);
+    // The resolver refused every lookup of this run, so no board answered: exit 2.
+    assert.equal(resumed.status, 2, resumed.stderr);
     const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
     assert.equal(checkpoint.current?.name, 'greenhouse', JSON.stringify(checkpoint));
     assert.equal(checkpoint.parked?.lever?.resumeAt, leverResumeAt, JSON.stringify(checkpoint));
