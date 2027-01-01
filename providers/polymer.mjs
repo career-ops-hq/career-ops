@@ -3,6 +3,7 @@
 
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // Polymer Hire provider (→ tracked_companies:). A tenant's public board is
 // https://jobs.polymer.co/<slug>, and the board reads a public no-auth JSON
@@ -163,7 +164,7 @@ export function parsePolymerPage(json, company, slug) {
     const url = postingUrl(row, slug);
     if (!title || !url) continue;
     /** @type {import('./_types.js').Job} */
-    const job = { title, url, company, location: jobLocation(row) };
+    const job = { title, url, company, location: jobLocation(row), ...workplaceField(row.remoteness_pretty) };
     const postedAt = postedAtOf(row);
     if (postedAt !== undefined) job.postedAt = postedAt;
     jobs.push(job);
