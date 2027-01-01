@@ -516,7 +516,13 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   // hint can turn monthly or hourly pay into annual pay. A bare "paid once a
   // year" describes the salary payout itself and stays annual.
   const FREQUENCY_YEAR_RE = /\b(?:bonuse?s?\b[^.;)]{0,30}?(?:once|twice|(?:\d+|one|two|three|four|five|six|several|multiple)\s+times?)|(?:\d+|one|two|three|four|five|six|several|multiple)\s+bonuse?s?)\s+(?:a|per)\s+(?:year|yr)\b/gi;
-  const weakText = withoutReviewTiming(value).replace(FREQUENCY_YEAR_RE, ' ');
+  // A tenure note ("after a year of service", "one year of service") says when
+  // pay or a benefit starts, not the period the figure is quoted in, so it must
+  // not feed the weak a-year hint either.
+  const TENURE_YEAR_RE = /\b(?:(?:after|following)\s+(?:a|an|one|\d+)\s+(?:year|years|yr|yrs)(?:\s+of\s+(?:service|employment))?|(?:a|an|one|\d+)\s+(?:year|years|yr|yrs)\s+of\s+(?:service|employment))\b/gi;
+  const weakText = withoutReviewTiming(value)
+    .replace(FREQUENCY_YEAR_RE, ' ')
+    .replace(TENURE_YEAR_RE, ' ');
   let first = null;
   let annual = null;
   const payouts = [];

@@ -109,3 +109,22 @@ test('an earlier monthly rate beats a later payout note with p.a.', () => {
   assert.equal(compensationPeriod('$100,000 (paid weekly; p.a.)'), 'annual');
   assert.equal(mid('$100,000 (paid weekly; p.a.)'), 100000);
 });
+
+test('a tenure note does not override paid monthly', () => {
+  for (const raw of [
+    '$4,000 (after a year of service; paid monthly)',
+    '$4,000 (after one year; paid monthly)',
+    '$4,000 (1 year of service; paid monthly)',
+  ]) {
+    assert.equal(compensationPeriod(raw), 'monthly', raw);
+    assert.equal(parseAmount(raw), null, raw);
+    assert.equal(parseAnnualCompensation(raw), null, raw);
+  }
+});
+
+test('an explicitly annual figure with paid monthly stays annual', () => {
+  assert.equal(compensationPeriod('$100,000 a year, paid monthly'), 'annual');
+  assert.equal(mid('$100,000 a year, paid monthly'), 100000);
+  assert.equal(parseAnnualCompensation('$100,000 a year, paid monthly')?.mid, 100000);
+  assert.equal(compensationPeriod('$100,000 a year, after a year of service, paid monthly'), 'annual');
+});
