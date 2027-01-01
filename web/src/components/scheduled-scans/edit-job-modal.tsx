@@ -5,6 +5,7 @@ import { Edit3, Loader2, X } from "lucide-react";
 import type { ScheduledJob, ScanEngine } from "@/lib/scheduled-jobs";
 import { DEFAULT_FILTERS, type ExploreFilters } from "@/lib/explore";
 import { FilterBuilder } from "@/components/explore/filter-builder";
+import { PortalsFilterDefaults, type PortalsFilterValues } from "@/components/scheduled-scans/portals-filter-defaults";
 import { Modal } from "@/components/ui/modal";
 import { WeekdayPicker } from "@/components/scheduled-scans/weekday-picker";
 import { cadenceMinimum, cadenceValueForUnit, updateScheduledJobRequest } from "@/lib/scheduled-job-client.mjs";
@@ -29,7 +30,22 @@ export function EditJobModal({
   const [filters, setFilters] = useState<ExploreFilters>({ ...DEFAULT_FILTERS, ats: [...DEFAULT_FILTERS.ats] });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [portalsDefaults, setPortalsDefaults] = useState<PortalsFilterValues | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    fetch("/api/portals/filters")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: { values?: PortalsFilterValues } | null) => {
+        if (!cancelled && data?.values) setPortalsDefaults(data.values);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (job) {
@@ -163,6 +179,7 @@ export function EditJobModal({
           {/* ─── Reuse FilterBuilder from Explore ─── */}
           <div className="rounded-xl border border-border bg-surface/30 p-4">
             <FilterBuilder filters={filters} onChange={setFilters} hidePreset hideSourceControls={engine === "portals"} />
+            <PortalsFilterDefaults filters={filters} defaults={portalsDefaults} engine={engine} />
             <p className="mt-3 text-xs text-muted">{FILTER_FALLBACK_NOTE}</p>
           </div>
 

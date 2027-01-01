@@ -1,0 +1,115 @@
+// The portals.yml filter lists a scheduled scan falls back to when its list is
+// left empty (#10742). The fallback itself lives in writeJobPortals()
+// (web/scripts/scheduled-jobs-runner.mjs); this pins what the form shows.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import * as yaml from "js-yaml";
+import {
+  PORTALS_DEFAULTS_FIELDS,
+  emptyListDefaults,
+  portalsFilterDefaults,
+} from "../../src/lib/portals-filter-defaults.mjs";
+
+const PORTALS_DOC = {
+  title_filter: { positive: ["Engineer", "Developer"], negative: ["Intern"] },
+  location_filter: {
+    allow: ["Remote", "Toronto"],
+    block: ["India"],
+    block_hard: ["USA"],
+    always_allow: ["Berlin"],
+  },
+};
+
+const EMPTY_DEFAULTS = {
+  positive: [],
+  negative: [],
+  negativeFull: [],
+  allow: [],
+  block: [],
+  blockHard: [],
+  alwaysAllow: [],
+};
+
+test("portalsFilterDefaults reads each filter list portals.yml holds", () => {
+  assert.deepEqual(portalsFilterDefaults(PORTALS_DOC), {
+    positive: ["Engineer", "Developer"],
+    negative: ["Intern"],
+    negativeFull: [],
+    allow: ["Remote", "Toronto"],
+    block: ["India"],
+    blockHard: ["USA"],
+    alwaysAllow: ["Berlin"],
+  });
+});
+
+test("missing sections and junk entries read as empty, not as values", () => {
+  assert.deepEqual(portalsFilterDefaults(null), EMPTY_DEFAULTS);
+  assert.deepEqual(portalsFilterDefaults(undefined), EMPTY_DEFAULTS);
+  assert.deepEqual(
+    portalsFilterDefaults({ title_filter: { positive: ["Engineer", "", "  ", 7, null] } }).positive,
+    ["Engineer"],
+  );
+  assert.deepEqual(portalsFilterDefaults({ location_filter: "Remote" }).allow, []);
+  assert.deepEqual(portalsFilterDefaults({ title_filter: ["Engineer"] }).positive, []);
+});
+
+test("a list left empty in the job shows the portals.yml values it will use", () => {
+  const defaults = portalsFilterDefaults(PORTALS_DOC);
+  const filters = { positive: [], negative: [], allow: [], block: [], blockHard: [], alwaysAllow: [] };
+  const rows = emptyListDefaults(filters, defaults, "full");
+  assert.deepEqual(rows.map((row) => row.field), ["positive", "negative", "allow", "alwaysAllow", "block", "blockHard"]);
+  const positive = rows.find((row) => row.field === "positive");
+  assert.deepEqual(positive.values, ["Engineer", "Developer"]);
+  assert.equal(positive.label, "Roles to find");
+});
+
+test("a list the job fills in does not show the portals.yml fallback", () => {
+  const defaults = portalsFilterDefaults(PORTALS_DOC);
+  const filters = { positive: ["Staff Engineer"], negative: [], allow: ["Remote"], block: [], blockHard: [], alwaysAllow: [] };
+  const fields = emptyListDefaults(filters, defaults, "full").map((row) => row.field);
+  assert.equal(fields.includes("positive"), false);
+  assert.equal(fields.includes("allow"), false);
+  assert.equal(fields.includes("negative"), true);
+});
+
+test("no portals.yml lists means nothing to show", () => {
+  assert.deepEqual(emptyListDefaults({ positive: [] }, portalsFilterDefaults({})), []);
+  assert.deepEqual(emptyListDefaults({ positive: [] }, null), []);
+  assert.deepEqual(emptyListDefaults(null, portalsFilterDefaults(PORTALS_DOC)), emptyListDefaults({}, portalsFilterDefaults(PORTALS_DOC)));
+});
+
+test("a full scan uses title_filter_full.negative when portals.yml has one", () => {
+  const defaults = portalsFilterDefaults({
+    title_filter: { positive: ["Engineer"], negative: ["Intern"] },
+    title_filter_full: { negative: ["Contractor"] },
+  });
+  const filters = { positive: [], negative: [] };
+  const full = emptyListDefaults(filters, defaults, "full").find((row) => row.field === "negative");
+  const portals = emptyListDefaults(filters, defaults, "portals").find((row) => row.field === "negative");
+  assert.deepEqual(full.values, ["Contractor"]);
+  assert.deepEqual(portals.values, ["Intern"]);
+});
+
+test("without title_filter_full the full scan falls back to title_filter.negative", () => {
+  const defaults = portalsFilterDefaults(PORTALS_DOC);
+  const full = emptyListDefaults({ negative: [] }, defaults, "full").find((row) => row.field === "negative");
+  assert.deepEqual(full.values, ["Intern"]);
+});
+
+test("the fields shown are the job filter names the forms edit", () => {
+  assert.deepEqual(
+    PORTALS_DEFAULTS_FIELDS.map((entry) => entry.field),
+    ["positive", "negative", "allow", "alwaysAllow", "block", "blockHard"],
+  );
+});
+
+test("the shipped portals.example.yml has lists the form would show", () => {
+  const yml = readFileSync(new URL("../../../templates/portals.example.yml", import.meta.url), "utf8");
+  const defaults = portalsFilterDefaults(yaml.load(yml));
+  assert.ok(defaults.positive.length > 0, "template should ship title_filter.positive");
+  assert.ok(defaults.negative.length > 0, "template should ship title_filter.negative");
+  const rows = emptyListDefaults({ positive: [] }, defaults, "full");
+  assert.ok(rows.some((row) => row.field === "positive"));
+});
