@@ -117,6 +117,11 @@ export function splitPipeTables(md) {
   return out;
 }
 
+// A GFM delimiter row: every cell is only hyphens (one or more, not three) with
+// an optional leading/trailing alignment colon. Matched against the whole line
+// so a data row that merely starts with "- " is not read as the delimiter.
+const DELIMITER_ROW = /^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/;
+
 /**
  * @param {string} block
  * @returns {{ header: string[], rows: string[][] } | null}
@@ -129,7 +134,7 @@ export function parsePipeTable(block) {
   if (lines.length < 2) return null;
   const header = pipeCells(lines[0]);
   if (!header.length) return null;
-  const start = /^\s*\|?\s*:?-{3,}/.test(lines[1]) ? 2 : 1;
+  const start = DELIMITER_ROW.test(lines[1]) ? 2 : 1;
   const rows = lines.slice(start).map(pipeCells).filter((r) => r.some((c) => c.length));
   return { header, rows };
 }
