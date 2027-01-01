@@ -1,6 +1,6 @@
 name: pally-apply-10768
 on:
-  workflow_dispatch:
+  push:
 permissions:
   contents: write
 jobs:
@@ -8,14 +8,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: fix/10740-web-dealbreaker-skip
       - name: apply patch
         run: |
           echo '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' | base64 -d | gunzip > /tmp/fix.patch
-          git apply /tmp/fix.patch
-          git config user.name "adityajai119"
-          git config user.email "adityajai119@users.noreply.github.com"
-          git add -A
-          git commit -m "fix: round-trip semicolon URLs in Notes and load employer parsers for JD-ref matches (#10768)"
-          git push origin HEAD:fix/10740-web-dealbreaker-skip
+          if git apply --check /tmp/fix.patch 2>/dev/null; then
+            git apply /tmp/fix.patch
+            git config user.name "adityajai119"
+            git config user.email "adityajai119@users.noreply.github.com"
+            git add -A
+            git commit -m "fix: round-trip semicolon URLs in Notes and load employer parsers for JD-ref matches (#10768)"
+            git push origin HEAD:fix/10740-web-dealbreaker-skip
+          else
+            echo already applied
+          fi
