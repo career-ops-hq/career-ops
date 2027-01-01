@@ -2539,6 +2539,7 @@ export async function mergeTracker(options = {}) {
       // text and an incoming evaluation of the English version share a title,
       // and folding them would bury the English one under the SKIP.
       const additionReqNum = extractReqNumber(addition.notes);
+      const additionJdRef = jdReferenceNote(addition.notes);
       const urlBlocksHeuristic = (cand) => {
         if (declaredEmployerConflict(cand, addition)) return true;
         if (urlDiffers(cand)) return true;
@@ -2587,6 +2588,12 @@ export async function mergeTracker(options = {}) {
             }
             if (addHasUrl) return addDay < rowDay;
             if (addDay > rowDay) return true;
+            // An older keyless arrival gets the JD reference check too: a pasted
+            // JD names one posting, so the addition is not proven to be the keyed
+            // row's posting unless the row names the same reference. Without
+            // this the reverse merge order (K3, U2, K1) folds the keyless row
+            // away while the forward order keeps it.
+            if (additionJdRef && jdReferenceNote(cand.notes) !== additionJdRef) return true;
             const rowReportNum = extractReportNum(cand.report, cand.notes);
             return !(rowReportNum != null && !isUnscoreable(cand.score));
           }
@@ -2607,7 +2614,6 @@ export async function mergeTracker(options = {}) {
       // local:jds/…` note is the posting's identity instead, so two different
       // references are two postings, the same evidence as two req numbers.
       // Missing on either side stays unknown.
-      const additionJdRef = jdReferenceNote(addition.notes);
       const jdRefDiffers = (cand) => {
         const appJdRef = jdReferenceNote(cand.notes);
         return Boolean(additionJdRef && appJdRef && additionJdRef !== appJdRef);
@@ -3212,11 +3218,49 @@ export async function mergeTracker(options = {}) {
             // or a value in a column this script never writes (a custom
             // column). Deleting such a row would lose edits no archived TSV
             // holds, so it is left in place.
+            // The first Notes entry is the evaluation's own note unless the user
+            // edited it. Each applied addition is archived under merged/, so the
+            // note that evaluation wrote is still on record there; when the row's
+            // first entry no longer matches it (or the evaluation wrote none,
+            // e.g. —), that entry is the user's and the row is kept.
+            let archivedNotesByReport = null;
+            const archivedEvaluationNotes = (app) => {
+              if (archivedNotesByReport === null) {
+                archivedNotesByReport = new Map();
+                try {
+                  for (const name of readdirSync(MERGED_DIR)) {
+                    if (!name.endsWith('.tsv') || name.startsWith('._')) continue;
+                    try {
+                      const parsed = parseTsvContent(readFileSync(join(MERGED_DIR, name), 'utf-8'), name, true);
+                      if (!parsed) continue;
+                      const notes = String(parsed.notes ?? '').trim();
+                      const num = extractReportNum(parsed.report, parsed.notes);
+                      if (num != null && !archivedNotesByReport.has('n:' + num)) archivedNotesByReport.set('n:' + num, notes);
+                      const target = extractTrackerReportLinks(parsed.report, parsed.notes)[0]?.target;
+                      if (target && !archivedNotesByReport.has('t:' + target)) archivedNotesByReport.set('t:' + target, notes);
+                    } catch {}
+                  }
+                } catch {}
+              }
+              const num = extractReportNum(app.report, app.notes);
+              if (num != null && archivedNotesByReport.has('n:' + num)) return archivedNotesByReport.get('n:' + num);
+              const target = extractTrackerReportLinks(app.report, app.notes)[0]?.target;
+              return target ? archivedNotesByReport.get('t:' + target) : undefined;
+            };
             const userOwnedRow = (app) => {
               const entries = String(app.notes ?? '').split('; ').map(s => s.trim()).filter(Boolean);
               const machine = (entry) => /^location:/i.test(entry) || /^Also listed /i.test(entry)
                 || /^Re-eval /.test(entry) || /^Superseded report /.test(entry) || /^Report: /.test(entry);
               if (entries.slice(1).some(entry => !machine(entry))) return true;
+              const first = entries[0] ?? '';
+              if (first && !machine(first) && !['—', '-', 'N/A'].includes(first)) {
+                const original = archivedEvaluationNotes(app);
+                if (original !== undefined) {
+                  const originalFirst = original.split('; ').map(s => s.trim()).filter(Boolean)[0] ?? '';
+                  const noEvalNote = !originalFirst || ['—', '-', 'N/A'].includes(originalFirst);
+                  if (noEvalNote || !(first === originalFirst || first.startsWith(originalFirst + '. '))) return true;
+                }
+              }
               const merged = ['num', 'date', 'company', 'via', 'role', 'location', 'score', 'status', 'pdf', 'report', 'notes', 'url']
                 .map(key => COLMAP[key]).filter(idx => idx != null);
               const parts = String(app.raw ?? '').split('|').map(s => s.trim());
@@ -3228,6 +3272,9 @@ export async function mergeTracker(options = {}) {
               && String(app.date).trim() < additionDay
               && !submittedStatus(app.status)
               && resolveCanonicalStateId(app.status, _canonicalStates) === 'evaluated'
+              // A scored row is not removed for an unscored survivor (an N/A
+              // re-evaluation): the scored evaluation is the one worth keeping.
+              && (isUnscoreable(app.score) || !isUnscoreable(duplicate.score))
               && !conflictsWithSurvivor(app)
               && !userOwnedRow(app)
               // Kept apart under the survivor's own (pre-update) title, not
