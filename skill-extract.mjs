@@ -403,9 +403,18 @@ function isKnownSkillWord(token) {
   return Boolean(matched && matched.index === 0 && matched[0].length === clean.length);
 }
 
+// Optionality wording right after a skill name on the same line ('Rust preferred',
+// 'Rust would be nice to have'). It has to run to the end of the line or clause,
+// the way requirementLineClass() in jd-skill-gap.mjs reads that wording, so ordinary
+// prose that merely opens with one of these words ('Spring would bring hiring back')
+// is still read as prose.
+const AMBIGUOUS_SKILL_OPTIONALITY = /^[ \t]+(?:(?:a[ \t]+)?plus|preferred|nice[- ]to[- ]have|desirable|optional|bonus|would[ \t]+be[ \t]+(?:(?:a[ \t]+)?plus|nice[- ]to[- ]have|great[ \t]+(?:plus|asset|addition|fit)))(?:[ \t]*[.!]?)?[ \t]*(?=$|[\r\n\u2028\u2029.,;)])/i;
+
 function isProseAmbiguousOpener(text, wordEnd) {
   const after = text.slice(wordEnd);
   if (!after || /^[^\w\s]/.test(after)) return false; // end of text or a list separator
+  // Optionality wording after the name is the line's requirement wording, not prose.
+  if (AMBIGUOUS_SKILL_OPTIONALITY.test(after)) return false;
   const first = /^[ \t]+(\S+)/.exec(after);
   if (!first) return false; // end of line: a list entry
   const next = first[1];
