@@ -144,7 +144,7 @@ const bareCr = SEALED.replaceAll('\n', '\r');
 const HEADERS = {
   'bare CR line endings': bareCr,
   'bare CR line endings and a final newline': `${bareCr}\n`,
-  'bare CR line endings and a newline in its first line': bareCr.replace('\r', '\n'),
+  'bare CR line endings and a newline in its first line': `# Report\n${bareCr.slice('# Report\r'.length)}`,
   'bare CR line endings and a newline under the heading': bareCr.replace('Answers\r', 'Answers\n'),
   'bare CR line endings and a newline before an answer': bareCr.replace('\r> one', '\n> one'),
 };
