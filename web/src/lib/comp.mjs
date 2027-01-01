@@ -409,9 +409,10 @@ export function parseProfileAmount(text) {
   if (typeof text !== "string") return null;
   const s = plainProfileAmounts(text);
   const toks = moneyTokens(s);
-  for (let i = 0; i + 1 < toks.length; i++) {
+  for (let i = 0; i + 2 <= toks.length; i++) {
     const a = toks[i];
     const b = toks[i + 1];
+    if (!b) break;
     const between = s.slice(a.end, b.index);
     if (!/^\s*(?:-|to)\s*$/i.test(between)) continue;
     let lo = a.n;
@@ -595,23 +596,33 @@ const REGION_CODES = new Set(
     "AB BC MB NB NL NS NT NU ON PE QC SK YT").split(" "),
 );
 // Region codes that are also common title/industry abbreviations: PE (private
-// equity), QC (quality control), OR (operating room). A "City, CODE" pair
-// with one of these is only a location when the row's location names that city.
+// equity), QC (quality control), OR (operating room). Without a row location
+// to confirm the city, these codes alone do not make a City, CODE pair.
 const AMBIGUOUS_REGION_CODES = new Set(["PE", "QC", "OR"]);
 const isLocationPart = (p) => LOCATION_WORD_RE.test(p) || STATE_RE.test(p);
+// True when a multi-location string ("Remote; Portland, OR", "Remote | Austin, TX")
+// names the city as a whole component, never merely as a substring: "Lab" must
+// not match "Labrador City".
+const locationNamesCity = (location, city) => {
+  const needle = city.trim().toLowerCase();
+  if (!needle) return false;
+  return String(location)
+    .split(/[;|]/)
+    .some((chunk) => chunk.split(",")[0].trim().toLowerCase() === needle);
+};
 const isCityStatePair = (part, next, location) => {
   if (next == null) return false;
   const code = next.trim();
   if (!REGION_CODES.has(code) || !/[a-z]/.test(part) || !CITY_PART_RE.test(part.trim())) return false;
-  if (!AMBIGUOUS_REGION_CODES.has(code)) return true;
-  return typeof location === "string" && location.toLowerCase().includes(part.trim().toLowerCase());
+  if (typeof location === "string" && location.trim() !== "") return locationNamesCity(location, part);
+  return !AMBIGUOUS_REGION_CODES.has(code);
 };
 
 /**
  * Role family for grouping: lower-case title without level words, a trailing
- * location/requisition part, or punctuation. "" when nothing is left. An ambiguous
- * region code (PE, QC, OR) cuts as a City, CODE location only when the location
- * names that city.
+ * location/requisition part, or punctuation. "" when nothing is left. A City, CODE
+ * pair cuts only when the row's location names that city; title-only calls cut
+ * every recognised region code except the ambiguous PE, QC and OR.
  */
 export function roleFamily(title, location) {
   if (!title) return "";
@@ -705,7 +716,7 @@ export function salaryView(rows, profile, f = {}) {
       q3: mids.q3,
       reachFloor: floor == null ? null : items.filter((x) => x.reachesFloor).length,
       meetTarget: targetMin == null ? null : items.filter((x) => x.meetsTarget).length,
-      gapToTarget: targetMin == null || mids.median == null ? null : mids.median - targetMin,
+      gapToTarget: targetMin == null || mids.q3 == null ? null : mids.median - targetMin,
       ids: items.map((x) => x.id),
     };
   });

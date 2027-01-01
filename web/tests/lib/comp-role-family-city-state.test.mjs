@@ -101,3 +101,33 @@ test("salaryView keeps the confirming city after a semicolon or pipe for role gr
   assert.equal(v.rows.find((r) => r.id === "1").location, "Remote");
   assert.deepEqual(salaryView(rows, profile, { groupBy: "location" }).groups.map((g) => [g.key, g.n]), [["Remote", 2]]);
 });
+
+test("roleFamily matches a complete city component, not a substring", () => {
+  assert.equal(roleFamily("Technician, Lab, QC", "Remote; Labrador City, NL"), "technician lab");
+  assert.equal(roleFamily("Software Engineer - Portland, OR", "Remote | Portland, OR"), "software engineer");
+  assert.equal(roleFamily("Software Engineer - Portland, OR", "Remote; Portland, OR"), "software engineer");
+});
+
+test("salaryView does not let a partial city match remove the specialty", () => {
+  const profile = profileComp({ target_range: "$150K-200K", currency: "USD", minimum: "$140K" });
+  const base = { score: "4.0/5", comp_min: 150000, comp_max: 180000, comp_currency: "USD", comp_period: "year", comp_source: "jd_stated" };
+  const rows = [
+    { ...base, id: 1, company: "Acme", role: "Technician, Lab, QC", location: "Remote; Labrador City, NL" },
+  ];
+  const v = salaryView(rows, profile);
+  assert.deepEqual(v.groups.map((g) => [g.key, g.n]), [["technician lab", 1]]);
+});
+
+test("salaryView keeps specialties before an unambiguous region code when the location names another city", () => {
+  const profile = profileComp({ target_range: "$150K-200K", currency: "USD", minimum: "$140K" });
+  const base = { score: "4.0/5", comp_min: 150000, comp_max: 180000, comp_currency: "USD", comp_period: "year", comp_source: "jd_stated" };
+  const rows = [
+    { ...base, id: 1, company: "Acme", role: "Software Engineer, Infrastructure, NY", location: "New York, NY" },
+    { ...base, id: 2, company: "Acme", role: "Software Engineer, Payments, NY", location: "New York, NY" },
+  ];
+  const v = salaryView(rows, profile);
+  assert.deepEqual(
+    v.groups.map((g) => [g.key, g.n]).sort(),
+    [["software engineer infrastructure", 1], ["software engineer payments", 1]],
+  );
+});
