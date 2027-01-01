@@ -193,6 +193,13 @@ const TITLE_ALIASES = Object.freeze([
   ['eng', 'engineer'],
   ['full time', 'fulltime'],
   ['part time', 'parttime'],
+  // One language or framework, two spellings ("Node.js" folds to "node js").
+  ['nodejs', 'node js'],
+  ['vuejs', 'vue js'],
+  ['reactjs', 'react'],
+  // Before "golang", or a Golang target would overlap "Go-to-Market Manager".
+  ['go to market', 'gtm'],
+  ['golang', 'go'],
 ]);
 
 // Kept out of TITLE_ALIASES because folding also loses matches: "Experience
