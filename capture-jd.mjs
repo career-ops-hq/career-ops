@@ -38,7 +38,9 @@
  *
  * Without JD text the capture file is skipped and only the pipeline row is
  * written — the "just the URL" path. Rows are deduplicated by URL, so capturing
- * the same posting twice changes nothing and commits nothing.
+ * the same posting twice changes nothing and commits nothing, with one
+ * exception: JD text for an open row that has no capture yet is archived for
+ * that row, and that never replaces a stored capture.
  *
  * Capture text is untrusted external content: it is stored verbatim as data and
  * is never interpreted as instructions.
@@ -47,15 +49,16 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync,
+  closeSync, existsSync, fchmodSync, fsyncSync, linkSync, lstatSync,
+  mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
+import { entryLocalRef, entryPostingRef, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 import { captureIdentity, captureSlug, findCaptureForUrl, isSupportedCaptureExtension, validateCaptureUrl } from './jd-capture.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { canonicalSavePath } from './lib/lock-path.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { postingUrlRelation } from './url-key.mjs';
 import { cutText } from './lib/cut-text.mjs';
@@ -70,13 +73,16 @@ const PIPELINE_SKELETON = '# Pipeline\n\n## Pending\n\n## Processed\n';
  * need those to append one markdown line. Same steps, same guarantees — a
  * reader sees either the old file or the new one, never a truncated mix.
  * Pipeline writes intentionally follow existing symlinks; JD outputs opt out.
+ * With `replace: false` an existing file is kept and the call throws EEXIST,
+ * also when another process wrote it a moment ago. Without a hard link it
+ * can only check the name before the rename, which may be retried briefly.
  */
-export function atomicWrite(filePath, text, { followSymlinks = true } = {}) {
+export function atomicWrite(filePath, text, { followSymlinks = true, replace = true } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
   if (!followSymlinks && fileStat?.isSymbolicLink()) {
     throw new Error('Refusing atomic write to a symlink capture output');
   }
-  const targetPath = followSymlinks && fileStat?.isSymbolicLink() ? realpathSync(filePath) : filePath;
+  const targetPath = followSymlinks && fileStat?.isSymbolicLink() ? canonicalSavePath(filePath) : filePath;
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
   let fd = null;
   try {
@@ -87,7 +93,18 @@ export function atomicWrite(filePath, text, { followSymlinks = true } = {}) {
     fsyncSync(fd);
     closeSync(fd);
     fd = null;
-    renameSyncWithRetry(tempPath, targetPath);
+    if (replace) {
+      renameSyncWithRetry(tempPath, targetPath);
+      return;
+    }
+    try {
+      linkSync(tempPath, targetPath);
+    } catch (err) {
+      if (lstatSync(targetPath, { throwIfNoEntry: false })) throw Object.assign(err, { code: 'EEXIST' });
+      renameSyncWithRetry(tempPath, targetPath); // no hard link possible
+      return;
+    }
+    try { unlinkSync(tempPath); } catch { /* saved; only the temp name is left */ }
   } catch (err) {
     if (fd !== null) { try { closeSync(fd); } catch { /* already closed */ } }
     try { unlinkSync(tempPath); } catch { /* never created, or already renamed */ }
@@ -290,6 +307,9 @@ export const MIN_PASTED_JD_CHARS = 200;
 /** Longest pasted job description accepted, in characters. Far past any real posting. */
 export const MAX_PASTED_JD_CHARS = 200_000;
 
+/** Shown when JD text holds a NUL: jd-local.mjs would refuse the archive as not text. */
+const NUL_TEXT_ERROR = "That text contains a NUL character, so it can't be saved as a job description. Copy the posting again and paste it here.";
+
 /** Line endings folded to `\n` and the outer whitespace trimmed: the text that is hashed and stored. */
 export function normalizePastedText(text) {
   return String(text ?? '').replace(/\r\n?/g, '\n').trim();
@@ -308,7 +328,7 @@ export function validatePastedText(text) {
   if (!t) return { ok: false, reason: 'empty', error: 'Paste the job description first.' };
   // jd-local.mjs refuses an archive with a NUL as not text, so one saved here
   // could never be evaluated.
-  if (t.includes('\u0000')) return { ok: false, reason: 'not-text', error: "That text contains a NUL character, so it can't be saved as a job description. Copy the posting again and paste it here." };
+  if (t.includes('\u0000')) return { ok: false, reason: 'not-text', error: NUL_TEXT_ERROR };
   if (t.length < MIN_PASTED_JD_CHARS) {
     return { ok: false, reason: 'too-short', error: `That is only ${t.length} characters. Paste the whole posting, not just the title.` };
   }
@@ -396,14 +416,9 @@ export function findPastedCapture(jdsDir, identity) {
 
 /** The file name of a pipeline row that already cites this identity, if any. */
 function pastedRowName(pipelineText, identity) {
-  for (const line of pipelineText.split(/\r?\n/)) {
-    if (!/^\s*-\s*\[[ xX!]\]/.test(line)) continue;
-    const cells = line.replace(/^\s*-\s*\[[ xX!]\]\s*/, '').split('|');
-    const index = /^#\d+$/.test(cells[0].trim()) ? 1 : 0;
-    const cell = (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
-    if (!cell.startsWith(JD_REF_PREFIX)) continue;
-    const name = cell.slice(JD_REF_PREFIX.length);
-    if (pastedNameIdentity(name) === identity) return name;
+  for (const entry of pipelineEntries(pipelineText, { failed: true })) {
+    const name = entryLocalRef(entry)?.slice(JD_REF_PREFIX.length);
+    if (name && pastedNameIdentity(name) === identity) return name;
   }
   return null;
 }
@@ -459,7 +474,7 @@ async function capturePasted(input) {
   const addToPipeline = input.pipeline !== false;
 
   const jdsDir = path.join(dataRoot, 'jds');
-  const pipelinePath = path.join(dataRoot, 'data', 'pipeline.md');
+  const pipelinePath = resolvePipelinePath(dataRoot);
   const files = [];
   let name = null;
   let archived = false;
@@ -540,20 +555,20 @@ function appendPendingRowUnlocked(pipelinePath, row, url, beforeAppend = () => {
 
   if (urlAlreadyPresent(text, url)) return { appended: false, duplicate: true };
 
-  const headings = [...text.matchAll(/^##[ \t].*$/gm)];
-  const pending = headings.find((h) => sectionKind(h[0]) === 'pending');
+  const lines = text.split('\n');
+  const offsetOf = (line) => (line >= lines.length ? text.length : lines.slice(0, line).join('\n').length + (line > 0 ? 1 : 0));
+  const pending = pipelineSection(lines, 'pending');
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
 
   let next;
   if (!pending) {
-    const processed = headings.find((h) => sectionKind(h[0]) === 'processed');
-    const insertAt = processed ? processed.index : text.length;
+    const processed = pipelineSection(lines, 'processed');
+    const insertAt = processed ? offsetOf(processed.heading) : text.length;
     const head = text.slice(0, insertAt).replace(/\s+$/, '');
     const tail = text.slice(insertAt).replace(/^\s+/, '');
     next = `${head}${eol}${eol}## Pending${eol}${eol}${row}${eol}${eol}${tail}`;
   } else {
-    const nextHeading = headings.find((h) => h.index > pending.index);
-    const insertAt = nextHeading ? nextHeading.index : text.length;
+    const insertAt = offsetOf(pending.end);
     // Normalise the whitespace on both sides of the insert point so repeated
     // captures produce one row per line, and exactly one blank line under the
     // `## Pending` heading, matching the format modes/pipeline.md documents.
@@ -598,19 +613,83 @@ function samePosting(a, b) {
   return postingUrlRelation(pageA, pageB) === 'same';
 }
 
+/** Is this pipeline entry the row for this posting URL? */
+function entryHoldsPosting(entry, url) {
+  const posting = entryPostingRef(entry);
+  if (posting === null) return false;
+  // A failed row written as `- [!] {url} — JD unavailable; …` waits for the
+  // user to paste the text (modes/_offer-verification.md), so it must not turn
+  // that capture away. It counts only when the URL is the whole cell.
+  if (entry.failed && !entry.cells.includes(posting)) return false;
+  return samePosting(posting, url);
+}
+
 /** Is this URL already a row (Pending or Processed) in the pipeline text? */
 export function urlAlreadyPresent(text, url) {
-  return text
-    .split(/\r?\n/)
-    .filter((line) => /^\s*-\s*\[[ xX!]\]/.test(line))
-    .some((line) => {
-      const cells = line.replace(/^\s*-\s*\[[ xX!]\]\s*/, '').split('|');
-      // Completed evaluations prefix the URL with a report number; expired
-      // rows wrap the URL and labels in strikethrough (modes/pipeline.md).
-      const index = /^#\d+$/.test(cells[0].trim()) ? 1 : 0;
-      const cell = (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
-      return samePosting(cell, url);
-    });
+  return pipelineEntries(text, { failed: true }).some((entry) => entryHoldsPosting(entry, url));
+}
+
+/**
+ * Archive JD text for a posting that is already an open (`- [ ]`) row with no
+ * capture, and drop the row's `note: url only`, which is then untrue. The file
+ * is keyed on the URL the row holds, because that is the one an evaluation
+ * looks up (`--find`), not on the spelling submitted now.
+ *
+ * A stored capture keeps its bytes; only a leftover note is dropped, so a retry
+ * finishes a capture that stopped between the two writes. A finished,
+ * struck-through or failed row is left alone. Caller must hold the pipeline
+ * lock; another inbox has its own, so the archive is written without replacing.
+ *
+ * @returns {{capture: string|null, files: string[]}} the capture written now, if
+ *   any, and the files a commit should include. None for a repaired row: the
+ *   stored capture may be another tool's and not in Git, and a commit of the
+ *   row alone would say otherwise.
+ */
+function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text }) {
+  const none = { capture: null, files: [] };
+  const pipelineText = readFileSync(pipelinePath, 'utf-8');
+  // Struck through is a `~~` anywhere before the URL: a report number can come first.
+  const waiting = (e) => !e.finished && !e.line.split(/https?:/i, 1)[0].includes('~~');
+  const entry = pipelineEntries(pipelineText).find((e) => waiting(e) && entryHoldsPosting(e, url));
+  if (!entry) return none;
+
+  const posting = entryPostingRef(entry);
+  let queuedUrl;
+  try {
+    queuedUrl = validateCaptureUrl(posting);
+  } catch {
+    return none; // --find refuses such a URL too, so no capture could be read back
+  }
+
+  // Listed here because findCaptureForUrl() answers null for a folder it cannot
+  // read, which would let the write below add a capture that hides an unseen one.
+  mkdirSync(jdsDir, { recursive: true });
+  readdirSync(jdsDir);
+  const stored = findCaptureForUrl(jdsDir, queuedUrl)?.path;
+  // A PDF is archive-posting's, which names the file before it is complete and
+  // removes it on failure, so it is no proof that the note is untrue.
+  if (stored && !stored.endsWith('.md')) return none;
+  let capture = stored ? null : path.join(jdsDir, captureName({ company, role, url: queuedUrl, date }));
+  if (capture) {
+    try {
+      atomicWrite(capture, captureBody({ url: queuedUrl, company, role, date, text }), { followSymlinks: false, replace: false });
+    } catch (err) {
+      if (err.code !== 'EEXIST' || !findCaptureForUrl(jdsDir, queuedUrl)) throw err;
+      capture = null; // another inbox saved its text first, and that one stays
+    }
+  }
+
+  // Past URL, company and role only: a company or role can read the same.
+  const optional = entry.cells.findIndex((cell) => unescapeMarkdownField(cell).includes(posting)) + 3;
+  const note = entry.cells.findIndex((cell, i) => i >= optional && cell === 'note: url only');
+  if (note < 0) return { capture, files: capture ? [capture] : [] };
+  const cells = entry.line.split('|');
+  const [removed] = cells.splice(note, 1);
+  if (note === cells.length) cells[note - 1] = cells[note - 1].trimEnd() + (removed.endsWith('\r') ? '\r' : '');
+  const lines = pipelineText.split('\n');
+  lines[entry.index] = cells.join('|');
+  atomicWrite(pipelinePath, lines.join('\n'));
+  return { capture, files: capture ? [pipelinePath, capture] : [] };
 }
 
 /**
@@ -652,13 +731,28 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
     return { committed: false, pushed: false, reason: 'data-root-not-repo-root' };
   }
 
-  const add = git(['add', '--', ...files]);
+  // A lane inbox (CAREER_OPS_PIPELINE) can sit outside the data repo. git add
+  // refuses such a path, and the capture in jds/ would go uncommitted with it.
+  // Directories are compared by real path, so an aliased data root still owns
+  // its inbox; the file itself is not resolved, so git sees a symlink as one.
+  const real = (p) => {
+    try { return realpathSync.native(p); } catch { return path.resolve(p); }
+  };
+  const repo = real(dataRoot);
+  const inRepo = files.filter((file) => {
+    const abs = path.resolve(dataRoot, file);
+    const rel = path.relative(repo, path.join(real(path.dirname(abs)), path.basename(abs)));
+    return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  });
+  if (inRepo.length === 0) return { committed: false, pushed: false, reason: 'nothing-to-commit' };
+
+  const add = git(['add', '--', ...inRepo]);
   if (add.status !== 0) return { committed: false, pushed: false, reason: 'add-failed' };
 
-  const changes = git(['status', '--porcelain', '--', ...files]);
+  const changes = git(['status', '--porcelain', '--', ...inRepo]);
   if (!String(changes.stdout).trim()) return { committed: false, pushed: false, reason: 'nothing-to-commit' };
 
-  const commit = git(['commit', '-m', message, '--', ...files]);
+  const commit = git(['commit', '-m', message, '--', ...inRepo]);
   if (commit.status !== 0) {
     return { committed: false, pushed: false, reason: `commit-failed: ${oneLine(commit.stderr || commit.stdout, 200)}` };
   }
@@ -707,10 +801,14 @@ export async function captureJd(input = {}) {
   const dataRoot = path.resolve(input.dataRoot || getCareerOpsRoot());
   const date = input.date || today();
   const text = String(input.text ?? '');
+  if (text.includes('\u0000')) return { ok: false, error: NUL_TEXT_ERROR, reason: 'not-text' };
 
+  // The labels go into the archive's header, so a NUL is dropped here as well,
+  // including one the URL encodes (`%00`).
   const derived = deriveLabels(url, input.title || '');
-  const company = oneLine(input.company, 80) || derived.company;
-  const role = oneLine(input.role, 80) || derived.role;
+  const label = (value) => oneLine(String(value ?? '').replace(/\u0000/g, ''), 80);
+  const company = label(input.company) || label(derived.company);
+  const role = label(input.role) || label(derived.role);
   let name;
   try {
     if (text.trim()) name = captureName({ company, role, url, date });
@@ -719,21 +817,28 @@ export async function captureJd(input = {}) {
   }
 
   const jdsDir = path.join(dataRoot, 'jds');
-  const pipelinePath = path.join(dataRoot, 'data', 'pipeline.md');
+  const pipelinePath = resolvePipelinePath(dataRoot);
 
   const files = [];
   let capturePath = null;
 
   const row = `- [ ] ${url} | ${company} | ${role}${text.trim() ? '' : ' | note: url only'}`;
-  const appended = await withPipelineLock(pipelinePath, () =>
-    appendPendingRowUnlocked(pipelinePath, row, url, () => {
+  const appended = await withPipelineLock(pipelinePath, () => {
+    const outcome = appendPendingRowUnlocked(pipelinePath, row, url, () => {
       if (!text.trim()) return;
       mkdirSync(jdsDir, { recursive: true });
       capturePath = path.join(jdsDir, name);
       atomicWrite(capturePath, captureBody({ url, company, role, date, text }), { followSymlinks: false });
       files.push(capturePath);
-    }));
-  if (appended.appended) files.unshift(pipelinePath);
+    });
+    if (outcome.appended) files.unshift(pipelinePath);
+    if (outcome.duplicate && text.trim()) {
+      const saved = archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text });
+      capturePath = saved.capture;
+      files.push(...saved.files);
+    }
+    return outcome;
+  });
 
   const result = {
     ok: true,
@@ -742,6 +847,7 @@ export async function captureJd(input = {}) {
     role,
     date,
     capture: capturePath,
+    archived: capturePath !== null,
     hasText: Boolean(text.trim()),
     pipeline: pipelinePath,
     appended: appended.appended,
@@ -750,7 +856,7 @@ export async function captureJd(input = {}) {
     pushed: false,
   };
 
-  if (input.commit && appended.appended && files.length > 0) {
+  if (input.commit && files.length > 0) {
     const message = `chore(capture): ${company || 'unknown'} — ${role || 'posting'}`;
     const git = commitCapture({ dataRoot, files, message, push: input.push === true });
     Object.assign(result, { committed: git.committed, pushed: git.pushed, sha: git.sha, gitReason: git.reason });
@@ -824,7 +930,8 @@ Flags:
   --json             Machine-readable result on stdout.
 
 Without JD text only the pipeline row is written. Captures are deduplicated by
-URL, so capturing the same posting twice changes nothing and commits nothing.`;
+URL, so capturing the same posting twice changes nothing and commits nothing,
+except that JD text for an open row with no capture yet is saved for that row.`;
 
 function readStdin() {
   try {
@@ -913,6 +1020,10 @@ async function main(argv) {
 
   if (result.duplicate) {
     console.log(`already in the pipeline: ${result.url}`);
+    if (result.capture) console.log(`  jd      ${result.capture} (the row had none)`);
+    if (result.committed) console.log(`  commit  ${result.sha}${result.pushed ? ' (pushed)' : ''}`);
+    else if (result.gitReason) console.log(`  commit  skipped: ${result.gitReason}`);
+    if (pushFailed) { reportPushFailure(); return 1; }
     return 0;
   }
 

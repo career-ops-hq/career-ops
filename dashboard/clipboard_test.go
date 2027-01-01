@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"os/exec"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/santifer/career-ops/dashboard/internal/ui/screens"
 )
@@ -64,8 +66,8 @@ func TestCopyToClipboardPlatformCommands(t *testing.T) {
 			if len(*calls) != 1 || (*calls)[0].name != tc.want {
 				t.Fatalf("calls = %#v, want single %s", *calls, tc.want)
 			}
-			if (*calls)[0].stdin != path {
-				t.Fatalf("stdin = %q, want path passed verbatim via stdin", (*calls)[0].stdin)
+			if got := decodeClipboardInput(t, tc.goos, (*calls)[0].stdin); got != path {
+				t.Fatalf("stdin carries %q, want the path passed verbatim via stdin", got)
 			}
 			for _, a := range (*calls)[0].args {
 				if strings.Contains(a, path) {
@@ -73,6 +75,39 @@ func TestCopyToClipboardPlatformCommands(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// decodeClipboardInput reads stdin the way the platform's utility does: clip
+// takes UTF-16LE, and a byte order mark would be pasted as part of the path.
+func decodeClipboardInput(t *testing.T, goos, stdin string) string {
+	t.Helper()
+	if goos != "windows" {
+		return stdin
+	}
+	if len(stdin)%2 != 0 {
+		t.Fatalf("clip got %d bytes, want whole UTF-16 code units: %q", len(stdin), stdin)
+	}
+	units := make([]uint16, 0, len(stdin)/2)
+	for i := 0; i < len(stdin); i += 2 {
+		units = append(units, binary.LittleEndian.Uint16([]byte(stdin[i:i+2])))
+	}
+	return string(utf16.Decode(units))
+}
+
+// clip decodes plain bytes with the console code page, so UTF-8 input pasted
+// C:\Users\José as C:\Users\Jos├й on a machine with code page 866.
+func TestCopyToClipboardKeepsNonASCIIPaths(t *testing.T) {
+	for _, goos := range []string{"windows", "darwin", "linux"} {
+		for _, path := range []string{`C:\Users\José\output\cv.pdf`, "/home/Артем/cv.pdf", "/data/山田/cv 😀.pdf"} {
+			calls := stubClipboard(t, goos, []string{"pbcopy", "clip", "wl-copy"}, nil)
+			if err := copyToClipboard(path); err != nil {
+				t.Fatalf("%s: unexpected error: %v", goos, err)
+			}
+			if got := decodeClipboardInput(t, goos, (*calls)[0].stdin); got != path {
+				t.Errorf("%s: clipboard utility reads %q, want %q", goos, got, path)
+			}
+		}
 	}
 }
 

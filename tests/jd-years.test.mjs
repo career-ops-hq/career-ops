@@ -19,7 +19,7 @@ import {
   fetchJdText,
 } from '../jd-years.mjs';
 import { formatPipelineOffer, loadCandidateYears } from '../scan.mjs';
-import { extractLabels } from '../sync-batch-input.mjs';
+import { entryLabels, parsePipelineEntry } from '../lib/pipeline-md.mjs';
 
 const ok = async (name, fn) => {
   try { await fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); }
@@ -92,7 +92,7 @@ const PARSE_CASES = [
   ['BS in Computer Science + 7 years of experience / MS + 5 years', 'stated', 5, true, '5/7+ by degree'],
   // Years instead of a degree bind only candidates without it
   ['Bachelor’s degree or 4 years of equivalent experience.', 'none', null, false, 'none stated'],
-  ['Bachelor\'s degree and 5+ years of experience, or equivalent', 'stated', 5, true, '5+'],
+  ['Bachelor\'s degree and 5+ years of experience, or equivalent', 'stated', 5, false, '5+ or equivalent'],
   // Required vs preferred
   // One sentence that states both: each figure takes the cue of its own clause
   ['2 years of experience required, 5 years preferred', 'stated', 2, true, '2+'],
@@ -548,7 +548,7 @@ await ok('a hostile label cannot add a column or a checkbox', () => {
 
 await ok('pipeline readers treat `yrs:` as a label, not a location', async () => {
   const line = '- [ ] https://x/3 | Acme | Analyst | yrs: 3-5 | note: keep';
-  assert.deepStrictEqual(extractLabels(line.slice(6)), { yrs: '3-5', note: 'keep' });
+  assert.deepStrictEqual(entryLabels(parsePipelineEntry(line)), { yrs: '3-5', note: 'keep' });
   // web/ is optional in a checkout (#3269), so its reader is loaded only when present.
   const webReader = join(ROOT, 'web', 'src', 'lib', 'pipeline-table.mjs');
   if (!existsSync(join(ROOT, 'web', 'src'))) {

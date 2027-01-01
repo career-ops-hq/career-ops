@@ -84,20 +84,25 @@ export function normalizeText(s) {
  * skill "Fine-tuning" (see AMBIGUOUS_LOWER_CANONICAL). So a hyphen in the term
  * stays a hyphen, and a missing separator ("fullstack") is still another word.
  *
+ * "++" and "#" belong to the name in front of them, so "C" is not found in "C++"
+ * or "C#", but "Python" is in "#Python#Java". An "&" between two single letters
+ * makes one name as well: "R" is not found in "R&D", but it is in "R&Python".
+ *
  * @param {string} t - A term already passed through normalizeText().
  * @returns {RegExp} A global pattern.
  */
 function termPattern(t) {
   const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     .replace(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/gu, '[ -]');
-  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'g');
+  const [joinedBefore, joinedAfter] = t.length === 1 ? ['|(?<![\\p{L}\\p{N}])[a-z]&', '|&[a-z](?![\\p{L}\\p{N}]|#(?!\\p{L})|\\+\\+)'] : ['', ''];
+  return new RegExp(`(?<![a-z0-9]${joinedBefore})${escaped}(?![a-z0-9]|#(?!\\p{L})|\\+\\+${joinedAfter})`, 'gu');
 }
 
 /**
  * Count boundary-delimited occurrences of `term` in `text`, case-insensitively.
  * A boundary means the term is not flanked by an alphanumeric character, so
  * "java" does not match inside "javascript" yet "c++", "ci/cd" and "node.js"
- * still match around their symbols.
+ * still match around their symbols (see termPattern() for "c" next to "c++").
  *
  * @param {string} term - Surface form to find.
  * @param {string} text - Haystack.
@@ -422,6 +427,7 @@ export const KEYWORDS_HEADINGS = [
   'Keywords extracted',             // en, ar, ja — modes/oferta.md, modes/ar/fursah.md, modes/ja/kyujin.md
   'Extracted Keywords',             // en — batch/batch-prompt.md (batch workers)
   'Udtrukne nøgleord',              // da — modes/da/oferta.md
+  'Extraherade nyckelord',          // sv — modes/sv/annons.md
   'Uttrukne nøkkelord',             // nb — modes/nb/stilling.md
   'Extrahierte Keywords',           // de — modes/de/angebot.md
   'Palabras clave extraídas',       // es — modes/es/oferta.md
