@@ -1046,6 +1046,20 @@ const outsideCondition = ({ prefix, clauseAfter, conditionAfter }) => !FRENCH_CO
 const affirmed = ({ prefix }) => !FRENCH_NEGATION.test(prefix);
 const negated = ({ prefix }) => FRENCH_NEGATION.test(prefix);
 
+/**
+ * The French rejection wording in `text`, folded, one phrase per pattern. Shared with
+ * invite-match.mjs, so both read the same email the same way.
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function frenchRejections(text) {
+  const folded = foldFrench(text);
+  return [
+    ...frenchMatches(FRENCH_REJECTION, folded, outsideCondition),
+    ...frenchMatches(FRENCH_OFFER, folded, negated),
+  ];
+}
+
 // A French invitation the reply refuses ("nous ne pouvons pas vous proposer un
 // entretien") or puts off to a later role ("vous proposer un entretien pour un
 // futur poste"), the French side of withoutRefusedInvites() below.
@@ -1275,9 +1289,10 @@ export function classifyReply(cand) {
   // which still contains the 'offer letter' phrase) must win even when offer-ish
   // phrasing is present. Deciding Offer first would type such replies as Offer and
   // push a spurious Offer tracker update.
+  const frenchRefusals = frenchRejections(text);
+  evidence.push(...frenchRefusals);
   const hasRejectionKeywords = check(rejectionKeywords)
-    || checkFrench(FRENCH_REJECTION, outsideCondition)
-    || checkFrench(FRENCH_OFFER, negated);
+    || frenchRefusals.length > 0;
   const isRejected = signal === 'rejection' || hasRejectionKeywords;
   if (isRejected) {
     if (signal === 'rejection' && !evidence.includes('rejection')) evidence.push('rejection');
