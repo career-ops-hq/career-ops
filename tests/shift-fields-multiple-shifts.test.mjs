@@ -177,3 +177,20 @@ test('repeated separators before an unknown label stay linear (#10706)', () => {
   assert.ok(large < 1000 || large / small < 40, `scaled superlinearly: ${Math.round(small)} ms -> ${Math.round(large)} ms`);
   assert.equal(parseShiftFields(text(24)).shift_class, 'day');
 });
+
+test('equivalent weekday labels count as the same day set (#10706)', () => {
+  for (const text of [
+    'Work hours: Weekdays 9am-1pm and Mon-Fri 2pm-6:30pm',
+    'Work hours: Weekends 9am-1pm and Sat-Sun 2pm-6:30pm',
+  ]) {
+    const r = parseShiftFields(text);
+    assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['day', '09:00', '13:00'], text);
+    assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'clear', text);
+  }
+});
+
+test('employee-work wording carries into a parenthesized store-hours range (#10706)', () => {
+  const r = parseShiftFields('You will work (during store hours: 3pm-11pm)');
+  assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['evening', '15:00', '23:00']);
+  assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'hit');
+});
