@@ -1,0 +1,32 @@
+name: pally-verify
+on:
+  push:
+    branches:
+      - fix/manatal-workplace-type
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Apply fix
+        run: node .pally-verify.mjs
+      - name: Run tests
+        run: |
+          node --test tests/manatal-workplace-type.test.mjs
+          node --test tests/providers/manatal.test.mjs
+          node --test tests/readme-provider-count.test.mjs
+      - name: Commit and push
+        run: |
+          git config user.name "adityajai119"
+          git config user.email "139571373+adityajai119@users.noreply.github.com"
+          rm -f .github/workflows/pally-verify.yml .pally-verify.mjs
+          git add -A
+          git commit -m "test(manatal): cover missing is_remote flag; document workplaceType"
+          git push
