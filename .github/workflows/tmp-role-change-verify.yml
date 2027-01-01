@@ -22,7 +22,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Baseline new test must fail on previous head
+      - name: Baseline new tests must fail on previous head
         run: |
           cp pr/tests/role-change-compare-skills-heading.test.mjs baseline/tests/
           cd baseline
@@ -36,6 +36,10 @@ jobs:
         run: |
           cd pr
           node --test tests/role-change-compare-skills-heading.test.mjs
+      - name: Install deps
+        run: |
+          cd pr
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
       - name: All role-change tests pass
         run: |
           cd pr
