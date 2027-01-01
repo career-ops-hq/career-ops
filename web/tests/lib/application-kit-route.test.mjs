@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs, { readFileSync, writeFileSync } from "node:fs";
-import { appendFile, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { register } from "node:module";
 import { after, before, test } from "node:test";
 import { tmpdir } from "node:os";
@@ -1040,24 +1040,30 @@ test("a kit's report stays when the row names it by number", async () => {
   });
 });
 
-test("a kit's report stays when someone wrote in it during the save", async () => {
+test("a kit's report stays when someone wrote in it during the save", async (t) => {
   const kit = { ...initialKit, id: "kit-edited", company: "Retry Co", role: "Customer Success Manager", matchScore: 3.5 };
-  await withInterruptedSave({ ...kit, appliedAt: "2026-12-14" }, async ({ altRoot, additionsDir, trackerPath, reports }) => {
+  await withInterruptedSave({ ...kit, appliedAt: "2026-12-14" }, async ({ altRoot, additionsDir, trackerPath }) => {
     await rm(additionsDir, { recursive: true });
     await rm(join(altRoot, "reports"), { recursive: true });
     await mkdir(join(altRoot, "reports"));
     const header = await readFile(trackerPath, "utf8");
     await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 4.6/5 | Evaluated | ❌ | — | Mine |\n`);
-    let saving = true;
-    const save = syncKitToTracker({ ...kit }).finally(() => { saving = false; });
-    let name;
-    while (saving && !name) {
-      await new Promise((resolve) => setTimeout(resolve, 2));
-      name = (await reports()).find((file) => !file.includes("RESERVED"));
-    }
-    await appendFile(join(altRoot, "reports", name), "My own line\n");
-    await save;
-    assert.match(await readFile(join(altRoot, "reports", name), "utf8"), /My own line/);
+    // The edit lands right before the save looks at its report to delete it.
+    const { readFileSync: read } = fs;
+    let report;
+    let written;
+    t.mock.method(fs, "readFileSync", (file, ...args) => {
+      if (!report && /reports[\\/]\d+-retry-co-.*\.md$/.test(String(file)) && fs.existsSync(file)) {
+        report = file;
+        written = read(report, "utf8");
+        fs.appendFileSync(report, "My own line\n");
+      }
+      return read(file, ...args);
+    });
+    await syncKitToTracker({ ...kit });
+    assert.ok(report, "the save looks at its report before it deletes it");
+    assert.match(written, /# Application: Retry Co/);
+    assert.equal(await readFile(report, "utf8"), `${written}My own line\n`);
   });
 });
 
