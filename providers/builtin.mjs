@@ -131,6 +131,9 @@ const LOCATION_TOOLTIP = /aria-label="Job locations"[^>]*data-bs-title="([^"]*)"
 const CARD_CAP = 12_000; // chars; a card is ~3-6k, this bounds a missing next-anchor
 
 const WORKPLACE_MODES = ['Remote or Hybrid', 'Remote', 'Hybrid', 'In-Office'];
+// Card work mode (fa-house-building) → Job.workplaceType. "Remote or Hybrid"
+// names two models, so it stays unset (unknown) rather than being guessed.
+const WORKPLACE_TYPE = { Remote: 'remote', Hybrid: 'hybrid', 'In-Office': 'onsite' };
 const MULTI_LOCATION = /^\d+\s+Locations?$/i;
 const SALARY_BAND = /^(\d+(?:\.\d+)?)K(?:-(\d+(?:\.\d+)?)K)?\s+Annually$/i;
 
@@ -363,6 +366,7 @@ export function parseCards(html, now = Date.now()) {
     out.set(id, {
       company,
       location: composeLocation(mode, places),
+      workplaceType: WORKPLACE_TYPE[mode],
       salary: parseSalary(fieldAfterIcon(seg, 'fa-sack-dollar')),
       postedAt: parsePostedAt(badge, now),
       minAgeDays: parseMinAgeDays(badge),
@@ -408,6 +412,7 @@ export function parseListPage(html, now = Date.now()) {
     if (enrich) {
       job.company = enrich.company || '';
       job.location = enrich.location || '';
+      if (enrich.workplaceType) job.workplaceType = enrich.workplaceType;
       if (enrich.salary) job.salary = enrich.salary;
       if (enrich.postedAt !== undefined) job.postedAt = enrich.postedAt;
       if (enrich.minAgeDays !== undefined) job.minAgeDays = enrich.minAgeDays;
