@@ -1123,7 +1123,7 @@ const SPANISH_GO_ON = String.raw`(?:continuar|seguir|avanzar|proseguir|proceder)
 const SPANISH_CHOSEN = String.raw`(?:pre)?(?:seleccionad|elegid|escogid)[oa]s?\b`;
 const SPANISH_OTHERS = String.raw`(?:otr[oa]s?|un[oa]? otr[oa]) (?:candidat[oa]s?|candidaturas?|perfil(?:es)?|aspirantes?|personas?(?! para (?:el|la) \S+ de\b))\b`;
 // The company decides; "has decidido no continuar" is the reader withdrawing.
-const SPANISH_WE_DECIDED = String.raw`${SPANISH_AFFIRMED}(?:hemos|he|han|se ha|(?:empresa|equipo|cliente|compania) (?:\S+ ){0,4}?ha) (?:decidido|optado por|acordado)${SPANISH_ASIDE}`;
+const SPANISH_WE_DECIDED = String.raw`${SPANISH_AFFIRMED}(?:hemos|he|han|se ha|(?:empresa|equipo|cliente|compania) (?:(?!(?:no|ni|nunca|jamas|tampoco) )\S+ ){0,4}?ha) (?:decidido|optado por|acordado)${SPANISH_ASIDE}`;
 const SPANISH_REJECTION = [
   // "hemos decidido no continuar con tu candidatura"
   String.raw`${SPANISH_WE_DECIDED} no ${SPANISH_GO_ON} con (?:${SPANISH_YOURS}|(?:tu|su) proceso)\b`,
@@ -1157,7 +1157,15 @@ const SPANISH_TAIL = new RegExp(String.raw`^(?:/[oa]s?|\([oa]s?\))? ?(?:$|[,)]|(
 // "Si no te contactamos en 15 días, no has sido seleccionado", "pasadas dos
 // semanas, entiende que ...", "todavía no has sido ...", "creía que has sido
 // descartado". "Si bien" concedes a point; foldSpanish() keeps "sí" apart.
-const SPANISH_CONDITION = String.raw`\b(?:si(?! bien\b)|salvo|excepto|a menos que|siempre que|siempre y cuando|cuando|mientras|en caso|de lo contrario|de no \w+r|hasta (?:ahora|que|\w+r)|sin (?:respuesta|noticias|contacto|recibir|tu|su|el|la|los|las)|(?:pasad|transcurrid)[oa]s|entend(?:er|ere|eremos)|entiend[ae]|considera|considere|asume|significa|significara|(?:es posible|puede|podria ser) que|quiza|quizas|tal vez|todavia|aun(?! asi\b)|por error|sino|como(?= no\b)|(?:en )?ningun momento|crei\w*|pens(?:e|aba|abamos)|coment(?!arte\b|arle\b)\w+|dec(?:ia|iamos|ian)|dir[ae]\w*|dic(?:e|en|ho|iendo)|segun)\b`;
+// "De momento no has sido seleccionado" is no final answer.
+const SPANISH_CONDITION = String.raw`\b(?:${[
+  String.raw`si(?! bien\b)|salvo|excepto|a menos que|siempre que|siempre y cuando|cuando|mientras|en caso|de lo contrario|de no \w+r|hasta (?:ahora|que|\w+r)`,
+  String.raw`sin (?:respuesta|noticias|contacto|recibir|tu|su|el|la|los|las)|(?:pasad|transcurrid)[oa]s`,
+  String.raw`entend(?:er|ere|eremos)|entiend[ae]|considera|considere|asume|significa|significara`,
+  String.raw`(?:es posible|puede|podria ser) que|quiza|quizas|tal vez|todavia|aun(?! asi\b)|(?:de momento|por ahora|por el momento|actualmente)(?=,? no\b)`,
+  String.raw`por error|sino|como(?= no\b)|(?:en )?ningun momento`,
+  String.raw`crei\w*|pens(?:e|aba|abamos)|coment(?!arte\b|arle\b)\w+|dec(?:ia|iamos|ian)|dir[ae]\w*|dic(?:e|en|ho|iendo)|segun`,
+].join('|')})\b`;
 const SPANISH_CONDITION_RE = new RegExp(SPANISH_CONDITION);
 // A condition right after the phrase governs it too ("..., salvo que nos envíes
 // el título"). "No has sido seleccionado, pero si surge otra vacante ..." stands.
@@ -1175,7 +1183,7 @@ const SPANISH_OPEN = new RegExp(String.raw`\b(?:${[
   String.raw`(?:gustaria|encantaria|queremos|querriamos|interesaria) (?:\S+ ){0,3}?(?:ver|conocer|entrevistar|proponer|hablar|contar|valorar|considerar|presentar|retomar)(?:te|le|os)?`,
   String.raw`retom\w+|renunci\w+|anadid[oa]|es tuy[oa]|para ti|contigo y con|(?:y|ademas de|junto) (?:contigo|a ti|ti)|en paralelo`,
   String.raw`(?:tu|su|la) (?:proxima )?entrevista (?:\S+ ){0,8}?(?:sigue|se mantiene|esta confirmada|queda confirmada|sera|es el)`,
-  String.raw`(?:sigue|continua|sigues|continuas|seguimos|continuamos|estamos|permanece) (?:\S+ )?(?:abiert[oa]|activ[oa]|viv[oa]|adelante|en (?:curso|proceso|marcha|estudio|revision|el proceso|ello)|valorando|revisando|estudiando|considerando)(?! (?:\S+ ){0,3}(?:base de datos|bolsa|portal))`,
+  String.raw`(?:sigue|continua|sigues|continuas|seguimos|continuamos|estamos|permanece|${SPANISH_YOURS} (?:\S+ ){0,8}?esta) (?:\S+ )?(?:abiert[oa]|activ[oa]|viv[oa]|adelante|en (?:curso|proceso|marcha|estudio|revision|el proceso|ello)|valorando|revisando|estudiando|considerando)(?! (?:\S+ ){0,3}(?:base de datos|bolsa|portal))`,
   String.raw`(?<!no )has sido (?:pre)?(?:seleccionad|elegid)[oa]`,
   String.raw`(?:tenemos|hay|existe|abrimos) (?:\S+ ){0,3}?otr[oa]s? (?:\S+ )?(?:vacantes?|puestos?|posicion(?:es)?|ofertas?|oportunidad(?:es)?|procesos?)`,
   String.raw`pasas|pasar(?:la|lo|te|emos)|pasamos|trasladar\w*|te (?:llamara|contactara|escribira)n?`,
@@ -1189,8 +1197,16 @@ const SPANISH_LATER = /\b(?:futur[oa]s? (?:proces|vacant|ofert|oportunidad|ocasi
 // junior y guardaremos tu CV para futuras ofertas" still offers the first.
 const withoutLater = (sentence) => sentence.split(/(?<=,)| (?=(?:y|e|pero|aunque) )/).filter((clause) => !SPANISH_LATER.test(clause)).join(' ');
 // A turn after the refusal ("pero no es así", "en su lugar ...") can take it
-// back, unless it only keeps the CV or wishes well.
-const SPANISH_TURN = /\b(?:pero|sin embargo|no obstante|en su lugar|en cambio|asi que|ahora|y no)\b(?! (?:si (?:surge|surgen|aparece|hay)|(?:\S+ ){0,3}?(?:guard|conserv|manten|mantendr|anim|dese|agradec)\w+))/;
+// back, unless it only files the CV or wishes well. "Mantendremos tu candidatura
+// abierta" and "te animamos a continuar con el proceso" do take it back.
+const SPANISH_COURTESY = String.raw`(?:${[
+  String.raw`(?:guard|conserv|manten|mantien|mantendr)\w+ (?:\S+ ){0,2}?(?:cv|curriculum|datos)`,
+  String.raw`(?:guard|conserv|manten|mantien|mantendr)\w+ (?:\S+ ){0,2}?(?:perfil|candidatura|solicitud) (?:\S+ )?en (?:\S+ )?(?:base de datos|bolsa|cartera|archivo|registro)`,
+  String.raw`anim\w+ a(?! (?:continuar|seguir|avanzar) (?:con|en) (?:el|este|tu|nuestro) proceso)`,
+  String.raw`dese\w+ (?:\S+ ){0,3}?(?:suerte|exitos?|mejor)`,
+  String.raw`agradec\w+ (?:\S+ ){0,3}?(?:interes|tiempo|confianza|participacion|esfuerzo|dedicacion|candidatura|hayas|haber)`,
+].join('|')})\b`;
+const SPANISH_TURN = new RegExp(String.raw`\b(?:pero|sin embargo|no obstante|en su lugar|en cambio|asi que|ahora|y no)\b(?!,? (?:si (?:surge|surgen|aparece|hay)\b|(?:\S+ ){0,3}?${SPANISH_COURTESY}))`);
 const SPANISH_RECEIPT = [
   String.raw`${SPANISH_AFFIRMED}(?:hemos|he) recibido (?:(?:correctamente|con exito|ya) )?(?:${SPANISH_YOURS}|(?:tu|su) (?:cv|curriculum|inscripcion))\b`,
   String.raw`${SPANISH_YOURS_TO_VERB} (?:ha sido|fue|se ha) (?:(?:correctamente|ya) )?(?:recibid|registrad|enviad)[oa]\b`,
@@ -1199,7 +1215,13 @@ const SPANISH_RECEIPT = [
 // A receipt is filed away unread, so it may hold nothing but these words, names
 // and the opening. One word of anything else ("te ofrecemos", "el 12 de enero",
 // "Marta te escribirá") and the user reads the message.
-const SPANISH_ROUTINE_PHRASE = /\b(?:candidatura recibida|confirmacion de (?:recepcion|(?:tu |su )?(?:candidatura|inscripcion|solicitud))|gracias por enviar(?:nos)? (?:tu|su) (?:candidatura|solicitud|perfil|cv|curriculum)|est[eo] es un|con nosotros|no (?:respond|contest)\w+|no pod(?:emos|remos) (?:responder|contestar|contactar|atender) (?:individualmente )?a tod[oa]s|si tienes (?:alguna duda|dudas|preguntas)|buen[oa]s (?:dias|tardes)|mucha suerte|(?:mensaje|correo|email|e-mail) (?:generado )?automatic(?:o|amente))\b/g;
+const SPANISH_ROUTINE_PHRASE = new RegExp(String.raw`\b(?:${[
+  String.raw`candidatura recibida|confirmacion de (?:recepcion|(?:tu |su )?(?:candidatura|inscripcion|solicitud))`,
+  String.raw`gracias por enviar(?:nos)? (?:tu|su) (?:candidatura|solicitud|perfil|cv|curriculum)`,
+  String.raw`no (?:respond|contest)\w+|no pod(?:emos|remos) (?:responder|contestar|contactar|atender) (?:individualmente )?a tod[oa]s`,
+  String.raw`est[eo] es un|con nosotros|si tienes (?:alguna duda|dudas|preguntas)|buen[oa]s (?:dias|tardes)|mucha suerte`,
+  String.raw`(?:mensaje|correo|email|e-mail) (?:generado )?automatic(?:o|amente)`,
+].join('|')})\b`, 'g');
 const SPANISH_ROUTINE_WORD = new RegExp(String.raw`^(?:${[
   'a|al|con|de|del|e|el|la|las|lo|los|en|este|esta|estos|estas|ha|han|has|haber|he|hemos|le|mas|nos|nuestr[oa]s?|o|para|por|que|se|sido|su|sus|te|tu|tus|un|una|unos|y',
   'hola|estimad[oa]s?|gracias|muchas|agradecemos|saludos?|cordial|atentamente|cordialmente|equipo|seleccion|talento|recursos|humanos|rrhh|favor',
@@ -1242,7 +1264,7 @@ const foldSpanish = (text) => foldFrench(text.normalize('NFC').replace(/(?<!\p{L
 // spaces become SPANISH_IN_QUOTES, which no pattern matches, before the text is
 // cut into sentences: a quotation can hold several.
 const SPANISH_IN_QUOTES = '\u0001';
-const SPANISH_QUOTATION = /«[^»]*(?:»|$)|“[^”]*(?:”|$)|(?<![\p{L}\p{N}])(?:"[^"]*"|['‘][^'’]*['’](?![\p{L}\p{N}]))/gu;
+const SPANISH_QUOTATION = /«[^»]*(?:»|$)|“[^”]*(?:”|$)|(?<![\p{L}\p{M}\p{N}])(?:"[^"]*"|['‘][^'’]*['’](?![\p{L}\p{M}\p{N}]))/gu;
 const withoutQuotations = (text) => text.replace(SPANISH_QUOTATION, (quotation) => quotation.replaceAll(' ', SPANISH_IN_QUOTES));
 
 // The sentences of `text`, each with the place of its first condition and, in
@@ -1269,7 +1291,7 @@ function spanishStated(patterns, sentences, follows = () => true) {
         if (sentence[m.index - 1] === '"') continue;
         if (sentence.length - end > SPANISH_TAIL_LIMIT) continue;
         const after = sentence.slice(end);
-        if (!SPANISH_CONDITION_NEXT.test(after) && follows(after, at)) return [m[0]];
+        if (!SPANISH_CONDITION_NEXT.test(after) && follows(after, at)) return [sentence.slice(m.index, end)];
       }
     }
     return [];

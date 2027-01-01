@@ -39,6 +39,11 @@ const REJECTED = [
   'No has sido seleccionado, pero guardaremos tu CV para futuras ofertas.',
   'No has sido seleccionado. Tu perfil sigue activo en nuestra base de datos.',
   'No has sido seleccionado. Por favor, completa esta encuesta.',
+  'No has sido seleccionado. Pero mantendremos tu CV en nuestra base de datos.',
+  'No has sido seleccionado. Pero conservaremos tu candidatura en nuestra base de datos.',
+  'No has sido seleccionado. Pero te deseamos mucha suerte.',
+  'No has sido seleccionado. Pero agradecemos tu interés.',
+  'Actualmente recibimos muchas candidaturas y hemos decidido no continuar con tu candidatura.',
   'Ha sido un placer conocerte, pero hemos decidido no continuar con tu candidatura.',
   'Hemos recibido tu candidatura. Tras revisarla, hemos decidido no continuar con tu candidatura.',
   'Hola Ana,\n\nLamentamos comunicarte que no has\nsido seleccionada.\n\nUn saludo,\nEquipo de Talento',
@@ -87,6 +92,9 @@ const NOT_A_REJECTION = {
   'no decision yet': [
     'Todavía no has sido seleccionado, el proceso sigue abierto.',
     'No has sido seleccionado aún.',
+    'De momento no has sido seleccionado.',
+    'Por ahora, no has sido seleccionado.',
+    'Por el momento no seguiremos adelante con tu candidatura.',
     'Aún no hemos decidido si continuar con otros candidatos.',
     'No has sido seleccionado. Estás en la lista de espera.',
   ],
@@ -98,6 +106,9 @@ const NOT_A_REJECTION = {
     'Jamás hemos decidido no continuar con tu candidatura.',
     'Tu candidatura para Backend tampoco ha sido rechazada.',
     'No hemos seleccionado a otro candidato.',
+    'El equipo no ha decidido continuar con otros candidatos.',
+    'La empresa nunca ha decidido continuar con otros candidatos.',
+    'El equipo de selección tampoco ha decidido no continuar con tu candidatura.',
     'En ningún momento has sido descartado.',
     'Nunca hemos decidido no continuar con tu candidatura.',
   ],
@@ -124,6 +135,11 @@ const NOT_A_REJECTION = {
     'No has sido seleccionado para Madrid, pero nos gustaría invitarte a una entrevista para Barcelona.',
     'No has sido seleccionado para el puesto. Has sido seleccionado para otro equipo.',
     'No has sido seleccionado para la vacante. Tu candidatura para Valencia sigue en proceso.',
+    'Tu candidatura para Madrid ha sido descartada. Tu candidatura para Valencia está en revisión.',
+    'No has sido seleccionado. Pero mantendremos tu candidatura abierta.',
+    'No has sido seleccionado. Pero mantendremos tu perfil en el proceso.',
+    'No has sido seleccionado. Pero te animamos a continuar con el proceso.',
+    'No has sido seleccionado. Pero deseamos seguir contando contigo.',
     'No has sido seleccionado. Tenemos otra vacante que encaja contigo, ¿te interesa?',
     'Hemos decidido no continuar con tu candidatura en esta oferta; en su lugar queremos verte para Data.',
     'Hemos decidido no continuar con tu candidatura para el puesto senior, pero te ofrecemos el puesto junior.',
@@ -240,4 +256,8 @@ test('a name in a receipt ends with its line', () => {
     assert.equal(classify(body).type, 'Unknown', body);
   }
   assert.equal(classify('Hola Ana María,\n\nHemos recibido tu candidatura.\n\nUn saludo,\nMarta López').type, 'Auto-confirmation');
+});
+
+test('the evidence of a rejection reads as the message does', () => {
+  assert.deepEqual(classify('Tu candidatura para «Backend Developer» ha sido descartada.').evidence, ['tu candidatura para «backend developer» ha sido descartada']);
 });
