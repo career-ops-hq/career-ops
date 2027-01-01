@@ -409,10 +409,9 @@ export function parseProfileAmount(text) {
   if (typeof text !== "string") return null;
   const s = plainProfileAmounts(text);
   const toks = moneyTokens(s);
-  for (let i = 0; i + 2 <= toks.length; i++) {
+  for (let i = 0; i + 1 < toks.length; i++) {
     const a = toks[i];
     const b = toks[i + 1];
-    if (!b) break;
     const between = s.slice(a.end, b.index);
     if (!/^\s*(?:-|to)\s*$/i.test(between)) continue;
     let lo = a.n;
@@ -716,7 +715,7 @@ export function salaryView(rows, profile, f = {}) {
       q3: mids.q3,
       reachFloor: floor == null ? null : items.filter((x) => x.reachesFloor).length,
       meetTarget: targetMin == null ? null : items.filter((x) => x.meetsTarget).length,
-      gapToTarget: targetMin == null || mids.q3 == null ? null : mids.median - targetMin,
+      gapToTarget: targetMin == null || mids.median == null ? null : mids.median - targetMin,
       ids: items.map((x) => x.id),
     };
   });
