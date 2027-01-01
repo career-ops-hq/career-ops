@@ -8,6 +8,7 @@ import { coerceId } from './_ids.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
 import { postedMidnightMs } from './_posted-date.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { normalizeWorkplaceType, workplaceField } from './_workplace-type.mjs';
 
 // Lumesse TalentLink (Cornerstone) career sites — one employer per entry, so
 // entries go under `tracked_companies:`.
@@ -300,6 +301,22 @@ function descriptionOf(customFields) {
 }
 
 /**
+ * The posting's work model from its `WorkMode` labels ("Remote", "Hybrid",
+ * "On-site"). One recognised model maps to workplaceType; a row naming
+ * several different models, or none, stays unknown.
+ * @param {Record<string, any>} f
+ */
+function workplaceFromWorkMode(f) {
+  const modes = Array.isArray(f?.WorkMode) ? f.WorkMode : [];
+  const kinds = new Set();
+  for (const m of modes) {
+    const kind = normalizeWorkplaceType(clean(m));
+    if (kind) kinds.add(kind);
+  }
+  return kinds.size === 1 ? workplaceField([...kinds][0]) : {};
+}
+
+/**
  * Normalize one page of the FO jobs response.
  * @param {any} json
  * @param {{detailPage: string, company: string, locations: ReturnType<typeof parseCriteria>, jobIdPrefix?: string}} opts
@@ -334,6 +351,7 @@ export function parseJobsResponse(json, { detailPage, company, locations, jobIdP
       company,
       location: buildLocation(f, locations),
       externalId: String(id),
+      ...workplaceFromWorkMode(f),
     };
     const start = toEpochMs(f.DPOSTINGSTART);
     if (start !== undefined) job.postedAt = postedMidnightMs(start, f.POSTINGTIMEZONE);
