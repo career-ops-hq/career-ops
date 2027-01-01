@@ -50,13 +50,15 @@ Copy the backup's contents into the host's data root before starting the dashboa
 
 If `CAREER_OPS_TRACKER` points the tracker outside the data root, `backup.mjs` does not copy it, because it backs up the user layer from the data root. Copy that tracker and its sibling `status-log.tsv` into the host data root as `data/applications.md` and `data/status-log.tsv`, and leave `CAREER_OPS_TRACKER` unset on the host.
 
+If `CAREER_OPS_TRACKER` points to a non-default tracker inside the data root (for example `<data root>/data/lane.md`), `backup.mjs` copies it, but with the variable unset CareerOps reads `data/applications.md` instead, so the active tracker looks missing or stale. Set `CAREER_OPS_TRACKER` to that file's absolute path on the host (for example `/srv/career-ops-data/data/lane.md`), including in the dashboard's environment, rather than renaming it over `data/applications.md`.
+
 ## 4. Keep the dashboard on loopback and tunnel from each device
 
 The dashboard has **no login**: its bind is the access control. `npm start` and the login service bind `127.0.0.1` only, so reach it from the other device with an authenticated SSH port forward rather than by widening the bind:
 
 ```bash
-# on the host, once
-cd career-ops/web && npm ci && npm run build && npm start
+# on the host, from the checkout, once
+cd web && npm ci && npm run build && npm start
 
 # on the second device
 ssh -L 3000:127.0.0.1:3000 you@host
@@ -77,10 +79,11 @@ With the host pointed at the data root and the tunnel open, make one synthetic c
 Back up, then restore into a **fresh directory**, never over a live data root:
 
 1. Copy the backup contents into a new empty directory.
-2. In a temporary shell, point `CAREER_OPS_DATA_DIR` at that directory, clear `CAREER_OPS_ROOT` (or set it to the restored directory, since it takes precedence), and unset `CAREER_OPS_TRACKER` (it still takes precedence for the tracker).
+2. In a temporary shell, point `CAREER_OPS_DATA_DIR` at that directory, clear `CAREER_OPS_ROOT` (or set it to the restored directory, since it takes precedence), and either unset `CAREER_OPS_TRACKER` or, if you use a non-default tracker inside the data root (for example `<data root>/data/lane.md`), set `CAREER_OPS_TRACKER` to the restored copy's path (for example `<restored-dir>/data/lane.md`); it still takes precedence for the tracker.
 3. Run `node doctor.mjs --check-data` (read-only) and `npm run verify` to confirm the tracker, report links and archived JDs parse, and confirm `node doctor.mjs --json` reports `data_root` as the restored directory.
 4. Recreate by hand what the backup never copies: `.env` credentials, symlinked files and any template packs from outside the data root.
-5. Stop the dashboard started in step 4 (or the installed service), then start a new dashboard process from the checkout with `CAREER_OPS_DATA_DIR` set to the restored directory, `CAREER_OPS_ROOT` and `CAREER_OPS_TRACKER` unset, for example `cd web && CAREER_OPS_DATA_DIR=<restored-dir> npm start`. A running dashboard keeps the data root it was started with, so exporting the variable only in a temporary shell does not redirect it. Repeat the check from section 5 against this instance.
+5. Stop the dashboard started in step 4 (or the installed service), then start a new dashboard process from the checkout with `CAREER_OPS_DATA_DIR` set to the restored directory, `CAREER_OPS_ROOT` unset, and `CAREER_OPS_TRACKER` unset (or set to the restored copy's tracker path when you use a non-default tracker), for example `cd web && CAREER_OPS_DATA_DIR=<restored-dir> npm start`. A running dashboard keeps the data root it was started with, so exporting the variable only in a temporary shell does not redirect it. Repeat the check from section 5 against this instance.
+6. After the check, stop that test dashboard and restart the original dashboard process or installed service with its original configuration (the host data root, not the restored directory), so later tunnel edits and host CLI writes use the intended data directory.
 
 ## 7. Rolling back after cutover
 
