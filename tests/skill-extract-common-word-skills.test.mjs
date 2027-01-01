@@ -284,3 +284,21 @@ test('wrapped mid-sentence ambiguous skills are not sentence openers', () => {
   assert.deepEqual(wrapped, unwrapped);
   assert.deepEqual(wrapped.gap, []);
 });
+
+test('requirement headings stay sentence boundaries, not wrapped lines', () => {
+  for (const text of [
+    'What we are looking for\nSwift and friendly communication',
+    "What we're looking for\nSwift and friendly communication",
+    'Who we are looking for\nSwift and friendly communication',
+    'The skills we are looking for\nSwift and friendly communication',
+    'What we want\nSwift and friendly communication',
+    'What you will be responsible for\nReact to incidents quickly',
+  ]) {
+    assert.deepEqual([...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill)), [], text);
+  }
+  assert.deepEqual(keywordsFromJdText('What we are looking for\nSwift and friendly communication'), []);
+  // True wrapped continuations still count.
+  assert.ok(extractSkills('We build services in\nRust daily').has('Rust'));
+  assert.ok(extractSkills('We build our services in\nRust daily').has('Rust'));
+  assert.deepEqual(keywordsFromJdText('Requirements\nWe build services in\nRust daily'), ['Rust']);
+});

@@ -395,6 +395,13 @@ const AMBIGUOUS_SKILL_OPENER = new RegExp(
 // same sentence ("We build services in\nRust daily"), so its capital does not
 // make an ambiguous name a sentence opener. Bullets and blank lines still do.
 const WRAPPED_CONTINUATION_END = /(?:[,;]|\b(?:a|about|across|after|among|an|as|at|before|between|by|for|from|in|including|into|like|of|on|onto|our|over|per|the|their|these|this|those|through|to|under|upon|using|via|with|within|without|your))$/i;
+
+// A requirement heading ("What we are looking for", "Who we're looking for",
+// "What you'll be responsible for") ends a block rather than wrapping into the
+// next line, even though it ends in "for"/"on"/"with". Without this the next
+// line ("Swift and friendly communication") is read as a continuation and the
+// prose filter is skipped for it.
+const REQUIREMENT_HEADING = /^(?:what|who|whom|which)\b[^.!?,;]*$|\b(?:looking|searching|seeking|hiring)\s+(?:for|after)$|\b(?:responsible|accountable)\s+for$/i;
 const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|for|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|expertise|knowledge|framework|frameworks|skills?|runtime|toolchain|compiler|library|libraries|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine|hooks?|components?|states?|props|contexts?|jobs?|clusters?|streams?|dataframes?|pipelines?|modules?|plugins?|extensions?|packages?|tools?|queries|query|templates?|functions?|classes?|scripts?|projects?|deployments?|containers?|endpoints?|models?|agents?|workflows?|integrations?|implementations?|configurations?|config|setups?|patterns?|concepts?|fundamentals?|basics?|internals?|sdks?|cli|tests?|testing|dashboards?|interfaces?|systems?|platforms?|architectures?|solutions?|ios|macos|watchos|tvos|swiftui|uikit|(?:server|client)[ -]side(?:[ \t]+rendering)?|dependency(?:[ \t]+injection)?)\b/i;
 
 // A list or annotation delimiter after optional spaces still introduces the
@@ -511,7 +518,7 @@ function isWrappedSkillContinuation(text, skillStart) {
   const previous = beforeLineBreak.slice(0, beforeLineBreak.length - lineBreak[0].length);
   if (!previous || /[\r\n\u2028\u2029]$/.test(previous)) return false; // blank line
   const previousLine = /[^\r\n\u2028\u2029]*$/.exec(previous)[0].trimEnd();
-  return Boolean(previousLine) && WRAPPED_CONTINUATION_END.test(previousLine);
+  return Boolean(previousLine) && !REQUIREMENT_HEADING.test(previousLine) && WRAPPED_CONTINUATION_END.test(previousLine);
 }
 
 // The skill names from AMBIGUOUS_SKILL_PATTERN found in `text`, with the
