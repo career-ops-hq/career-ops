@@ -37,7 +37,7 @@ test("the pipeline table mounts a window of a long tracker", { skip: liveServerS
     while (await mounted() !== n && Date.now() - start < 10_000) await page.waitForTimeout(50);
   }
 
-  await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=tracker&dir=1`);
+  await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=tracker&dir=1&closed=1`);
   await visible(page.getByRole("link", { name: "#1", exact: true })).waitFor();
   const firstPaint = await mounted();
   assert.ok(firstPaint < 40, `first paint mounted ${firstPaint} rows`);
@@ -91,7 +91,7 @@ test("an off-screen save failure moves the window, and the error row does not se
     await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: failure }) });
   });
 
-  await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=tracker&dir=1`);
+  await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=tracker&dir=1&closed=1`);
   // Keep the scroll position when the banner is inserted above the table.
   // Anchoring on a row would hold the table still, so the window would not move.
   await page.addStyleTag({ content: "* { overflow-anchor: none !important; }" });
@@ -177,7 +177,7 @@ test("j/k and Shift-click reach rows outside the window", { skip: liveServerSkip
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
-  await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=tracker&dir=1`);
+  await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=tracker&dir=1&closed=1`);
   await page.getByRole("link", { name: "#1", exact: true }).waitFor();
   await page.getByText("120 tracked").filter({ visible: true }).waitFor();
   const link = (n) => page.getByRole("link", { name: `#${n}`, exact: true });

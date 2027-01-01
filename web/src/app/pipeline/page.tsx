@@ -14,6 +14,8 @@ import { localDay } from "@/lib/home/awaiting.mjs";
 import { COMMUTE_FILE, commuteByRow, type CommuteCell } from "@/lib/pipeline-commute.mjs";
 import type { ShiftFields } from "@/lib/shift.mjs";
 import { loadInboxEligibilityMatcher } from "@/lib/core/inbox-eligibility.mjs";
+import { readPipelineHealth } from "@/lib/pipeline-health-server";
+import { healthLine } from "@/lib/pipeline-health.mjs";
 
 export const dynamic = "force-dynamic"; // always read fresh local files
 
@@ -97,13 +99,18 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
       if (shift) shifts[app.n] = shift;
     }
   }
+  const health = readPipelineHealth(pending.map((job) => job.url));
   return (
     <Suspense>
       <PipelineView
+        health={healthLine(health, Date.now())}
+        scoreStates={health.scoring.byUrl}
+        scoringHealth={{ counts: health.scoring.counts, pendingUrls: [...new Set(pending.map((job) => job.url))], batchError: health.batchError, runnerError: health.runnerError }}
         applications={applications}
         inboxAges={inboxAges}
         inbox={inboxJobs}
         inboxCount={pending.length}
+        skippedCount={health.scoring.counts.skipped}
         inboxFitError={fitted?.error ?? null}
         trackerShape={trackerShape}
         cvRows={cvRows}

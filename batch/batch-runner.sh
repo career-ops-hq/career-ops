@@ -2140,7 +2140,7 @@ process_offer() {
   fi
 
   local started_at
-  started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  started_at=$(node -p 'new Date().toISOString()')
   local retries
   retries=$(get_retries "$id")
 
