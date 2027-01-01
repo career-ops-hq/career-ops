@@ -24,3 +24,10 @@ test('counts and articles after unrelated numbers are not space-grouped tails', 
   assert.equal(relativeAgeMs('Job 4521 200 days ago'), 200 * day);
   assert.equal(relativeAgeMs('2026 a day ago'), day);
 });
+
+test('a recognized space-grouped age leaves later matches and fallbacks unread', () => {
+  assert.equal(relativeAgeMs('1 000 days ago, updated 2 hours ago'), undefined);
+  assert.equal(relativeAgeMs('1 000 days ago and 3 days ago'), undefined);
+  assert.equal(relativeAgeMs('1 000 days ago, yesterday'), undefined);
+  assert.equal(relativeAgeMs('1 000 dzień temu'), undefined);
+});
