@@ -20,7 +20,7 @@ import { isAbsolute, join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { findExperienceSections, headingText, headingTextWithoutLinks, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading } from './lib/cv-markdown.mjs';
+import { findExperienceSections, headingText, headingTextWithoutLinks, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading, parseCompanyHeading } from './lib/cv-markdown.mjs';
 import { aliasSectionKey } from './lib/cv-section-aliases.mjs';
 import { metricNounIndex, isUnspacedScript, CJK_COUNTER_EXCLUSIONS } from './cv-lexicons.mjs';
 
@@ -1685,9 +1685,10 @@ function sourceExperience(text) {
     const starts = lines.flatMap((line, i) => headingText(line, 3) === null ? [] : [i]);
     return starts.flatMap((start, i) => {
       const block = lines.slice(start, starts[i + 1] ?? lines.length);
-      // A linked employer (`### [Acme](https://acme.example) — Remote`) is
-      // matched by its link text, as parseCompanyHeading() reads it.
-      const company = headingTextWithoutLinks(block[0], 3).split(/\s+[-–—]+\s+/)[0];
+      // Read the employer with parseCompanyHeading(), as the other CV readers
+      // do, so a hyphenated name (`### Acme - Health — Remote`) keeps its full
+      // company and its dates are checked.
+      const company = parseCompanyHeading(block[0])?.company ?? headingTextWithoutLinks(block[0], 3);
       const body = block.slice(1).filter(line => line.trim());
       // Keep the first record even for an incomplete employer header. Later
       // bold headings only start a new role when followed by employment dates.

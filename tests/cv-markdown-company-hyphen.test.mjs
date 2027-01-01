@@ -34,6 +34,11 @@ test('a descriptor after · does not supply the separator', () => {
   });
 });
 
+test('a middle dot before the separator stays in the company name', () => {
+  assert.deepEqual(heading('### Acme · Labs — Berlin'), { company: 'Acme · Labs', location: 'Berlin' });
+  assert.deepEqual(heading('### Acme · Labs - Berlin'), { company: 'Acme · Labs', location: 'Berlin' });
+  assert.deepEqual(heading('### Acme · Labs — Berlin · Series B'), { company: 'Acme · Labs', location: 'Berlin · Series B' });
+});
 test('other headings keep their split', () => {
   assert.deepEqual(heading('### Acme -- Berlin'), { company: 'Acme', location: 'Berlin' });
   assert.deepEqual(heading('### Acme — Berlin'), { company: 'Acme', location: 'Berlin' });
