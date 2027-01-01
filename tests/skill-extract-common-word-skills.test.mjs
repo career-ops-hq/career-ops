@@ -94,6 +94,17 @@ test('technical continuations after the name count', () => {
   ]) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
 });
 
+test('with, expertise and knowledge after a bullet-opening skill count', () => {
+  const cases = [
+    ['- React with TypeScript', 'React'],
+    ['- React expertise', 'React'],
+    ['- Spark knowledge', 'Spark'],
+    ['Spring with Hibernate', 'Spring'],
+  ];
+  for (const [text, skill] of cases) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
+  assert.ok(extractSkills('- React with TypeScript').has('TypeScript'));
+});
+
 test('bare lowercase names in explicit skill lists still count', () => {
   for (const text of ['react, rust', 'Skills: react, rust', '- react\n- rust', 'react; rust']) {
     const found = extractSkills(text);
