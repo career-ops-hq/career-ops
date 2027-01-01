@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/santifer/career-ops/dashboard/internal/model"
 )
@@ -40,7 +40,16 @@ type StatusLedger struct {
 	LatestDate map[int]string
 }
 
-var reLedgerDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+// isLedgerDate reports whether s is a real calendar date written YYYY-MM-DD.
+// An impossible day (2026-02-30) or another format is a bad line, not history:
+// funnel-stages.mjs and funnel-velocity.mjs reject the same rows (#9547).
+func isLedgerDate(s string) bool {
+	if len(s) != 10 {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", s)
+	return err == nil
+}
 
 // ReadStatusLedger reads only the ledger beside the active tracker, including
 // tracker overrides and the legacy root layout. Missing history is harmless;
@@ -79,13 +88,14 @@ type ledgerTransition struct {
 // parseStatusLedger folds the ledger once for both views.
 //
 // Reached mirrors parseStatusLogStages in funnel-stages.mjs, the rule
-// stats.mjs and the web funnel use. Any line with a numeric tracker # and
-// non-empty date/from/to is a transition, in any date format. A `to` of "-"
-// retracts the row's latest surviving transition, and when the row's next
-// line restates a retracted stage as its `from`, that `from` proves nothing.
-// Undoing a same-stage rewrite (Interview to Interview) retracts no stage. A
-// `correction` line stands in for the latest transition with the same `to` and
-// keeps that transition's `from`.
+// stats.mjs and the web funnel use. Any line with a numeric tracker #, a real
+// calendar date (YYYY-MM-DD) and non-empty from/to is a transition; a line
+// with any other date is malformed and skipped, as both JS readers do. A `to`
+// of "-" retracts the row's latest surviving transition, and when the row's
+// next line restates a retracted stage as its `from`, that `from` proves
+// nothing. Undoing a same-stage rewrite (Interview to Interview) retracts no
+// stage. A `correction` line stands in for the latest transition with the
+// same `to` and keeps that transition's `from`.
 // Only the transitions that survive count, by both their from and to ranks,
 // so a stage undone with set-status --undo leaves the funnel.
 //
@@ -109,7 +119,7 @@ func parseStatusLedger(content string) StatusLedger {
 		for i := range c {
 			c[i] = strings.TrimSpace(c[i])
 		}
-		if c[0] == "" || strings.IndexFunc(c[0], func(r rune) bool { return r < '0' || r > '9' }) >= 0 || c[1] == "" || c[2] == "" || c[3] == "" {
+		if c[0] == "" || strings.IndexFunc(c[0], func(r rune) bool { return r < '0' || r > '9' }) >= 0 || !isLedgerDate(c[1]) || c[2] == "" || c[3] == "" {
 			continue
 		}
 		num, err := strconv.Atoi(c[0])
@@ -158,9 +168,6 @@ func parseStatusLedger(content string) StatusLedger {
 		}
 		transitions[num] = tr
 
-		if !reLedgerDate.MatchString(c[1]) {
-			continue
-		}
 		date, to := c[1], c[3]
 		tl := timelines[num]
 		switch {
