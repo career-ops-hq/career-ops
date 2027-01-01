@@ -74,6 +74,9 @@ const STOP = new Set(['m', 'w', 'f', 'd', 'x', 'gn', 'all', 'genders', 'and', 'u
 export function titleTokens(title) {
   return String(title || '').toLowerCase().normalize('NFKD').replace(/\p{Mn}/gu, '')
     .replace(GENDER_TAG, ' ')
+    .replace(/\b(back|front)[\s\p{Pd}]+end\b/gu, '$1end')
+    .replace(/\bfull[\s\p{Pd}]+stack\b/gu, 'fullstack')
+    .replace(/\bdev[\s\p{Pd}]+ops\b/gu, 'devops')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .split(/\s+/).map((w) => SYNONYMS[w] || w).filter((w) => w && !STOP.has(w));
 }
