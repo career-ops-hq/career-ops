@@ -40,7 +40,8 @@ export function estimateRunCost(jobs, kind, count = 1, evaluationSections = /** 
 
 export function formatTokenCount(tokens) {
   if (!positiveFinite(tokens)) return "";
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  // Check the rounded count too: 999,950 rounds to 1000k, which should read as 1.0M.
+  if (tokens >= 1_000_000 || Math.round(tokens / 1_000) >= 1_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
   if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
   return String(Math.round(tokens));
 }
