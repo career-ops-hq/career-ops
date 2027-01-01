@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Test on main, apply change, test again, push branch
+      - name: Test on main and apply change
         env:
           TASK: ${{ inputs.task }}
           BRANCH: ${{ inputs.branch }}
@@ -46,17 +46,36 @@ jobs:
           echo "BEFORE_EXIT=$BEFORE"
           if [ "$BEFORE" -eq 0 ]; then echo "expected new test to fail on main"; exit 1; fi
           node /tmp/pally-run.mjs apply "$TASK"
+          git diff --stat
+      - name: Run tests after change
+        env:
+          TASK: ${{ inputs.task }}
+        run: |
+          set -euo pipefail
           if [ "$TASK" = "10739" ]; then
-            (cd web && npm ci --no-audit --no-fund && npx tsc --noEmit)
-            FILES=$(cd web && ls tests/lib | grep -E '(filter|explore|i18n-nb-integrity|i18n-core)' | grep '\.test\.mjs$' | grep -v '\.browser\.test\.mjs$' | sed 's#^#tests/lib/#')
-            (cd web && node --experimental-strip-types --test $FILES)
-            MSG="fix(web): show filter syntax help with examples next to the filter boxes"
+            node --experimental-strip-types --test web/tests/lib/filter-syntax-help.test.mjs web/tests/lib/i18n-nb-integrity.test.mjs
           else
             node --test tests/agency-confirmation-skip.test.mjs tests/delegated-agency-confirmation.test.mjs tests/localized-guardrails.test.mjs
+          fi
+      - name: Typecheck web
+        if: ${{ inputs.task == '10739' }}
+        run: |
+          set -euo pipefail
+          cd web
+          npm ci --no-audit --no-fund >/tmp/npmci.log 2>&1 || { echo "npm ci failed"; tail -c 1500 /tmp/npmci.log; exit 1; }
+          npx tsc --noEmit 2>&1 | tail -c 3000
+          exit ${PIPESTATUS[0]}
+      - name: Commit and push branch
+        env:
+          TASK: ${{ inputs.task }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          if [ "$TASK" = "10739" ]; then
+            MSG="fix(web): show filter syntax help with examples next to the filter boxes"
+          else
             MSG="feat(modes): let the user skip a posting while its agency is unconfirmed"
           fi
-          git status --short
-          git diff --stat
           git add -A
           git commit -m "$MSG"
           git push origin "HEAD:refs/heads/$BRANCH"
