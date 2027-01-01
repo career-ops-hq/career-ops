@@ -460,24 +460,45 @@ export function joinPcmWraps(text) {
 
 // A plural amount takes a plural adjective: "R$ 8.000 mensais", "2 500 € bruts
 // mensuels", "2.000 € lordi mensili". It counts only right after the pay figure:
-// in "60.000 €, buoni pasto mensili" and "60.000 €, buoni pasto da 150 € mensili"
-// the vouchers are monthly, not the pay.
+// in "60.000 €, buoni pasto mensili", "60.000 €, buoni pasto da 150 € mensili" and
+// "buoni pasto da 150 € mensili, 60.000 €" the vouchers are monthly, not the pay.
 const PLURAL_CURRENCY = String.raw`(?:R?\p{Sc}|(?<!\p{L})(?:eur(?:os?)?|reais|brl|chf|usd)(?!\p{L}))`;
 // One number: a comma or a space inside it must separate a group of thousands or the cents.
 // The lengths are bounded, so a long run of groups is still read in linear time.
 const PLURAL_NUMBER = String.raw`(?:\d{1,3}(?:[.,' \u00a0\u202f]\d{3}){1,3}(?!\d)|\d{1,9})(?:[.,]\d{1,2}(?!\d))?`;
 const PLURAL_FIGURE = String.raw`${PLURAL_CURRENCY}?\s?${PLURAL_NUMBER}\s?k?\s?${PLURAL_CURRENCY}?\s?(?:(?:brut[oi]?s?|nett?[oi]?s?|lordi|(?:il)?l[íi]quidos)\s)?`;
-const MONTHLY_PLURAL_RE = new RegExp(String.raw`(?<![\d.,])${PLURAL_FIGURE}\s?(?:(?:[-/\u2012-\u2015]|(?:a|à|até)\s)\s?${PLURAL_FIGURE})?(?:mensais|mensuels|mensili)(?![\p{L}\p{N}])`, 'iu');
-// An amount of thousands (but not a year) or one next to its currency.
-const EARLIER_PAY_RE = new RegExp(String.raw`\d[.,' \u00a0\u202f]\d{3}(?!\d)|(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{4}|\dk\b|${PLURAL_CURRENCY}\s?\d|\d\s?${PLURAL_CURRENCY}`, 'iu');
+const MONTHLY_PLURAL_RE = new RegExp(String.raw`(?<![\d.,])${PLURAL_FIGURE}\s?(?:(?:[-/\u2012-\u2015]|(?:a|à|até)\s)\s?${PLURAL_FIGURE})?(?:mensais|mensuels|mensili)(?![\p{L}\p{N}])`, 'giu');
+const ANY_NUMBER_RE = new RegExp(String.raw`(?<![\d.,])(${PLURAL_NUMBER})\s?(k(?!\p{L}))?`, 'giu');
+// "Inizio 2027" is a date, "2000 €" is not.
+const YEAR_RE = new RegExp(String.raw`(?<![\d.,]|${PLURAL_CURRENCY}\s?)(?:19|20)\d\d(?![.,]?\d|\s?k(?!\p{L})|\s?${PLURAL_CURRENCY})`, 'giu');
 
 // "Entreprise de 1 000 salariés" counts people, not pay.
 const HEADCOUNT_RE = new RegExp(String.raw`(?<![\d.,]|\p{Sc}\s?)(?:${PLURAL_NUMBER}\s?(?:[-\u2012-\u2015]|(?:a|à|até)\s)\s?)?${PLURAL_NUMBER}\+?\s?(?:salari[ée]s|employ[ée]s|collabora(?:teurs|trices|tori)|personnes|dipendenti|addetti|persone|colaborador[ea]s|funcion[áa]rios|empregados|pessoas)(?!\p{L})`, 'giu');
 
 /** @param {string} text */
+function largestNumber(text) {
+  let largest = 0;
+  for (const [, number, thousands] of text.matchAll(ANY_NUMBER_RE)) {
+    const value = Number(canonicalizeSeparators(number.replace(/[' \u00a0\u202f]/g, '')));
+    largest = Math.max(largest, thousands ? value * 1000 : value);
+  }
+  return largest;
+}
+
+/**
+ * Whether a plural makes the pay monthly. A figure more than five times larger
+ * elsewhere in the text is the pay, and the monthly one a benefit. A smaller one
+ * can be a bonus: "2.000 € mensili, premio 1.000 €".
+ *
+ * @param {string} text
+ */
 function hasMonthlyPluralPay(text) {
-  const match = MONTHLY_PLURAL_RE.exec(text);
-  return match !== null && !EARLIER_PAY_RE.test(text.slice(0, match.index).replace(HEADCOUNT_RE, ''));
+  let monthly = 0;
+  const rest = text.replace(MONTHLY_PLURAL_RE, (figure) => {
+    monthly = Math.max(monthly, largestNumber(figure));
+    return ';';
+  });
+  return monthly > 0 && largestNumber(rest.replace(HEADCOUNT_RE, '').replace(YEAR_RE, '')) <= monthly * 5;
 }
 
 /**

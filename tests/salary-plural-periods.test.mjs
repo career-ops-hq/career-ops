@@ -29,6 +29,7 @@ const MONTHLY = [
   ['EUR 1.800 - EUR 2.200 lordi mensili', [21600, 26400, 'EUR', 'year']],
   ['Entreprise de 1000 salariés : 2 500 € bruts mensuels', [30000, 30000, 'EUR', 'year']],
   ['Entreprise de 1 000 salariés : 2 500 € bruts mensuels', [30000, 30000, 'EUR', 'year']],
+  ['Stage: 400 € mensili, inizio 2027', [4800, 4800, 'EUR', 'year']],
 ];
 
 for (const [text, expected] of MONTHLY) {
@@ -36,6 +37,12 @@ for (const [text, expected] of MONTHLY) {
     assert.equal(compensationPeriod(text), 'monthly');
     assert.deepEqual(range(text), expected);
     assert.equal(parseCompText(text).statedPeriod, 'month');
+  });
+}
+
+for (const text of ['2.000 € mensili, premio 1.000 €', 'Premio 1.000 €, 2.000 € mensili']) {
+  test(`"${text}" is monthly pay with a bonus`, () => {
+    assert.equal(compensationPeriod(text), 'monthly');
   });
 }
 
@@ -54,6 +61,10 @@ const YEARLY = [
   ['RAL €30.000, 150 € mensili di buoni pasto', [30000, 30000, 'EUR', 'year']],
   ['RAL €30.000, 14 mensili', [30000, 30000, 'EUR', 'year']],
   ['RAL €60.000 - 70.000, 1000 dipendenti, buoni pasto da 150 € mensili', [60000, 70000, 'EUR', 'year']],
+  ['Buoni pasto 8 € mensili; RAL 30.000 - 40.000 €', [30000, 40000, 'EUR', 'year']],
+  ['Ticket restaurant 9 € mensuels, salaire 40 000 €', [40000, 40000, 'EUR', 'year']],
+  ['Premio 500 € mensili, RAL €30.000', [30000, 30000, 'EUR', 'year']],
+  ['Premio 500 € mensili, RAL 30k €', [30000, 30000, 'EUR', 'year']],
 ];
 
 for (const [text, expected] of YEARLY) {
