@@ -65,3 +65,38 @@ test('provider selection keeps the Ashby careers_url fallback when no provider c
   assert.equal(resolved?.provider?.id, 'ashby');
   assert.deepEqual(resolved.provider.detect(entry), { url: DERIVED_ACME });
 });
+
+test('fetch uses the recognized api when careers_url belongs to another provider', async () => {
+  const ataraEntry = {
+    name: 'Acme',
+    api: 'https://www.atarashift.com/jobs',
+    careers_url: 'https://acme.zohorecruit.com/jobs/Careers',
+  };
+  const atara = resolveProvider(ataraEntry, providers);
+  assert.equal(atara?.provider?.id, 'atarashift');
+  const ataraCalls = [];
+  const ataraJobs = await atara.provider.fetch(ataraEntry, {
+    maxPages: 1,
+    fetchText: async (url, opts) => { ataraCalls.push({ url, opts }); return '<html><body></body></html>'; },
+  });
+  assert.deepEqual(ataraJobs, []);
+  assert.equal(ataraCalls.length, 1);
+  assert.ok(ataraCalls[0].url.startsWith('https://www.atarashift.com/jobs?page=1'), ataraCalls[0].url);
+  assert.equal(ataraCalls[0].opts?.redirect, 'error');
+
+  const zohoEntry = {
+    name: 'Acme',
+    api: 'https://acme.zohorecruit.com/jobs/Careers',
+    careers_url: 'https://www.atarashift.com/jobs',
+  };
+  const zoho = resolveProvider(zohoEntry, providers);
+  assert.equal(zoho?.provider?.id, 'zoho-recruit');
+  const zohoCalls = [];
+  const zohoJobs = await zoho.provider.fetch(zohoEntry, {
+    fetchText: async (url, opts) => { zohoCalls.push({ url, opts }); return '<input id=jobs value="[]">'; },
+  });
+  assert.deepEqual(zohoJobs, []);
+  assert.equal(zohoCalls.length, 1);
+  assert.equal(zohoCalls[0].url, 'https://acme.zohorecruit.com/jobs/Careers');
+  assert.equal(zohoCalls[0].opts?.redirect, 'error');
+});

@@ -71,8 +71,12 @@ export default {
 - `detect(entry)` — optional; returns `{ url }` or `null`. `_registry.mjs`
   resolves an entry in order: (1) an explicit `provider: {id}` field, which
   bypasses `detect()` entirely; (2) the `local-parser` provider, when the
-  entry sets `parser.command` + a script; (3) each provider's `detect()` in
-  alphabetical file order, first hit wins. Three valid `detect()` shapes:
+  entry sets `parser.command` + a script; (3) when the entry has an explicit
+  nonblank `api`, detect() runs on that `api` alone across all providers first,
+  so the provider that owns it wins over another provider matching an older
+  `careers_url`; (4) otherwise (or when no provider claims that `api`),
+  detect() runs on the full entry in alphabetical file order, first hit wins.
+  Three valid `detect()` shapes:
   1. **URL-pattern** — match `entry.careers_url` / `entry.api` against a
      known host pattern (`greenhouse.mjs`, `lever.mjs`, `remotli.mjs`).
   2. **Explicit-only** — `return entry?.provider === '{id}' ? { url: FEED_URL } : null`

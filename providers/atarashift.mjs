@@ -43,6 +43,21 @@ function assertAtarashiftUrl(url) {
   return parsed;
 }
 
+/** @param {any} entry */
+function atarashiftUrlFromEntry(entry) {
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const url = raw.trim();
+    try {
+      assertAtarashiftUrl(url);
+      return url;
+    } catch {
+      // try the other URL field
+    }
+  }
+  return null;
+}
+
 /**
  * Resolve page cap from ctx.maxPages or entry.max_pages.
  * @param {any} entry
@@ -224,18 +239,15 @@ export default {
   id: 'atarashift',
 
   detect(entry) {
+    const matched = atarashiftUrlFromEntry(entry);
     if (entry?.provider === 'atarashift') {
-      return { url: entry.careers_url || entry.api || DEFAULT_BOARD_URL };
+      return { url: matched || entry.careers_url || entry.api || DEFAULT_BOARD_URL };
     }
-    const raw = String(entry?.careers_url || entry?.api || '');
-    if (/^https:\/\/(?:www\.)?atarashift\.com(?::443)?(?:\/|$)/i.test(raw)) {
-      return { url: raw };
-    }
-    return null;
+    return matched ? { url: matched } : null;
   },
 
   async fetch(entry, ctx) {
-    const baseUrl = entry?.careers_url || entry?.api || DEFAULT_BOARD_URL;
+    const baseUrl = atarashiftUrlFromEntry(entry) || entry?.careers_url || entry?.api || DEFAULT_BOARD_URL;
     assertAtarashiftUrl(baseUrl);
 
     const maxPages = resolveMaxPages(entry, ctx);
