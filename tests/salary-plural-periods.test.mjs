@@ -31,6 +31,7 @@ const MONTHLY = [
   ['Entreprise de 1 000 salariés : 2 500 € bruts mensuels', [30000, 30000, 'EUR', 'year']],
   ['Stage: 400 € mensili, inizio 2027', [4800, 4800, 'EUR', 'year']],
   ['2.000 € mensili, sede 20100 Milano', [24000, 24000, 'EUR', 'year']],
+  ['2.000 € mensili, Via Roma 1, 20100 MILANO', [24000, 24000, 'EUR', 'year']],
   ['75008 Paris, 2 500 € bruts mensuels', [30000, 30000, 'EUR', 'year']],
   ['900 € líquidos mensais, 8000-123 Faro', [10800, 10800, 'EUR', 'year']],
 ];
@@ -46,6 +47,13 @@ for (const [text, expected] of MONTHLY) {
 for (const text of ['2.000 € mensili, premio 1.000 €', 'Premio 1.000 €, 2.000 € mensili']) {
   test(`"${text}" is monthly pay with a bonus`, () => {
     assert.equal(compensationPeriod(text), 'monthly');
+  });
+}
+
+// None of these figures is a postcode, so the vouchers do not make the pay monthly.
+for (const pay of ['RAL 30000 Milano', 'Retribuzione annua lorda: 32500 Milano', '30000 Lordi', '30000 GBP', '30000 EUR', '32500\nBonus']) {
+  test(`"${pay}" beside monthly vouchers is not monthly pay`, () => {
+    assert.notEqual(compensationPeriod(`${pay}, buoni pasto 150 € mensili`), 'monthly');
   });
 }
 
@@ -70,6 +78,7 @@ const YEARLY = [
   ['Premio 500 € mensili, RAL 30k €', [30000, 30000, 'EUR', 'year']],
   ['Buoni pasto 150 € mensili. RAL 45.000 - 60.000 €', [45000, 60000, 'EUR', 'year']],
   ['Buoni pasto 150 € mensili, 30000 Euro', [30000, 30000, 'EUR', 'year']],
+  ['Retribuzione: 30000\nBuoni pasto 150 EUR mensili', [30000, 30000, 'EUR', 'year']],
 ];
 
 for (const [text, expected] of YEARLY) {
