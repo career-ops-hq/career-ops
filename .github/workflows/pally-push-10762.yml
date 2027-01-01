@@ -1,0 +1,96 @@
+name: pally-push-10762
+on:
+  push:
+    paths:
+      - '.github/workflows/pally-push-10762.yml'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/10741-agency-skip
+      - name: Apply tested changes
+        run: |
+          python3 - <<'PY'
+          import sys
+          p='modes/_shared.md'
+          s=open(p,encoding='utf-8').read()
+          old='- **Skipping an unconfirmed agency:** only an explicit "skip" closes the posting. Write the tracker row with status `SKIP`, note `agency was not confirmed`, and no Via value (no agency name is written); no report or CV is written. No answer, silence or ambiguity leaves the posting pending and writes nothing.'
+          new='- **Skipping an unconfirmed agency:** only an explicit "skip" closes the posting. Write the tracker row with status `SKIP`, note `agency was not confirmed`, and no Via value (no agency name is written); no report or CV is written. After the `SKIP` tracker row is merged, close the pending item (this overrides the completed-evaluation-only line in `modes/pipeline.md` step 2f): in the pipeline inbox, move the URL to Processed as `- [x] SKIP | {url} | {company} | {role} | N/A | PDF \u274c` so a later run does not pick it up and ask again; for a held batch row, wait until `batch-runner.sh` has exited, then update only that row to `status=skipped`, `completed_at=<current UTC ISO8601>`, `report_num=-`, `score=-`, `error=agency unconfirmed: user skipped` (preserving `id`, `url`, `started_at` and `retries`) so `reconcile-pipeline.mjs` closes it without a report like a dealbreaker skip. No answer, silence or ambiguity leaves the posting pending and writes nothing.'
+          assert old in s and new not in s
+          s=s.replace(old,new)
+          old2='An explicit "skip" is an answer: write the `SKIP` tracker row with note `agency was not confirmed` and no Via value, and do not dispatch evaluation.'
+          new2='An explicit "skip" is an answer: write the `SKIP` tracker row with note `agency was not confirmed` and no Via value, close the pending pipeline entry or held batch row as above, and do not dispatch evaluation.'
+          assert old2 in s and new2 not in s
+          s=s.replace(old2,new2)
+          open(p,'w',encoding='utf-8').write(s)
+
+          p='reconcile-pipeline.mjs'
+          s=open(p,encoding='utf-8').read()
+          old="  // \"completed\" and \"skipped\" (below --min-score) both produced a report. A\n  // dealbreaker skip (batch-prompt.md Step 1.6) is finished without one: its\n  // SKIP tracker row is the record. So is a posting the runner found closed. A\n  // JD nobody could read (\"no usable JD text\") is not finished and stays Pending.\n  if (status !== 'completed' && status !== 'skipped') continue;\n  if (!url || !url.trim()) continue;\n  const finished = status === 'skipped' && /^(dealbreaker:|posting closed \\()/.exec(error || '');\n  const skip = finished ? (finished[1] === 'dealbreaker:' ? 'dealbreaker' : 'posting closed') : null;"
+          new="  // \"completed\" and \"skipped\" (below --min-score) both produced a report. A\n  // dealbreaker skip (batch-prompt.md Step 1.6) is finished without one: its\n  // SKIP tracker row is the record. So is a posting the runner found closed,\n  // and an unconfirmed-agency skip from the shared contract (modes/_shared.md).\n  // A JD nobody could read (\"no usable JD text\") is not finished and stays Pending.\n  if (status !== 'completed' && status !== 'skipped') continue;\n  if (!url || !url.trim()) continue;\n  const finished = status === 'skipped' && /^(dealbreaker:|posting closed \\(|agency unconfirmed:)/.exec(error || '');\n  const skip = !finished ? null : finished[1] === 'dealbreaker:' ? 'dealbreaker'\n    : finished[1] === 'posting closed (' ? 'posting closed' : 'agency unconfirmed';"
+          assert old in s and new not in s, 'reconcile block not found'
+          s=s.replace(old,new)
+          open(p,'w',encoding='utf-8').write(s)
+
+          p='tests/agency-confirmation-skip.test.mjs'
+          s=open(p,encoding='utf-8').read()
+          add = '''\ntest("skip closes the pending pipeline entry as a processed SKIP row", () => {
+            assert.match(section, /move the URL to Processed/);
+            assert.ok(section.includes("- [x] SKIP | {url} | {company} | {role} | N/A | PDF \u274c"));
+          });
+
+          test("a held batch row is closed as a report-free skipped row", () => {
+            assert.match(section, /status=skipped/);
+            assert.match(section, /report_num=-/);
+            assert.ok(section.includes("error=agency unconfirmed: user skipped"));
+          });
+
+          test("reconcile closes the same unconfirmed-agency reason without a report", () => {
+            const reconcile = readFileSync(join(root, "reconcile-pipeline.mjs"), "utf8");
+            assert.match(reconcile, /agency unconfirmed:/);
+          });
+          '''
+          if 'skip closes the pending pipeline entry' not in s:
+              assert s.endswith('});\n')
+              s = s + add
+              open(p,'w',encoding='utf-8').write(s)
+
+          p='tests/reconcile-pipeline-closed-skip.test.mjs'
+          s=open(p,encoding='utf-8').read()
+          add = '''\ntest('an explicit unconfirmed-agency skip leaves Pending without a report', (t) => {
+            const { first, second } = reconcile(t, [['agency', 'skipped', '-', 'agency unconfirmed: user skipped']]);
+            assert.ok(first.includes(`- [x] SKIP | ${url('agency')} | Acme | Engineer | N/A | PDF \u274c`), first);
+            assert.doesNotMatch(first, /- \\[ \\]/);
+            assert.equal(second, first);
+          });
+
+          test('a skipped row without a recognized finished reason stays Pending', (t) => {
+            const { first } = reconcile(t, [
+              ['vague', 'skipped', '-', 'agency not confirmed'],
+              ['dash', 'skipped', '-', '-'],
+            ]);
+            for (const slug of ['vague', 'dash']) assert.ok(first.includes(`- [ ] ${url(slug)} | Acme | Engineer`), first);
+            assert.doesNotMatch(first, /- \\[x\\]/);
+          });
+          '''
+          if 'an explicit unconfirmed-agency skip leaves Pending' not in s:
+              s = s + add
+              open(p,'w',encoding='utf-8').write(s)
+          print('applied')
+          PY
+          test "$(git hash-object modes/_shared.md)" = "28e44d06a4f8d9074cca2f936b43ae9b01f83b57"
+          test "$(git hash-object reconcile-pipeline.mjs)" = "c83a33ba8684b26b8f4dae1d8f2f21da7cbb05bd"
+          test "$(git hash-object tests/agency-confirmation-skip.test.mjs)" = "d673282b9e1b6917078864270c3f92187907f1ac"
+          test "$(git hash-object tests/reconcile-pipeline-closed-skip.test.mjs)" = "0d7cd177c59372dcfda853e30462736930c27bef"
+      - name: Commit and push
+        run: |
+          git rm -q .github/workflows/pally-push-10762.yml
+          git config user.name "pally"
+          git config user.email "pally@users.noreply.github.com"
+          git add -A
+          git commit -q -m "fix(modes): close pending and batch items on an unconfirmed-agency skip"
+          git push origin HEAD:feat/10741-agency-skip
