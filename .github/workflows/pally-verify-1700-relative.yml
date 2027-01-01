@@ -1,0 +1,49 @@
+name: pally-verify-1700-relative
+on:
+  push:
+    branches: ['fix/relative-age-space-grouped-count']
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Baseline fails on unpatched main
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/8c6af8888937c221b884c66c9c7ac240ef881252/lib/relative-age.mjs -o lib/relative-age.mjs
+          set +e
+          node --test tests/relative-age-space-grouped-count.test.mjs > baseline.log 2>&1
+          status=$?
+          cat baseline.log
+          set -e
+          test "$status" -ne 0 || { echo 'UNEXPECTED PASS ON UNPATCHED MAIN'; exit 1; }
+      - name: Apply fix
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const path = 'lib/relative-age.mjs';
+          const source = fs.readFileSync(path, 'utf8');
+          const from = "const COUNT_RE = new RegExp(String.raw`(?<![a-z0-9]|\\d[.,])(\\d+(?:[.,]\\d{1,2})?|${ARTICLE})\\s+(?=([a-z]+))`, 'g');";
+          const to = "// A count grouped with a space (\"1 000 jours\", French typography) is grouped\n// thousands too: its tail must not be read as a count of 0. fold() has already\n// turned every spacing character into ' ', so `\\d\\s` catches each spelling.\nconst COUNT_RE = new RegExp(String.raw`(?<![a-z0-9]|\\d[.,]|\\d\\s)(\\d+(?:[.,]\\d{1,2})?|${ARTICLE})\\s+(?=([a-z]+))`, 'g');";
+          if (!source.includes(from) || source.split(from).length !== 2) throw new Error('patch anchor not found exactly once');
+          fs.writeFileSync(path, source.replace(from, to));
+          NODE
+      - name: Patched test passes
+        run: node --test tests/relative-age-space-grouped-count.test.mjs
+      - name: Existing relative-age suite passes
+        run: node --test tests/relative-age.test.mjs
+      - name: Commit fix and test, remove workflow
+        run: |
+          rm -f baseline.log
+          git config user.name "adityajai119"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git rm .github/workflows/pally-verify-1700-relative.yml
+          git add lib/relative-age.mjs
+          git commit -m "fix(relative-age): leave space-grouped thousands counts unread"
+          git push origin HEAD:fix/relative-age-space-grouped-count
