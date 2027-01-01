@@ -49,6 +49,8 @@ test("formats token and optional dollar estimates for pre-run copy", () => {
   assert.equal(formatTokenCount(950), "950");
   assert.equal(formatTokenCount(12_400), "12k");
   assert.equal(formatTokenCount(1_250_000), "1.3M");
+  assert.equal(formatTokenCount(999_950), "1.0M");
+  assert.equal(formatTokenCount(999_499), "999k");
   assert.equal(formatRunCostEstimate({ tokens: 36_000, usd: 0.36 }), "≈ 36k tokens · ≈ $0.36");
   assert.equal(formatRunCostEstimate({}), "uses your tokens");
 });
