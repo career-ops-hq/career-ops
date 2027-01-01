@@ -3,6 +3,7 @@
 // (web/scripts/scheduled-jobs-runner.mjs); this pins what the form shows to it.
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,7 +131,7 @@ test("the values shown match the lists writeJobPortals() falls back to", () => {
     }));
     const defaults = portalsFilterDefaults(yaml.load(readFileSync(join(root, "portals.yml"), "utf8")));
     for (const engine of ["full", "portals"]) {
-      const file = writeJobPortals(root, { id: "job-1", engine, filters: { positive: [] } });
+      const file = writeJobPortals(root, { id: randomUUID(), engine, filters: { positive: [] } });
       const overlay = yaml.load(readFileSync(file, "utf8"));
       rmSync(file, { force: true });
       const rows = Object.fromEntries(emptyListDefaults({ positive: [] }, defaults, engine).map((row) => [row.field, row.values]));
