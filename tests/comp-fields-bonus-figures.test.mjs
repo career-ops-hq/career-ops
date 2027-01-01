@@ -60,6 +60,15 @@ test('a bonus word on the next line or in the next sentence leaves the pay alone
   assert.deepEqual(range('Salary: $80,000 - $90,000\nSigning bonus: $5,000'), [80000, 90000, 'USD', 'year']);
 });
 
+test('a bonus named after a full stop does not remove the pay before it', () => {
+  assert.deepEqual(range('$20-$25 per hour. Bonus available'), [20, 25, 'USD', 'hour']);
+  assert.deepEqual(range('$20-$25 per hour. Sign-on bonus available.'), [20, 25, 'USD', 'hour']);
+  // "Annual" is a period word and is blanked before the bonus check reads the text.
+  assert.deepEqual(range('$20-$25 per hour. Annual bonus available'), [20, 25, 'USD', 'hour']);
+  // The same sentence still names the figure.
+  assert.equal(parseCompText('$20-$25 per hour bonus available'), null);
+});
+
 test('the period and currency said of a bonus go with it', () => {
   assert.deepEqual(range('$80,000 salary, $5,000 signing bonus paid monthly'), [80000, 80000, 'USD', 'year']);
   assert.deepEqual(range('$5,000 retention bonus paid monthly. Salary $80,000 per year'), [80000, 80000, 'USD', 'year']);
