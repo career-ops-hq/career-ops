@@ -138,22 +138,25 @@ function clean(s) {
 
 /** Resolve the search-jobs list URL from api:/careers_url; default /en. */
 export function resolveListUrl(entry) {
-  const raw = entry.api || entry.careers_url || '';
-  let u;
-  try {
-    u = new URL(raw);
-  } catch {
-    return null;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let u;
+    try {
+      u = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') continue;
+    // An `http:` entry is upgraded, not fetched in the clear: this list page is
+    // what the whole board is read from, and every sibling adapter treats its
+    // board URL as https. The origin the fragment and posting URLs are built from
+    // follows.
+    u.protocol = 'https:';
+    if (/\/search-jobs\/?$/.test(u.pathname)) return `${u.origin}${u.pathname.replace(/\/$/, '')}`;
+    const lang = (u.pathname.match(/^\/([a-z]{2})(\/|$)/) || [])[1] || 'en';
+    return `${u.origin}/${lang}/search-jobs`;
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-  // An `http:` entry is upgraded, not fetched in the clear: this list page is
-  // what the whole board is read from, and every sibling adapter treats its
-  // board URL as https. The origin the fragment and posting URLs are built from
-  // follows.
-  u.protocol = 'https:';
-  if (/\/search-jobs\/?$/.test(u.pathname)) return `${u.origin}${u.pathname.replace(/\/$/, '')}`;
-  const lang = (u.pathname.match(/^\/([a-z]{2})(\/|$)/) || [])[1] || 'en';
-  return `${u.origin}/${lang}/search-jobs`;
+  return null;
 }
 
 /**
