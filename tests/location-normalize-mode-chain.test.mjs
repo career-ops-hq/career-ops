@@ -21,6 +21,18 @@ test('a place followed by a mode alternative keeps the place', () => {
   });
 });
 
+test('parenthesized mode alternatives with place separators keep the place', () => {
+  for (const sep of ['|', ';', '·']) {
+    const raw = `Austin, TX (Hybrid ${sep} On-site)`;
+    assert.deepEqual(normalizeLocation(raw), {
+      location: 'Austin, TX', workMode: 'hybrid', metro: 'Austin, TX',
+    }, raw);
+  }
+  assert.deepEqual(normalizeLocation('Austin, TX (On-site | On-site)'), {
+    location: 'Austin, TX', workMode: 'onsite', metro: 'Austin, TX',
+  });
+});
+
 test('places with a mode word in their name are unchanged', () => {
   assert.equal(normalizeLocation('Hybrid Cloud Lab, Austin, TX').location, 'Hybrid Cloud Lab, Austin, TX');
   assert.deepEqual(normalizeLocation('Remote'), { location: 'Remote', workMode: 'remote', metro: '' });
