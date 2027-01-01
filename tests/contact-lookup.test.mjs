@@ -252,13 +252,10 @@ test('CLI: a company with no saved contacts.tsv at all answers empty, not a cras
 // --- 4. modes/contacto.md wiring (#4691) ------------------------------------
 // Moved here from test-all.mjs's inline checks (CodeRabbit, PR #4692): inline
 // checks are skipped by `--only`, while files under tests/ are auto-discovered.
+// The wording rules are rows in tests/prompt-rules-contract.test.mjs.
 
 test('contacto checks for a saved contact at the same company before a cold WebSearch', () => {
   const contactoModeDoc = readFileSync(join(CODE_ROOT, 'modes', 'contacto.md'), 'utf-8');
-  assert.match(contactoModeDoc, /contact-lookup\.mjs/, 'should reference contact-lookup.mjs');
-  assert.match(contactoModeDoc, /internal-referral/, 'should reference the internal-referral contact type');
-  assert.match(contactoModeDoc, /Internal Referral/, 'should define the Internal Referral persona');
-
   // Ordering: the saved-contact check must come before step 1's WebSearch,
   // not just be mentioned somewhere in the document.
   const lookupIndex = contactoModeDoc.indexOf('contact-lookup.mjs');
@@ -267,37 +264,5 @@ test('contacto checks for a saved contact at the same company before a cold WebS
   assert.ok(
     lookupIndex < webSearchIndex,
     'contact-lookup.mjs check must appear before step 1\'s WebSearch target discovery'
-  );
-
-  // Fallback: both the decline branch and the no-match branch must continue
-  // to step 1 as normal — neither should dead-end the flow.
-  assert.match(
-    contactoModeDoc,
-    /declines.*?continue to step 1 as normal/s,
-    'declining the saved-contact offer must fall through to step 1 unchanged'
-  );
-  assert.match(
-    contactoModeDoc,
-    /no match exists.*?continue straight to step 1/s,
-    'no saved-contact match must fall through to step 1 unchanged'
-  );
-});
-
-test('contacto does not auto-reclassify a saved contact to internal-referral on a company match alone', () => {
-  const contactoModeDoc = readFileSync(join(CODE_ROOT, 'modes', 'contacto.md'), 'utf-8');
-  // CodeRabbit (PR #4692): a step-0 match surfaced purely by normalized
-  // company (contact-lookup.mjs's findContactsByCompany) must not silently
-  // overwrite a saved `peer` row's type -- `peer` explicitly documents NO
-  // prior relationship, so flipping it to `internal-referral` on a company
-  // match + "sure, reach out" would misrepresent the relationship.
-  assert.match(
-    contactoModeDoc,
-    /only once the candidate\s+has confirmed a real prior relationship/s,
-    'reclassifying a step-0 contact to internal-referral must require explicit relationship confirmation, not just a company match'
-  );
-  assert.match(
-    contactoModeDoc,
-    /saved as `peer` explicitly assumed NO prior relationship/,
-    'must call out that a saved peer row is not retroactively real just because it surfaced in step 0'
   );
 });
