@@ -43,3 +43,11 @@ test('places with a mode word in their name are unchanged', () => {
   assert.equal(normalizeLocation('Hybrid Cloud Lab, Austin, TX').location, 'Hybrid Cloud Lab, Austin, TX');
   assert.deepEqual(normalizeLocation('Remote'), { location: 'Remote', workMode: 'remote', metro: '' });
 });
+
+test('an unmatched opening parenthesis does not hide later places or the mode', () => {
+  assert.deepEqual(normalizeLocation('Austin, TX (Hybrid; Dallas, TX'), {
+    location: 'Austin, TX; Dallas, TX',
+    workMode: 'hybrid',
+    metro: 'Austin, TX; Dallas, TX',
+  });
+});
