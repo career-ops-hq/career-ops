@@ -27,12 +27,24 @@ function ConvertTo-TaskArgument([string]$value) {
 
 # Keep the runner on the same store as the web app: the task gets only the user's
 # saved environment, so the path overrides set in this shell travel as arguments.
-# An unset one goes as an empty value, which removes a saved value of the same name.
+# An unset store path goes as an empty value, which removes a saved value of the
+# same name.
 $envArgs = @()
 foreach ($name in @('CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_SCHEDULED_JOBS_PATH')) {
   $value = [string][Environment]::GetEnvironmentVariable($name, 'Process')
   Assert-TaskValue $name $value
   $envArgs += @('--env', "$name=$value")
+}
+
+# The portals.yml override travels too, resolved here against this shell's location
+# so the scheduled scan reads the file the web app reads. An unset one is left out
+# rather than sent as an empty value, which would remove a saved override of the
+# same name.
+$portals = ([string][Environment]::GetEnvironmentVariable('CAREER_OPS_PORTALS', 'Process')).Trim()
+if ($portals) {
+  $portals = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($portals)
+  Assert-TaskValue 'CAREER_OPS_PORTALS' $portals
+  $envArgs += @('--env', "CAREER_OPS_PORTALS=$portals")
 }
 
 # Runner errors go to scheduled-jobs.log beside the store, as on macOS and Linux.

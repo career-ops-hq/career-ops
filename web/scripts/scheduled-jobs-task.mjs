@@ -24,17 +24,22 @@ const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CODE_ROOT = path.resolve(SCRIPTS_DIR, "../..");
 const RUNNER = path.join(SCRIPTS_DIR, "scheduled-jobs-runner.mjs");
 
-// The same three variables install-scan-schedule.sh carries.
-export const TASK_ENV = Object.freeze(["CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR", "CAREER_OPS_SCHEDULED_JOBS_PATH"]);
+// The same four variables install-scan-schedule.sh carries.
+export const TASK_ENV = Object.freeze([
+  "CAREER_OPS_ROOT",
+  "CAREER_OPS_DATA_DIR",
+  "CAREER_OPS_SCHEDULED_JOBS_PATH",
+  "CAREER_OPS_PORTALS",
+]);
 
 const USAGE = `Usage:
   node web/scripts/scheduled-jobs-task.mjs [--env KEY=VALUE]... [--log <path>] [runner args]
   node web/scripts/scheduled-jobs-task.mjs --print-log-path
 
 Runs web/scripts/scheduled-jobs-runner.mjs once, as the Windows scan task does.
-  --env KEY=VALUE    set CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR or
-                     CAREER_OPS_SCHEDULED_JOBS_PATH for the runner;
-                     an empty VALUE removes the variable
+  --env KEY=VALUE    set CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR,
+                     CAREER_OPS_SCHEDULED_JOBS_PATH or CAREER_OPS_PORTALS for
+                     the runner; an empty VALUE removes the variable
   --log <path>       append the runner's stderr to this file (stdout is discarded)
   --print-log-path   print scheduled-jobs.log beside the store this shell resolves
   -h, --help         show this help
