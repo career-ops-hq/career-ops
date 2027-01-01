@@ -1,0 +1,37 @@
+name: pally-verify-clearcompany
+on:
+  push:
+    branches:
+      - fix/clearcompany-workplace-type
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/clearcompany-workplace-type
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Baseline (upstream main provider) must fail
+        run: |
+          if node --test tests/providers/clearcompany-workplace-type.test.mjs; then
+            echo 'baseline passed unexpectedly'; exit 1
+          fi
+          echo 'baseline failed as expected'
+      - name: Apply patch and run tests
+        run: |
+          git apply --verbose .github/pally-clearcompany.patch
+          node --test tests/providers/clearcompany-workplace-type.test.mjs
+          node --test tests/providers/clearcompany.test.mjs
+      - name: Commit and remove temp files
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git rm -q .github/pally-clearcompany.patch .github/workflows/pally-verify-clearcompany.yml
+          git add providers/clearcompany.mjs tests/providers/clearcompany-workplace-type.test.mjs
+          git commit -m 'fix(clearcompany): read the isRemote location flag into workplaceType'
+          git push
