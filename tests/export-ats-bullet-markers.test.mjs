@@ -41,3 +41,11 @@ test('sanitizeAtsText strips emoji outside the old 1F300-1F9FF block, keeping te
   assert.equal(sanitizeAtsText('🇮🇳 India'), 'India');
   assert.equal(sanitizeAtsText('A ⬌ B'), 'A ⬌ B');
 });
+
+test('sanitizeAtsText keeps bare text-presentation symbols and removes emoji presentation', () => {
+  const text = formatAtsText({ name: 'Jane Doe', summary: 'Copyright © 2026 Acme® ™' });
+  assert.ok(text.includes('Copyright © 2026 Acme® ™'), text);
+  assert.equal(sanitizeAtsText('A ↔ B'), 'A ↔ B');
+  assert.equal(sanitizeAtsText('Copyright ©️ 2026'), 'Copyright  2026');
+  assert.equal(sanitizeAtsText('★ ✔'), '');
+});
