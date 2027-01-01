@@ -110,3 +110,22 @@ test('classifySkillGaps sees lowercase names in a CV skills list', () => {
   assert.deepEqual(result.existing, ['React', 'Rust']);
   assert.deepEqual(result.gap, []);
 });
+
+
+test('optional or required wording after the name still counts as the skill', () => {
+  for (const [text, skill] of [
+    ['Rust preferred', 'Rust'],
+    ['Rust required', 'Rust'],
+    ['Rust would be nice to have', 'Rust'],
+    ['Rust would be a plus', 'Rust'],
+    ['Rust a must', 'Rust'],
+    ['- Rust preferred', 'Rust'],
+    ['- Rust required', 'Rust'],
+    ['- Rust a must', 'Rust'],
+    ['- Rust would be nice to have', 'Rust'],
+    ['- Spark required', 'Spark'],
+  ]) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
+  for (const text of ['Spring would bring hiring back', 'Spark would light up the room']) {
+    assert.deepEqual([...extractSkills(text)].filter((s) => AMBIGUOUS.includes(s)), [], text);
+  }
+});

@@ -403,12 +403,21 @@ function isKnownSkillWord(token) {
   return Boolean(matched && matched.index === 0 && matched[0].length === clean.length);
 }
 
-// Optionality wording right after a skill name on the same line ('Rust preferred',
-// 'Rust would be nice to have'). It has to run to the end of the line or clause,
-// the way requirementLineClass() in jd-skill-gap.mjs reads that wording, so ordinary
-// prose that merely opens with one of these words ('Spring would bring hiring back')
-// is still read as prose.
-const AMBIGUOUS_SKILL_OPTIONALITY = /^[ \t]+(?:(?:a[ \t]+)?plus|preferred|nice[- ]to[- ]have|desirable|optional|bonus|would[ \t]+be[ \t]+(?:(?:a[ \t]+)?plus|nice[- ]to[- ]have|great[ \t]+(?:plus|asset|addition|fit)))(?:[ \t]*[.!]?)?[ \t]*(?=$|[\r\n\u2028\u2029.,;)])/i;
+// Optional or required wording right after a skill name on the same line
+// ('Rust preferred', 'Rust required', 'Rust a must', 'Rust would be nice to
+// have'). It has to run to the end of the line or clause, the way
+// requirementLineClass() in jd-skill-gap.mjs reads that wording, so ordinary
+// prose that merely opens with one of these words ('Spring would bring hiring
+// back') is still read as prose.
+const AMBIGUOUS_SKILL_REQUIREMENT_TAIL = String.raw`(?:[ \t]*[.!]?)?[ \t]*(?=$|[\r\n\u2028\u2029.,;)])`;
+const AMBIGUOUS_SKILL_REQUIREMENT_WORD = String.raw`(?:a[ \t]+)?(?:plus|preferred|required|mandatory|essential|nice[- ]to[- ]have|desirable|optional|bonus|must[- ]have)`;
+const AMBIGUOUS_SKILL_OPTIONALITY = new RegExp(
+  String.raw`^[ \t]+(?:${AMBIGUOUS_SKILL_REQUIREMENT_WORD}`
+  + String.raw`|a[ \t]+must(?:[- ]have)?`
+  + String.raw`|would[ \t]+be[ \t]+(?:${AMBIGUOUS_SKILL_REQUIREMENT_WORD}|(?:a[ \t]+)?must(?:[- ]have)?|great[ \t]+(?:plus|asset|addition|fit)|an?[ \t]+(?:asset|addition|fit))`
+  + String.raw`)${AMBIGUOUS_SKILL_REQUIREMENT_TAIL}`,
+  'i'
+);
 
 function isProseAmbiguousOpener(text, wordEnd) {
   const after = text.slice(wordEnd);
