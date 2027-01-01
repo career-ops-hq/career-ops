@@ -47,8 +47,11 @@ export default {
           location: typeof j.location === 'string' ? j.location.trim() : '',
           // Every posting on this board is remote, and its location field is an
           // eligibility label ("Worldwide", "Europe", "USA") with no Remote word.
-          // Without isRemote, workplace_policy reads it as an office location.
+          // Without isRemote, workplace_policy reads it as an office location,
+          // and without workplaceType a workplace_filter with include_unknown:false
+          // drops every row as unknown.
           isRemote: true,
+          workplaceType: 'remote',
         };
         // `pub_date` is ISO 8601 with an offset (2026-10-29T09:50:51-04:00).
         const postedAt = toEpochMs(j.pub_date);
