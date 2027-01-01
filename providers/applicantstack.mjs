@@ -21,6 +21,7 @@ import { departmentTeamFields } from './_department-team.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { resolvePageBound } from './_page-bound.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.applicantstack\.com$/;
 const NON_BOARD_LABELS = new Set(['www', 'app', 'api', 'static', 'cdn', 'help', 'support']);
@@ -28,13 +29,6 @@ const DETAIL_ID_RE = /^[A-Za-z0-9]+$/;
 const INTER_PAGE_DELAY_MS = 5000; // robots.txt Crawl-delay: 5
 const DEFAULT_MAX_PAGES = 20;
 const MAX_PAGES_CAP = 100;
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 /**
  * Board hostname from an entry; the origin is rebuilt from it (path and port
@@ -123,8 +117,11 @@ export default {
     const host = resolveHost(entry);
     if (!host) throw new Error(`applicantstack: cannot derive a <board>.applicantstack.com host for ${entry?.name}`);
     const name = String(entry?.name || '');
-    const ctxMax = Number(ctx?.maxPages);
-    const maxPages = Math.min(resolveMaxPages(entry), ctxMax > 0 ? ctxMax : Infinity);
+    // A positive caller bound (ctx.maxPages) narrows the walk to that many pages;
+    // a fractional one (0.5) asks for the narrowest walk there is, one page — the
+    // shared rule in _page-bound.mjs (#10656) — not zero pages.
+    const probing = typeof ctx?.maxPages === 'number' && Number.isFinite(ctx.maxPages) && ctx.maxPages > 0;
+    const maxPages = resolvePageBound(entry, ctx, { defaultMax: DEFAULT_MAX_PAGES, cap: MAX_PAGES_CAP });
     const jobs = [];
     const seen = new Set();
     let stop = 'complete';
@@ -136,7 +133,7 @@ export default {
       try {
         html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
       } catch (err) {
-        if (page === 1 || Number.isInteger(ctx?.maxPages)) throw err;
+        if (page === 1 || probing) throw err;
         console.error(`⚠️  applicantstack: ${name} page ${page} failed (${err?.message}); keeping ${jobs.length} postings`);
         stop = 'fetch-error';
         break;
@@ -156,7 +153,7 @@ export default {
       if (parsed.rawRows === 0 || (total !== undefined ? jobs.length >= total : added === 0)) { stop = 'complete'; break; }
       if (page === maxPages) stop = 'cap';
     }
-    if (stop === 'cap' && !Number.isInteger(ctx?.maxPages)) {
+    if (stop === 'cap' && !probing) {
       console.error(`⚠️  applicantstack: ${name} hit the ${maxPages}-page cap with ${jobs.length} postings; raise max_pages on this entry`);
     }
     if (stop === 'cap' || stop === 'fetch-error') {
