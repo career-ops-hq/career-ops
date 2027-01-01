@@ -32,14 +32,24 @@
 //     display string (review finding on #3750). That field is free text, it
 //     frequently packs several places into one value with inconsistent
 //     separators, and nothing pins their order — so a verbatim key turns a
-//     re-ordered list into a "new" posting. Sections 3b/3c and the 8b e2e pair
+//     re-ordered list into a "new" posting. Sections 3b/3c and the 8b table
 //     gate that, including the control that a real second city is still added.
 import { pass, fail, ROOT, NODE, rmSync } from './helpers.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
-import { companyRoleDedupKey, collectSeenCompanyRoles, loadSeenCompanyRoles } from '../scan.mjs';
+import {
+  appendToPipeline,
+  appendToScanHistory,
+  collectSeenCompanyRoles,
+  companyRoleDedupKey,
+  isOfferSeen,
+  loadDedupSnapshot,
+  loadSeenCompanyRoles,
+  matchesSeenCompanyRole,
+  requisitionIdsForDedup,
+} from '../scan.mjs';
 
 console.log('\nscan.mjs — opt-in location-aware company+role dedupe');
 
@@ -345,7 +355,7 @@ const BARE = companyRoleDedupKey(CO, ROLE);
   }
 }
 
-// ── 8/9. END-TO-END: two real scan runs over a one-role/three-city board ────
+// ── 8. END-TO-END: two real scan runs over a one-role/three-city board ────
 // The unit checks above all pass against a build whose main() never reads the
 // config flag, so the wiring has to be observed through the CLI — the same
 // reason tests/scan-company-role-dedup.test.mjs ends with an e2e pair.
@@ -408,21 +418,66 @@ tracked_companies:
   }
 }
 
-// 8b. END-TO-END: a re-listed posting whose cities were re-ordered ─────────
-// The unit checks in 3b/3c prove the key is a set. This proves the whole scan
-// behaves that way: the board re-lists ONE role at a NEW url (so url dedupe
-// cannot help) with the SAME two cities written the other way round. Nothing
-// about the posting changed, so nothing may be added.
+// 8b. A re-listed posting: what the first scan wrote decides the second ─────
+// The unit checks in 3b/3c prove the key is a set. This proves it holds from
+// one scan's write to the next scan's read: the first listing goes through the
+// real writers into pipeline.md and scan-history.tsv, and the re-listed one,
+// always at a NEW url so url dedupe cannot help, is judged against the snapshot
+// read back from them. The runs in 8 and 8c show that main() makes this call.
 //
-// The control in the same harness is the point — a genuinely different city at
-// the new url MUST still be added, or "no duplicate" was bought by deduping
-// everything, which is the bug this flag exists to fix.
+// The controls are the point: a different city at the new url MUST still be
+// added, or "no duplicate" was bought by deduping everything, which is the bug
+// this flag exists to fix.
 //
-// Provider-agnostic on purpose: this runs through local-parser, not Greenhouse.
-// The location field is free text for every provider, and several of ours build
-// a multi-city string from an upstream array, so the property cannot live in
-// one provider.
-function runScanRelist(relistMode, script = 'tests/fixtures/reordering-multi-city-board.mjs') {
+// Provider-agnostic on purpose. The location field is free text for every
+// provider, and several of ours build a multi-city string from an upstream
+// array, so the property cannot live in one provider.
+const RELISTED = [
+  ['its cities re-ordered', 'London, UK | Dublin, IE', 'Dublin, IE | London, UK', false],
+  ['a different city, after a two-city listing', 'London, UK | Dublin, IE', 'Berlin, DE', true],
+  ['a different city, after a one-city listing', 'London, UK', 'Dublin, IE', true],
+];
+
+for (const [label, firstLocation, nextLocation, wantAdded] of RELISTED) {
+  const dir = mkdtempSync(join(tmpdir(), 'scan-relist-'));
+  try {
+    const pipelinePath = join(dir, 'pipeline.md');
+    const scanHistoryPath = join(dir, 'scan-history.tsv');
+    const first = { url: 'https://boards.example.com/fixture/2001', title: ROLE, company: CO, source: 'local-parser', location: firstLocation };
+    await appendToPipeline([first], { pipelinePath, scanHistoryPath, historyPolicy: {} });
+    await appendToScanHistory([first], '2026-07-18', 'added', { historyPath: scanHistoryPath, historyPolicy: {} });
+
+    const snapshot = loadDedupSnapshot({}, undefined, {
+      pipelinePath, scanHistoryPath, applicationsPath: join(dir, 'applications.md'), includeLocation: true,
+    });
+    const next = { ...first, url: 'https://boards.example.com/fixture/2002', location: nextLocation };
+    const added = !isOfferSeen(next, snapshot.seen) && !matchesSeenCompanyRole({
+      key: companyRoleDedupKey(CO, ROLE, undefined, nextLocation),
+      baseKey: BARE,
+      seen: snapshot.seenCompanyRoles,
+      requisitions: snapshot.seenCompanyRoleRequisitions,
+      locatedRequisitions: snapshot.locatedRequisitionsByBase,
+    }, requisitionIdsForDedup({ url: next.url, text: next.title }));
+    const verdict = wantAdded ? 'still added' : 'not added again';
+    if (added === wantAdded) pass(`a posting re-listed at a new url with ${label} is ${verdict}`);
+    else fail(`re-listed with ${label}: added ${added}, want ${wantAdded}`);
+  } catch (err) {
+    fail(`re-listed with ${label} threw: ${err.message}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// 8c. END-TO-END: the reverse wildcard direction (#3751 review) ─────────────
+// Run 1 seeds the role in London. Run 2 re-lists the SAME role at a NEW url
+// (url dedupe cannot help) with NO location, so the candidate's own key is the
+// bare wildcard and matches neither the located seed nor any bare seed. Before
+// the reverse index it was added — an already-surfaced role coming back a
+// second time, which is precisely what the wildcard exists to stop.
+//
+// Its control is the last row of the table above: a real second city at a new
+// url must STILL be added, or the symmetry was bought by deduping everything.
+function runScanRelist(relistMode) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-relist-e2e-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -440,7 +495,7 @@ tracked_companies:
     careers_url: https://boards.example.com/fixture
     parser:
       command: node
-      script: ${script}
+      script: tests/fixtures/locationless-relist-board.mjs
 `);
 
     const scan = (relist) => execFileSync(NODE, [join(ROOT, 'scan.mjs')], {
@@ -466,44 +521,7 @@ tracked_companies:
 
 {
   try {
-    const { afterFirst, afterSecond } = runScanRelist('reordered');
-    if (afterFirst === 1 && afterSecond === 1) {
-      pass('a re-listed posting with its cities re-ordered is not re-added (set-valued location key)');
-    } else {
-      fail(`re-ordered re-list leaked: ${afterFirst} entries after run 1, ${afterSecond} after run 2 (want 1 and 1)`);
-    }
-  } catch (err) {
-    fail(`e2e re-list scan (reordered) failed: ${err.message}`);
-  }
-}
-
-{
-  try {
-    const { afterFirst, afterSecond } = runScanRelist('different');
-    if (afterFirst === 1 && afterSecond === 2) {
-      pass('control: a genuinely different city at a new url IS still added');
-    } else {
-      fail(`control wrong: ${afterFirst} entries after run 1, ${afterSecond} after run 2 (want 1 and 2)`);
-    }
-  } catch (err) {
-    fail(`e2e re-list scan (different) failed: ${err.message}`);
-  }
-}
-
-// 8c. END-TO-END: the reverse wildcard direction (#3751 review) ─────────────
-// Run 1 seeds the role in London. Run 2 re-lists the SAME role at a NEW url
-// (url dedupe cannot help) with NO location, so the candidate's own key is the
-// bare wildcard and matches neither the located seed nor any bare seed. Before
-// the reverse index it was added — an already-surfaced role coming back a
-// second time, which is precisely what the wildcard exists to stop.
-//
-// Its control is the run below it: a real second city at the same new url must
-// STILL be added, or the symmetry was bought by deduping everything.
-const LOCATIONLESS_BOARD = 'tests/fixtures/locationless-relist-board.mjs';
-
-{
-  try {
-    const { afterFirst, afterSecond } = runScanRelist('locationless', LOCATIONLESS_BOARD);
+    const { afterFirst, afterSecond } = runScanRelist('locationless');
     if (afterFirst === 1 && afterSecond === 1) {
       pass('a located seed suppresses a later locationless re-list (wildcard holds in both directions)');
     } else {
@@ -514,30 +532,5 @@ const LOCATIONLESS_BOARD = 'tests/fixtures/locationless-relist-board.mjs';
   }
 }
 
-{
-  try {
-    const { afterFirst, afterSecond } = runScanRelist('different', LOCATIONLESS_BOARD);
-    if (afterFirst === 1 && afterSecond === 2) {
-      pass('control: two located candidates in different cities are still kept separate');
-    } else {
-      fail(`distinct-city control wrong: ${afterFirst} entries after run 1, ${afterSecond} after run 2 (want 1 and 2)`);
-    }
-  } catch (err) {
-    fail(`e2e locationless-board control scan failed: ${err.message}`);
-  }
-}
-
-// 9. Flag ABSENT — the deliberate collapse is untouched. This is the
-// regression gate on the default: the fix must be inert without the flag.
-{
-  try {
-    const { afterFirst, afterSecond } = runScanTwice('');
-    if (afterFirst === 1 && afterSecond === 1) {
-      pass('flag absent — the one-entry-per-role collapse is unchanged (no regression)');
-    } else {
-      fail(`default collapse regressed: ${afterFirst} entries after run 1, ${afterSecond} after run 2 (want 1 and 1)`);
-    }
-  } catch (err) {
-    fail(`e2e scan run (flag absent) failed: ${err.message}`);
-  }
-}
+// The flag-absent run is section 9 of tests/scan-company-role-dedup.test.mjs:
+// the same board and the same config, collapsing to one entry.

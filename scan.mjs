@@ -566,6 +566,9 @@ const LOCATION_WORD_CP = /^[\p{L}\p{M}\p{N}]$/u;
 const UNSPACED_SCRIPT_CP = /^[\p{Script=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]$/u;
 const needsLocationBoundary = (cp) => LOCATION_WORD_CP.test(cp ?? '') && !UNSPACED_SCRIPT_CP.test(cp ?? '');
 
+// "USA" ending a place, bounded like TRAILING_ALPHA3 in providers/_country.mjs.
+const TRAILING_USA = /,\s*USA(?=\s*(?:$|[;·|()]|\s[/–—-]\s))/u;
+
 // Boards ship locations with no-break spaces and doubled spaces: joinup.ch
 // returns "St.\u00a0Gallen", and `&#160;` decodes to a raw U+00A0. A
 // multi-word keyword is a literal sequence, so "st. gallen" missed it, allow
@@ -1027,7 +1030,15 @@ export function buildLocationFilter(locationFilter) {
     const original = typeof location === 'string' ? foldLocationWhitespace(location).trim() : '';
     const lower = original.toLowerCase();
     // "Pune, IN" and "Toronto, ON, CA" name their country by its code.
-    const countryCodes = placeCountryCodes(original);
+    // "St Louis, MO, USA" names the US as "..., US" does. trailingCountryCodes
+    // leaves USA to text matching, which misses a list that says "United States".
+    // "Remote, USA (Oita, JP)" is the Japanese city, so an address in
+    // parentheses that names another country wins over the trailing USA.
+    const foreignAddress = [...original.matchAll(/\(([^()]*)\)/g)]
+      .some(([, inner]) => placeCountryCodes(inner.trim()).some((code) => code !== 'US'));
+    const countryCodes = TRAILING_USA.test(original) && !foreignAddress
+      ? [...placeCountryCodes(original), 'US']
+      : placeCountryCodes(original);
     const hint = locationHintFromUrl(url);
     // Nothing to judge on either field → pass (don't penalize missing data),
     // unless the config opted into strict mode: a location-restricted sweep

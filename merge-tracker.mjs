@@ -1329,7 +1329,7 @@ export async function mergeTracker(options = {}) {
     };
 
     put('num', o.num);
-    put('date', o.date);
+    put('date', cell(o.date));
     put('company', cell(o.company));
     put('via', cell(o.via) || '—');
     put('role', cell(o.role));
@@ -1337,7 +1337,7 @@ export async function mergeTracker(options = {}) {
     const locationWritten = put('location', location || '—');
     put('score', o.score);
     put('status', o.status);
-    put('pdf', o.pdf);
+    put('pdf', cell(o.pdf));
     // Optional trailing URL column — the stable natural key, rendered as a
     // markdown link so the table stays readable (#3516). The cell being replaced
     // (copied from `o.raw` above, '—' for a new row) is passed through so an
@@ -1349,8 +1349,9 @@ export async function mergeTracker(options = {}) {
     // how extractReportNum already READS it back. Without this the link would be
     // dropped outright on such trackers.
     let notes = cell(o.notes);
-    if (!put('report', o.report) && o.report && String(o.report).trim() !== '—') {
-      const link = String(o.report).trim();
+    const reportCell = o.report != null ? cell(o.report) : o.report;
+    if (!put('report', reportCell) && reportCell && String(reportCell).trim() !== '—') {
+      const link = String(reportCell).trim();
       if (markedNotesReportField(notes) !== link) {
         notes = notes ? `${notes.trimEnd()} Report: ${link}.` : `Report: ${link}.`;
       }
