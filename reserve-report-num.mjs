@@ -148,8 +148,9 @@ function occupiedFromAdditions(additionsDir) {
     if (!name.endsWith('.tsv')) continue;
     try {
       if (!statSync(join(additionsDir, name), { throwIfNoEntry: false })?.isFile()) continue;
-    } catch {
-      continue;
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') continue;
+      throw err;
     }
     const match = name.match(/^(\d+)-/);
     if (!match) continue;

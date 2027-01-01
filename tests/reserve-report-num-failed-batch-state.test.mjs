@@ -254,3 +254,42 @@ await checkSkip('reserve keeps a skipped offer\'s number when its row cannot be 
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// A readable additions directory can still have a file whose lookup fails: a
+// directory without search permission lets readdirSync succeed while each
+// file's statSync throws EACCES. That pending row keeps its number, so
+// reservation must fail instead of omitting it and reissuing the number.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'rrn-additions-file-eacces-'));
+  const additions = join(dir, 'batch', 'tracker-additions');
+  const pending = join(additions, '001-fabrikam.tsv');
+  const originalStatSync = fs.statSync;
+  try {
+    mkdirSync(additions, { recursive: true });
+    writeFileSync(pending, 'pending\n');
+    fs.statSync = function(path, ...args) {
+      if (path === pending) {
+        throw Object.assign(new Error(`EACCES: permission denied, stat '${path}'`), { code: 'EACCES' });
+      }
+      return originalStatSync.call(this, path, ...args);
+    };
+    syncBuiltinESMExports();
+    let error;
+    try {
+      await reserveIn(dir);
+    } catch (err) {
+      error = err;
+    }
+    if (error?.code === 'EACCES') {
+      pass('reserve fails instead of reusing a number when a tracker-addition file cannot be inspected');
+    } else {
+      fail(`reserve omitted a pending tracker addition whose stat failed: ${error?.message ?? 'reserved a number'}`);
+    }
+  } catch (err) {
+    fail(`reserve-report-num unreadable-addition-file test threw: ${err.message.split('\n')[0]}`);
+  } finally {
+    fs.statSync = originalStatSync;
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
