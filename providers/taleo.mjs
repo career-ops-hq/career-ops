@@ -9,6 +9,7 @@
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { postedDateMs } from './_posted-date.mjs';
+import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 
 const TALEO_HOST_RE = /^[a-z0-9-]+\.taleo\.net$/i;
 const TALEO_BUSINESS_EDITION_HOST = 'tre.taleo.net';
@@ -190,27 +191,12 @@ function decodeDetail(value) {
   return htmlToText(decoded);
 }
 
-function findJobPosting(node) {
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      const found = findJobPosting(item);
-      if (found) return found;
-    }
-    return null;
-  }
-  if (!node || typeof node !== 'object') return null;
-  const type = node['@type'];
-  if (type === 'JobPosting' || (Array.isArray(type) && type.includes('JobPosting'))) return node;
-  if (node['@graph']) return findJobPosting(node['@graph']);
-  return null;
-}
-
 /** Extract the public JobPosting description embedded in Taleo detail HTML. */
 export function parseTaleoDetail(html) {
   if (typeof html !== 'string') return '';
   for (const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
     try {
-      const posting = findJobPosting(JSON.parse(match[1]));
+      const posting = flattenJsonLd(JSON.parse(match[1])).find(isJobPosting);
       const description = decodeDetail(posting?.description);
       if (description) return description;
     } catch { /* another JSON-LD block may still be usable */ }

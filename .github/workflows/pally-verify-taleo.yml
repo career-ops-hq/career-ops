@@ -1,0 +1,34 @@
+name: pally-verify
+on:
+  push:
+    branches: [fix/taleo-jsonld-iri]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Baseline on unpatched upstream provider (expect fail)
+        run: |
+          cp providers/taleo.mjs /tmp/patched.mjs
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/8c6af8888937c221b884c66c9c7ac240ef881252/providers/taleo.mjs -o providers/taleo.mjs
+          set +e
+          node --test tests/providers/taleo-jsonld-iri.test.mjs
+          code=$?
+          set -e
+          echo "BASELINE_EXIT=$code"
+          if [ "$code" -eq 0 ]; then
+            echo "baseline passed unexpectedly on unpatched main"
+            exit 1
+          fi
+      - name: Patched new test and existing provider test
+        run: |
+          cp /tmp/patched.mjs providers/taleo.mjs
+          node --test tests/providers/taleo-jsonld-iri.test.mjs
+          node tests/providers/taleo.test.mjs
