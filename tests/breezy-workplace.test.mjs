@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseBreezyResponse } from '../../providers/breezy.mjs';
-import { buildWorkplaceFilter } from '../../scan.mjs';
+import { parseBreezyResponse } from '../providers/breezy.mjs';
+import { buildWorkplaceFilter } from '../scan.mjs';
 
 const position = (name, slug, location) => ({
   name,
