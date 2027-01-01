@@ -484,7 +484,7 @@ export function extractCompany(text) {
 // space between two words may be a line break. A job the candidate has now
 // ("your current role at Initech") is not one applied for.
 const GAP = String.raw`(?:[ \t]+|[ \t]*\r?\n[ \t]*)`;
-const APPLIED_TO = new RegExp(String.raw`\b(?:interest${GAP}in(?:${GAP}(?:joining|working${GAP}(?:for|with)))?|application${GAP}(?:(?:(?:was|has${GAP}been|you)${GAP})?(?:sent|submitted)${GAP}to|to(?:${GAP}(?:join|work${GAP}(?:at|for|with)))?|at|with|(for))|appl(?:y|ying|ied)${GAP}(?:to|at|with|(for))|(?<!\b(?:current|present|previous|former|last|recent)\s(?:[\p{L}-]+\s){0,3})(?:role|position|opening|opportunity|job)${GAP}at)${GAP}(?=(\S[^\r\n]{0,120})(?:\r?\n[ \t]*(\S[^\r\n]{0,120}))?)`, 'giu');
+const APPLIED_TO = new RegExp(String.raw`\b(?:interest${GAP}in(?:${GAP}(?:joining|working${GAP}(?:for|with)))?|application${GAP}(?:(?:(?:was|has${GAP}been|you)${GAP})?(?:sent|submitted)${GAP}to|to(?:${GAP}(?:join|work${GAP}(?:at|for|with)))?|at|with|(for))|appl(?:y|ying|ied)${GAP}(?:to|at|with|(for))|(?<!\b(?:current|present|previous|former|last|recent)\s(?:(?!(?:for|about|the)\s)[\p{L}-]+\s){0,3})(?:role|position|opening|opportunity|job)${GAP}at)${GAP}(?=(\S[^\r\n]{0,120})(?:\r?\n([ \t]*)(\S[^\r\n]{0,120}))?)`, 'giu');
 // Where the sentence goes on ("... and good luck with your interview with Acme"),
 // and where a name ends inside it.
 const CLAUSE_END = /\.(?=\s|$)|[!?;:|]|\s(?:interview(?:ing)?\s+(?:with|at)|(?:and|but)\s+(?:the|a|an|your|our|we|you|they|it|will|have|has|are|is|would)|on|has|have|is|was|were|will|we|unfortunately|however|this|next|via|through|after|while|because|since|when|as)\b/iu;
@@ -521,7 +521,7 @@ function otherCompanyAppliedTo(text, companies, roles) {
     const name = named.replace(LOWER_CASE_TAIL, '');
     const nameKeys = [whole, name].map(normalizeCompanyName).filter(Boolean);
     if (nameKeys.some((key) => keys.some((k) => startsWith(k, key)))) return true;
-    if (!nameKeys.length || /^(?:our|my|your|this|that|any|other|us)\b/.test(whole)) return null;
+    if (!nameKeys.length || /^(?:our|my|your|this|that|any|other)(?:\s|$)/i.test(whole) || /^us\b/.test(whole)) return null;
     if (!/^(?:\p{Ll}*[\p{Lu}\p{Lo}]|\d+-?(?![ap]m\b)\p{L})/iu.test(name) || !/[\p{Lu}\p{Lo}]/u.test(name)) return null;
     if ([named, name].some((words) => JOB_END.test(words)) || nameKeys.some((key) => roleKeys.some((k) => startsWith(key, k) || startsWith(k, key)))) return null;
     return whole.slice(0, whole.length - (named.length - name.length));
@@ -539,13 +539,14 @@ function otherCompanyAppliedTo(text, companies, roles) {
   // Quotes, bold and links around a name, and the ">" of a quoted line.
   const plain = text.replace(/^[ \t]*>[> \t]*/gm, '').replace(/<[^<>\n]{0,200}>|[*_"“”[\]]/g, '');
   let other = null;
-  for (const { 0: words, 1: applicationFor, 2: applyFor, 3: line, 4: nextLine, index } of plain.matchAll(APPLIED_TO)) {
+  for (const { 0: words, 1: applicationFor, 2: applyFor, 3: line, 4: indent, 5: nextLine, index } of plain.matchAll(APPLIED_TO)) {
     const opensJob = Boolean(applicationFor || applyFor);
     let name = readTarget(line, opensJob);
     const at = index + words.length;
     const before = plain.slice(Math.max(0, at - 200), at).split('\n').pop();
-    // The name or the job goes on in the next line, but not below a header ("Subject: ...").
-    const wrapped = nextLine && before.length + line.length >= WRAPPED_LINE_MIN && !/^[ \t]*[\p{L}-]+[ \t]?:/u.test(before);
+    // The name or the job goes on in the next line, but not below a header
+    // ("Subject: ..."), unless the header is folded: then that line is indented.
+    const wrapped = nextLine && before.length + line.length >= WRAPPED_LINE_MIN && (indent || !/^[ \t]*[\p{L}-]+[ \t]?:/u.test(before));
     if (wrapped && name !== true) name = readTarget(`${line} ${nextLine}`, opensJob);
     if (name === true) return null;
     other ??= name;
