@@ -1,4 +1,4 @@
-import { openSession } from "@/lib/apply/session";
+import { openSession, rememberSessionApplication } from "@/lib/apply/session";
 import { resolveSessionCv } from "@/lib/apply/cv";
 import { findApplicationByUrl } from "@/lib/find-application-by-url";
 import { cliSubstitutionNotice, resolveCliOrFallback } from "@/lib/clis";
@@ -35,9 +35,20 @@ export async function POST(req: Request) {
     // A form opened from a pasted URL carries no tracker number. When that URL
     // (or its Apply Link) is already in the tracker, the row names the role, so
     // the CV comes from its report instead of a company guessed off the title.
-    const tracked = body.n != null && String(body.n).trim() ? null : findApplicationByUrl(url);
-    const application = body.n != null && String(body.n).trim() ? String(body.n) : tracked?.n;
-    const company = typeof body.company === "string" ? body.company : tracked?.company;
+    // An unreadable tracker only means no tracked match: the form still opens.
+    const given = body.n != null && String(body.n).trim() ? String(body.n) : "";
+    let tracked: ReturnType<typeof findApplicationByUrl> = null;
+    if (!given) {
+      try {
+        tracked = findApplicationByUrl(url);
+      } catch (err) {
+        console.warn(`career-ops web: tracker lookup by URL failed (${err instanceof Error ? err.message : String(err)})`);
+      }
+    }
+    const application = given || tracked?.n;
+    const company = typeof body.company === "string" && body.company.trim() ? body.company : tracked?.company;
+    // Kept on the session so prefill, fill and drive resolve the same row's CV.
+    rememberSessionApplication(session.id, { application, company });
     let cvAttached = false;
     try {
       cvAttached = !!(await resolveSessionCv({ company, application, title: session.title }));

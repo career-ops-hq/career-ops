@@ -96,7 +96,13 @@ export async function POST(req: Request) {
       // Draft from the SAME tailored CV the fill route uploads to this form,
       // resolved through the one shared call so the answers and the resume
       // stapled to them cannot describe different documents.
-      const cvPath = await resolveSessionCv({ company, application, title: s.title });
+      // A pasted-URL session carries no identifiers from the client; use the
+      // tracker match the session route kept, as fill and drive do.
+      const cvPath = await resolveSessionCv({
+        company: company?.trim() ? company : s.company,
+        application: application?.trim() ? application : s.application,
+        title: s.title,
+      });
       const cvSource = cvPath ? applyCvSource(careerOpsRoot(), cvPath) : null;
       const prompt = buildAnswerPrompt({ title: s.title, fields: s.fields, memory: mem, cvSource, profile: profileRef(careerOpsRoot()) });
 

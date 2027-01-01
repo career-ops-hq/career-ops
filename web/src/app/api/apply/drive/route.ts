@@ -81,8 +81,10 @@ export async function POST(req: Request) {
             emit({ t: "done", filled: false, turns: result.turns, reason: result.reason });
             return;
           }
-          const company = typeof body.company === "string" ? body.company : undefined;
-          const application = typeof body.application === "string" ? body.application : undefined;
+          // A pasted-URL drive sends no identifiers; fall back to the tracker
+          // match the session route kept, as prefill and fill do.
+          const company = typeof body.company === "string" && body.company.trim() ? body.company : s.company;
+          const application = typeof body.application === "string" && body.application.trim() ? body.application : s.application;
           // A throw here used to skip the gate and return t:error. The résumé is
           // unattached, the gate still decides, and the message rides the same
           // done stream as the other gaps.

@@ -35,10 +35,14 @@ export async function POST(req: Request) {
   // Resolve the tailored CV server-side (never trust a client path): by the
   // offer's company if known, else best-effort from the form title.
   const session = getSession(sessionId);
-  const cvPath = (await resolveSessionCv({ company, application, title: session?.title })) ?? undefined;
+  // A pasted-URL session carries no identifiers from the client; use the
+  // tracker match the session route kept, as prefill and drive do.
+  const matchCompany = company?.trim() ? company : session?.company;
+  const matchApplication = application?.trim() ? application : session?.application;
+  const cvPath = (await resolveSessionCv({ company: matchCompany, application: matchApplication, title: session?.title })) ?? undefined;
 
   try {
-    const cvUploadName = cvPath ? uploadNameForCv({ application, title: session?.title }) : undefined;
+    const cvUploadName = cvPath ? uploadNameForCv({ application: matchApplication, title: session?.title }) : undefined;
     const safeAnswers = prepareFillAnswers({
       fields,
       answers,
