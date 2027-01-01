@@ -1227,8 +1227,9 @@ function linkedReportFile(reportCell, notesCell) {
   }
   const files = new Set(targets
     .filter((target) => reportNumberFromTarget(target) !== null)
-    // A file in another folder is not the one of that name in reports/.
-    .map((target) => /^(?:.*[\\/])?reports[\\/]([^\\/]+)$|^([^\\/]+)$/i.exec(target.split(/[?#]/, 1)[0].trim()))
+    // Only the tracker's own reports/, as normalizeReportLink() writes it: a file in
+    // another folder, archive/reports/ too, is not the one of that name in there.
+    .map((target) => /^(?:\.{1,2}[\\/])*reports[\\/]([^\\/]+)$|^([^\\/]+)$/i.exec(target.split(/[?#]/, 1)[0].trim()))
     .map((match) => match?.[1] ?? match?.[2] ?? null));
   return files.size === 1 ? [...files][0] : null;
 }

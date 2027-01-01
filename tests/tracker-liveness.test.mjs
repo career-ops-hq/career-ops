@@ -200,6 +200,8 @@ for (const [what, cell, notes] of [
   ['a linked report that is gone', '[42](../reports/042-initech-2026-11-22.md)'],
   ['a cell that links both reports', '[42](../reports/042-acme-2026-11-20.md) [42](../reports/042-globex-2026-11-21.md)'],
   ['a link to a file of that name in another folder', '[42](../archive/042-acme-2026-11-20.md)'],
+  ['a link to a file of that name in another reports folder', '[42](../archive/reports/042-acme-2026-11-20.md)'],
+  ['a Report: field that links another reports folder', '—', 'Like [42](../reports/042-globex-2026-11-21.md). Report: [42](../archive/reports/042-acme-2026-11-20.md).'],
   ['a Report: field whose report is gone', '—', 'Like [41](../reports/041-hooli-2026-11-19.md). Report: [42](../reports/042-initech-2026-11-22.md).'],
   ['Notes that link two reports with one number', '—', '[42](../reports/042-acme-2026-11-20.md) and [42](../reports/042-globex-2026-11-21.md)'],
   ['Notes that link two reports', '—', '[41](../reports/041-hooli-2026-11-19.md) and [42](../reports/042-globex-2026-11-21.md)'],
