@@ -15,6 +15,10 @@
 //     createdAt, job:{workArrangementEnum, jobLocations:[{location:{name,country}}]},
 //     jobPostingPublications:[{currentState:{stateSlug, createdAt}}]}, ...]..."])
 //
+// Work mode comes from `job.workArrangementEnum`: REMOTE sets workplaceType
+// 'remote' and HYBRID 'hybrid', alongside the "Remote" that REMOTE already
+// adds to the location text. Any other value stays unset.
+//
 // `richtextDescription` is a reference ("$1a") to a text row (`1a:T<hexlen>,<html>`)
 // elsewhere in the same stream; it is resolved here, best-effort.
 //
@@ -30,6 +34,7 @@
 import { fetchTextWithRetry, isRefusedRedirectError } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const DEEL_HOST = 'jobs.deel.com';
 // First path segment = the tenant slug. Restricted to URL-safe characters, so it
@@ -241,6 +246,22 @@ export function parseDeelBoard(html, { slug, company }) {
 }
 
 /**
+ * Work mode from Deel's `job.workArrangementEnum`. The feed sends REMOTE and
+ * HYBRID: without this every posting reached workplace_filter as unknown (a
+ * remote one was dropped under include_unknown:false), and a hybrid posting's
+ * location text names only its city, so it read as an office role. Any other
+ * value, or a missing one, stays unset.
+ * @param {any} job
+ * @returns {{ workplaceType: 'remote' | 'hybrid' } | {}}
+ */
+function workplaceOf(job) {
+  const v = typeof job?.workArrangementEnum === 'string' ? job.workArrangementEnum.trim().toUpperCase() : '';
+  if (v === 'REMOTE') return workplaceField('remote');
+  if (v === 'HYBRID') return workplaceField('hybrid');
+  return {};
+}
+
+/**
  * @param {any[]} rows
  * @param {string} stream
  * @param {{slug: string, company: string}} opts
@@ -265,6 +286,7 @@ function parseTenantPostings(rows, stream, { slug, company }) {
       url,
       company,
       location: locationOf(r.job),
+      ...workplaceOf(r.job),
       postedAt: toEpochMs(published?.createdAt) ?? toEpochMs(r.createdAt),
       externalId: /** @type {string} */ (r.id),
       ...(description ? { description } : {}),
