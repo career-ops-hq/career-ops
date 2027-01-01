@@ -3,7 +3,7 @@
 // Temp registry + injected HTTP context: no network, no shipped registry.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registryBoards, resolveCompany, probeRegistryBoard, guessOwnershipNote } from '../discover-ats.mjs';
@@ -225,6 +225,90 @@ test('resolveCompany: a guess under restricted vendors still names an outside-pr
   ]);
   assert.equal(guessOwnershipNote(result.resolved),
     'guess — the employer registry lists https://recruiting.paylocity.com/Recruiting/Jobs/All/restricted-co, outside the probed systems; verify ownership');
+});
+
+test('registryBoards: repeated lookups reuse a normalized-name index', () => {
+  const perfDir = mkdtempSync(join(tmpdir(), 'discover-registry-index-'));
+  try {
+    mkdirSync(join(perfDir, 'greenhouse'), { recursive: true });
+    const lines = Array.from({ length: 12000 }, (_, i) =>
+      row('greenhouse', `co-${i}`, `https://job-boards.greenhouse.io/co-${i}`, `Company ${i}`));
+    writeFileSync(join(perfDir, 'greenhouse', 'c.ndjson'), `${lines.join('\n')}\n`);
+    registryBoards('Warmup', { boardsDir: perfDir });
+    const started = performance.now();
+    for (let i = 0; i < 30; i++) registryBoards(`Missing ${i}`, { boardsDir: perfDir });
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 250, `30 lookups took ${elapsed.toFixed(1)}ms; expected an indexed lookup`);
+  } finally {
+    rmSync(perfDir, { recursive: true, force: true });
+  }
+});
+
+test('docs and usage describe Workday as registry match or hint, never hint-only', () => {
+  const mode = readFileSync(new URL('../modes/discover.md', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../discover-ats.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(mode, /fires only for companies carrying a\s+hint/i);
+  assert.doesNotMatch(source, /resolves from a coordinate hint — a name alone can't locate a Workday site/i);
+  assert.doesNotMatch(source, /Workday only fires when a company carries a coordinate hint/i);
+  assert.doesNotMatch(source, /a name alone can't resolve a Workday board/i);
+});
+
+const wdJobs = { jobPostings: [{ title: 'Engineer', externalPath: '/job/External/Engineer_R1' }] };
+
+test('resolveCompany: a live Workday hint wins over one live registry match', async () => {
+  const { ctx, requested } = fakeCtx({
+    '/wday/cxs/preferred/Careers/jobs': wdJobs,
+    '/wday/cxs/wdco/External/jobs': wdJobs,
+  });
+  const result = await resolveCompany({
+    name: 'Workday Co',
+    workday: 'https://preferred.wd5.myworkdayjobs.com/Careers',
+  }, { boardsDir, ctx, includeWorkday: true, vendors: ['gh'] });
+  assert.equal(result.resolved?.source, 'hint');
+  assert.equal(result.resolved.careers_url, 'https://preferred.wd5.myworkdayjobs.com/Careers');
+  assert.equal(requested[0]?.includes('/wday/cxs/preferred/Careers/jobs'), true, requested.join('\n'));
+  assert.equal(requested.some((u) => u.includes('/wday/cxs/wdco/External/jobs')), false, requested.join('\n'));
+});
+
+test('resolveCompany: a live Workday hint wins over several registry matches', async () => {
+  const { ctx, requested } = fakeCtx({
+    '/wday/cxs/preferred/Careers/jobs': wdJobs,
+  });
+  const result = await resolveCompany({
+    name: 'Twin Co',
+    workday: 'https://preferred.wd5.myworkdayjobs.com/Careers',
+  }, { boardsDir, ctx, includeWorkday: true, vendors: ['gh'] });
+  assert.equal(result.resolved?.source, 'hint');
+  assert.equal(result.resolved.careers_url, 'https://preferred.wd5.myworkdayjobs.com/Careers');
+  assert.equal(requested[0]?.includes('/wday/cxs/preferred/Careers/jobs'), true, requested.join('\n'));
+  assert.equal(requested.some((u) => u.includes('/v1/boards/twinco-')), false, requested.join('\n'));
+});
+
+test('resolveCompany: an explicit slug wins over one live registry match', async () => {
+  const { ctx, requested } = fakeCtx({
+    '/v1/boards/explicit-co/jobs': ghJobs('explicit-co'),
+    '/v1/boards/registryonly/jobs': ghJobs('registryonly'),
+  });
+  const result = await resolveCompany({ name: 'Registry Only Co', slug: 'explicit-co' }, {
+    boardsDir, ctx, includeWorkday: false, vendors: ['gh'],
+  });
+  assert.equal(result.resolved?.careers_url, 'https://job-boards.greenhouse.io/explicit-co');
+  assert.equal(result.resolved.source, 'guess');
+  assert.equal(requested[0]?.includes('/v1/boards/explicit-co/jobs'), true, requested.join('\n'));
+  assert.equal(requested.some((u) => u.includes('/v1/boards/registryonly/jobs')), false, requested.join('\n'));
+});
+
+test('resolveCompany: an explicit slug wins over several registry matches', async () => {
+  const { ctx, requested } = fakeCtx({
+    '/v1/boards/explicit-twinco/jobs': ghJobs('explicit-twinco'),
+  });
+  const result = await resolveCompany({ name: 'Twin Co', slug: 'explicit-twinco' }, {
+    boardsDir, ctx, includeWorkday: false, vendors: ['gh'],
+  });
+  assert.equal(result.resolved?.careers_url, 'https://job-boards.greenhouse.io/explicit-twinco');
+  assert.equal(result.resolved.source, 'guess');
+  assert.equal(requested[0]?.includes('/v1/boards/explicit-twinco/jobs'), true, requested.join('\n'));
+  assert.equal(requested.some((u) => u.includes('/v1/boards/twinco-')), false, requested.join('\n'));
 });
 
 test('probeRegistryBoard: a full Avature first page is one request — the page cap is on the entry', async () => {

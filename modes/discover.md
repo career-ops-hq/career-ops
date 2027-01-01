@@ -27,10 +27,11 @@ reusable tool that feeds the scanner.
 
 ## Employer registry first
 
-Before guessing a board address from the company name, `discover-ats.mjs` looks
-for an exact name match (legal suffixes aside) in the employer registry
-(`employers/boards`), the same registry `employers-pick.mjs` reads. A matching
-board is confirmed live and used as-is (`source: "registry"`, `guessed: false`).
+Before guessing a board address from the company name, `discover-ats.mjs` probes
+a live explicit Workday hint or explicit `slug` first, then looks for an exact
+name match (legal suffixes aside) in the employer registry (`employers/boards`),
+the same registry `employers-pick.mjs` reads. A matching board is confirmed live
+and used as-is (`source: "registry"`, `guessed: false`).
 When several registry boards match the name, they are listed in
 `registryBoards` instead of choosing one. A board found by slug probing is
 marked `guessed: true` (`source: "guess"`), and when the registry had no match
@@ -114,18 +115,19 @@ company's main one, not an error, and exit codes do not change.
 
 Vendor keywords for `--vendors`: `gh`, `ashby`, `lever`, `workable`,
 `smartrecruiters`, `recruitee`, `bamboohr`, `breezy`, `pinpoint`, `rippling`,
-`join` (all slug-resolvable) and `workday` (fires only for companies carrying a
-hint). Default is all of them; `gh`, `ashby` and `lever` are probed first and the
-first match wins, so a company on one of them is resolved within at most three
-probes (one on `gh`, two on `ashby`, three on `lever`) before any long-tail
-vendor is tried. Only a company none of the three can resolve pays for the rest.
+`join` (all slug-resolvable) and `workday` (resolves from a live exact
+registry-name match or a hint). Default is all of them; `gh`, `ashby` and `lever`
+are probed first and the first match wins, so a company on one of them is
+resolved within at most three probes (one on `gh`, two on `ashby`, three on
+`lever`) before any long-tail vendor is tried. Only a company none of the three
+can resolve pays for the rest.
 
 Parse the JSON envelope:
 
 | Key | Contents |
 |-----|----------|
 | `metadata` | Counts (`resolved`, `unresolved`, `duplicatesSkipped`, `blacklistedSkipped`, `fresh`, `freshWritten`), `written` flag, `previewOnly`, `portalsPath`, `warnings` |
-| `resolved` | Per company: `name`, `vendor`, `slug`, `careers_url`, `api` (Greenhouse guessed boards only), `provider` (Workday or an own-domain system), `jobCount`, `source` (`registry`, `guess` or `hint`), `guessed` (`true` for a board guessed from the name), `registryChecked`, `registryBoard` (on a guess: the registry board that matched the name but could not be confirmed), and `smallBoard: true` on a board at or under the small-board threshold |
+| `resolved` | Per company: `name`, `vendor`, `slug`, `careers_url`, `api` (Greenhouse guessed boards only), `provider` (Workday or an own-domain system), `jobCount`, `source` (`registry`, `guess` or `hint`), `guessed` (`true` for a board guessed from the name), `registryChecked` (`false` when an explicit hint or slug resolved first), `registryBoard` (on a guess: the registry board that matched the name but could not be confirmed), and `smallBoard: true` on a board at or under the small-board threshold |
 | `unresolved` | Per company: `name`, `triedVendors`, `reason`, `registryChecked`, and (when present) `registryBoards` (each registry board matching the name, with `status`: `live`, `empty` or `error`, and `jobCount` or `error`), `emptyBoards`, `errors`, `skippedUnsafeSlug`, `unsupportedSlugShape`, `website` |
 | `blacklisted` | Per company skipped for `data/blacklist.md`: `name`, `entry` (the matching blacklist company), `reason` |
 | `pendingEntries` | The rendered YAML block — present whenever nothing was written (i.e. on a preview run, the default) so the user can paste it manually |

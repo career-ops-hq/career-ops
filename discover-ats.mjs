@@ -15,8 +15,8 @@
  * --write to explicitly opt in to appending them to portals.yml `tracked_companies`
  * (a text splice that preserves the file's comments and formatting; deduped;
  * idempotent; atomic temp-then-rename). Companies that don't resolve —
- * JS-rendered portals, non-standard slugs, or Workday without a hint — are
- * flagged for manual follow-up instead of being silently dropped.
+ * JS-rendered portals, non-standard slugs, or Workday without a registry match
+ * or hint — are flagged for manual follow-up instead of being silently dropped.
  *
  * Input: a YAML file `companies: [{name, slug?, website?}]` (via --in), and/or
  * bare company names as positional CLI args.
@@ -95,6 +95,7 @@ const DEFAULT_CONCURRENCY = 8;
 // run from re-reading it for every company.
 const REGISTRY_DIR = join(CAREER_OPS, 'employers', 'boards');
 const registryRowsCache = new Map();
+const registryIndexCache = new Map();
 function readRegistryRows(boardsDir) {
   if (!registryRowsCache.has(boardsDir)) {
     let rows = [];
@@ -102,6 +103,28 @@ function readRegistryRows(boardsDir) {
     registryRowsCache.set(boardsDir, rows);
   }
   return registryRowsCache.get(boardsDir);
+}
+function readRegistryIndex(boardsDir) {
+  if (!registryIndexCache.has(boardsDir)) {
+    const byKey = new Map();
+    for (const row of readRegistryRows(boardsDir)) {
+      if (!row || typeof row.careers_url !== 'string' || row.retired === true) continue;
+      if (Object.hasOwn(EXCLUDED_ATS, row.ats)) continue;
+      const key = companyKey(row.name);
+      if (!key) continue;
+      let boards = byKey.get(key);
+      if (!boards) byKey.set(key, boards = []);
+      if (boards.some((b) => b.careers_url === row.careers_url)) continue;
+      boards.push({
+        ats: row.ats,
+        board: row.board,
+        careers_url: row.careers_url,
+        ...(OWN_DOMAIN_ATS.includes(row.ats) ? { provider: row.ats } : {}),
+      });
+    }
+    registryIndexCache.set(boardsDir, byKey);
+  }
+  return registryIndexCache.get(boardsDir);
 }
 
 // Trailing legal forms come from lib/company-legal-forms.mjs, the same LEGAL
@@ -131,22 +154,8 @@ const companyKey = (c) => normalizeTextKey(stripNationalAssociation(foldLatin1Ac
 export function registryBoards(companyName, { boardsDir = REGISTRY_DIR } = {}) {
   const key = companyKey(companyName);
   if (!key) return [];
-  const seen = new Set();
-  const out = [];
-  for (const row of readRegistryRows(boardsDir)) {
-    if (!row || typeof row.careers_url !== 'string' || row.retired === true) continue;
-    if (Object.hasOwn(EXCLUDED_ATS, row.ats)) continue;
-    if (companyKey(row.name) !== key) continue;
-    if (seen.has(row.careers_url)) continue;
-    seen.add(row.careers_url);
-    out.push({
-      ats: row.ats,
-      board: row.board,
-      careers_url: row.careers_url,
-      ...(OWN_DOMAIN_ATS.includes(row.ats) ? { provider: row.ats } : {}),
-    });
-  }
-  return out;
+  const boards = readRegistryIndex(boardsDir).get(key);
+  return boards ? boards.map((board) => ({ ...board })) : [];
 }
 
 // Vendor probe registry. buildUrl(slug) produces a careers_url in the exact
@@ -157,10 +166,11 @@ export function registryBoards(companyName, { boardsDir = REGISTRY_DIR } = {}) {
 // needs <tenant>.<instance>.myworkdayjobs.com/<site> — three coordinates, only
 // one of which (tenant ≈ slug) is derivable from a name. The site name in
 // particular is unguessable (e.g. "NVIDIAExternalCareerSite" vs
-// "External_Career_Site"), so a name alone can't resolve a Workday board. It
-// resolves from a Workday hint instead (see resolveWorkday): a full careers URL,
-// or an explicit {tenant, site[, instance]} block — with a bounded instance
-// auto-probe when the instance is the only missing coordinate.
+// "External_Career_Site"), so a name alone cannot locate the site. It resolves
+// from an exact registry-name match confirmed live or from a Workday hint (see
+// resolveWorkday): a full careers URL, or an explicit {tenant, site[, instance]}
+// block — with a bounded instance auto-probe when the instance is the only
+// missing coordinate. The site is never guessed.
 // `host` pins the hostname buildCandidateUrls asserts against. Vendors that put
 // the company in a SUBDOMAIN have a slug-dependent host, so they supply
 // `hostFor(slug)` instead of a constant; `buildCandidateUrls` prefers it when
@@ -222,10 +232,11 @@ portals.yml is a user-layer file: this command NEVER writes it unless you pass
 
 Vendors: gh, ashby, lever, workable, smartrecruiters, recruitee, bamboohr,
 breezy, pinpoint, rippling, join (all resolve from a name/slug) and workday
-(resolves from a coordinate hint — a name alone can't locate a Workday site).
-Default: all of them, probed in that order, first match wins. Before any probe,
-an exact name match in the employer registry (employers/boards) is confirmed
-live and used instead; several matches are listed, never chosen.
+(resolves from a live exact registry-name match or a coordinate hint; the site
+is never guessed). Default: all of them, probed in that order, first match wins.
+A live explicit Workday hint or explicit slug wins first. Otherwise an exact
+name match in the employer registry (employers/boards) is confirmed live and
+used instead; several matches are listed, never chosen.
 
 Input YAML shape:
   companies:
@@ -895,26 +906,111 @@ function resolvedFromRegistry(company, board, jobCount) {
 }
 
 /**
- * Resolve one company: look for an exact name match in the employer registry
- * (employers/boards) and confirm it live; when the registry has none, probe
- * slug vendors in VENDOR_ORDER (first with ≥1 job wins), then — if still
- * unresolved and Workday coordinates are present/requested — probe Workday.
- * Returns either a resolved record or an unresolved record.
+ * Resolve one company. A live explicit Workday hint, then a live explicit
+ * `slug`, wins first. Otherwise an exact name match in the employer registry
+ * (employers/boards) is confirmed live; when the registry has none, probe slug
+ * vendors in VENDOR_ORDER (first with ≥1 job wins), then fall back to any
+ * Workday hint that did not resolve. Returns either a resolved record or an
+ * unresolved record.
  */
 export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, includeWorkday = true, boardsDir, allRegistrySystems = true } = {}) {
+  const triedVendors = [];
+  const emptyBoards = [];
+  const errors = [];
+  let registryAttempt = null;
+  let registryMatches = [];
+  let allRegistryMatches = [];
+
+  // Explicit input first: a valid Workday hint is probed before the registry,
+  // and a live hint is the operator's chosen board.
+  const coords = includeWorkday ? parseWorkdayHint(company) : null;
+  let workdayResult = null;
+  if (coords) {
+    const wd = await resolveWorkday(company, coords, ctx);
+    if (wd.resolved) return { resolved: { ...wd.resolved, source: 'hint', guessed: false, registryChecked: false } };
+    workdayResult = wd;
+  }
+
+  const { candidates, skipped, unsupported } = buildCandidateUrls(company, vendors);
+
+  const probeCandidates = async (list) => {
+    for (const candidate of list) {
+      triedVendors.push(candidate.vendor);
+      const result = await probeVendor(company, candidate, ctx);
+      if (result.status === 'match') return { candidate, result };
+      if (result.status === 'empty' && emptyProbeProvesNothing(candidate.careers_url)) {
+        // SmartRecruiters' public postings API answers 200 with totalFound:0
+        // for ANY slug, including one that does not exist — unlike every other
+        // probed vendor, "empty" here establishes nothing. Counting it in
+        // emptyBoards let a single phantom hit outrank a real "not found"
+        // verdict from every other vendor, since emptyBoards is checked first
+        // in the reason ladder below: an unmatched company name would read as
+        // "board(s) found but currently list 0 jobs — re-run later", advising
+        // a retry that can never produce a different answer (#4179). Silently
+        // excluded from both emptyBoards and errors[] — the vendor still shows
+        // up in triedVendors, it just contributes no verdict either way. The
+        // accepted cost: a genuinely existing SmartRecruiters board with zero
+        // OPEN postings right now also reads as "not found" instead of "found,
+        // empty" — cheaper than every unmatched name reading as "found".
+      } else if (result.status === 'empty') {
+        emptyBoards.push({ vendor: candidate.vendor, careers_url: candidate.careers_url });
+      } else {
+        /** @type {any} */
+        const entry = { vendor: candidate.vendor, error: result.error };
+        if (Number.isInteger(result.httpStatus)) entry.httpStatus = result.httpStatus;
+        if (result.refusedRedirect) entry.refusedRedirect = true;
+        if (isDefinitiveAbsence(result)) entry.definitive = true;
+        errors.push(entry);
+      }
+    }
+    return null;
+  };
+
+  const resolvedGuess = (match, registryChecked) => {
+    const { candidate, result } = match;
+    const cfg = VENDORS[candidate.vendor];
+    /** @type {any} */
+    const resolved = {
+      name: company.name,
+      vendor: cfg.id,
+      slug: candidate.slug,
+      careers_url: candidate.careers_url,
+      jobCount: result.jobCount,
+      source: 'guess',
+      guessed: true,
+      registryChecked,
+    };
+    // A registry board that matched the name but could not be confirmed: the
+    // board below is still a guess, yet "not in the employer registry" would
+    // be false about this company, so record what that board answered.
+    if (registryAttempt) resolved.registryBoard = registryBoardReport(registryAttempt.board, registryAttempt.result);
+    else if (registryMatches.length === 0 && allRegistryMatches.length) {
+      resolved.registryOutsideProbed = allRegistryMatches.map((b) => b.careers_url);
+    }
+    if (cfg.api) resolved.api = cfg.api(candidate.slug);
+    return resolved;
+  };
+
+  // An explicit slug is the operator's chosen board too: probe it before the
+  // registry can resolve or reject name matches.
+  const explicitSlug = typeof company.slug === 'string' && company.slug.trim() !== '';
+  if (explicitSlug) {
+    const explicitMatch = await probeCandidates(candidates);
+    if (explicitMatch) return { resolved: resolvedGuess(explicitMatch, false) };
+  }
+
   // 1. The registry first: an exact whole-name match that is live is the board,
   // no guessing needed. Several matches are listed, never chosen. When the run
   // restricts vendors (--vendors), only registry boards on a probed system are
   // candidates, so a restricted run never probes a system it was told to skip.
-  const allRegistryMatches = registryBoards(company.name, boardsDir ? { boardsDir } : {});
+  allRegistryMatches = registryBoards(company.name, boardsDir ? { boardsDir } : {});
   const allowedAts = new Set(vendors.map((v) => VENDORS[v]?.id).filter(Boolean));
   if (includeWorkday) allowedAts.add('workday');
   // includeWorkday: false means no Workday probe at all — the registry included.
   // allRegistrySystems only widens the match to the other systems a restricted
   // --vendors run would skip; it does not re-enable Workday.
-  const registryMatches = allRegistryMatches.filter((b) =>
+  registryMatches = allRegistryMatches.filter((b) =>
     (allRegistrySystems || allowedAts.has(b.ats)) && (includeWorkday || b.ats !== 'workday'));
-  let registryAttempt = null;
   if (registryMatches.length > 1) {
     const checked = await Promise.all(registryMatches.map(async (board) => {
       const result = await probeRegistryBoard(company, board, ctx);
@@ -939,61 +1035,9 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
     registryAttempt = { board, result };
   }
 
-  const { candidates, skipped, unsupported } = buildCandidateUrls(company, vendors);
-  const triedVendors = [];
-  const emptyBoards = [];
-  const errors = [];
-
-  for (const candidate of candidates) {
-    triedVendors.push(candidate.vendor);
-    const result = await probeVendor(company, candidate, ctx);
-    if (result.status === 'match') {
-      const cfg = VENDORS[candidate.vendor];
-      /** @type {any} */
-      const resolved = {
-        name: company.name,
-        vendor: cfg.id,
-        slug: candidate.slug,
-        careers_url: candidate.careers_url,
-        jobCount: result.jobCount,
-        source: 'guess',
-        guessed: true,
-        registryChecked: true,
-      };
-      // A registry board that matched the name but could not be confirmed: the
-      // board below is still a guess, yet "not in the employer registry" would
-      // be false about this company, so record what that board answered.
-      if (registryAttempt) resolved.registryBoard = registryBoardReport(registryAttempt.board, registryAttempt.result);
-      else if (registryMatches.length === 0 && allRegistryMatches.length) {
-        resolved.registryOutsideProbed = allRegistryMatches.map((b) => b.careers_url);
-      }
-      if (cfg.api) resolved.api = cfg.api(candidate.slug);
-      return { resolved };
-    }
-    if (result.status === 'empty' && emptyProbeProvesNothing(candidate.careers_url)) {
-      // SmartRecruiters' public postings API answers 200 with totalFound:0
-      // for ANY slug, including one that does not exist — unlike every other
-      // probed vendor, "empty" here establishes nothing. Counting it in
-      // emptyBoards let a single phantom hit outrank a real "not found"
-      // verdict from every other vendor, since emptyBoards is checked first
-      // in the reason ladder below: an unmatched company name would read as
-      // "board(s) found but currently list 0 jobs — re-run later", advising
-      // a retry that can never produce a different answer (#4179). Silently
-      // excluded from both emptyBoards and errors[] — the vendor still shows
-      // up in triedVendors, it just contributes no verdict either way. The
-      // accepted cost: a genuinely existing SmartRecruiters board with zero
-      // OPEN postings right now also reads as "not found" instead of "found,
-      // empty" — cheaper than every unmatched name reading as "found".
-    } else if (result.status === 'empty') {
-      emptyBoards.push({ vendor: candidate.vendor, careers_url: candidate.careers_url });
-    } else {
-      /** @type {any} */
-      const entry = { vendor: candidate.vendor, error: result.error };
-      if (Number.isInteger(result.httpStatus)) entry.httpStatus = result.httpStatus;
-      if (result.refusedRedirect) entry.refusedRedirect = true;
-      if (isDefinitiveAbsence(result)) entry.definitive = true;
-      errors.push(entry);
-    }
+  if (!explicitSlug) {
+    const guessed = await probeCandidates(candidates);
+    if (guessed) return { resolved: resolvedGuess(guessed, true) };
   }
 
   // A registry board that did not confirm live still counts as a board seen:
@@ -1014,13 +1058,11 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
     }
   }
 
-  // Workday: only when a coordinate hint is present (a name alone can't resolve
-  // a Workday site). Confirmed live via the real workday provider.
-  const coords = includeWorkday ? parseWorkdayHint(company) : null;
-  if (coords) {
+  // Workday was probed first when a hint was present; report any failed or
+  // empty answer alongside the rest.
+  if (workdayResult) {
     triedVendors.push('workday');
-    const wd = await resolveWorkday(company, coords, ctx);
-    if (wd.resolved) return { resolved: { ...wd.resolved, source: 'hint', guessed: false, registryChecked: true } };
+    const wd = workdayResult;
     if (wd.status === 'empty') {
       // Use the host resolveWorkday actually confirmed empty, not always wd1.
       emptyBoards.push({ vendor: 'workday', careers_url: wd.careers_url });
@@ -1445,9 +1487,9 @@ function parseArgs(argv) {
   };
 
   // --vendors accepts the slug vendors (gh/ashby/lever) plus `workday` as a
-  // toggle. Workday only fires when a company carries a coordinate hint; listing
-  // it here alongside slug vendors lets a user scope a run to Workday alone
-  // (--vendors workday) or drop it (--vendors gh,ashby,lever).
+  // toggle. Workday resolves from a live exact registry-name match or a
+  // coordinate hint; listing it here alongside slug vendors lets a user scope a
+  // run to Workday alone (--vendors workday) or drop it (--vendors gh,ashby,lever).
   const vendorsArg = valueOf('--vendors');
   const requested = vendorsArg
     ? vendorsArg.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
