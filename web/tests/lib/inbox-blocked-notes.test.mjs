@@ -113,3 +113,16 @@ test("a blocked row with the ASCII `--` note separator parses its clean URL and 
   assert.equal(row.url, "https://private.url/job");
   assert.equal(row.note, "Error: login required");
 });
+
+test("an ASCII `--` inside an ordinary open row field stays in that field", () => {
+  const [row] = parseInbox("- [ ] https://example.com/a | Acme | Engineer | Remote -- US only\n");
+  assert.equal(row.location, "Remote -- US only");
+  assert.equal(row.note, undefined);
+});
+
+test("a processed row still splits its ASCII `--` note", () => {
+  const [row] = parseInbox("- [x] https://example.com/b | Acme | Engineer | Remote -- skipped: closed\n");
+  assert.equal(row.done, true);
+  assert.equal(row.location, "Remote");
+  assert.equal(row.note, "skipped: closed");
+});

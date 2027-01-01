@@ -305,3 +305,12 @@ test("Skip and Undo accept the ASCII `--` note modes/es/pipeline.md writes on a 
   assert.equal(undone.ok, true);
   assert.equal(undone.text, text);
 });
+
+test("Undo of a legacy unnoted [X] row restores [ ], not [!]", () => {
+  const row = `- [X] ${BLOCKED} | Acme | Engineer`;
+  const text = ["## Pending", "", row, ""].join("\n");
+  const undone = applyInboxSkip(text, BLOCKED, false);
+  assert.equal(undone.ok, true);
+  assert.equal(undone.changed, 1);
+  assert.equal(undone.text, ["## Pending", "", `- [ ] ${BLOCKED} | Acme | Engineer`, ""].join("\n"));
+});

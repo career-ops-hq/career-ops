@@ -29,10 +29,17 @@ const MAX_URL_LEN = 2048;
 // `!` is the blocked row kept in Pending (`- [!] {url} — JD unavailable; …`).
 const CHECKBOX_LINE = /^(\s*-\s*)\[([ xX!])\](.*)$/;
 
-/** A trailing note on one cell: what comes after the spaced em dash or the
- *  ASCII `--` (modes/es/pipeline.md writes that form) is the note, as the web
- *  inbox reader splits it (#9162). */
-const TRAILING_NOTE = /^(.*?)\s+(?:—|--)\s+(.+)$/;
+/** A trailing note on one cell: what comes after the spaced em dash is the
+ *  note, as the web inbox reader splits it (#9162). */
+const TRAILING_NOTE = /^(.*?)\s+—\s+(.+)$/;
+
+/** The spaced ASCII `--` note separator that modes/es and modes/ko pipeline
+ *  docs write on blocked and finished rows. */
+const ASCII_TRAILING_NOTE = /^(.*?)\s+--\s+(.+)$/;
+
+/** The scan keeps a row whose JD was unreadable, or is on hold, `- [ ]` on
+ *  purpose (modes/pipeline.md) with this note; such a row is not blocked. */
+const SCAN_HOLD_NOTE = /^(?:unreadable|needs_confirmation):/i;
 
 /** What a row points at: a posting URL, or a `local:jds/…` reference. */
 const ROW_TARGET = /^(?:https?:\/\/|local:\S)/i;
@@ -102,11 +109,33 @@ export function inboxRowTarget(raw) {
   return postingUrl(raw) ?? jdReference(raw);
 }
 
-/** A cell's text without the reader's trailing ` — note`. */
-function noteFree(cell) {
+/** A cell's text without the reader's trailing note. The ASCII `--` form is
+ *  only read on blocked and finished rows, where the reader splits it too. */
+function noteFree(cell, allowAscii = true) {
   const text = String(cell ?? "").trim();
-  const split = text.match(TRAILING_NOTE);
+  const split = text.match(TRAILING_NOTE)
+    ?? (allowAscii ? text.match(ASCII_TRAILING_NOTE) : null);
   return split ? split[1].trim() : text;
+}
+
+/**
+ * Whether a checked `[X]` row carries the trailing note the reader shows on a
+ * blocked or finished row. Skip records a blocked `[!]` row as `[X]`, but an
+ * older `[X]` row with no note is an ordinary checked row
+ * (`dashboard/internal/data/pending_test.go`), not proof of a blocked row.
+ *
+ * @param {string} rest text after the checkbox
+ * @returns {boolean}
+ */
+function hasBlockedNote(rest) {
+  const cells = rest.split("|").map((s) => s.trim());
+  const last = cells.length - 1;
+  const label = cells[last]?.match(LABELED_SEGMENT);
+  if (label && (label[1].toLowerCase() === "rank" || label[1].toLowerCase() === "note")) return false;
+  const split = cells[last].match(TRAILING_NOTE) ?? cells[last].match(ASCII_TRAILING_NOTE);
+  if (!split) return false;
+  const note = split[2].trim();
+  return Boolean(note) && !SCAN_HOLD_NOTE.test(note);
 }
 
 /**
@@ -154,7 +183,8 @@ function candidateLines(lines) {
  * Check or uncheck Pending rows whose job URL equals `url`: Skip writes `[x]`
  * on an open `[ ]` row and `[X]` on a blocked `[!]` row (so Undo can tell what
  * it was), leaving an already-checked row alone; Undo writes `[ ]` back, or
- * `[!]` when the skipped row was `[X]`. The URL is the row's first cell
+ * `[!]` when the skipped row was a noted `[X]`. A legacy unnoted `[X]` row is
+ * an ordinary checked row and undoes to `[ ]`. The URL is the row's first cell
  * without the reader's trailing note (` — note` or ` -- note`).
  * scan.mjs stores `[`, `]` and `\` in a URL with a backslash in front; both
  * the posting's own URL and the cell as stored match.
@@ -183,7 +213,7 @@ export function applyInboxSkip(text, url, done) {
   // or a URL copied out of pipeline.md).
   const rowTarget = (line) => {
     const m = line.match(CHECKBOX_LINE);
-    return m && inboxRowTarget(noteFree(unescapeMarkdownField(m[3].split("|")[0])));
+    return m && inboxRowTarget(noteFree(unescapeMarkdownField(m[3].split("|")[0]), m[2] !== " "));
   };
   const target = lines.some((line, i) => candidate[i] && rowTarget(line) === parsed)
     ? parsed
@@ -200,8 +230,11 @@ export function applyInboxSkip(text, url, done) {
     matched += 1;
     const currentlyDone = m[2].toLowerCase() === "x";
     if (currentlyDone === done) continue;
-    // The skipped checkbox remembers what it was: `[X]` was blocked `[!]`.
-    const want = done ? (m[2] === "!" ? "X" : "x") : (m[2] === "X" ? "!" : " ");
+    // Skip records a blocked `[!]` row as `[X]`; an unnoted `[X]` row is a
+    // legacy checked row, not a skipped blocked one, so Undo restores `[ ]`.
+    const want = done
+      ? (m[2] === "!" ? "X" : "x")
+      : (m[2] === "X" && hasBlockedNote(rest) ? "!" : " ");
     parts[lineOffsets[i]] = `${m[1]}[${want}]${rest}`;
     changed += 1;
   }
