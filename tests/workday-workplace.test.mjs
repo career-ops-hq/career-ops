@@ -20,19 +20,21 @@ test('Workday remoteType reaches workplaceType', () => {
     posting('Support Analyst', 'Support-Analyst_R1003', 'On-site'),
     posting('Staff Engineer', 'Staff-Engineer_R1004', 'Fully Remote'),
     posting('Recruiter', 'Recruiter_R1005'),
+    posting('Program Manager', 'Program-Manager_R1006', 'Partially Remote'),
   ] }, entry);
-  assert.deepEqual(jobs.map((j) => j.workplaceType), ['remote', 'hybrid', 'onsite', 'remote', undefined]);
+  assert.deepEqual(jobs.map((j) => j.workplaceType), ['remote', 'hybrid', 'onsite', 'remote', undefined, 'hybrid']);
   assert.deepEqual(jobs.map((j) => j.location), [
     'Austin, TX',
     'Austin, TX',
     'Austin, TX',
     'Austin, TX \u00b7 Remote',
     'Austin, TX',
+    'Austin, TX',
   ]);
   const remoteOnly = buildWorkplaceFilter({ allow: ['remote'] });
   const strict = buildWorkplaceFilter({ allow: ['remote', 'hybrid'], include_unknown: false });
-  assert.deepEqual(jobs.map((j) => remoteOnly(j.workplaceType)), [true, false, false, true, true]);
-  assert.deepEqual(jobs.map((j) => strict(j.workplaceType)), [true, true, false, true, false]);
+  assert.deepEqual(jobs.map((j) => remoteOnly(j.workplaceType)), [true, false, false, true, true, false]);
+  assert.deepEqual(jobs.map((j) => strict(j.workplaceType)), [true, true, false, true, false, true]);
 });
 
 test('Workday leaves workplaceType unset when remoteType is absent or unknown', () => {
@@ -40,4 +42,11 @@ test('Workday leaves workplaceType unset when remoteType is absent or unknown', 
     const job = parseWorkdayResponse({ jobPostings: [posting('Recruiter', 'Recruiter_R1005', rt)] }, entry)[0];
     assert.equal(Object.hasOwn(job, 'workplaceType'), false);
   }
+});
+
+
+test('Workday maps Partially Remote to hybrid', () => {
+  const job = parseWorkdayResponse({ jobPostings: [posting('Program Manager', 'Program-Manager_R1006', 'Partially Remote')] }, entry)[0];
+  assert.equal(job.workplaceType, 'hybrid');
+  assert.equal(job.location, 'Austin, TX');
 });
