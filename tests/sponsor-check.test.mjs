@@ -248,6 +248,50 @@ test('lookupSponsor: bracketed filler words count, and a ruled-out row stays a c
     [['Borel GB Limited', 'register-name-lacks-a-filler-word']]);
 });
 
+test('lookupSponsor: a legal form in front of a name is part of the name', () => {
+  const own = buildRegisterIndex(parseRegister([
+    'Organisation Name,Town/City,County,Type & Rating,Route',
+    'HAMPTON DATA SERVICES LTD,London,,Worker (A rating),Skilled Worker',
+    'Energy Institute,London,,Worker (A rating),Skilled Worker',
+    'Volvo Group UK Ltd,Warwick,,Worker (A rating),Skilled Worker',
+    'Ab Rogers Limited,London,,Worker (A rating),Skilled Worker',
+    'A.G. Barr PLC,Cumbernauld,,Worker (A rating),Skilled Worker',
+    'AB InBev UK Ltd,London,,Worker (A rating),Skilled Worker',
+    'KLA Corporation UK Limited,Newport,,Worker (A rating),Skilled Worker',
+    'Novo Nordisk Ltd,Gatwick,,Worker (A rating),Skilled Worker',
+    'Co-operative Bank PLC,Manchester,,Worker (A rating),Skilled Worker',
+    'SA Brain and Co Limited,Cardiff,,Worker (A rating),Skilled Worker',
+    'Brain Labs Digital Ltd,London,,Worker (A rating),Skilled Worker',
+  ].join('\n')).organisations);
+  // "AB Volvo" is the same employer, but nothing in the name sets it apart from
+  // "AB Concrete", so the row is offered instead of confirmed.
+  for (const [query, name, relation] of [
+    ['AS Hampton', 'HAMPTON DATA SERVICES LTD', 'register-name-lacks-a-filler-word'],
+    ['SAS Institute', 'Energy Institute', 'register-name-lacks-a-filler-word'],
+    ['AB Volvo', 'Volvo Group UK Ltd', 'register-name-lacks-a-filler-word'],
+    ['Rogers Corporation', 'Ab Rogers Limited', 'register-name-is-longer'],
+  ]) {
+    const r = lookupSponsor(own, query);
+    assert.equal(r.verdict, 'ambiguous', query);
+    assert.deepEqual(r.organisations, [], query);
+    assert.equal(r.candidates.find((c) => c.name === name)?.relation, relation, query);
+  }
+  // The same letters on both sides, or a legal form that follows the name.
+  for (const [query, name] of [
+    ['AG Barr Limited', 'A.G. Barr PLC'],
+    ['AB InBev', 'AB InBev UK Ltd'],
+    ['KLA', 'KLA Corporation UK Limited'],
+    ['Novo Nordisk A/S', 'Novo Nordisk Ltd'],
+    ['The Co-operative Bank', 'Co-operative Bank PLC'],
+  ]) {
+    const r = lookupSponsor(own, query);
+    assert.equal(r.verdict, 'licensed', query);
+    assert.equal(r.organisations[0].name, name, query);
+  }
+  // Two rows stay a tie: without "SA Brain" the other one would be the answer.
+  assert.equal(lookupSponsor(own, 'Brain & Co Ltd').verdict, 'ambiguous');
+});
+
 test('lookupSponsor jurisdiction tier: "UK" cannot discriminate inside a UK register', () => {
   const r = lookupSponsor(index, 'Zephyr Analytics');
   assert.equal(r.verdict, 'licensed');
