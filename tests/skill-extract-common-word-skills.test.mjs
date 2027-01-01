@@ -129,3 +129,27 @@ test('optional or required wording after the name still counts as the skill', ()
     assert.deepEqual([...extractSkills(text)].filter((s) => AMBIGUOUS.includes(s)), [], text);
   }
 });
+
+test('clear phrases still count across a soft line break', () => {
+  const cases = [
+    ['Experience with ruby on\nrails development', 'Rails'],
+    ['Experience with apache\nspark clusters', 'Spark'],
+    ['Experience with spring\nboot', 'Spring'],
+    ['ruby on\r\nrails', 'Rails'],
+    ['ruby on \nrails', 'Rails'],
+    ['swift\nlanguage preferred', 'Swift'],
+  ];
+  for (const [text, skill] of cases) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
+  assert.equal(extractSkills('ruby on\n\nrails development').has('Rails'), false);
+  assert.equal(extractSkills('apache\n\nspark clusters').has('Spark'), false);
+  assert.equal(extractSkills('We use spring\n\nboot app').has('Spring'), false);
+  assert.equal(extractSkills('Trust\nlanguage experts').has('Rust'), false);
+  assert.equal(extractSkills('offspring\nframework').has('Spring'), false);
+});
+
+test('classifySkillGaps sees a wrapped phrase in the CV text', () => {
+  const result = classifySkillGaps(['Rails'], '# Experience\nExperience with ruby on\nrails development');
+  assert.deepEqual(result.gap, []);
+  const control = classifySkillGaps(['Rails'], '# Experience\nExperience with Ruby on Rails development');
+  assert.deepEqual(control.gap, []);
+});

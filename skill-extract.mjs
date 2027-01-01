@@ -365,15 +365,18 @@ const AMBIGUOUS_SKILL_NAMES = new Set(['rails', 'swift', 'rust', 'scala', 'spark
 // skill fits ("ruby on rails", "apache spark", "swift language", "spring
 // boot"). These count in any case, the way the token list would have. Word
 // boundaries keep them from firing inside another word ("Trust language",
-// "offspring framework").
+// "offspring framework"). A posting wraps at the column edge, so the words
+// of a pair also match across a single line break between them; a blank
+// line still separates two blocks and is not a match.
+const PHRASE_GAP = String.raw`(?:[ \t]+|[ \t]*(?:\r\n|[\r\n\u2028\u2029])[ \t]*)`;
 const AMBIGUOUS_SKILL_PHRASES = [
-  [/(?<!\w)ruby[ \t]+on[ \t]+rails(?!\w)/gi, 'Rails'],
-  [/(?<!\w)apache[ \t]+spark(?!\w)/gi, 'Spark'],
-  [/(?<!\w)spring[ \t]+boot(?!\w)/gi, 'Spring'],
-  [/(?<!\w)spring[ \t]+framework(?!\w)/gi, 'Spring'],
-  [/(?<!\w)swift[ \t]+language(?!\w)/gi, 'Swift'],
-  [/(?<!\w)rust[ \t]+language(?!\w)/gi, 'Rust'],
-  [/(?<!\w)scala[ \t]+language(?!\w)/gi, 'Scala'],
+  [new RegExp(String.raw`(?<!\w)ruby${PHRASE_GAP}on${PHRASE_GAP}rails(?!\w)`, 'gi'), 'Rails'],
+  [new RegExp(String.raw`(?<!\w)apache${PHRASE_GAP}spark(?!\w)`, 'gi'), 'Spark'],
+  [new RegExp(String.raw`(?<!\w)spring${PHRASE_GAP}boot(?!\w)`, 'gi'), 'Spring'],
+  [new RegExp(String.raw`(?<!\w)spring${PHRASE_GAP}framework(?!\w)`, 'gi'), 'Spring'],
+  [new RegExp(String.raw`(?<!\w)swift${PHRASE_GAP}language(?!\w)`, 'gi'), 'Swift'],
+  [new RegExp(String.raw`(?<!\w)rust${PHRASE_GAP}language(?!\w)`, 'gi'), 'Rust'],
+  [new RegExp(String.raw`(?<!\w)scala${PHRASE_GAP}language(?!\w)`, 'gi'), 'Scala'],
 ];
 
 // Where grammar capitalizes the first word of a sentence or list item, the
