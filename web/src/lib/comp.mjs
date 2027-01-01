@@ -594,20 +594,31 @@ const REGION_CODES = new Set(
   ("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC " +
     "AB BC MB NB NL NS NT NU ON PE QC SK YT").split(" "),
 );
+// Region codes that are also common title/industry abbreviations: PE (private
+// equity), QC (quality control), OR (operating room). A "City, CODE" pair
+// with one of these is only a location when the row's location names that city.
+const AMBIGUOUS_REGION_CODES = new Set(["PE", "QC", "OR"]);
 const isLocationPart = (p) => LOCATION_WORD_RE.test(p) || STATE_RE.test(p);
-const isCityStatePair = (part, next) =>
-  next != null && REGION_CODES.has(next.trim()) && /[a-z]/.test(part) && CITY_PART_RE.test(part.trim());
+const isCityStatePair = (part, next, location) => {
+  if (next == null) return false;
+  const code = next.trim();
+  if (!REGION_CODES.has(code) || !/[a-z]/.test(part) || !CITY_PART_RE.test(part.trim())) return false;
+  if (!AMBIGUOUS_REGION_CODES.has(code)) return true;
+  return typeof location === "string" && location.toLowerCase().includes(part.trim().toLowerCase());
+};
 
 /**
  * Role family for grouping: lower-case title without level words, a trailing
- * location/requisition part, or punctuation. "" when nothing is left.
+ * location/requisition part, or punctuation. "" when nothing is left. An ambiguous
+ * region code (PE, QC, OR) cuts as a City, CODE location only when the location
+ * names that city.
  */
-export function roleFamily(title) {
+export function roleFamily(title, location) {
   if (!title) return "";
   let t = String(title).replace(/\(.*?\)|\[.*?\]/g, " ");
   // "AML Analyst - Remote, Kuala Lumpur": drop a trailing location part only.
   const parts = t.split(/\s[-|–—]\s|,\s+/);
-  const cut = parts.findIndex((p, i) => i > 0 && (isLocationPart(p) || isCityStatePair(p, parts[i + 1])));
+  const cut = parts.findIndex((p, i) => i > 0 && (isLocationPart(p) || isCityStatePair(p, parts[i + 1], location)));
   t = (cut === -1 ? parts : parts.slice(0, cut)).join(" ").toLowerCase();
   t = t.replace(LEVEL_RE, " ").replace(/[^a-z0-9&/+ ]+/g, " ").replace(/\s+/g, " ").trim();
   return t;
@@ -622,7 +633,7 @@ export function locationLabel(loc) {
 function groupKey(row, groupBy) {
   if (groupBy === "company") return row.company || "";
   if (groupBy === "location") return locationLabel(row.location) || "";
-  return roleFamily(row.role) || (row.role ? String(row.role).toLowerCase() : "");
+  return roleFamily(row.role, row.location) || (row.role ? String(row.role).toLowerCase() : "");
 }
 
 /**
