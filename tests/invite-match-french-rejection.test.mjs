@@ -13,6 +13,8 @@ test('a French rejection is a strong rejection', () => {
     "Nous avons le regret de vous informer que votre candidature n'a pas été retenue.",
     'Malheureusement, nous ne donnerons pas suite à votre candidature.',
     'Nous avons décidé de poursuivre avec d’autres candidats.',
+    "Nous n'avons pas retenu votre candidature.",
+    "À cette date, votre profil n'a pas été retenu.",
     'Nous ne sommes pas en mesure de vous adresser une proposition d’embauche.',
   ]) {
     const { classification, phraseStrength, matchedPhrases } = classifyEmail(text);
@@ -31,6 +33,10 @@ test('a filled position alone is too weak to write a status', () => {
 test('a receipt, a condition or an invitation is no rejection', () => {
   for (const text of [
     'Nous avons bien reçu votre candidature.',
+    'Nous n’avons pas retenu de date pour notre entretien. Seriez-vous disponible jeudi ?',
+    "Nous n'avons pas encore retenu le créneau de votre entretien.",
+    "Nous n'avons pas retenu votre créneau. Seriez-vous disponible jeudi ?",
+    "La date proposée n'a pas été retenue. Seriez-vous disponible jeudi ?",
     'Sans réponse de notre part sous 15 jours, considérez que votre candidature n’a pas été retenue.',
     'Nous ne manquerons pas de donner suite à votre candidature.',
     'Nous avons le plaisir de vous inviter à un entretien.',
@@ -50,6 +56,7 @@ test('the company is read after "candidature chez"', () => {
     ["Merci pour votre candidature chez Acme et l'intérêt que vous portez à notre entreprise.", 'Acme'],
     ["Merci pour votre candidature chez Acme et pour l'intérêt porté.", 'Acme'],
     ['Votre candidature chez Acme que nous avons étudiée.', 'Acme'],
+    ['Votre candidature chez Acme pour Tous n’a pas été retenue.', 'Acme pour Tous'],
     ['Votre candidature chez Dupont et Fils est en cours.', 'Dupont et Fils'],
   ]) assert.equal(extractCompany(text), company, text);
   for (const text of ['Votre candidature chez nous a été étudiée.', 'Votre candidature est en cours.']) assert.equal(extractCompany(text), null, text);

@@ -448,10 +448,11 @@ const APPLICATION_COMPANY_PATTERNS = [
 // "Applying to Senior Data Engineer" names the role.
 const ROLE_NAME_END = /(?:^|\s)(?:role|position|engineer|developer|manager|analyst|scientist|designer|architect|consultant|specialist|coordinator|director|assistant|associate|intern|internship|administrator|technician|representative|officer|lead)$/i;
 // "Votre candidature chez Acme", "votre candidature au poste de comptable chez Acme a
-// été étudiée". The name ends where the French sentence goes on.
+// été étudiée". The name ends where the French sentence goes on: "Acme pour le poste",
+// not "Acme pour Tous".
 const FRENCH_APPLICATION_COMPANY = new RegExp(
   String.raw`\b[Cc]andidature\b[^\r\n.!?]{0,120}?[ \t](?:chez|au sein de)[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&'’ -]{1,60}?)`
-  + String.raw`(?:\.(?=\s|$)|[!?;:()\r\n]|,[ \t]+\p{Ll}|,?[ \t]+(?:n['’]|qu['’]|et[ \t]+l['’]|(?:et[ \t]+(?:nous|vous|votre|notre|je|le|la|les|pour)|que|au[ \t]+poste|en[ \t]+tant|pour|nous|vous|malheureusement|mais|ne|a|est|sera)(?!\p{L}))|$)`, 'u');
+  + String.raw`(?:\.(?=\s|$)|[!?;:()\r\n]|,[ \t]+\p{Ll}|,?[ \t]+(?:n['’]|qu['’]|et[ \t]+l['’]|(?:et[ \t]+(?:nous|vous|votre|notre|je|le|la|les|pour)|que|au[ \t]+poste|en[ \t]+tant|pour(?=[ \t]+\p{Ll})|nous|vous|malheureusement|mais|ne|a|est|sera)(?!\p{L}))|$)`, 'u');
 const COMPANY_LINE_PATTERNS = [
   /(?:^|\n)\s*company\s*[:\-]\s*(.+)/i,
   /interview(?:ing)?\s+(?:with|at)\s+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:[.,\n]|\s+(?:for|regarding|is|has|will|was)\s|$)/iu,
