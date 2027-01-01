@@ -732,7 +732,7 @@ export function lookupSponsor(index, company) {
   }
 
   const queryTokens = new Set(tokens.distinctive);
-  const candidates = [...candidateIds]
+  const describe = (ids) => ids
     .map((id) => ({
       ...index.organisations[id],
       // How many of the query's distinctive words this row actually shares.
@@ -761,6 +761,11 @@ export function lookupSponsor(index, company) {
     .sort((a, b) => b.sharedWords - a.sharedWords
       || a.name.length - b.name.length
       || a.name.localeCompare(b.name));
+  // A row that opens with the whole query comes before one that only shares its words.
+  const candidates = [
+    ...describe([...candidateIds].filter((id) => fullyLeadingIds.has(id))),
+    ...describe([...candidateIds].filter((id) => !fullyLeadingIds.has(id))),
+  ];
 
   return {
     ...base,
