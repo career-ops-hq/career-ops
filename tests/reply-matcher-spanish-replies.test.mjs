@@ -93,6 +93,9 @@ const NOT_A_REJECTION = {
   'a negation': [
     'Tu candidatura no ha sido descartada.',
     'Tu candidatura nunca ha sido descartada.',
+    'Jamás has sido descartado.',
+    'Jamás hemos descartado tu candidatura.',
+    'Jamás hemos decidido no continuar con tu candidatura.',
     'Tu candidatura para Backend tampoco ha sido rechazada.',
     'No hemos seleccionado a otro candidato.',
     'En ningún momento has sido descartado.',
@@ -218,4 +221,23 @@ test('a live invitation or offer in another language outranks a Spanish refusal'
   assert.equal(classify(`${refusal} We are pleased to offer you the junior role.`).type, 'Offer');
   assert.equal(classify(`${refusal} We will not invite you to interview.`).type, 'Rejected');
   assert.equal(classify(`${refusal}\n> We invite you to interview.`).type, 'Rejected');
+});
+
+test('a rejection or a receipt inside quotation marks is not the message', () => {
+  for (const [open, close] of [['«', '»'], ['“', '”'], ['"', '"'], ["'", "'"]]) {
+    for (const text of ['Lamentablemente, no has sido seleccionado. Gracias por tu tiempo.', 'Hola.\n\nNo has sido seleccionado.\n\nUn saludo.', 'Hemos recibido tu candidatura. Gracias.']) {
+      const body = `Ejemplo: ${open}${text}${close}`;
+      assert.equal(classify(body).type, 'Unknown', body);
+    }
+  }
+  assert.equal(classify('Tu candidatura para «Backend Developer» ha sido descartada.').type, 'Rejected');
+  // What a quotation offers still counts against a rejection.
+  assert.equal(classify('No has sido seleccionado. Mi jefa dice: «Te ofrecemos otro puesto».').type, 'Unknown');
+});
+
+test('a name in a receipt ends with its line', () => {
+  for (const body of ['Hola Ana,\n\nAdjunta tu CV.\n\nHemos recibido tu candidatura.', 'Hola Ana, Adjunta tu CV. Hemos recibido tu candidatura.', 'Hemos recibido tu candidatura.\nUn saludo,\nAna\nAdjunta tu CV.']) {
+    assert.equal(classify(body).type, 'Unknown', body);
+  }
+  assert.equal(classify('Hola Ana María,\n\nHemos recibido tu candidatura.\n\nUn saludo,\nMarta López').type, 'Auto-confirmation');
 });
