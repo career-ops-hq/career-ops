@@ -285,6 +285,19 @@ test('the session check sees an early match in a long log under pipefail', () =>
   assert.deepEqual(out.split('\n'), ['long.log:session', 'long.log:none', 'throttle.log:none', 'throttle.log:rate']);
 }));
 
+test('a real limit still counts in a log that holds bytes grep calls binary', () => fixture(({ dir, invoke }) => {
+  // grep -v holds back the lines of a log it takes for binary, unless told not to.
+  const limit = "You've hit your session limit · resets 3pm\n";
+  writeFileSync(join(dir, 'nul.log'), `worker\0output\n${limit}`);
+  writeFileSync(join(dir, 'latin1.log'), Buffer.concat([Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]), Buffer.from(limit)]));
+  writeFileSync(join(dir, 'throttle.log'), `worker\0output\n${THROTTLE}\n`);
+  const out = invoke(`${functions}
+    for f in nul.log latin1.log throttle.log; do
+      if is_session_limit_log "$f"; then echo "$f:session"; else echo "$f:none"; fi
+    done`);
+  assert.deepEqual(out.split('\n'), ['nul.log:session', 'latin1.log:session', 'throttle.log:none']);
+}));
+
 test('full runner resumes persisted retries and schedules paused rows only with --resume-paused', () => fixture(({ dir, invoke }) => {
   mkdirSync(join(dir, 'batch'));
   writeFileSync(join(dir, 'batch/batch-runner.sh'), source);

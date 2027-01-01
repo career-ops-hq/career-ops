@@ -1639,7 +1639,8 @@ is_rate_limit_log() {
 # mid-sentence matches none of these lines.
 # The server throttle's line says "not your usage limit", so it is left out
 # before the patterns run. Process substitution, not a pipe: under pipefail, an
-# early match by grep -q would let the writer's SIGPIPE fail the pipeline.
+# early match by grep -q would let the writer's SIGPIPE fail the pipeline. With
+# -a, a stray byte that makes the log look binary does not hide its lines.
 is_session_limit_log() {
   local log_file="$1"
   grep -Eiq \
@@ -1649,7 +1650,7 @@ is_session_limit_log() {
     -e '^Your org is out of usage' \
     -e '^(Fable|Haiku|Mythos|Opus|Sonnet)([^.!]|[0-9]\.[0-9]){0,20} requires usage credits' \
     -e 'uses usage credits, and the prompt to confirm' \
-    < <(grep -Eiv '^API Error: Server is temporarily limiting requests' "$log_file")
+    < <(grep -aEiv '^API Error: Server is temporarily limiting requests' "$log_file")
 }
 
 # Print a delay or "pause". Only standalone delta-seconds headers are trusted;
