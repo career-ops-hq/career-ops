@@ -110,6 +110,7 @@ test('fetch() maps the list payload and passes redirect: error on every request'
       url: 'https://secure6.saashr.com/ta/1234567.careers?ShowJob=11',
       company: 'Example Co',
       location: 'Remote - United States',
+      workplaceType: 'remote',
       listingIdentity: { ats_provider: 'ukg-ready', board_slug: '1234567', posting_id: '11' },
     },
     {

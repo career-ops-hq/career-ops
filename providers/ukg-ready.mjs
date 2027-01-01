@@ -7,6 +7,7 @@ import { htmlToText } from './_html-to-text.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { identityId } from './_ids.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // UKG Ready (formerly Kronos Workforce Ready, host `secureN.saashr.com`)
 // careers sites. The page `https://secureN.saashr.com/ta/{company}.careers` is a
@@ -120,6 +121,7 @@ export function parseRequisitions(json, board, companyName) {
         url: `${board.origin}/ta/${board.company}.careers?ShowJob=${id}`,
         company: companyName,
         location: display || placeName(row.location),
+        ...workplaceField(row.is_remote_job === true ? 'remote' : undefined),
         ...(posting ? { listingIdentity: { ats_provider: 'ukg-ready', board_slug: board.company, posting_id: posting } } : {}),
       },
     });
