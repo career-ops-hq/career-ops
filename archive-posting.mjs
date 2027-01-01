@@ -585,18 +585,25 @@ async function main() {
 
   if (dryRun) {
     // Dry-run: no browser needed — use URL-based detection only
+    const previewed = new Set();
     for (const { url, company, role } of targets) {
       const urlCompany = extractCompanyFromUrl(url);
       const resolvedCompany = overrideCompany || company || urlCompany || 'unknown';
       const resolvedRole = overrideRole || role || 'job';
-      const filename = captureFilename(resolvedCompany, resolvedRole, url);
-      const reference = `local:jds/${filename}`;
+      const baseFilename = captureFilename(resolvedCompany, resolvedRole, url);
+      // Mirror the real run's collision rule (-2, -3, …) against what is on disk
+      // so the preview names the same file the archive would actually write.
+      let filename = baseFilename;
+      for (let attempt = 1; previewed.has(filename) || existsSync(join(JDS_DIR, filename)); attempt++) {
+        filename = baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`);
+      }
+      previewed.add(filename);
       console.log(`\n🔗  ${url}`);
       console.log(`   Company: ${resolvedCompany}`);
       console.log(`   Role:    ${resolvedRole}`);
       console.log(`   Output:  jds/${filename}`);
       console.log('   (dry-run — not saved)');
-      results.push({ url, filename, reference, skipped: true });
+      results.push({ url, filename, skipped: true });
     }
   } else {
     // Sequential — project convention: never Playwright in parallel.
@@ -632,8 +639,18 @@ async function main() {
     console.log(`  Archived: ${saved} saved  ${failed} failed`);
   }
 
-  const references = results.filter(r => r.reference);
-  if (references.length > 0) {
+  const references = results.filter(r => r.reference && !r.skipped);
+  if (dryRun) {
+    // Nothing was written, so these are only what the references would be —
+    // never print them under the paste-ready heading.
+    const wouldBe = results.filter(r => r.skipped && r.filename).map(r => `local:jds/${r.filename}`);
+    if (wouldBe.length > 0) {
+      console.log('\n  Would-be references (dry-run — nothing was saved):');
+      for (const ref of wouldBe) {
+        console.log(`    ${ref}`);
+      }
+    }
+  } else if (references.length > 0) {
     console.log('\n  References (paste into pipeline.md or a report header):');
     for (const r of references) {
       console.log(`    ${r.reference}`);
