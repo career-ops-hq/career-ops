@@ -20,6 +20,7 @@
 
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { fetchJsonWithRetry } from './_http.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const FEED_BASE = 'https://www.getmanfred.com/api/v2/public/offers';
 // The full catalogue in one response runs ~2.3MB and takes 8-9.6s to arrive
@@ -141,6 +142,23 @@ export function resolveLocation(offer) {
 }
 
 /**
+ * Work model from the feed's remotePercentage: 100 is remote, above 0 hybrid
+ * and 0 on-site (the same split resolveLocation renders). A missing or
+ * non-numeric value stays undefined so the posting remains unknown.
+ * @param {any} offer
+ * @returns {'remote' | 'hybrid' | 'onsite' | undefined}
+ */
+function workplaceFromRemotePercentage(offer) {
+  const raw = offer?.remotePercentage;
+  if (raw === null || raw === undefined || raw === '') return undefined;
+  const remote = Number(raw);
+  if (!Number.isFinite(remote)) return undefined;
+  if (remote >= 100) return 'remote';
+  if (remote > 0) return 'hybrid';
+  return 'onsite';
+}
+
+/**
  * Normalize a single offer. Exported for tests.
  *
  * Field mapping → the normalized Job shape:
@@ -160,7 +178,7 @@ export function resolveLocation(offer) {
  *
  * @param {any} offer
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, salary?: {min:number,max:number,currency:string} } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', salary?: {min:number,max:number,currency:string} } | null}
  */
 export function normalizeManfredOffer(offer, fallbackCompany) {
   if (!offer || typeof offer !== 'object') return null;
@@ -183,8 +201,8 @@ export function normalizeManfredOffer(offer, fallbackCompany) {
       ? offer.company.name.trim()
       : fallbackCompany || 'getManfred';
 
-  /** @type {{ title: string, url: string, company: string, location: string, salary?: {min:number,max:number,currency:string} }} */
-  const job = { title, url, company, location: resolveLocation(offer) };
+  /** @type {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', salary?: {min:number,max:number,currency:string} }} */
+  const job = { title, url, company, location: resolveLocation(offer), ...workplaceField(workplaceFromRemotePercentage(offer)) };
   const salary = parseCompensation(offer);
   if (salary) job.salary = salary;
   return job;
