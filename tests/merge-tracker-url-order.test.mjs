@@ -349,6 +349,31 @@ test('two keyless evaluations still complete one row', async () => {
 const WIDE_HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL | Follow-up |';
 const WIDE_SEP = '|---|---|---|---|---|---|---|---|---|---|---|';
 
+for (const [label, groups] of [
+  ['U then K', (keyless, keyed) => [[keyless], [keyed]]],
+  ['K then U', (keyless, keyed) => [[keyed], [keyless]]],
+]) {
+  test(`a keyed requisition keeps a keyless evaluation apart (${label})`, async () => {
+    const env = makeRoot();
+    try {
+      const keyless = evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' });
+      const keyed = evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3 Req: AAA111' });
+      await mergeAll(env, groups(keyless, keyed));
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+      const keyedRow = rows.find((r) => r.includes('003-acme-2026-12-03.md'));
+      const keylessRow = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+      assert.ok(keyedRow, `the keyed row is missing:\n${rows.join('\n')}`);
+      assert.ok(keylessRow, `the keyless row is missing:\n${rows.join('\n')}`);
+      assert.equal(urlOf(keyedRow), KEYED_URL, `the keyed row lost its URL: ${keyedRow}`);
+      assert.ok(keyedRow.includes('AAA111'), `the keyed row lost its requisition: ${keyedRow}`);
+      assert.ok(!/https?:\/\//.test(keylessRow), `the keyless row gained a URL: ${keylessRow}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
 for (const order of ['K1, U2, K3', 'K3, U2, K1']) {
   test(`a requisition conflict with the refreshed survivor keeps the keyless row (${order})`, async () => {
     const env = makeRoot();
@@ -706,6 +731,56 @@ for (const layout of ['data', 'root']) {
     });
   }
 }
+
+test('a redirected follow-up pin protects its effective owner', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]]]);
+    const keylessRow = rowsOf(env.tracker).find((r) => r.includes(evals[2].file));
+    assert.ok(keylessRow, `the keyless row is on the tracker:\n${readFileSync(env.tracker, 'utf8')}`);
+    const keylessNum = Number(cellsOf(keylessRow)[1]);
+    writeFileSync(join(env.root, 'data', 'follow-ups.md'),
+      `- moved #9 \u2192 #${keylessNum} (2026-12-02)\n- next #9 2026-12-09 (set 2026-12-02)\n`);
+    await mergeAll(env, [[evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    assert.ok(rows.some((r) => r.includes(evals[2].file)), `the keyless row with its redirected pin was removed:\n${rows.join('\n')}`);
+    assert.ok(rows.some((r) => r.includes(evals[3].file)), `the keyed row is missing:\n${rows.join('\n')}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('a keyless row with status history is kept when the keyed row is re-evaluated', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]]]);
+    const keylessRow = rowsOf(env.tracker).find((r) => r.includes(evals[2].file));
+    assert.ok(keylessRow, `the keyless row is on the tracker:\n${readFileSync(env.tracker, 'utf8')}`);
+    const keylessNum = Number(cellsOf(keylessRow)[1]);
+    writeFileSync(join(env.root, 'data', 'status-log.tsv'),
+      `${keylessNum}\t2026-12-02\tApplied\tEvaluated\tset-status\t\n`);
+    await mergeAll(env, [[evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    assert.ok(rows.some((r) => r.includes(evals[2].file)), `the keyless row with status history was removed:\n${rows.join('\n')}`);
+    assert.ok(rows.some((r) => r.includes(evals[3].file)), `the keyed row is missing:\n${rows.join('\n')}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
 
 test('a keyless row with a tracker-adjacent follow-up is kept (root layout)', async () => {
   const env = makeRoot(HEADER, SEP, 'root');

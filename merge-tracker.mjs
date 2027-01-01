@@ -2585,6 +2585,11 @@ export async function mergeTracker(options = {}) {
           // arrival may not fold into a keyed row whose reference differs.
           const candJdRef = jdReferenceNote(cand.notes);
           if ((additionJdRef || candJdRef) && additionJdRef !== candJdRef) return true;
+          // Requisition evidence must also match in both one-sided-URL
+          // directions: a keyed row carrying Req: AAA111 cannot accept a
+          // keyless row that omits it when the reverse order blocks the keyed one.
+          const candReqNum = extractReqNumber(cand.notes);
+          if ((additionReqNum || candReqNum) && additionReqNum !== candReqNum) return true;
           const addDay = String(addition.date ?? '').trim();
           const rowDay = String(cand.date ?? '').trim();
           if (ISO_DAY_RE.test(addDay) && ISO_DAY_RE.test(rowDay)) {
@@ -3355,7 +3360,7 @@ export async function mergeTracker(options = {}) {
             // salary observations, active-interviews references) is kept: deleting
             // it would leave those records pointing at a tracker number that no
             // longer exists.
-            const [{ parseFollowups, parseNextOverrides, parseClearedDirectives }, { interviewsPath, countTrackerRefs }, { observationsPath, normalizeId }] = await Promise.all([
+            const [{ parseFollowups, parseNextOverrides, parseClearedDirectives, parseRedirects, resolveRedirect }, { interviewsPath, countTrackerRefs }, { observationsPath, normalizeId }] = await Promise.all([
               import('./followup-cadence.mjs'),
               import('./tracker-sync-check.mjs'),
               import('./salary-gap.mjs'),
@@ -3383,17 +3388,21 @@ export async function mergeTracker(options = {}) {
               join(dirname(APPS_FILE), 'follow-ups.md'),
             ].filter(Boolean).map(p => resolve(p)))];
             const followups = followupPaths.map(readIfExists).join('\n');
+            const redirects = parseRedirects(followups);
+            const liveNums = new Set(existingApps.map(app => app.num));
             const followupNums = new Set([
               ...parseFollowups(followups).map(entry => entry.appNum),
               ...parseNextOverrides(followups).keys(),
               ...parseClearedDirectives(followups).keys(),
-            ]);
+            ].map(num => resolveRedirect(num, redirects, liveNums)));
             const salaryNums = new Set(readIfExists(observationsPath(workspaceRoot))
               .split(/\r?\n/).filter(line => line.trim() && !line.trim().startsWith('#'))
               .map(line => normalizeId(line.split('\t')[0])).filter(key => /^\d+$/.test(key)));
+            const statusLogNums = new Set(readIfExists(join(dirname(APPS_FILE), 'status-log.tsv'))
+              .split(/\r?\n/).map(line => line.split('\t')[0].trim()).filter(key => /^\d+$/.test(key)).map(Number));
             const interviews = readIfExists(interviewsPath(workspaceRoot));
             const hasUserRecords = (app) => ledgerUnreadable || contactNums.has(app.num) || followupNums.has(app.num)
-              || salaryNums.has(String(app.num)) || countTrackerRefs(interviews, app.num) > 0;
+              || statusLogNums.has(app.num) || salaryNums.has(String(app.num)) || countTrackerRefs(interviews, app.num) > 0;
             const reconciled = existingApps.filter(app => app !== duplicate
               && !normalizeUrl(postingUrl(app))
               && ISO_DAY_RE.test(String(app.date ?? '').trim())
