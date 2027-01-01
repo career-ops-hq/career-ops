@@ -36,8 +36,11 @@ Do not start with your real workspace. Create the separate data root, fill it wi
 Before moving the authoritative copy to the host, stop anything that writes: close interactive sessions, and stop scheduled scans and the dashboard service on the old machine. Then back up the user layer from the checkout with `backup.mjs` (full behavior in [SCRIPTS.md](SCRIPTS.md#backupmjs)):
 
 ```bash
+mkdir -p ~/Backups
 node backup.mjs --dest ~/Backups/career-ops
 ```
+
+`backup.mjs` requires the destination's parent folder to exist; create it first when it is missing.
 
 `backup.mjs` copies the user layer listed in `USER_PATHS` and never deletes anything at the destination. It skips unchanged files, so a repeat run is cheap. It **never copies** `.env` files, `data/cache/`, lock/temp and editor swap files, `.git/` and `node_modules/` inside nested checkouts, symlinks and anything under a symlinked folder, or anything outside the user layer. Contacts (`data/Connections.csv`, `data/contacts.tsv`, `data/reply-candidates.json` and `.vcf` files) are copied only with `--include-contacts`, and that flag is refused with `--provider` unless you also pass `--allow-synced-contacts`. Recreate credentials by hand on whichever client needs them.
 
