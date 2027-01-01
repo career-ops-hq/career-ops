@@ -1289,10 +1289,9 @@ export function classifyReply(cand) {
   // which still contains the 'offer letter' phrase) must win even when offer-ish
   // phrasing is present. Deciding Offer first would type such replies as Offer and
   // push a spurious Offer tracker update.
-  const frenchRefusals = frenchRejections(text);
-  evidence.push(...frenchRefusals);
   const hasRejectionKeywords = check(rejectionKeywords)
-    || frenchRefusals.length > 0;
+    || checkFrench(FRENCH_REJECTION, outsideCondition)
+    || checkFrench(FRENCH_OFFER, negated);
   const isRejected = signal === 'rejection' || hasRejectionKeywords;
   if (isRejected) {
     if (signal === 'rejection' && !evidence.includes('rejection')) evidence.push('rejection');
