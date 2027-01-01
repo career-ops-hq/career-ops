@@ -6,6 +6,8 @@ import { getScheduledJob } from "@/lib/scheduled-jobs";
 import { isSafeScheduledId } from "@/lib/scheduled-jobs-store.mjs";
 import { stderrCause } from "@/lib/scheduled-scan-error.mjs";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { careerOpsRoot } from "@/lib/career-ops";
+import { runNowPlan } from "@/lib/scheduled-pipeline.mjs";
 import { MAX_ATTEMPTS, scanTimeoutMs } from "@/lib/scheduled-scan-timeout.mjs";
 
 export const runtime = "nodejs";
@@ -17,7 +19,7 @@ const MAX_OUTPUT = 512 * 1024;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-function runJob(runner: string, id: string, attemptTimeoutMs: number) {
+function runJob(runner: string, id: string, attemptTimeoutMs: number, { timeoutMs, runnerArgs }: { timeoutMs: number; runnerArgs: string[] }) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -25,18 +27,20 @@ function runJob(runner: string, id: string, attemptTimeoutMs: number) {
     let settled = false;
     let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let giveUpTimer: ReturnType<typeof setTimeout> | null = null;
 
     const finish = (result: { code: number | null; stdout: string; stderr: string; timedOut: boolean }) => {
       if (settled) return;
       settled = true;
       if (timeoutTimer) clearTimeout(timeoutTimer);
       if (killTimer) clearTimeout(killTimer);
+      if (giveUpTimer) clearTimeout(giveUpTimer);
       resolve(result);
     };
 
     let child;
     try {
-      child = spawn(process.execPath, [runner, "--job", id, "--scan-timeout-minutes", String(attemptTimeoutMs / 60_000)], {
+      child = spawn(process.execPath, [runner, "--job", id, "--scan-timeout-minutes", String(attemptTimeoutMs / 60_000), ...runnerArgs], {
         cwd: resolveCodeRoot(process.cwd(), process.env),
         env: process.env,
         stdio: ["ignore", "pipe", "pipe"],
@@ -59,7 +63,10 @@ function runJob(runner: string, id: string, attemptTimeoutMs: number) {
         if (settled) return;
         try { child.kill("SIGKILL"); } catch { /* close/error settles the promise */ }
       }, KILL_GRACE_MS);
-    }, attemptTimeoutMs * MAX_ATTEMPTS + RUNNER_OVERHEAD_MS);
+      // "close" waits on the pipes. A step holding stderr open never delivers
+      // it, and the signals above reach only the runner.
+      giveUpTimer = setTimeout(() => finish({ code: null, stdout, stderr, timedOut }), KILL_GRACE_MS + 1_000);
+    }, timeoutMs);
 
     child.once("error", (error) => {
       finish({ code: 1, stdout, stderr: error.message, timedOut });
@@ -86,9 +93,13 @@ export async function POST(_req: Request, { params }: RouteContext) {
     return NextResponse.json({ error: "Scheduled job runner is not installed." }, { status: 404 });
   }
 
-  // Allow every worker attempt its configured budget, plus startup and persistence.
-  const timeoutMs = scanTimeoutMs(job, process.env);
-  const result = await runJob(runner, id, timeoutMs);
+  // Fixed now: each attempt's limit, and a budget that covers every attempt.
+  const attemptTimeoutMs = scanTimeoutMs(job, process.env);
+  const scanBudgetMs = attemptTimeoutMs * MAX_ATTEMPTS + RUNNER_OVERHEAD_MS;
+  const codeRoot = resolveCodeRoot(process.cwd(), process.env);
+  // Plus the scan lock wait and the follow-up steps, when there are any.
+  const plan = runNowPlan(scanBudgetMs, job, codeRoot, careerOpsRoot());
+  const result = await runJob(runner, id, attemptTimeoutMs, plan);
   if (result.timedOut) {
     return NextResponse.json({ error: "Scheduled scan timed out." }, { status: 504 });
   }

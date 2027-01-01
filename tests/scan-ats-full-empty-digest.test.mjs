@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0, truncated = false, retryFails = false } = {}) {
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0, truncated = false, structural = null, retryFails = false, badRow = false, slowClock = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
@@ -27,7 +27,10 @@ import { syncBuiltinESMExports } from 'node:module';
 import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'greenhouse.mjs')).href)};
 import { fetchText } from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', '_http.mjs')).href)};
 provider.fetchListing = undefined;
+// Fails the board after its fetch returned.
+const bad = [new Proxy({}, { get() { throw new Error('unreadable posting'); } })];
 let calls = 0;
+let retries = 0;
 // A board read in part has had an answer. Upstream counts replies to tell that
 // from a sweep that reached nothing, so send one faked reply through _http.mjs.
 const reply = async () => {
@@ -36,16 +39,26 @@ const reply = async () => {
   try { await fetchText('https://boards.greenhouse.io/fictional'); } finally { globalThis.fetch = blocked; }
 };
 provider.fetch = async () => {
-  if (${truncated}) await reply();
-  if (${retryFails} && calls++) throw new Error('HTTP 500');
+  if (${truncated || badRow || structural === 'retry'}) await reply();
+  if (${retryFails} && retries++) throw new Error('HTTP 500');
+  if (${badRow}) return bad;
+  // 'first' cuts only the first board an offline run fetches; 'retry' is transient, then structural.
+  const call = calls++;
+  if (${structural === 'first'} && call === 0 && !process.env.CO_TEST_ONLINE) return Object.assign([], { workdayTruncated: 'structural' });
   if (!${fail} || process.env.CO_TEST_ONLINE) return Object.assign(Array.from({ length: ${offers} }, (_, i) => ({
     title: 'Engineer ' + i, url: 'https://boards.greenhouse.io/fictional/jobs/' + i, company: 'Fictional', location: 'Remote', postedAt: Date.now(),
-  })), { icimsTruncated: ${capped}, workdayTruncated: ${truncated} ? 'transient' : undefined });
+  })), { icimsTruncated: ${capped}, workdayTruncated: ${structural === 'always'} || (${structural === 'retry'} && call) ? 'structural' : ${truncated || structural === 'retry'} ? 'transient' : undefined });
   const err = new TypeError('fetch failed');
   err.cause = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
   throw err;
 };
 globalThis.fetch = async () => { throw new Error('Unexpected network request'); };
+if (${slowClock}) {
+  // Every reading is two seconds after the one before.
+  const now = Date.now;
+  let skew = 0;
+  Date.now = () => now() + (skew += 2000);
+}
 if (${planted}) {
   const day = new Date();
   const date = [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
@@ -203,6 +216,35 @@ test('a digest from a sweep that hit a page cap says its coverage is partial', (
   }, { capped: true });
 });
 
+const STRUCTURAL_LINE = /^> Partial coverage: 1 Workday board hit a fixed search limit; some postings were not scanned\.$/m;
+
+test('a digest from a sweep a Workday search limit cut short says its coverage is partial', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    const digest = readFileSync(join(out, `${summary.date}.md`), 'utf8');
+    assert.match(digest, /^> 0 jobs \|/m);
+    assert.match(digest, STRUCTURAL_LINE);
+  }, { structural: 'always' });
+});
+
+test('a board cut short transiently, then by the search limit, is named once', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    const digest = readFileSync(join(out, `${summary.date}.md`), 'utf8');
+    assert.equal(digest.match(/^> Partial coverage:.*$/gm).length, 1, digest);
+    assert.match(digest, /^> Partial coverage: 1 board was only partly read\.$/m);
+  }, { structural: 'retry' });
+});
+
+test('a continued sweep still names the board a search limit cut short before the stop', () => {
+  withSweep(({ sweep, out }) => {
+    assert.equal(sweep().outageCheckpointWritten, true);
+    const summary = sweep(['--resume'], { CO_TEST_ONLINE: '1' });
+    assert.equal(summary.resumed, true);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), STRUCTURAL_LINE);
+  }, { boards: 120, fail: true, structural: 'first' });
+});
+
 test('a digest with matches says when part of the search is missing', () => {
   withSweep(({ sweep, out }) => {
     const summary = sweep(['--seeds', 'yc']);
@@ -261,4 +303,25 @@ test('a board read in part counts as read although it also counts as an error', 
       assert.match(digest, /^> Partial coverage: 1 board was only partly read\.$/m);
     }, { offers: 1, truncated: true, retryFails });
   }
+});
+
+test('a board that fails after its fetch returned counts as read', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    assert.equal(summary.unreachableBoards, 1);
+    assert.equal(summary.boardsRead, 1);
+    assert.equal(summary.partlyReadBoards, 1);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> Partial coverage: 1 board was only partly read\.$/m);
+  }, { badRow: true });
+});
+
+test('a sweep that discards a stale checkpoint still names the --since window', () => {
+  withSweep(({ sweep, out, dir }) => {
+    assert.equal(sweep(['--since', '0.001']).outageCheckpointWritten, true);
+    const list = join(dir, 'data', 'cache', 'ats-companies', 'greenhouse.json');
+    writeFileSync(list, JSON.stringify([...JSON.parse(readFileSync(list, 'utf8')), 'fictional-employer-new']));
+    const summary = sweep(['--since', '0.001', '--resume-if-compatible'], { CO_TEST_ONLINE: '1' });
+    assert.equal(summary.resumed, false);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> 0 jobs \| since 0\.001d \|/m);
+  }, { boards: 120, fail: true, slowClock: true });
 });

@@ -20,9 +20,23 @@ import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
 import { fullScanArgs } from "../src/lib/scheduled-full-scan.mjs";
+import {
+  acquireScanLock,
+  pipelineMessage,
+  pipelineScanArgs,
+  laneInbox,
+  postScanSteps,
+  scanHistoryOverride,
+  releaseScanLock,
+  scanScope,
+  STEP_TIMEOUT_MS,
+} from "../src/lib/scheduled-pipeline.mjs";
+import { searchQueryTargets, unsupportedSearchCli } from "../../lib/websearch-queries.mjs";
+import { readRememberedCli } from "../../lib/agent-cli.mjs";
 import { MAX_ATTEMPTS, SCAN_TIMEOUT_MS, scanTimeoutMs } from "../src/lib/scheduled-scan-timeout.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+export { STEP_TIMEOUT_MS };
 export const MAX_RUNS = 100;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 export const QUEUE_CLAIM_STALE_MS = 30 * 1_000;
@@ -129,7 +143,7 @@ function claimQueueItem(store, item, job, nowMs) {
     run.state = "running";
     run.attempt = (run.attempt || 0) + 1;
   } else {
-    store.runs.unshift({ id: item.runId, jobId: job.id, at: new Date(nowMs).toISOString(), state: "running", attempt: 1, engine: job.engine || "full" });
+    store.runs.unshift({ id: item.runId, jobId: job.id, at: new Date(nowMs).toISOString(), state: "running", attempt: 1, engine: job.engine || "full", scope: scanScope(job) });
   }
   return { job: structuredClone(job), queueId: item.id, runId: item.runId, claimToken };
 }
@@ -165,13 +179,54 @@ function numericFilter(value, fallback, minimum, maximum = Number.POSITIVE_INFIN
   return Math.min(maximum, Math.max(minimum, Math.round(number)));
 }
 
-export function buildScanCommand(job, root) {
+/**
+ * Saved jobs from before `scope` existed become no-web-search: they keep their
+ * job boards and the career-ops index, and no job starts running search queries
+ * on its own. The old pipeline.searchQueries switch goes: scope alone decides
+ * whether they run. Returns the number of jobs changed.
+ */
+export function migrateScanScope(store) {
+  let changed = 0;
+  for (const job of store.jobs) {
+    if (job.engine !== "portals" || job.scope !== undefined) continue;
+    job.scope = "no-web-search";
+    if (job.pipeline && "searchQueries" in job.pipeline) delete job.pipeline.searchQueries;
+    changed += 1;
+  }
+  return changed;
+}
+
+/**
+ * --search-queries for a broad saved-company scan, when portals.yml has a
+ * query to run and the remembered CLI can run it. Otherwise the scan checks
+ * without them, and `note` says why in the run message.
+ */
+function scopeScanArgs(job, root, env) {
+  if (scanScope(job) !== "broad") return { args: [] };
+  let config = null;
+  try {
+    config = root ? loadYaml(fs.readFileSync(path.join(root, "portals.yml"), "utf8")) : null;
+  } catch {
+    config = null;
+  }
+  if (!searchQueryTargets(config).length) {
+    return { args: [], note: "Broad search: portals.yml has no search_queries, so no web searches ran." };
+  }
+  if (unsupportedSearchCli(readRememberedCli(root, env))) {
+    return { args: [], note: "Broad search: search queries need the claude CLI, so no web searches ran." };
+  }
+  return { args: ["--search-queries"] };
+}
+
+export function buildScanCommand(job, root, env = process.env) {
   const filters = job.filters || {};
   const sinceDays = numericFilter(filters.sinceDays, 7, 1);
   if (job.engine === "portals") {
+    const scope = scopeScanArgs(job, root, env);
     return {
       script: "scan.mjs",
-      args: ["--since", String(sinceDays), "--quiet"],
+      args: ["--since", String(sinceDays), "--quiet", ...pipelineScanArgs(job), ...scope.args],
+      ...(scope.note ? { note: scope.note } : {}),
     };
   }
 
@@ -247,6 +302,12 @@ export function writeJobPortals(root, job) {
     always_allow: listOrFallback(filters.alwaysAllow, base.location_filter?.always_allow),
   };
 
+  // Saved companies only: job boards and the career-ops index find other employers.
+  if (job.engine === "portals" && scanScope(job) === "company-only") {
+    delete base.job_boards;
+    base.index = false;
+  }
+
   const tempDir = path.join(root, "data", "tmp");
   // The overlay carries the user's own title and location filters. Owner-only
   // permissions while it lives under data/tmp, the same rule the PII token map
@@ -255,6 +316,14 @@ export function writeJobPortals(root, job) {
   const tempPath = path.join(tempDir, `scheduled-${job.id}-${randomUUID()}.yml`);
   fs.writeFileSync(tempPath, yaml.dump(base, { lineWidth: 120, noRefs: true }), { encoding: "utf8", mode: 0o600 });
   return tempPath;
+}
+
+function skippedQueryNote(stdout) {
+  const count = (String(stdout || "").match(/^websearch ".*": not run, because /gm) || []).length;
+  if (!count) return "";
+  return count === 1
+    ? "1 search query did not run: it searches only job boards whose hits are dropped."
+    : `${count} search queries did not run: they search only job boards whose hits are dropped.`;
 }
 
 function readFullCheckpoint(root) {
@@ -344,16 +413,18 @@ function outageStoppedResult(startedAt, attempt, parsed) {
     durationMs: Date.now() - startedAt,
     message: outageStoppedMessage(parsed),
     resumable: parsed.outageCheckpointWritten === true,
+    expected: true,
   };
 }
 
 /*
- * A stop the next run continues from a checkpoint is planned, so the process
- * exits 0 and systemd keeps the unit green. The run record still says failed.
+ * A stop the next run continues from a checkpoint, a resolver outage stop, or a
+ * scan-lock timeout is an expected, recoverable state, so the process exits 0
+ * and systemd keeps the unit green. The run record still says failed.
  * Any other failed result throws, which exits 1.
  */
 export function completionOutput(claim, result) {
-  if (result.state === "failed" && result.resumable !== true) throw new Error(result.message);
+  if (result.state === "failed" && result.resumable !== true && result.expected !== true) throw new Error(result.message);
   return { status: result.state === "failed" ? "stopped" : "success", jobId: claim.job.id, ...result };
 }
 
@@ -364,8 +435,13 @@ export function completionOutput(claim, result) {
  * not retried: the same sweep would hit the same limit, three times over.
  */
 
-export function executeJob(root, job, options = {}) {
-  const spawnFn = options.spawnFn || spawnSync;
+/** A lock timeout that means a live holder, not a folder this user cannot write. */
+export function heldByAnotherRun(error) {
+  return error?.code === "LOCK_TIMEOUT" && !["EACCES", "EPERM"].includes(error.lastMkdirError);
+}
+
+function runScan(root, job, options) {
+  const spawnFn = options.spawnFn;
   const timeoutMs = scanTimeoutMs(options.scanTimeoutMinutes === undefined ? job : { scanTimeoutMinutes: options.scanTimeoutMinutes }, options.env || process.env);
   const startedAt = Date.now();
   let lastError = "Scan failed";
@@ -375,7 +451,7 @@ export function executeJob(root, job, options = {}) {
     let tempPortals = null;
     try {
       tempPortals = writeJobPortals(root, job);
-      const command = buildScanCommand(job, root);
+      const command = buildScanCommand(job, root, options.env || process.env);
       const args = [...command.args];
       if (command.script === "scan-ats-full.mjs" && hasResumableCheckpointShape(root)) args.push("--resume-if-compatible");
       const scanRunId = `${startedAt}-${attempt}-${randomUUID()}`;
@@ -388,6 +464,8 @@ export function executeJob(root, job, options = {}) {
             ...process.env,
             CAREER_OPS_ROOT: root,
             CAREER_OPS_PORTALS: tempPortals,
+            CAREER_OPS_PIPELINE: options.lane,
+            ...options.historyEnv,
             // The scanner stamps this on partialSave. A timeout drops stdout,
             // and a fallback checkpoint write keeps the previous savedAt, so
             // the timestamp cannot say which attempt saved the roles.
@@ -401,6 +479,9 @@ export function executeJob(root, job, options = {}) {
             ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
           },
           encoding: "utf8",
+          // The scanner holds the shared lock too, so it lasts as long as the
+          // scanner does, even when this process is killed.
+          ...(Number.isInteger(options.lockFd) ? { stdio: ["pipe", "pipe", "pipe", options.lockFd] } : {}),
           timeout: timeoutMs,
           maxBuffer: MAX_OUTPUT_BYTES,
           windowsHide: true,
@@ -466,12 +547,13 @@ export function executeJob(root, job, options = {}) {
           };
         }
         const rolesFound = extractRolesFound(engine, result.stdout || "");
+        const finished = `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`;
         return {
           state: "success",
           attempt,
           rolesFound,
           durationMs: Date.now() - startedAt,
-          message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
+          message: [finished, command.note, skippedQueryNote(result.stdout)].filter(Boolean).join(" "),
         };
       }
       lastError = scanFailureMessage(result, { timeoutMs });
@@ -501,8 +583,157 @@ export function executeJob(root, job, options = {}) {
   };
 }
 
+/** Best effort: an overlay left behind must not turn a finished step into a crash. */
+export function removeOverlay(file, rm = fs.rmSync, log = (line) => process.stderr.write(line)) {
+  try {
+    rm(file, { force: true });
+  } catch (error) {
+    log(`Could not remove ${file}: ${error.message}\n`);
+  }
+}
+
+function stepEnv(root) {
+  return {
+    ...process.env,
+    CAREER_OPS_ROOT: root,
+    // batch/pipeline-to-batch-input.mjs reads only this one.
+    CAREER_OPS_DATA_DIR: root,
+    ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
+  };
+}
+
+function runStep(root, job, step, spawnFn, lockFd) {
+  // As for the scanner: a job-board step keeps the lock if this process is killed.
+  const lock = (step.scanLock || step.relock) && Number.isInteger(lockFd) ? [lockFd] : [];
+  let portals = null;
+  try {
+    // The job's own title and location filters, as the main scan read them.
+    if (step.jobPortals) portals = writeJobPortals(root, job);
+    const spawnOnce = (timeout, capture) => spawnFn(step.command, step.args, {
+      cwd: CODE_ROOT,
+      env: { ...stepEnv(root), ...step.env, ...(portals ? { CAREER_OPS_PORTALS: portals } : {}) },
+      encoding: "utf8",
+      // Step output goes to the runner's stderr, which the scheduler logs.
+      stdio: ["ignore", capture ? "pipe" : 2, 2, ...lock],
+      maxBuffer: MAX_OUTPUT_BYTES,
+      timeout,
+      windowsHide: true,
+    });
+    if (!step.repeat) {
+      const result = spawnOnce(STEP_TIMEOUT_MS, step.countOffers === true);
+      const output = step.countOffers ? result.stdout || "" : "";
+      if (output) process.stderr.write(output);
+      return {
+        name: step.name,
+        ok: result.status === 0 && !result.error,
+        optional: step.optional,
+        added: Number(/^New offers:\s+(\d+)/m.exec(output)?.[1] || 0),
+        // scan-dayforce.mjs exits 0 when only some boards fail.
+        unread: Number(/^Errors \((\d+)\):/m.exec(output)?.[1] || 0),
+      };
+    }
+    // A step that does its work in slices runs again while its output says so,
+    // inside one step timeout in total.
+    const deadline = Date.now() + STEP_TIMEOUT_MS;
+    for (let pass = 1; pass <= step.repeat.maxPasses; pass += 1) {
+      const result = spawnOnce(Math.max(1, deadline - Date.now()), true);
+      const output = typeof result.stdout === "string" ? result.stdout : "";
+      if (output) process.stderr.write(output);
+      if (result.status !== 0 || result.error) return { name: step.name, ok: false, optional: step.optional, added: 0 };
+      if (!output.includes(step.repeat.whileOutput) || Date.now() >= deadline) break;
+    }
+    return { name: step.name, ok: true, optional: step.optional, added: 0 };
+  } catch (error) {
+    process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
+    return { name: step.name, ok: false, optional: step.optional, added: 0 };
+  } finally {
+    if (portals) removeOverlay(portals);
+  }
+}
+
+/*
+ * Scan, then run the job's follow-up steps. The shared scan lock, when one is
+ * configured, covers the scan and every step that reaches job boards, and is
+ * released after the last of those so the next user's scan can start.
+ */
+export function executeJob(root, job, options = {}) {
+  const spawnFn = options.spawnFn || spawnSync;
+  const env = options.env || process.env;
+  const startedAt = Date.now();
+  // Read once, so a .env edit during the scan cannot move the follow-up steps.
+  const lane = laneInbox(root, CODE_ROOT, env);
+  // detect-reposts.mjs reads the history but loads no .env. Passed even when
+  // empty (the default file): a step that loads .env must not pick another one.
+  const historyEnv = { CAREER_OPS_SCAN_HISTORY: scanHistoryOverride(root, CODE_ROOT, env) || "" };
+  // Steps without a --pipeline flag (archive) read the variable.
+  const stepsEnv = { CAREER_OPS_PIPELINE: lane, ...historyEnv };
+  // Planned before the lock wait, as the request budget is: a board added meanwhile waits for the next run.
+  const planned = options.plannedSteps;
+  const steps = postScanSteps(job, CODE_ROOT, root, lane).filter((step) => !planned || planned.includes(step.name)).map((step) => ({ ...step, env: stepsEnv }));
+  let lockFd = null;
+  try {
+    lockFd = acquireScanLock(env, spawnFn);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
+  }
+  try {
+    const scan = runScan(root, job, { ...options, spawnFn, lockFd, lane, historyEnv });
+    if (scan.state !== "success") return scan;
+    const lastLocked = steps.findLastIndex((step) => step.scanLock);
+    if (lastLocked < 0) {
+      releaseScanLock(lockFd);
+      lockFd = null;
+    }
+    const outcomes = [];
+    let failed = false;
+    for (const [index, step] of steps.entries()) {
+      let outcome;
+      // A step that reaches job boards after the lock was released takes it again.
+      if (step.relock && lockFd === null) {
+        try {
+          lockFd = acquireScanLock(env, spawnFn);
+          outcome = runStep(root, job, step, spawnFn, lockFd);
+        } catch (error) {
+          process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
+          outcome = { name: step.name, ok: false, optional: step.optional, added: 0 };
+        }
+        releaseScanLock(lockFd);
+        lockFd = null;
+      } else {
+        outcome = runStep(root, job, step, spawnFn, lockFd);
+      }
+      outcomes.push(outcome);
+      if (index === lastLocked) {
+        releaseScanLock(lockFd);
+        lockFd = null;
+      }
+      if (!outcome.ok && !outcome.optional) {
+        failed = true;
+        break;
+      }
+    }
+    const added = outcomes.reduce((sum, outcome) => sum + outcome.added, 0);
+    const unread = outcomes.reduce((sum, outcome) => sum + (outcome.unread ?? 0), 0);
+    const found = [
+      scan.message,
+      added ? `Dayforce added ${added} role${added === 1 ? "" : "s"}.` : "",
+      unread ? `Dayforce could not read ${unread} board${unread === 1 ? "" : "s"}.` : "",
+    ].filter(Boolean).join(" ");
+    return {
+      ...scan,
+      rolesFound: scan.rolesFound + added,
+      state: failed ? "failed" : "success",
+      durationMs: Date.now() - startedAt,
+      message: pipelineMessage(found, outcomes),
+    };
+  } finally {
+    releaseScanLock(lockFd);
+  }
+}
+
 function runResult(at, job, result) {
-  return { at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full" };
+  return { at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full", scope: scanScope(job) };
 }
 
 export async function recordCompletion(storePath, claim, result, inMemoryStore = null) {
@@ -540,6 +771,7 @@ export async function recordCompletion(storePath, claim, result, inMemoryStore =
 
 async function takeDueJob(storePath) {
   return withScheduledStore(storePath, (store) => {
+    migrateScanScope(store);
     enqueueDueJobs(store);
     return claimDueJob(store);
   });
@@ -548,6 +780,12 @@ async function takeDueJob(storePath) {
 function requestedJobId(args) {
   const index = args.indexOf("--job");
   return index >= 0 ? args[index + 1] || null : null;
+}
+
+/** The step names a "Run now" request budgeted for, or null when the runner was started without them. */
+export function requestedSteps(args) {
+  const index = args.indexOf("--steps");
+  return index >= 0 ? (args[index + 1] || "").split(",").filter(Boolean) : null;
 }
 
 /**
@@ -581,42 +819,52 @@ async function main() {
   // checking in, so it must not refresh the heartbeat the page reports.
   if (!manualJobId && !args.includes("--interactive")) touchTick(storePath);
 
-  return withResourceLock(
-    runnerResource,
-    async () => {
-      // The inbox belongs to the 15-minute worker. Running one job by hand does not drain it.
-      // The poll shares this lock so two workers cannot plan the same alert.
-      if (!manualJobId) {
-        try {
-          await pollLinkedInInbox(root, {
-            log: (line) => process.stderr.write(`${line}\n`),
-          });
-        } catch (error) {
-          process.stderr.write(`linkedin inbox: ${error instanceof Error ? error.message : String(error)}\n`);
+  // A long scoring run holds the runner lock across several 15-minute ticks.
+  // A tick that finds it held has nothing to do, which is not a failure.
+  let entered = false;
+  try {
+    return await withResourceLock(
+      runnerResource,
+      async () => {
+        entered = true;
+        // The inbox belongs to the 15-minute worker. Running one job by hand does not drain it.
+        // The poll shares this lock so two workers cannot plan the same alert.
+        if (!manualJobId) {
+          try {
+            await pollLinkedInInbox(root, {
+              log: (line) => process.stderr.write(`${line}\n`),
+            });
+          } catch (error) {
+            process.stderr.write(`linkedin inbox: ${error instanceof Error ? error.message : String(error)}\n`);
+          }
         }
-      }
-      let claim;
-      if (manualJobId) {
-        if (!isSafeScheduledId(manualJobId)) throw new Error("Invalid scheduled job identifier.");
-        claim = await withScheduledStore(storePath, (store) => {
-          const job = store.jobs.find((item) => item.id === manualJobId && item.status !== "deleted");
-          if (!job) throw new Error("Scheduled job not found.");
-          const manualClaim = claimManualJob(store, manualJobId);
-          if (!manualClaim) throw new Error("Scheduled job is already running.");
-          return manualClaim;
-        });
-      } else {
-        claim = await takeDueJob(storePath);
-      }
+        let claim;
+        if (manualJobId) {
+          if (!isSafeScheduledId(manualJobId)) throw new Error("Invalid scheduled job identifier.");
+          claim = await withScheduledStore(storePath, (store) => {
+            migrateScanScope(store);
+            const job = store.jobs.find((item) => item.id === manualJobId && item.status !== "deleted");
+            if (!job) throw new Error("Scheduled job not found.");
+            const manualClaim = claimManualJob(store, manualJobId);
+            if (!manualClaim) throw new Error("Scheduled job is already running.");
+            return manualClaim;
+          });
+        } else {
+          claim = await takeDueJob(storePath);
+        }
 
-      if (!claim) return { status: "idle" };
+        if (!claim) return { status: "idle" };
 
-      const result = executeJob(root, claim.job, manualJobId ? { scanTimeoutMinutes } : { trigger: "schedule" });
-      await recordCompletion(storePath, claim, result);
-      return completionOutput(claim, result);
-    },
-    { timeoutMs: 1_000, staleMs: SCAN_TIMEOUT_MS * MAX_ATTEMPTS + 60_000 },
-  );
+        const result = executeJob(root, claim.job, manualJobId ? { scanTimeoutMinutes, plannedSteps: requestedSteps(args) } : { trigger: "schedule" });
+        await recordCompletion(storePath, claim, result);
+        return completionOutput(claim, result);
+      },
+      { timeoutMs: 1_000, staleMs: SCAN_TIMEOUT_MS * MAX_ATTEMPTS + 60_000 },
+    );
+  } catch (error) {
+    if (!entered && !manualJobId && heldByAnotherRun(error)) return { status: "busy" };
+    throw error;
+  }
 }
 
 if (isMainModule(import.meta.url)) {

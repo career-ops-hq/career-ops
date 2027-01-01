@@ -96,8 +96,8 @@ function workspace(portals) {
   return root;
 }
 
-function runJson(root) {
-  return spawnSync(process.execPath, [SCAN, '--dry-run', '--json'], {
+function runJson(root, flags = [], env = {}) {
+  return spawnSync(process.execPath, [SCAN, '--dry-run', '--json', ...flags], {
     cwd: root,
     env: {
       ...process.env,
@@ -106,6 +106,7 @@ function runJson(root) {
       CAREER_OPS_PROFILE: join(root, 'config', 'profile.yml'),
       CAREER_OPS_PIPELINE: join(root, 'data', 'pipeline.md'),
       CAREER_OPS_SCAN_HISTORY: join(root, 'data', 'scan-history.tsv'),
+      ...env,
     },
     encoding: 'utf-8',
     maxBuffer: 8 * 1024 * 1024,
@@ -206,6 +207,24 @@ job_boards: []
   assert.match(result.stderr, /sets title_filter\.seniority_boost; no scan script reads it/);
   assert.match(result.stderr, /sets search_queries; scan\.mjs does not run them/);
   assert.deepEqual(JSON.parse(result.stdout).ignored_settings, ['title_filter.seniority_boost']);
+});
+
+test('scan.mjs --search-queries does not say that search_queries are not run', (t) => {
+  const root = workspace(`title_filter:
+  positive: ["Help Desk"]
+search_queries:
+  - name: Example
+    query: 'site:example.invalid "Help Desk"'
+    enabled: true
+tracked_companies: []
+job_boards: []
+`);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A CLI with no query runner stops the run after the notes, before any search.
+  const result = runJson(root, ['--search-queries'], { CAREER_OPS_CLI: 'codex' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /has no runner for CAREER_OPS_CLI=codex/);
+  assert.doesNotMatch(result.stderr, /does not run them/);
 });
 
 test('the full sweep SIGTERM payload carries ignoredSettings', () => {

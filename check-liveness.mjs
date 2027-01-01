@@ -20,7 +20,9 @@
  *   node check-liveness.mjs <url1> [url2] ...
  *   node check-liveness.mjs --file urls.txt
  *
- * Exit code: 0 if all active, 1 if any expired or uncertain
+ * Exit code: 0 if all active, 1 if any expired or uncertain.
+ * --uncertain-ok: 1 only if any expired or no browser could launch; uncertain postings alone exit 0.
+ * --expired-ok: expired postings no longer fail the run (a sweep that closes them has done its job).
  */
 
 import { readFile } from 'fs/promises';
@@ -41,7 +43,7 @@ import { mergeLivenessLog, parseLivenessLog } from './lib/posting-facts.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { existsSync, mkdirSync, readFileSync } from 'fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -59,13 +61,33 @@ const USAGE = `Usage:
   node check-liveness.mjs --tracker --discard-expired [--apply]    # dry-run move expired Evaluated rows to Discarded; --apply writes
   node check-liveness.mjs --pipeline [--discard-expired [--apply]] # open Pending rows of data/pipeline.md; --apply closes expired ones ([x])
   node check-liveness.mjs --no-record             # check only; write nothing to scan-history
+  node check-liveness.mjs --uncertain-ok ...      # exit 0 when postings are only uncertain; any expired, or no browser, still exits 1
+  node check-liveness.mjs --expired-ok ...        # exit 0 when postings are expired; a sweep that closes them has done its job
   node check-liveness.mjs --help                  # print this usage block and exit
   node check-liveness.mjs -h                      # alias for --help`;
 
 const KNOWN_FLAGS = [
   '--no-fallback', '--throttle', '--no-record', '--file', '--tracker', '--pipeline', '--status',
-  '--discard-expired', '--apply', '--help', '-h',
+  '--discard-expired', '--apply', '--uncertain-ok', '--expired-ok', '--help', '-h',
 ];
+
+/**
+ * The run's exit code from its verdict counts. An uncertain posting fails the
+ * run unless `uncertainOk`: a scheduled sweep always meets some pages it cannot
+ * read, and that is not a failed sweep. An expired posting fails the run unless
+ * `expiredOk`: a sweep that closes expired postings reports them as its result.
+ * A browser that would not launch fails the run whatever the flags say.
+ *
+ * @param {{ expired: number, uncertain: number, browserUnavailable?: number }} counts
+ * @param {{ uncertainOk?: boolean, expiredOk?: boolean }} [opts]
+ * @returns {0 | 1}
+ */
+export function livenessExitCode({ expired, uncertain, browserUnavailable = 0 }, { uncertainOk = false, expiredOk = false } = {}) {
+  if (browserUnavailable > 0) return 1;
+  if (expired > 0 && !expiredOk) return 1;
+  if (uncertain > 0 && !uncertainOk) return 1;
+  return 0;
+}
 
 /**
  * `--throttle` alone means the 5000ms default. `--throttle 1000` and
@@ -278,6 +300,27 @@ export function discardExpiredRows(rows, { apply, note, trackerPath, reportsRoot
   });
 }
 
+/**
+ * True only for a path that does not exist. existsSync also says false for
+ * EACCES and a dangling symlink, and Windows reports ENOENT for a path below a
+ * regular file, so the nearest existing entry must be a directory.
+ */
+function isAbsent(path) {
+  for (let entry = path; ; entry = dirname(entry)) {
+    try {
+      lstatSync(entry);
+      try {
+        return entry !== path && statSync(entry).isDirectory();
+      } catch {
+        return false; // the entry is there and its target is not
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') return false;
+      if (dirname(entry) === entry) return true;
+    }
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -352,13 +395,19 @@ async function main() {
   if (fromTracker) {
     const root = getCareerOpsRoot();
     trackerPath = resolveTrackerPath(root);
+    // The resolver falls back to the legacy path when it cannot read the default one; report that error instead.
+    const defaultTracker = join(root, 'data/applications.md');
+    if (isAbsent(trackerPath) && !process.env.CAREER_OPS_TRACKER?.trim() && !isAbsent(defaultTracker)) trackerPath = defaultTracker;
     reportsRoot = join(root, 'reports');
-    if (!existsSync(trackerPath)) {
+    const hasTracker = !isAbsent(trackerPath);
+    if (!hasTracker && !fromPipeline) {
       console.error(`No tracker at ${trackerPath}. Evaluate a role first.`);
       process.exitCode = 1;
       return;
     }
-    trackerText = readFileSync(trackerPath, 'utf-8');
+    // A new install has a pipeline before its first evaluation; sweep that alone.
+    if (!hasTracker) console.log(`No tracker at ${trackerPath} yet: checking the pipeline only.`);
+    trackerText = hasTracker ? readFileSync(trackerPath, 'utf-8') : '';
     states = loadCanonicalStates(STATES_FILE);
     const statuses = statusGiven ? statusValue.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_TRACKER_STATUSES;
     const { targets, noUrl, superseded } = trackerLivenessTargets(trackerText, { statuses, reportsRoot, states });
@@ -369,7 +418,10 @@ async function main() {
     for (const t of targets) labels.set(t.url, trackerTargetLabel(t));
     urls = targets.map((t) => t.url);
   }
-  if (fromPipeline) {
+  // No pipeline exists until a scan finds an offer; the tracker sweep must not wait for it.
+  const skipPipeline = fromPipeline && fromTracker && existsSync(trackerPath) && isAbsent(PIPELINE_PATH);
+  if (skipPipeline) console.log(`No pipeline at ${PIPELINE_PATH} yet: checking the tracker only.`);
+  if (fromPipeline && !skipPipeline) {
     if (!existsSync(PIPELINE_PATH)) {
       console.error(`No pipeline at ${PIPELINE_PATH}.`);
       process.exitCode = 1;
@@ -411,7 +463,7 @@ async function main() {
     browser = launched;
   }
 
-  let active = 0, expired = 0, uncertain = 0, viaApi = 0;
+  let active = 0, expired = 0, uncertain = 0, viaApi = 0, browserUnavailable = 0;
   const verdicts = [];
   // --throttle spaces repeat browser visits to the same host; the API rung is
   // cheap and not WAF-rate-limited, so it never waits.
@@ -456,6 +508,7 @@ async function main() {
       } catch (err) {
         result = 'uncertain';
         code = 'browser_unavailable';
+        if (!browser) browserUnavailable++; // never launched, unlike one page that failed
         const fix = err?.code === 'ERR_MODULE_NOT_FOUND' ? 'run `npm install`' : playwrightInstallHint();
         reason = `browser unavailable (${String(err?.message ?? err).split('\n')[0]}); ${fix}, and re-run`;
       }
@@ -505,7 +558,7 @@ async function main() {
       for (const url of unreadable) console.log(`  · ${url}`);
     }
     const note = postingClosedNote(localToday());
-    if (fromPipeline) {
+    if (fromPipeline && !skipPipeline) {
       const pipelineMode = applyDiscards ? 'apply' : 'dry-run';
       const wasPending = new Set(pendingPipelineUrls(readFileSync(PIPELINE_PATH, 'utf-8')));
       const closing = expiredUrls.filter((u) => wasPending.has(u));
@@ -564,7 +617,7 @@ async function main() {
     }
   }
 
-  if (expired > 0 || uncertain > 0) process.exitCode = 1;
+  if (livenessExitCode({ expired, uncertain, browserUnavailable }, { uncertainOk: args.includes('--uncertain-ok'), expiredOk: args.includes('--expired-ok') })) process.exitCode = 1;
 }
 
 // Only run main() when invoked directly (`node check-liveness.mjs`), not when

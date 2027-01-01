@@ -6,6 +6,9 @@ import {
   SCHEDULED_SCANS_INTRO,
   scanEngineDetail,
   scanEngineLabel,
+  scanScopeDetail,
+  jobScopeLabel,
+  scanScopeLabel,
   scheduleCadenceLabel,
   scheduleWeekdaysLabel,
 } from "../../src/lib/schedule-label.mjs";
@@ -47,6 +50,10 @@ test("scheduled-scan copy talks about checking job boards", () => {
   assert.equal(copy.includes("Every 1 days"), false);
 });
 
+test("the saved-companies detail ties job boards to a broad search", () => {
+  assert.match(scanEngineDetail("portals"), /broad search also checks its job boards/i);
+});
+
 test("weekday labels name the common sets and list the rest", () => {
   assert.equal(scheduleWeekdaysLabel(undefined), "");
   assert.equal(scheduleWeekdaysLabel([]), "");
@@ -64,4 +71,24 @@ test("the filter note says an empty list uses the portals.yml list", () => {
   assert.match(FILTER_FALLBACK_NOTE, /scheduled full scan.*title_filter/i);
   assert.match(FILTER_FALLBACK_NOTE, /always_allow/);
   assert.doesNotMatch(FILTER_FALLBACK_NOTE, /stay excluded/);
+});
+
+test("each search scope has its own words", () => {
+  assert.equal(scanScopeLabel("broad"), "Broad search");
+  assert.equal(scanScopeLabel("company-only"), "Saved companies only");
+  assert.equal(scanScopeLabel("no-web-search"), "No web searches");
+  assert.equal(scanScopeLabel(undefined), "Broad search");
+  assert.match(scanScopeDetail("broad"), /search_queries/);
+  assert.match(scanScopeDetail("broad"), /with the claude CLI/i);
+  assert.doesNotMatch(scanScopeDetail("broad"), /rank/);
+  assert.doesNotMatch(scanScopeDetail("company-only"), /search_queries run/);
+  assert.match(scanScopeDetail("no-web-search"), /job boards.*career-ops index/);
+  assert.match(scanScopeDetail("no-web-search"), /search queries do not run/);
+});
+
+test("a full-board job reads as broad, and an unscoped saved-company job as no web searches", () => {
+  assert.equal(jobScopeLabel({ engine: "full" }), "Broad search");
+  assert.equal(jobScopeLabel({ engine: "portals" }), "No web searches");
+  assert.equal(jobScopeLabel({ engine: "portals", scope: "company-only" }), "Saved companies only");
+  assert.equal(jobScopeLabel({ engine: "portals", scope: "broad" }), "Broad search");
 });

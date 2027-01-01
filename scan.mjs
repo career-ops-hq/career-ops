@@ -94,11 +94,11 @@ import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { includeBlocklisted, resolveBlocklistPath } from './lib/blocklist-path.mjs';
 import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from './lib/scan-settings.mjs';
-import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
+import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryDataLines, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
 import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
-import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, postingLanguageKey, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
+import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, postingLanguageKey, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId, isAggregatorUrl } from './url-key.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { isUnreadableVerdict } from './liveness-core.mjs';
@@ -1169,6 +1169,8 @@ export function earliestHistoryDates(cutoff) {
   const add = (line) => {
     const firstSeen = historyDayBound(scanHistoryCell(line, 'first_seen'));
     const status = (scanHistoryCell(line, 'status') || 'added').trim();
+    // A search hit rejected on title or location was never opened: it does not show the posting existed.
+    if ((status === 'skipped_title' || status === 'skipped_location') && /^websearch(?:-|$)/.test(scanHistoryCell(line, 'portal').trim())) return;
     const posted = status === 'skipped_dup' ? NaN : historyDayBound(scanHistoryCell(line, 'posted_at'));
     const bound = Math.min(Number.isNaN(firstSeen) ? Infinity : firstSeen, Number.isNaN(posted) ? Infinity : posted);
     if (!(bound < cutoff)) return;
@@ -2460,9 +2462,11 @@ function unrecordedOffersByStatus(buckets, eachLine) {
   const wanted = new Map();
   for (const [status, offers] of buckets) {
     if (!wanted.has(status)) wanted.set(status, new Set());
-    for (const offer of offers) wanted.get(status).add(seenJobKey(offer.url));
+    for (const offer of offers) wanted.get(status).add(offerScope(status, offer) + seenJobKey(offer.url));
   }
   const recorded = new Map([...wanted.keys()].map((status) => [status, new Set()]));
+  const latestTitleKey = new Map();
+  const offered = new Set(buckets.flatMap(([, offers]) => offers.map((offer) => seenJobKey(offer.url))));
   eachLine((line) => {
     // The raw cells, as stored: a status is never formula-escaped.
     const rowStatus = scanHistoryRawCell(line, 5);
@@ -2470,13 +2474,23 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     if (!keys) return;
     const url = scanHistoryRawCell(line, 0);
     if (!url) return;
-    const key = seenJobKey(url);
-    if (keys.has(key)) recorded.get(rowStatus).add(key);
+    const scope = historyScope(rowStatus, scanHistoryRawCell(line, 2));
+    const job = seenJobKey(url);
+    const found = recorded.get(rowStatus);
+    if (keys.has(scope + job)) found.add(scope + job);
+    if (!scope || !offered.has(job)) return;
+    // Rows are oldest first: only the last title is the one the pin reads.
+    const titleKey = `${scope}${scanHistoryCell(line, 'title')}|${job}`;
+    // Per status: a location row between two title rows must not move the pointer.
+    const latestOf = `${rowStatus}|${job}`;
+    found.delete(latestTitleKey.get(latestOf));
+    latestTitleKey.set(latestOf, titleKey);
+    if (keys.has(titleKey)) found.add(titleKey);
   });
   return buckets.map(([status, offers]) => {
     const seenHere = new Set(recorded.get(status));
     return offers.filter((offer) => {
-      const key = seenJobKey(offer.url);
+      const key = offerScope(status, offer) + seenJobKey(offer.url);
       if (seenHere.has(key)) return false;
       seenHere.add(key);
       return true;
@@ -2850,6 +2864,10 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
     if (!identityPromotableUrls.has(urlToken)) identityPromotableUrls.set(urlToken, new Set());
     identityPromotableUrls.get(urlToken).add(listingKey || null);
   };
+  // URLs a re-apply window defers, and URLs something else handled: the
+  // difference is `cooldownOnly`, the postings no saved row stands for.
+  const cooldownUrls = new Set();
+  const handledUrls = new Set();
   const pinHistoryRow = (urlToken, url, title, language) => {
     seen.add(urlToken);
     const recorded = languageFormsForDedup(language);
@@ -2880,6 +2898,9 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
     if (shouldDedupScanHistoryRow({ firstSeen, status }, policy)) {
       const urlToken = seenJobKey(url);
       pinHistoryRow(urlToken, url, title, language);
+      // A repeat sighting handled nothing by itself.
+      if (status.startsWith('cooldown:')) cooldownUrls.add(urlToken);
+      else if (status !== 'skipped_dup') handledUrls.add(urlToken);
       // Only accepted or intentionally deferred posting rows can teach this
       // scan a strong identity. A verification rejection such as an expired
       // URL may pin that URL, but must not suppress a different live alias
@@ -2970,6 +2991,7 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
     const key = seenJobKey(url);
     if (entry.finished && recheckCandidates.has(key)) continue;
     seen.add(key);
+    handledUrls.add(key);
     recordUrlVariant(variants, key, languageFormsFromUrl(url), posting?.role);
     // A stale history row is still pinned while its actionable pipeline entry
     // exists. Keep its strong identity pinned for the same period, or an ATS
@@ -2987,6 +3009,7 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
   const pinTrackerUrl = (url) => {
     const key = seenJobKey(url);
     seen.add(key);
+    handledUrls.add(key);
     recordUrlVariant(variants, key, languageFormsFromUrl(url));
   };
   for (const { url } of trackerRoleRows(applicationsText)) {
@@ -3001,7 +3024,9 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
   // number the scanners print honest.
   const released = new Set([...recheckCandidates, ...agedOrphanDups].filter((key) => !seen.has(key)));
 
-  return { seen, released, recheckEligible: released.size, identityPromotableUrls, variants };
+  const cooldownOnly = new Set([...cooldownUrls].filter((key) => !handledUrls.has(key)));
+
+  return { seen, released, recheckEligible: released.size, identityPromotableUrls, variants, cooldownOnly };
 }
 
 // Path options mirror mergeIntoPipeline's seam below: the defaults are the
@@ -4524,8 +4549,10 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
  *   forEachScanHistoryLine for a path, forEachScanHistoryTextLine for text.
  * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean, ageCutoff?: number|null}} [want]
  */
-function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null } = {}) {
+function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null, websearchSkips = false } = {}) {
   const historyRows = [];
+  const websearchTitleSkips = new Set();
+  const websearchTitleSkipTitles = new Map();
   const postingAttributes = new Map();
   const fingerprintHistory = [];
   const wantAttributes = attributeKeys && attributeKeys.size > 0;
@@ -4534,6 +4561,13 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
     if (!line.trim()) return;
     if (ages) ages.add(line);
     const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(scanHistoryCell(line, 'status') || 'added');
+    if (websearchSkips && scanHistoryCell(line, 'status') === 'skipped_title') {
+      const skipped = parseScanHistoryLine(line);
+      if (/^websearch(?:-|$)/.test(skipped.portal)) {
+        websearchTitleSkips.add(seenJobKey(skipped.url));
+        websearchTitleSkipTitles.set(seenJobKey(skipped.url), skipped.title);
+      }
+    }
     const keepRow = rows && !observational;
     const keepFingerprint = fingerprints && scanHistoryCell(line, 'fingerprint').trim() !== '';
     const keepAttributes = wantAttributes
@@ -4547,7 +4581,40 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
       if (record) fingerprintHistory.push(record);
     }
   });
-  return { historyRows, postingAttributes, fingerprintHistory, historyDates: ages ? ages.dates : new Map() };
+  return { historyRows, postingAttributes, fingerprintHistory, websearchTitleSkips, websearchTitleSkipTitles, historyDates: ages ? ages.dates : new Map() };
+}
+
+/**
+ * URLs a web-search run already rejected on title. A search result's title is
+ * the model's wording and can change between runs, so a rejected posting must
+ * not come back because its title was reworded.
+ */
+export function collectWebsearchTitleSkips(scanHistoryText) {
+  const urls = new Set();
+  for (const line of scanHistoryDataLines(scanHistoryText)) {
+    const row = parseScanHistoryLine(line);
+    if (row.status === 'skipped_title' && /^websearch(?:-|$)/.test(row.portal)) {
+      urls.add(seenJobKey(row.url));
+    }
+  }
+  return urls;
+}
+
+// A WebSearch hit that reaches a title rejection while its URL has a recorded skip
+// is one the filter released; its new rejection must be recorded under its own title.
+function titleRejectedOffer(job, source, snapshot) {
+  const offer = { ...job, source };
+  if (/^websearch(?:-|$)/.test(source) && snapshot.websearchTitleSkips.has(seenJobKey(job.url))) offer.retitledSkip = true;
+  return offer;
+}
+
+// With `titleGate` and `recordedTitles`, the pin lasts only while title_filter still
+// rejects the title that was recorded: widening the filter hands the posting back.
+export function isWebsearchTitleSkip(url, source, skippedUrls, titleGate = null, recordedTitles = null) {
+  const key = seenJobKey(url);
+  if (!/^websearch(?:-|$)/.test(source) || !skippedUrls.has(key)) return false;
+  const recorded = recordedTitles?.get(key);
+  return !(titleGate && typeof recorded === 'string' && titleGate(recorded) === 'match');
 }
 
 /**
@@ -4588,11 +4655,11 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   // One streamed pass over the history, keeping only what the readers below
   // use (seen URLs, posting attributes, company roles, fingerprints). The file
   // is never held whole: at a few hundred MB that alone cost over a GB.
-  const { historyRows, postingAttributes, fingerprintHistory, historyDates } = readDedupHistory(
+  const { historyRows, postingAttributes, fingerprintHistory, websearchTitleSkips, websearchTitleSkipTitles, historyDates } = readDedupHistory(
     (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
-    { rows: true, fingerprints: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
+    { rows: true, fingerprints: true, websearchSkips: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
   );
-  const { seen, released, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
+  const { seen, released, recheckEligible, identityPromotableUrls, variants: seenUrlVariants, cooldownOnly } = collectSeenUrls(
     { pipelineText, applicationsText, historyRows },
     policy,
     { extraTokensFor: (_url, _portal, listingKey) => listingKey ? `listing:${listingKey}` : null, resolveLocalRef: localJdPostingUrl },
@@ -4628,7 +4695,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     postingAttributes,
     freesTickedRow,
   });
-  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
+  return { websearchTitleSkips, websearchTitleSkipTitles, seen, identityPromotableUrls, cooldownOnly, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
 }
 
 // Standard skeleton created on fresh install — matches the format documented
@@ -4770,10 +4837,26 @@ function offersMissingFromPipeline(offers, pipelineText, historyRows = [], polic
   return fresh;
 }
 
+// A WebSearch title or location rejection is its own record. Its readers tell it
+// apart by portal (collectWebsearchTitleSkips, earliestHistoryDates), so it and a
+// native row for the same URL must not stand in for each other.
+function historyScope(status, portal) {
+  return (status === 'skipped_title' || status === 'skipped_location') && /^websearch(?:-|$)/.test(portal || '') ? 'websearch|' : '';
+}
+
+// A WebSearch hit whose recorded skip was released (title_filter widened) and is
+// rejected again under a new title writes a row for that title, so the next scan
+// pins the title the filter now rejects, not the stale one.
+function offerScope(status, offer) {
+  const scope = historyScope(status, offer.source);
+  return scope && offer.retitledSkip ? `${scope}${normalizeScanScalar(offer.title)}|` : scope;
+}
+
 // Only keys in `candidates` (the offers about to be written) are kept, so a
 // skip bucket with millions of rows costs a pass, not a set of millions.
 function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
   const keys = new Set();
+  const latestTitleKey = new Map();
   // `added` and `skipped_expired` stop blocking once the recheck window
   // releases them. Every other status blocks on any earlier row, so a skip
   // bucket and a permanent rejection stay one row.
@@ -4784,7 +4867,15 @@ function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
     if (!url) return;
     if (recheckable && !shouldDedupScanHistoryRow({ firstSeen: scanHistoryCell(line, 'first_seen'), status }, policy)) return;
     const key = sameJobWriteKey(url);
-    if (key && (!candidates || candidates.has(key))) keys.add(key);
+    if (!key || (candidates && !candidates.has(key))) return;
+    const scope = historyScope(status, scanHistoryCell(line, 'portal'));
+    keys.add(scope + key);
+    if (!scope) return;
+    // Rows are oldest first: only the last title is the one the pin reads.
+    const titleKey = `${scope}${scanHistoryCell(line, 'title')}|${key}`;
+    keys.delete(latestTitleKey.get(key));
+    latestTitleKey.set(key, titleKey);
+    keys.add(titleKey);
   });
   return keys;
 }
@@ -4795,7 +4886,8 @@ function offersMissingFromHistory(offers, status, eachLine, policy = {}) {
   const keys = keysInScanHistory(eachLine, status, policy, candidates);
   const fresh = [];
   for (const offer of offers) {
-    const key = offerWriteKey(offer);
+    const base = offerWriteKey(offer);
+    const key = base && offerScope(status, offer) + base;
     if (!key || keys.has(key)) continue;
     keys.add(key);
     fresh.push(offer);
@@ -5642,7 +5734,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--include-blocklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--first-glance', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
+  '--since', '--quiet', '--json', '--first-glance', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h', '--search-queries',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5705,6 +5797,7 @@ const USAGE = `Usage:
   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
+  node scan.mjs --search-queries             # also run portals.yml search_queries (one headless claude -p WebSearch run each; claude CLI only; uses LLM quota)
   node scan.mjs --first-glance               # then sort the pending queue into data/shortlist.md (first-glance.mjs)
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
@@ -5926,7 +6019,7 @@ async function main() {
   // vanish without a word (#8786): the run reports success having ignored it.
   const ignoredScanSettings = ignoredSettings(config, 'scan.mjs');
   warnIgnoredSettings(ignoredScanSettings, 'scan.mjs');
-  noteAgentSearchQueries(config, 'scan.mjs');
+  if (!args.includes('--search-queries')) noteAgentSearchQueries(config, 'scan.mjs');
   // career-ops index (lib/career-ops-index.mjs): portals.yml `index` is on,
   // off or ask; with ask, the user's one stored answer decides.
   const indexSetting = resolveIndexSetting(config);
@@ -6225,6 +6318,40 @@ async function main() {
   // so this scan's undecided offers come again next scan.
   let indexRecheckFailed = '';
 
+  // Opt-in: portals.yml search_queries, one headless WebSearch run per query.
+  // Not boards: a query that returns nothing is recorded as `empty`.
+  if (args.includes('--search-queries')) {
+    const { makeWebsearchProvider, searchQueryTargets, searchesOnlySkippedSites, unsupportedSearchCli } = await import('./lib/websearch-queries.mjs');
+    const { readRememberedCli } = await import('./lib/agent-cli.mjs');
+    const cliProblem = unsupportedSearchCli(readRememberedCli(DATA_ROOT));
+    if (cliProblem) {
+      console.error(`Error: ${cliProblem}`);
+      process.exit(1);
+    }
+    // Drop hits on aggregator hosts: a search engine surfaces reposts far more
+    // often than an ATS feed does, and a job is scored only from an employer or
+    // ATS URL. url-key.mjs's list adds the big boards (LinkedIn, Indeed,
+    // Glassdoor, ZipRecruiter) to data-static/aggregator-domains.txt.
+    const aggregators = loadAggregatorDomains();
+    // Same match --company applies to tracked companies, legal suffixes included.
+    const companyMatches = filterCompanyRaw == null ? null : (name) => name.toLowerCase().includes(filterCompany)
+      || normalizeCompany(name) === normalizeCompany(filterCompanyRaw)
+      || companiesMatchIgnoringCorporateForm(name, filterCompanyRaw, legalSuffixes);
+    const skipUrl = (url) => checkAggregatorRepost({ url }, aggregators) || isAggregatorUrl(url);
+    const websearchProvider = makeWebsearchProvider({ skipUrl, companyMatches });
+    for (const t of searchQueryTargets(config)) {
+      // A query label need not name an employer, so --company runs every query
+      // and keeps the matching results.
+      companyFilterMatched = true;
+      if (searchesOnlySkippedSites(t.query, skipUrl)) {
+        console.log(`websearch "${t.searchName}": not run, because it searches only job boards whose hits are dropped`);
+        continue;
+      }
+      targets.push({ ...t, _provider: websearchProvider, _isBoard: false, _isWebsearch: true, _targetId: targets.length });
+    }
+    if (!verify) console.warn('--search-queries without --verify: web-search hits can be weeks stale and reach pipeline.md unchecked');
+  }
+
   if (filterCompanyRaw != null && !companyFilterMatched) {
     console.error(`Error: no tracked company matches "${filterCompanyRaw}"`);
     process.exit(1);
@@ -6370,6 +6497,10 @@ async function main() {
   const seenUrls = dedupSnapshot.seen;
   const seenUrlVariants = dedupSnapshot.seenUrlVariants ?? new Map();
   const seenCompanyRoles = dedupSnapshot.seenCompanyRoles;
+  // URL keys --search-queries hits claimed this run (not from history).
+  const searchClaims = new Set();
+  // URL keys only a re-apply window defers, from history and from this run.
+  const cooldownOnly = new Set(dedupSnapshot.cooldownOnly);
   const seenCompanyRoleRequisitions = dedupSnapshot.seenCompanyRoleRequisitions ?? new Map();
   const locatedRequisitionsByBase = dedupSnapshot.locatedRequisitionsByBase ?? new Map();
   const seenCompanyRoleLanguages = dedupSnapshot.seenCompanyRoleLanguages ?? new Map();
@@ -6494,9 +6625,11 @@ async function main() {
   // Values providers resolve once and reuse on later scans (provider-id-cache.mjs).
   const idCaches = openProviderIdCache(path.join(DATA_ROOT, PROVIDER_ID_CACHE_DIR));
 
-  // Fetch every target concurrently, but filter board copies only after all
+  // Fetch every target concurrently, but filter board and search copies only after all
   // employers have made their location decisions for this scan's URLs.
   const deferredBoards = [];
+  // --search-queries hits are processed last of all, after the career-ops Map.
+  const deferredSearches = [];
   const employerLocationRejected = new Set();
   const employerLocationAccepted = new Set();
   // Boards whose fetch failed on a transient error, retried once after the
@@ -6702,6 +6835,12 @@ async function main() {
           }
         }
 
+        if (isWebsearchTitleSkip(job.url, sourceName, dedupSnapshot.websearchTitleSkips, companyTitleGate, dedupSnapshot.websearchTitleSkipTitles)) {
+          totalFilteredTitle++;
+          st.title++;
+          continue;
+        }
+
         // #3438. Absent filter_on → normalizeFilterOn returns ["title"] and
         // this is the same titleFilter(job.title) call as before, against the
         // same compiled object. Declared fields are ANDed, and a rejection is
@@ -6730,7 +6869,7 @@ async function main() {
         if (failedField === 'title') {
           totalFilteredTitle++;
           st.title++;
-          if (!dryRun) titleFilteredOffers.push(filteredOfferRecord(job, sourceName));
+          if (!dryRun) titleFilteredOffers.push(filteredOfferRecord(titleRejectedOffer(job, sourceName, dedupSnapshot), sourceName));
           continue;
         }
         if (failedField !== null) {
@@ -6746,17 +6885,17 @@ async function main() {
         }
         // job.title is passed so a role whose remoteness is stated in the title
         // ("Program Manager - Remote") isn't rejected for a city-only location.
-        const locationUrl = normalizeUrlForDedup(job.url);
-        const employerRejected = company._isBoard && employerLocationRejected.has(locationUrl)
+        const locationUrl = seenJobKey(offerPostingUrl(job) || job.url);
+        const employerRejected = (company._isBoard || company._isWebsearch) && employerLocationRejected.has(locationUrl)
           && !employerLocationAccepted.has(locationUrl);
         if (employerRejected || !locationFilter(job.location, job.url, job.title, job)) {
-          if (!company._isBoard) employerLocationRejected.add(locationUrl);
+          if (!company._isBoard && !company._isWebsearch) employerLocationRejected.add(locationUrl);
           totalFilteredLocation++;
           st.location++;
           if (!dryRun) locationFilteredOffers.push(filteredOfferRecord(job, sourceName));
           continue;
         }
-        if (!company._isBoard) employerLocationAccepted.add(locationUrl);
+        if (!company._isBoard && !company._isWebsearch) employerLocationAccepted.add(locationUrl);
         // A list with no date (iCIMS, Radancy, JibeApply) gets one detail-page read
         // for a posting this scan would otherwise keep, so it enters history
         // with its real posted date. A posting already seen, or one the salary,
@@ -6805,7 +6944,7 @@ async function main() {
           if (!contentFilter(job.description, [], { titleMissed: true })) {
             totalFilteredTitle++;
             st.title++;
-            if (!dryRun) titleFilteredOffers.push(filteredOfferRecord(job, sourceName));
+            if (!dryRun) titleFilteredOffers.push(filteredOfferRecord(titleRejectedOffer(job, sourceName, dedupSnapshot), sourceName));
             continue;
           }
           totalRescuedByContent++;
@@ -6888,6 +7027,8 @@ async function main() {
         }
         const cooldownResult = cooldownFilter(job);
         if (cooldownResult.skip) {
+          // Another language of a posting already handled is not cooldown-only.
+          if (!seenUrls.has(seenJobKey(job.url))) cooldownOnly.add(seenJobKey(job.url));
           markOfferSeen(job, seenUrls);
           recordUrlVariant(seenUrlVariants, dedupUrl, language, job.title);
           totalFilteredCooldown++;
@@ -6924,6 +7065,7 @@ async function main() {
         // URL now for same-run URL dedup, but wait to pin its cross-URL identity
         // until liveness verification accepts an offer.
         markOfferSeen(job, seenUrls, { includeIdentity: !verify });
+        if (company._isWebsearch) searchClaims.add(seenJobKey(job.url));
         recordUrlVariant(seenUrlVariants, dedupUrl, language, job.title);
         if (key !== null && !verify) {
           seenCompanyRoles.add(key);
@@ -6997,17 +7139,20 @@ async function main() {
         indexDeferred = async () => {
           try { await processJobs(); } catch (err) { recordError(err); }
         };
-      } else if (company._isBoard) {
+      } else if (company._isBoard || company._isWebsearch) {
         // Never await an employer barrier inside a fetch worker: enough fast
         // boards could occupy every worker before the employer can start.
-        deferredBoards.push(async () => {
-          try { await processJobs(); } catch (err) { recordError(err); }
+        // A search hit waits longest, so an employer, board or Map result
+        // claims a shared URL or company-and-role key first.
+        (company._isWebsearch ? deferredSearches : deferredBoards).push(async () => {
+          try { await processJobs(); } catch (err) { recordError(err, { retryable: !company._isWebsearch }); }
         });
       } else {
         await processJobs();
       }
     } catch (err) {
-      recordError(err, { retryable: true });
+      // A search run is one paid headless claude call: a failed one is not repeated.
+      recordError(err, { retryable: !company._isWebsearch });
     }
   });
 
@@ -7086,6 +7231,7 @@ async function main() {
     if (!failedBoards.has(company._targetId)) recoveredBoards.set(company._targetId, company.name);
   }
   if (indexDeferred) await indexDeferred();
+  for (const processSearch of deferredSearches) await processSearch();
   // --dry-run leaves no trace, this cache included.
   if (!dryRun) {
     try {
@@ -7285,7 +7431,14 @@ async function main() {
     const stored = loadIndexHeld(DATA_ROOT);
     if (indexHeldJobs.length > 0 || stored.length > 0) {
       const added = new Set(verifiedOffers.flatMap((offer) => [offer.url, offerPostingUrl(offer)].filter(Boolean).map(seenJobKey)));
-      const known = (url) => added.has(seenJobKey(url)) || seenUrls.has(seenJobKey(url));
+      // A search hit claims its URL for this run only: a later filter,
+      // liveness, or same-role check can still drop it, and then nothing took
+      // the held row's place. Only a saved hit counts. A posting on cooldown is
+      // only deferred, so it does not take the row's place either.
+      const known = (url) => {
+        const key = seenJobKey(url);
+        return added.has(key) || (seenUrls.has(key) && !searchClaims.has(key) && !cooldownOnly.has(key));
+      };
       const rows = indexHeldJobs.map((job) => ({ company: job.company, title: job.title, url: offerPostingUrl(job) || job.url, location: job.location }));
       const next = mergeIndexHeld(stored, rows, date).filter((row) => !known(row.url));
       if (indexHeldJobs.length > 0 || next.length !== stored.length) saveIndexHeld(DATA_ROOT, next);
@@ -7391,9 +7544,13 @@ async function main() {
   // Each posting is recorded once per status, not once per scan, so the file
   // grows with new postings rather than with scans (#2695).
   if (!dryRun && (titleFilteredOffers.length > 0 || locationFilteredOffers.length > 0 || ageFilteredOffers.length > 0)) {
+    // Two searches can word one posting differently; a wording that survived
+    // every later filter wins. So does one --verify could not settle: a title
+    // pin would keep the next scan from checking it again.
+    const acceptedKeys = new Set([...verifiedOffers, ...droppedOffers].flatMap((o) => [o.url, o.previousUrl].filter(Boolean).map(seenJobKey)));
     // One streamed pass checks all three buckets.
     const [newTitleRows, newLocationRows, newAgeRows] = unrecordedOffersInHistory([
-      ['skipped_title', titleFilteredOffers],
+      ['skipped_title', titleFilteredOffers.filter((o) => !acceptedKeys.has(seenJobKey(o.url)))],
       ['skipped_location', locationFilteredOffers],
       ['skipped_age', ageFilteredOffers],
     ]);

@@ -25,6 +25,7 @@ import {
   executeJob,
   extractRolesFound,
   MAX_RUNS,
+  migrateScanScope,
   nextFutureRun,
   recordCompletion,
   runnerResourcePath,
@@ -36,6 +37,10 @@ import { scanFailureMessage, stderrCause } from "../../src/lib/scheduled-scan-er
 import { MAX_ATTEMPTS, SCAN_TIMEOUT_MS, scanTimeoutMs } from "../../src/lib/scheduled-scan-timeout.mjs";
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+// A shared scan lock in the caller's environment would turn each mocked scan into
+// a mocked flock call. Tests that need a lock pass their own env.
+delete process.env.CAREER_OPS_SCAN_LOCK_FILE;
 
 test("scheduled-jobs store starts empty and never seeds candidate-specific targeting", () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-store-"));
@@ -140,7 +145,7 @@ test("scan command honors the selected engine and bounded filters", () => {
     ats: ["lever", "ashby"],
     limitPerAts: 999,
   };
-  assert.deepEqual(buildScanCommand({ engine: "portals", filters }), {
+  assert.deepEqual(buildScanCommand({ engine: "portals", scope: "company-only", filters }), {
     script: "scan.mjs",
     args: ["--since", "5", "--quiet"],
   });
@@ -378,6 +383,32 @@ test("manual claims persist a running record and reject duplicate runs", async (
     const completed = readScheduledStore(storePath);
     assert.equal(completed.queue.length, 0);
     assert.equal(completed.runs[0].state, "success");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("run records carry the job's search scope", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-scope-run-"));
+  const storePath = path.join(temp, "scheduled-jobs.json");
+  try {
+    const now = new Date().toISOString();
+    const broadId = "00000000-0000-4000-8000-00000000000a";
+    const companyId = "00000000-0000-4000-8000-00000000000b";
+    const store = {
+      jobs: [
+        { id: broadId, name: "Broad", status: "active", engine: "portals", filters: {}, timezone: "UTC", startAt: now, every: 1, unit: "hours", createdAt: now, updatedAt: now },
+        { id: companyId, name: "Companies", status: "active", engine: "portals", scope: "company-only", filters: {}, timezone: "UTC", startAt: now, every: 1, unit: "hours", createdAt: now, updatedAt: now },
+      ],
+      runs: [],
+      queue: [],
+    };
+    const broadClaim = claimManualJob(store, broadId);
+    const companyClaim = claimManualJob(store, companyId);
+    assert.equal(store.runs.find((run) => run.id === broadClaim.runId).scope, "broad");
+    assert.equal(store.runs.find((run) => run.id === companyClaim.runId).scope, "company-only");
+    await recordCompletion(storePath, companyClaim, { state: "success", attempt: 1, rolesFound: 0, durationMs: 1, message: "ok" }, store);
+    assert.equal(store.runs.find((run) => run.id === companyClaim.runId).scope, "company-only");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -1286,7 +1317,7 @@ test("a resolver outage is an incomplete sweep, and a missed checkpoint does not
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
-test("a stop that the next run resumes exits 0, and a failure with no resume is rejected and still throws", () => {
+test("a resolver stop and a scan-lock timeout exit 0, and any other failure still throws", () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-exit-"));
   writePortals(temp);
   const job = { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" };
@@ -1304,13 +1335,32 @@ test("a stop that the next run resumes exits 0, and a failure with no resume is 
     assert.equal(completionOutput(claim, early).status, "stopped");
 
     const noResume = scan({ stoppedByOutage: true, saved: true, postingsKept: 4, outageCheckpointWritten: false });
-    assert.throws(() => completionOutput(claim, noResume), /Resolver stopped the sweep/);
+    const noResumeOut = completionOutput(claim, noResume);
+    assert.equal(noResumeOut.status, "stopped");
+    assert.equal(noResumeOut.state, "failed");
 
     const earlyNoResume = scan({ stoppedEarly: true, saved: true, postingsKept: 2, checkpointAvailable: false });
     assert.throws(() => completionOutput(claim, earlyNoResume), /Sweep stopped before it finished/);
 
     const crashed = executeJob(temp, job, { spawnFn: () => ({ status: 1, stdout: "", stderr: "boom", error: undefined }) });
     assert.throws(() => completionOutput(claim, crashed));
+
+    const lockFile = path.join(temp, "scan.lock");
+    const lockEnv = { CAREER_OPS_SCAN_LOCK_FILE: lockFile, CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: "90" };
+    const lockTimeout = executeJob(temp, job, { env: lockEnv, spawnFn: () => ({ status: 75, stdout: "", stderr: "" }) });
+    assert.equal(lockTimeout.state, "failed");
+    assert.match(lockTimeout.message, /held the shared scan lock/);
+    const busy = completionOutput(claim, lockTimeout);
+    assert.equal(busy.status, "stopped");
+    assert.equal(busy.jobId, JOB_ID);
+
+    const lockFailed = executeJob(temp, job, { env: lockEnv, spawnFn: () => ({ status: 66, stdout: "", stderr: "" }) });
+    assert.match(lockFailed.message, /flock exited with 66/);
+    assert.throws(() => completionOutput(claim, lockFailed), /Could not take/);
+
+    const lockBroken = executeJob(temp, job, { env: lockEnv, spawnFn: () => ({ status: null, error: new Error("flock missing"), stdout: "", stderr: "" }) });
+    assert.match(lockBroken.message, /Could not take the shared scan lock/);
+    assert.throws(() => completionOutput(claim, lockBroken), /Could not take/);
 
     assert.equal(completionOutput(claim, { state: "success", message: "ok", rolesFound: 1 }).status, "success");
   } finally {
@@ -1446,4 +1496,77 @@ test("a resolver outage keeps the reason the digest was not written", () => {
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test("a company-only scan reads neither job boards nor the career-ops index", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-company-only-"));
+  try {
+    fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nindex: on\njob_boards:\n  - name: Example Board\n", "utf8");
+    const read = (scope) => yaml.load(fs.readFileSync(writeJobPortals(temp, { id: JOB_ID, engine: "portals", scope, filters: {} }), "utf8"));
+    const only = read("company-only");
+    assert.equal(only.job_boards, undefined);
+    assert.equal(only.index, false);
+    const broad = read("broad");
+    assert.equal(broad.job_boards.length, 1);
+    assert.notEqual(broad.index, false);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a job saved before scopes existed keeps its job boards and the career-ops index, without web searches", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-legacy-scope-"));
+  try {
+    fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nindex: on\njob_boards:\n  - name: Example Board\nsearch_queries:\n  - name: Example\n    query: engineer remote\n    enabled: true\n", "utf8");
+    const store = { jobs: [{ id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC" }], runs: [], queue: [] };
+    migrateScanScope(store);
+    const scan = (job) => {
+      let seen = null;
+      const result = executeJob(temp, job, {
+        env: { CAREER_OPS_CLI: "claude" },
+        spawnFn: (_node, command, options) => {
+          seen = { args: command, overlay: yaml.load(fs.readFileSync(options.env.CAREER_OPS_PORTALS, "utf8")) };
+          return { status: 0, stdout: "New offers added: 1", stderr: "" };
+        },
+      });
+      assert.equal(result.state, "success");
+      return seen;
+    };
+    const legacy = scan(store.jobs[0]);
+    assert.equal(legacy.overlay.job_boards.length, 1);
+    assert.equal(legacy.overlay.index, "on");
+    assert.equal(legacy.args.includes("--search-queries"), false);
+    // The same portals.yml does run its web searches for a broad job.
+    assert.equal(scan({ ...store.jobs[0], scope: "broad" }).args.includes("--search-queries"), true);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the run message says when a search query did not run", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-skipped-query-"));
+  writePortals(temp);
+  try {
+    const result = executeJob(temp, { id: JOB_ID, engine: "portals", scope: "company-only", filters: {}, timezone: "UTC" }, {
+      env: {},
+      spawnFn: () => ({
+        status: 0,
+        stdout: 'websearch "Example": not run, because it searches only job boards whose hits are dropped\nNew offers added: 1\n',
+        stderr: "",
+      }),
+    });
+    assert.equal(result.message, "Scan finished with 1 matching role. 1 search query did not run: it searches only job boards whose hits are dropped.");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a lock timeout caused by a permission error is not reported as another run", async () => {
+  const { heldByAnotherRun } = await import("../../scripts/scheduled-jobs-runner.mjs");
+  const timeout = (lastMkdirError) => Object.assign(new Error("lock timeout"), { code: "LOCK_TIMEOUT", lastMkdirError });
+  assert.equal(heldByAnotherRun(timeout(undefined)), true);
+  assert.equal(heldByAnotherRun(timeout("EEXIST")), true);
+  assert.equal(heldByAnotherRun(timeout("EACCES")), false);
+  assert.equal(heldByAnotherRun(timeout("EPERM")), false);
+  assert.equal(heldByAnotherRun(new Error("other")), false);
 });
