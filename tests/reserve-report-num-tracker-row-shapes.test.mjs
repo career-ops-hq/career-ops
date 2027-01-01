@@ -25,11 +25,11 @@ const HEADER = '# Applications Tracker\n\n'
   + '|---|------|---------|------|-------|--------|-----|--------|-------|\n';
 const FIRST = '| 1 | 2026-12-01 | Acme | Engineer | 4.0/5 | Evaluated | ❌ | [001](reports/001-acme-2026-12-01.md) | |';
 
-async function reserveWith(rows, then = () => {}) {
+async function reserveWith(rows, then = () => {}, header = HEADER) {
   const dir = mkdtempSync(join(tmpdir(), 'rrn-shapes-'));
   mkdirSync(join(dir, 'reports'), { recursive: true });
   mkdirSync(join(dir, 'data'), { recursive: true });
-  writeFileSync(join(dir, 'data/applications.md'), HEADER + [FIRST, ...rows].join('\n') + '\n');
+  writeFileSync(join(dir, 'data/applications.md'), header + [FIRST, ...rows].join('\n') + '\n');
   writeFileSync(join(dir, 'reports/001-acme-2026-12-01.md'), '# x\n');
   // Explicit paths, so a developer's CAREER_OPS_* overrides cannot feed the count.
   const options = {
@@ -132,3 +132,77 @@ for (const [what, [report, notes]] of Object.entries({
 test('a bracketed number too large to be a report does not stop the reservation', async () => {
   assert.equal(await reserveWith([jobRow('[99999999999999999999]', '')]), 3);
 });
+
+// A row typed without its last cell. The shared parser refuses it, but
+// merge-tracker.mjs can match it, so its numbers have to stay taken too. Row 3
+// makes 004, which only the short row names, the next number to be handed out.
+const URL_HEADER = HEADER.replace('Notes |', 'Notes | URL |').replace('-------|\n', '-------|-----|\n');
+const THIRD = '| 3 | 2026-12-03 | Gamma | Engineer | N/A | Applied | ❌ | — | | |';
+const shortRow = (...cells) => `| 2 | 2026-12-02 | Beta | Accountant | ${cells.join(' | ')} |`;
+const LINK = '[004](reports/004-beta-2026-12-02.md)';
+
+for (const [shape, row, header] of [
+  ['no Notes cell and a bare [004]', shortRow('4.5/5', 'Evaluated', '❌', '[004]')],
+  ['no Notes cell and a report link', shortRow('4.5/5', 'Evaluated', '❌', LINK)],
+  ['no Notes cell and no status', shortRow('4.5/5', '—', '❌', '[004]')],
+  ['no URL cell', shortRow('4.5/5', 'Evaluated', '❌', LINK, 'good team'), URL_HEADER],
+  ['no URL cell and the report named in Notes',
+    shortRow('4.5/5', 'Evaluated', '❌', '—', 'Report: [evaluation](reports/004-beta-2026-12-02.md)'), URL_HEADER],
+  ['no Notes cell and a scan digest beside its report',
+    shortRow('4.5/5', 'Evaluated', '❌', '[004], from [the scan](reports/2026-12-02.md)')],
+  ['no Notes cell, below the table', `\n${shortRow('4.5/5', 'Evaluated', '❌', LINK)}`],
+  ['no Notes cell and no date, below the table',
+    `\n${shortRow('4.5/5', 'Evaluated', '❌', '[004]').replace('2026-12-02', '—')}`],
+  ['no URL cell, no status and the report in Notes, below the table',
+    `\n${shortRow('4.5/5', '', '❌', '—', `see ${LINK}`)}`, URL_HEADER],
+]) {
+  test(`a row with ${shape} keeps its number, and a new job there gets its own row`, async () => {
+    assert.equal(await reserveWith([THIRD, row], mergeNewJobAtBeta, header), 5);
+  });
+}
+
+for (const [shape, row, header] of [
+  ['neither a Notes nor a URL cell', shortRow('4.5/5', '—', '❌', '[004]'), URL_HEADER],
+  ['a cell missing in the middle', shortRow('Evaluated', '❌', '[004]', 'good team')],
+  ['two cells missing in the middle', shortRow('Evaluated', '[004]', 'good team')],
+  ['no Notes cell and no closing pipe', shortRow('4.5/5', '—', '❌', '[004]').slice(0, -2)],
+  ['no Notes cell, indented', `  ${shortRow('4.5/5', 'Evaluated', '❌', '[004]')}`],
+  ['no Notes cell, separated by tabs', '|2\t2026-12-02\tBeta\tAccountant\t4.5/5\tEvaluated\t❌\t[004]|'],
+]) {
+  test(`a row with ${shape} keeps its number`, async () => {
+    assert.equal(await reserveWith([THIRD, row], undefined, header), 5);
+  });
+}
+
+const UNDATED = '| 2 | — | Beta | Accountant |';
+for (const [shape, row, header] of [
+  ['that ends at its Role', UNDATED],
+  ['cut short right under the header', '', `${HEADER}${UNDATED}\n`],
+  ['cut short in a tracker without a header', UNDATED, ''],
+  ['cut short with a dot after its number', UNDATED.replace('2', '2.')],
+  ['cut short with a word after its number', UNDATED.replace('2', '2 (old)')],
+]) {
+  test(`a row ${shape} keeps its own number`, async () => {
+    assert.equal(await reserveWith([row], undefined, header), 3);
+  });
+}
+
+for (const [what, row, expected, header] of [
+  ['another table of numbers', '\n| 2026 | 12 | 5 | 3 | 2 | 1 | 0 | 0 |', 2],
+  ['another table that starts with a year', '\n| Year | Sent | A | B | C | Notes |\n|---|---|---|---|---|---|\n| 2026 | 12 | 5 | 3 | 2 | best year |', 2],
+  ['another table that starts with a date', '\n| 2026-12-03 | 2026-12-04 | call | 30m | Ann | went well |', 2],
+  ['another table with an ID and a date', '\n| 10234 | 2026-12-04 | Beta | recruiter |', 2],
+  ['a line that is no table row', '2026 | 2026-12-02 | Beta | Accountant | 4.5/5 | Evaluated | ❌ | [2026] |', 2],
+  ['a web link in a short row', shortRow('4.5/5', 'Evaluated', '❌', '[2026](https://beta.example.test/reports/annual)'), 3],
+  ['a number in the role of a short row', shortRow('4.5/5', 'Applied').replace('Accountant', 'Accountant [2026]'), 3],
+  ['a scan digest in the Notes of a row without a URL cell',
+    shortRow('4.5/5', 'Evaluated', '❌', '—', 'found in [2026](reports/2026-12-02.md)'), 3, URL_HEADER],
+  ['a scan digest in the Notes of a row without a Score cell',
+    shortRow('Evaluated', '❌', '—', 'found in [2026](reports/2026-12-02.md)'), 3],
+  ['a report number in a short row that is too large', shortRow('4.5/5', 'Evaluated', '❌', '[99999999999999999999]'), 3],
+  ['a row number in a short row that is too large', '| 99999999999999999999 | 2026-12-02 | Beta | Accountant |', 2],
+]) {
+  test(`${what} does not move the numbering`, async () => {
+    assert.equal(await reserveWith([row], undefined, header), expected);
+  });
+}
