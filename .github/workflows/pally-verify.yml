@@ -1,0 +1,34 @@
+name: pally-verify
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - fix/breezy-workplace-type
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install deps
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: Patched tests
+        run: node --test tests/breezy-workplace.test.mjs tests/providers/breezy.test.mjs
+      - name: Baseline provider from upstream main
+        run: curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/19101f8d66965221f73f8ba3e642508778564986/providers/breezy.mjs -o providers/breezy.mjs
+      - name: Baseline fails as expected
+        run: |
+          if node --test tests/breezy-workplace.test.mjs > baseline.log 2>&1; then
+            echo "baseline unexpectedly passed"; cat baseline.log; exit 1
+          else
+            echo "baseline failed as expected"; tail -40 baseline.log
+          fi
+      - name: Restore
+        run: git checkout -- providers/breezy.mjs
