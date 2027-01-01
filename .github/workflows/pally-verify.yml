@@ -16,7 +16,7 @@ jobs:
       - name: Baseline (upstream main provider file)
         run: |
           curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/c4eccd72433ea44e24f0691ed6a4607638664985/providers/himalayas.mjs -o providers/himalayas.mjs
-          if node --test tests/providers/himalayas-jobspresso-workplace-type.test.mjs; then
+          if node --test tests/providers/himalayas-workplace-type.test.mjs; then
             echo "BASELINE UNEXPECTEDLY PASSED"
             exit 1
           fi
