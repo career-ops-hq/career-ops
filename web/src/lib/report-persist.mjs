@@ -28,7 +28,32 @@ import { APPLY_LINE } from "./report-sections.mjs";
 
 const ISO_DATE_RE = /^20\d{2}-\d{2}-\d{2}$/;
 const POSTED_NOTE_RE = /^; posted: \d{4}-\d{2}-\d{2}/;
-const TITLE_RE = /^#\s+Evaluation:\s+(.+?)\s+(?:—|--|–|-)\s+(.+)$/m;
+const TITLE_RE = /^#\s+Evaluation:\s+(.+)$/m;
+// A company name can itself hold a spaced hyphen ("Acme - Health — Engineer"), so
+// the dash that separates company from role is preferred over a plain hyphen.
+const TITLE_SEPARATORS = [/\s+(?:—|--|–)\s+/, /\s+-\s+/];
+
+function splitEvaluationTitle(title, knownCompany) {
+  const text = String(title ?? "").trim();
+  const company = String(knownCompany ?? "").trim();
+  // A summary company already fixes where the company ends, so a dash inside
+  // the role ("Acme - Engineer — Platform") stays in the role.
+  if (company && text.toLowerCase().startsWith(company.toLowerCase())) {
+    const rest = text.slice(company.length);
+    for (const separator of TITLE_SEPARATORS) {
+      const match = separator.exec(rest);
+      if (match?.index === 0) {
+        const role = rest.slice(match[0].length).trim();
+        if (role) return [text.slice(0, company.length).trim(), role];
+      }
+    }
+  }
+  for (const separator of TITLE_SEPARATORS) {
+    const match = separator.exec(text);
+    if (match) return [text.slice(0, match.index).trim(), text.slice(match.index + match[0].length).trim()];
+  }
+  return null;
+}
 
 /**
  * Did this evaluate run produce a report worth persisting?
@@ -123,9 +148,10 @@ function tsvUnsafe(value) {
 
 export function parseReportMeta(markdown) {
   const summary = loadMachineSummary(markdown) ?? {};
-  const title = String(markdown ?? "").match(TITLE_RE);
-  const company = summaryText(summary.company) || title?.[1]?.trim() || null;
-  const role = summaryText(summary.role) || title?.[2]?.trim() || null;
+  const summaryCompany = summaryText(summary.company);
+  const title = splitEvaluationTitle(String(markdown ?? "").match(TITLE_RE)?.[1], summaryCompany);
+  const company = summaryCompany || title?.[0] || null;
+  const role = summaryText(summary.role) || title?.[1] || null;
   const score = formatScore(summaryText(summary.score));
   const via = summaryText(summary.via);
   if (!company || !role) {
