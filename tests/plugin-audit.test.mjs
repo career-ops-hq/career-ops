@@ -16,7 +16,8 @@ function runAudit(...args) {
   const r = spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: ROOT,
     encoding: 'utf-8',
-    timeout: 10_000,
+    // Windows antivirus can hold the first read of a generated .mjs for over 20s.
+    timeout: AUDIT_LIMIT_MS,
   });
   assert.equal(r.error, undefined, `plugin-audit.mjs failed to spawn: ${r.error?.message}`);
   assert.equal(r.signal, null, `plugin-audit.mjs was killed by ${r.signal} (timeout?)`);
