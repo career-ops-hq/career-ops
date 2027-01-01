@@ -354,21 +354,28 @@ async function rowReportLink(row: TrackerRow): Promise<string> {
 }
 
 /**
- * merge-tracker keeps the evaluation of a row that has one, and only adds the
- * kit's note. The placeholder reports written for the kit then have nothing
- * linking to them, so they go. One that a waiting addition still links to stays.
- * Returns whether the row kept its own report.
+ * merge-tracker keeps the report of a row that has an evaluation, and only adds
+ * the kit's note. The placeholder reports written for the kit then have nothing
+ * linking to them, so they go. One that a waiting addition still links to stays,
+ * and so does a file that holds anything but the placeholder.
  */
-async function dropUnusedReports(root: string, additionsDir: string, id: string, row: TrackerRow, links: string[]) {
-  const own = `${await rowReportLink(row)} ${row.notes}`;
-  if (links.some((link) => own.includes(link))) return false;
+function dropUnusedReports(
+  root: string,
+  additionsDir: string,
+  id: string,
+  row: TrackerRow,
+  written: { link: string; content: string }[],
+) {
   try {
     const waiting = new Set(kitAdditions(additionsDir, id).map(({ link }) => link));
-    for (const link of links) if (!waiting.has(link)) fs.rmSync(path.join(root, link), { force: true });
+    for (const { link, content } of written) {
+      if (waiting.has(link) || `${row.report} ${row.notes}`.includes(link)) continue;
+      const file = path.join(root, link);
+      if (fs.readFileSync(file, "utf8") === content) fs.rmSync(file);
+    }
   } catch {
     // A file too many is better than a save that fails here.
   }
-  return true;
 }
 
 export class PartialSaveError extends Error {}
@@ -490,7 +497,8 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     const marked = (await readTrackerRows(root)).filter(({ notes }) => hasKitMarker(notes, kit.id));
     selected = marked.length === 1 ? marked[0] : await findRow();
     if (marked.length === 1) {
-      await dropUnusedReports(root, additionsDir, String(kit.id), marked[0], waiting.map(({ link }) => link));
+      dropUnusedReports(root, additionsDir, String(kit.id), marked[0],
+        waiting.map(({ date, link }) => ({ link, content: reportFor(date) })));
     }
   }
 
@@ -585,8 +593,9 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
     await releaseReservation();
 
-    const keptOwn = await dropUnusedReports(root, additionsDir, String(kit.id), mergedRows[0], [reportLink]);
-    const savedLink = keptOwn ? await rowReportLink(mergedRows[0]) : reportLink;
+    dropUnusedReports(root, additionsDir, String(kit.id), mergedRows[0], [{ link: reportLink, content: reportContent }]);
+    const rowReport = await rowReportLink(mergedRows[0]);
+    const savedLink = rowReport.includes(reportLink) ? reportLink : rowReport;
 
     // Mark the row through canonical set-status
     const statusRes = await markKitRow(mergedRows[0], marker, day);

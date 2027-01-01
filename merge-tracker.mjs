@@ -2874,7 +2874,8 @@ export async function mergeTracker(options = {}) {
         // note, so the row's evaluation and status stay. The kit route then
         // marks that row Applied.
         if (KIT_NOTES_RE.test(addition.notes)
-            && (!isUnscoreable(duplicate.score) || extractReportNum(duplicate.report, duplicate.notes) != null)) {
+            && (!isUnscoreable(duplicate.score) || !isUnsetUrlCell(duplicate.report)
+              || extractReportNum('', duplicate.notes) != null)) {
           console.log(
             `⏭️  ${file}: application kit for #${duplicate.num} ${addition.company} — ${addition.role}; `
             + "kept the row's evaluation",

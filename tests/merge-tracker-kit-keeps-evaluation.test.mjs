@@ -61,6 +61,8 @@ const evaluated = [
   ['a score and a report', '4.6/5', REPORT],
   ['a score only', '4.6/5', '—'],
   ['a report only', 'N/A', REPORT],
+  ['a report link without a number', 'N/A', '[Deep dive](reports/005-fixture-co-2026-12-01.md)'],
+  ['a report path that is not a link', '—', 'reports/fixture-deep.md'],
 ];
 for (const [label, rowScore, rowReport] of evaluated) {
   for (const score of ['3.5/5', '—']) {
