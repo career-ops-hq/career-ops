@@ -116,8 +116,12 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
     // Only the floor leaves an ATS header out. Against the page, whose count keeps
     // everything, the whole API text is compared, or page chrome could win.
     if ((candidate.bodyWords ?? w) < minWords) { thinFound ??= candidate; continue; }
+    // Against the page, count the whole API text: the floor count leaves the ATS
+    // header out, and page chrome would beat a fuller description. Other sources
+    // compare the same count as before.
+    const pageWords = candidate.bodyWords != null ? wordCount(candidate.text) : w;
     // Never replace a page that already had more JD than the rescue found.
-    if (!thin && w <= strippedWords) { notBetter ??= candidate; continue; }
+    if (!thin && pageWords <= strippedWords) { notBetter ??= candidate; continue; }
     found = candidate;
     break;
   }

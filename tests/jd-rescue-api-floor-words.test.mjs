@@ -26,3 +26,18 @@ test('runRescueChain reports the same count it used for the floor check', async 
   assert.equal(result.found, candidate);
   assert.equal(floorWordCount(result.found), candidate.bodyWords);
 });
+
+test('the page comparison counts the whole API text, not only the floor count', async () => {
+  const headerWords = Array.from({ length: 30 }, (_, i) => "h" + i).join(' ');
+  const bodyWords = Array.from({ length: 90 }, (_, i) => "b" + i).join(' ');
+  const candidate = await fromKnownApi('https://example.com/job/1', async () => ({
+    title: 'Senior Engineer',
+    text: "Location: " + headerWords + "\n\n" + bodyWords,
+    header: "Location: " + headerWords,
+    ats: 'greenhouse',
+  }));
+  assert.equal(candidate.bodyWords, 92);
+  assert.equal(floorWordCount(candidate), 92);
+  const result = await runRescueChain([() => candidate], { minWords: 80, strippedWords: 100, thin: false });
+  assert.equal(result.found, candidate);
+});
