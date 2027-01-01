@@ -470,9 +470,19 @@ export function carryEdits(edits, doc) {
     unmatched.push(`custom wording "${clipText(choice.text, Infinity)}" for ${describeAnchor(anchor, id)}`);
   }
 
+  // Visibility (`hidden`/`shown`) and wording (`use:*`) are separate choices on
+  // one block: hiding a bullet and choosing its wording can both carry. Only
+  // entries from different saved blocks that disagree within the same kind of
+  // choice conflict.
+  const conflicts = (list) => {
+    const within = (visibility) => {
+      const entries = list.filter((e) => (visibility ? e.value === "hidden" || e.value === "shown" : e.value.startsWith("use:")));
+      return new Set(entries.map((e) => e.source)).size > 1 && new Set(entries.map((e) => e.value)).size > 1;
+    };
+    return within(true) || within(false);
+  };
   for (const list of landed.values()) {
-    const conflict = new Set(list.map((e) => e.source)).size > 1 && new Set(list.map((e) => e.value)).size > 1;
-    if (conflict) {
+    if (conflicts(list)) {
       for (const e of list) unmatched.push(e.message);
       continue;
     }

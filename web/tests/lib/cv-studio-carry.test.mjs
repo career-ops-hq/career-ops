@@ -470,3 +470,14 @@ test("loadStudio carries anchored edits across a regenerated CV and reports what
     cleanup();
   }
 });
+
+test("a hide and a wording choice that land on one bullet merge when they do not conflict", () => {
+  const doc1 = docOf(COLLIDE_OLD_HTML, "h1", COLLIDE_MD);
+  let edits = { ...emptyEdits("h1"), hidden: ["s0i0b0"] };
+  edits = studioReducer(edits, { type: "use", id: "s0i0b1", use: { kind: "tailored" } }, doc1);
+  const anchored = anchorEdits(edits, doc1);
+  const parsed = parseEdits(JSON.parse(JSON.stringify(anchored)), "h2", collidedDoc());
+  assert.deepEqual(parsed.edits.hidden, ["s0i0b0"]);
+  assert.deepEqual(parsed.edits.use, { s0i0b0: { kind: "tailored" } });
+  assert.deepEqual(parsed.unmatched, []);
+});
