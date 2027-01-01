@@ -21,6 +21,7 @@
 import { htmlToText as sharedHtmlToText } from './_html-to-text.mjs';
 import { countryNameFromIso, hasWholeWord as containsWholeWord } from './_country.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { normalizeWorkplaceType, workplaceField } from './_workplace-type.mjs';
 
 const GEM_API_URL = 'https://jobs.gem.com/api/public/graphql/batch';
 const ALLOWED_GEM_HOSTS = new Set(['jobs.gem.com', 'api.gem.com']);
@@ -197,6 +198,22 @@ function formatLocation(loc) {
   return parts.join(' · ');
 }
 
+/**
+ * Work model from Gem's location type: GraphQL job.locationType is REMOTE /
+ * HYBRID / IN_OFFICE and the REST board's location_type is remote / hybrid /
+ * in_office. Anything else falls through to the shared label normalizer.
+ * @param {unknown} value
+ * @returns {'remote' | 'hybrid' | 'onsite' | undefined}
+ */
+function workplaceFromGemType(value) {
+  if (typeof value !== 'string') return undefined;
+  const folded = Array.from(value.trim().toLowerCase()).filter((c) => c >= 'a' && c <= 'z').join('');
+  if (folded === 'remote') return 'remote';
+  if (folded === 'hybrid') return 'hybrid';
+  if (folded === 'inoffice' || folded === 'onsite' || folded === 'inperson') return 'onsite';
+  return normalizeWorkplaceType(value);
+}
+
 /** @type {Provider} */
 export default {
   id: 'gem',
@@ -296,7 +313,8 @@ export default {
       url: `https://jobs.gem.com/${boardId}/${encodedExtId}`,
       company: entry?.name,
       location: Array.isArray(p.locations) ? [...new Set(p.locations.map(formatLocation).filter(Boolean))].join(' · ') : '',
-      description: descriptionByExtId.get(extId) || '',
+      ...workplaceField(workplaceFromGemType(p.job?.locationType)),
+description: descriptionByExtId.get(extId) || '',
       postedAt: postedAtByExtId.get(extId),
     }));
   },
@@ -353,6 +371,7 @@ export function parseRestResponse(json, companyName) {
         url,
         company: companyName,
         location: formatLocation(j.location),
+        ...workplaceField(workplaceFromGemType(j.location_type)),
         ...(description ? { description } : {}),
         ...(postedAt ? { postedAt } : {}),
       };
