@@ -59,7 +59,7 @@ function evidenceKey(item) {
   return `${sourceKey(item?.evidence?.source ?? '')}\0${normalizeKey(item?.evidence?.quote ?? '')}`;
 }
 
-// Only compare bullet formatting within a job whose identity is already known.
+// Ignore bullet formatting for fact lookup and duplicate detection, never to assign a job ID.
 function factKey(fact) {
   const quote = (fact.evidence?.quote ?? '').trim().replace(/^(?:[-*+]|\d+[.)])\s+/, '');
   return `${sourceKey(fact.evidence?.source ?? '')}\0${normalizeKey(quote)}`;
@@ -73,8 +73,8 @@ function entityHeadingKey(item) {
   return `${sourceKey(item?.evidence?.source ?? '')}\0${normalizeKey(heading?.[2] ?? quote)}`;
 }
 
-function entityEvidenceKey(entry) {
-  const facts = (entry.facts ?? []).map(evidenceKey).sort();
+function entityEvidenceKey(entry, keyForFact = evidenceKey) {
+  const facts = (entry.facts ?? []).map(keyForFact).sort();
   return `${entityHeadingKey(entry)}\0${facts.join('\0')}`;
 }
 
@@ -441,8 +441,12 @@ async function doImport(args) {
                 && evidenceKey(other) === evidenceKey(occurrence) && entityEvidenceKey(other) === entityEvidenceKey(occurrence)));
           return prior.facts.some((fact) => evidence.has(evidenceKey(fact)));
         });
+        // A parser ID can change after a fact is added. A later bullet-only
+        // edit must not recreate that job under the now-free parser ID.
+        const duplicateFacts = !prior && duplicateHeading && original.facts.length > 0
+          && sameHeading.some(candidate => entityEvidenceKey(candidate, factKey) === entityEvidenceKey(original, factKey));
         if (exactMatches.length > 1 || (!exact && overlapping.length > 1) || (prior && migratedIds.has(prior.id))
-            || competingOverlap
+            || competingOverlap || duplicateFacts
             || (!prior && duplicateHeading && existingItems.some((candidate) => candidate.id === item.id))) {
           throw new Error(`Import rejected: ambiguous ${key} identity for "${item.label}"; existing profile was not changed.`);
         }

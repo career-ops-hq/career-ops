@@ -226,3 +226,16 @@ scenario('an unchanged subset and superset can be imported again', ({ importCv, 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(profile().experiences, before);
 });
+
+scenario('changing bullet markers after adding a fact cannot duplicate a saved job', ({ importCv, file, profile }) => {
+  assert.equal(importCv(initial, 'y\ny\ny\ny\n').status, 0);
+  const added = initial + '- Verified beta reports.\n';
+  const answers = 'y\ny\ny\ny\ny\n';
+  assert.equal(importCv(added, answers).status, 0);
+  assert.equal(profile().experiences.length, 2);
+  const before = readFileSync(file, 'utf8');
+  const result = importCv(added.replace(/^- (.*beta.*)$/gm, '* $1'), answers);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /ambiguous.*identity/i);
+  assert.equal(readFileSync(file, 'utf8'), before);
+});
