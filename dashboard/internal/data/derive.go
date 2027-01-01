@@ -216,6 +216,39 @@ func isDotFragment(notes string, start, end int) bool {
 		digit(end-1) && end < len(notes) && notes[end] == '.' && digit(end+1)
 }
 
+func asciiDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func asciiLetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// isGroupingFragment reports whether notes[start:end] is one piece of a longer
+// number written with a space or apostrophe as the thousands separator. The
+// scan keeps only the last group of "150 500 SEK" ("500 SEK") and stops at the
+// first of "CHF 150 500" ("CHF 150"); a grouped amount is one figure, never a
+// piece of it. A following group of three digits only counts when neither a
+// digit nor a letter follows it, so "$100 401k match" keeps its $100.
+func isGroupingFragment(notes string, start, end int) bool {
+	isSep := func(b byte) bool { return b == ' ' || b == '\'' }
+	if start >= 2 && isSep(notes[start-1]) && asciiDigit(notes[start-2]) {
+		run := start - 2
+		for run >= 0 && asciiDigit(notes[run]) {
+			run--
+		}
+		if start-2-run <= 3 && (run < 0 || !asciiLetter(notes[run])) {
+			return true
+		}
+	}
+	if end+3 < len(notes) && isSep(notes[end]) && asciiDigit(notes[end+1]) && asciiDigit(notes[end+2]) && asciiDigit(notes[end+3]) {
+		if end+4 >= len(notes) || (!asciiDigit(notes[end+4]) && !asciiLetter(notes[end+4])) {
+			return true
+		}
+	}
+	return false
+}
+
 // payCeiling converts a matched pay span to its top dollar amount for sorting:
 // "$140-210K" → 210000, "$174,986-209,983" → 209983, "$170K" → 170000.
 func payCeiling(span string) float64 {
@@ -330,7 +363,7 @@ func deriveNoteFields(app *model.CareerApplication) {
 		// "150 000 USD" (a space as thousands separator) leaves "000 USD"
 		// once the amount-first branch starts after the space. A number with
 		// a leading zero is a fragment, not an amount.
-		if hasLeadingZeroAmount(app.Notes[start:end]) || isDotFragment(app.Notes, start, end) {
+		if hasLeadingZeroAmount(app.Notes[start:end]) || isDotFragment(app.Notes, start, end) || isGroupingFragment(app.Notes, start, end) {
 			continue
 		}
 		start = withDollarPrefix(app.Notes, start)
