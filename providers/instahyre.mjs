@@ -3,6 +3,7 @@
 
 import { markTruncated } from '../lib/board-truncation.mjs';
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // Instahyre provider — India tech job board (job_boards: entry):
 // https://www.instahyre.com
@@ -107,6 +108,9 @@ function parseLocations(raw) {
  *               are no places).
  *   - locations: the places from `locations`, without the work model
  *               (omitted when empty).
+ *   - workplaceType: `'remote'` when `locations` names "Work From Home";
+ *               otherwise unset (a place-only posting says nothing about
+ *               on-site vs hybrid).
  *   - externalId: the payload's numeric `id` (omitted when absent).
  *   - listingIdentity: instahyre / instahyre / <id> (omitted when the id
  *               is missing or unusable).
@@ -114,7 +118,7 @@ function parseLocations(raw) {
  *   is set.
  *
  * @param {any} j
- * @returns {{ title: string, url: string, company: string, location: string, locations?: string[], externalId?: string, listingIdentity?: { ats_provider: string, board_slug: string, posting_id: string } } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, locations?: string[], workplaceType?: 'remote', externalId?: string, listingIdentity?: { ats_provider: string, board_slug: string, posting_id: string } } | null}
  */
 export function normalizeInstahyreJob(j) {
   if (!j || typeof j !== 'object') return null;
@@ -148,8 +152,8 @@ export function normalizeInstahyreJob(j) {
   const { places, isRemote } = parseLocations(j.locations);
   const location = [...places, ...(isRemote ? ['Remote'] : [])].join(', ');
 
-  /** @type {{ title: string, url: string, company: string, location: string, locations?: string[], externalId?: string, listingIdentity?: { ats_provider: string, board_slug: string, posting_id: string } }} */
-  const job = { title, url, company, location };
+  /** @type {{ title: string, url: string, company: string, location: string, locations?: string[], workplaceType?: 'remote', externalId?: string, listingIdentity?: { ats_provider: string, board_slug: string, posting_id: string } }} */
+  const job = { title, url, company, location, ...workplaceField(isRemote ? 'remote' : undefined) };
   if (places.length > 0) job.locations = places;
   const externalId = validInstahyreId(j.id) ? String(j.id) : undefined;
   if (externalId) {
