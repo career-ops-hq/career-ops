@@ -15,6 +15,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install js-yaml
+        run: npm install --no-save js-yaml
       - name: Update comp.mjs and test
         run: |
           python3 - <<'PY'
