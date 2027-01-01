@@ -368,3 +368,54 @@ test('indented requirement headings stay sentence boundaries', () => {
   assert.ok(extractSkills('  We build services in\n  Rust daily').has('Rust'));
   assert.ok(extractSkills('  in\n  React every day.').has('React'));
 });
+
+test('wrapped lines after common verbs keep skills', () => {
+  const cases = [
+    ['We use React daily.', 'React'],
+    ['We use\nReact daily.', 'React'],
+    ['It uses\nRust daily.', 'Rust'],
+    ['We write\nRust daily.', 'Rust'],
+    ['We know\nSwift well.', 'Swift'],
+    ['Developers know\nRust daily.', 'Rust'],
+    ['We use\nReact to incidents quickly', 'React'],
+  ];
+  for (const [text, skill] of cases) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
+
+  assert.deepEqual(keywordsFromJdText('Requirements\nWe use\nReact daily.'), ['React']);
+  assert.deepEqual([...extractSkills('We use\n\nReact daily.')].filter((s) => AMBIGUOUS.includes(s)), []);
+  assert.deepEqual([...extractSkills('We use\n- React daily.')].filter((s) => AMBIGUOUS.includes(s)), []);
+});
+
+test('bulleted requirement wording keeps ambiguous skills', () => {
+  const cases = [
+    ['- Rust proficiency', 'Rust'],
+    ['- React proficiency required', 'React'],
+    ['- Scala background preferred', 'Scala'],
+    ['- Rust mastery', 'Rust'],
+    ['- React tuning', 'React'],
+  ];
+  for (const [text, skill] of cases) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
+  assert.deepEqual([...extractSkills('- Swift and friendly communication')].filter((s) => AMBIGUOUS.includes(s)), []);
+  assert.deepEqual(
+    keywordsFromJdText('Requirements\n- Rust proficiency\n- React proficiency required\n- Scala background preferred'),
+    ['React', 'Rust', 'Scala'],
+  );
+  for (const [skill, text] of [
+    ['Rust', '- Rust proficiency'],
+    ['React', '- React proficiency required'],
+    ['Scala', '- Scala background preferred'],
+  ]) {
+    const gaps = classifySkillGaps([skill], `# Skills\n${text}`);
+    assert.deepEqual(gaps.existing, [skill]);
+    assert.deepEqual(gaps.gap, []);
+  }
+});
+
+test('extraction time stays linear on repeated wrapped line starts', () => {
+  const unit = 'We build things.\nReact rocks daily here ok.\n';
+  const input = unit.repeat(Math.ceil(110000 / unit.length));
+  const started = performance.now();
+  extractSkills(input);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1500, `110k repeated wrapped line starts took ${elapsed.toFixed(0)}ms`);
+});

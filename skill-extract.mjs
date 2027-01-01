@@ -394,7 +394,7 @@ const AMBIGUOUS_SKILL_OPENER = new RegExp(
 // A hard-wrapped line after a comma or clear continuation word continues the
 // same sentence ("We build services in\nRust daily"), so its capital does not
 // make an ambiguous name a sentence opener. Bullets and blank lines still do.
-const WRAPPED_CONTINUATION_END = /(?:[,;]|\b(?:a|about|across|after|among|an|as|at|before|between|by|for|from|in|including|into|like|of|on|onto|our|over|per|the|their|these|this|those|through|to|under|upon|using|via|with|within|without|your))$/i;
+const WRAPPED_CONTINUATION_END = /(?:[,;]|\b(?:a|about|across|after|among|an|as|at|before|between|build|builds|by|develop|develops|for|from|in|including|into|know|knows|learn|learns|like|need|needs|of|on|onto|our|over|per|prefer|prefers|require|requires|the|their|these|this|those|through|to|under|understand|understands|upon|use|uses|using|via|with|within|without|write|writes|your))$/i;
 
 // A requirement heading ("What we are looking for", "Looking for",
 // "The skills we are looking for") ends a block rather than wrapping into the
@@ -402,7 +402,7 @@ const WRAPPED_CONTINUATION_END = /(?:[,;]|\b(?:a|about|across|after|among|an|as|
 // ending in "responsible for" or "looking for" still continue onto the next
 // line and are left to the prose filter.
 const REQUIREMENT_HEADING = /^(?:what|who|whom|which)\b[^.!?,;]*$|^(?:looking|searching|seeking|hiring)\s+(?:for|after)$|^(?:the\s+)?(?:skills?|requirements?|qualifications?|experience|role|position|candidate|profile)\b[^.!?,;]*\b(?:looking|searching|seeking|hiring)\s+(?:for|after)$/i;
-const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|for|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|expertise|knowledge|framework|frameworks|skills?|runtime|toolchain|compiler|library|libraries|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine|hooks?|components?|states?|props|contexts?|jobs?|clusters?|streams?|dataframes?|pipelines?|modules?|plugins?|extensions?|packages?|tools?|queries|query|templates?|functions?|classes?|scripts?|projects?|deployments?|containers?|endpoints?|models?|agents?|workflows?|integrations?|implementations?|configurations?|config|setups?|patterns?|concepts?|fundamentals?|basics?|internals?|sdks?|cli|tests?|testing|dashboards?|interfaces?|systems?|platforms?|architectures?|solutions?|ios|macos|watchos|tvos|swiftui|uikit|(?:server|client)[ -]side(?:[ \t]+rendering)?|dependency(?:[ \t]+injection)?)\b/i;
+const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|for|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|expertise|knowledge|framework|frameworks|skills?|runtime|toolchain|compiler|library|libraries|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine|hooks?|components?|states?|props|contexts?|jobs?|clusters?|streams?|dataframes?|pipelines?|modules?|plugins?|extensions?|packages?|tools?|queries|query|templates?|functions?|classes?|scripts?|projects?|deployments?|containers?|endpoints?|models?|agents?|workflows?|integrations?|implementations?|configurations?|config|setups?|patterns?|concepts?|fundamentals?|basics?|internals?|sdks?|cli|tests?|testing|dashboards?|interfaces?|systems?|platforms?|architectures?|solutions?|ios|macos|watchos|tvos|swiftui|uikit|proficienc(?:y|ies)|backgrounds?|mastery|tuning|(?:server|client)[ -]side(?:[ \t]+rendering)?|dependency(?:[ \t]+injection)?)\b/i;
 
 // A list or annotation delimiter after optional spaces still introduces the
 // skill's context ("- React (required)", "- React – 3+ years"); a spaced dash
@@ -509,15 +509,23 @@ function listEntryAmbiguousSkills(text) {
 }
 
 function isWrappedSkillContinuation(text, skillStart) {
-  const before = text.slice(0, skillStart);
-  const indent = /(?:^|[\r\n\u2028\u2029])([ \t]*)$/.exec(before);
-  if (!indent) return false; // not at a physical line start, or a bullet precedes the name
-  const beforeLineBreak = before.slice(0, before.length - indent[1].length);
-  const lineBreak = /(?:\r\n|[\r\n\u2028\u2029])$/.exec(beforeLineBreak);
-  if (!lineBreak) return false;
-  const previous = beforeLineBreak.slice(0, beforeLineBreak.length - lineBreak[0].length);
-  if (!previous || /[\r\n\u2028\u2029]$/.test(previous)) return false; // blank line
-  const previousLine = /[^\r\n\u2028\u2029]*$/.exec(previous)[0].trim();
+  let i = skillStart - 1;
+  while (i >= 0 && (text[i] === ' ' || text[i] === '\t')) i--;
+  if (i < 0) return false;
+  const ch = text.charCodeAt(i);
+  if (ch === 10) i -= i > 0 && text.charCodeAt(i - 1) === 13 ? 2 : 1;
+  else if (ch === 13 || ch === 0x2028 || ch === 0x2029) i--;
+  else return false; // not at a physical line start, or a bullet precedes the name
+  if (i < 0) return false;
+  const previousEnd = text.charCodeAt(i);
+  if (previousEnd === 10 || previousEnd === 13 || previousEnd === 0x2028 || previousEnd === 0x2029) return false; // blank line
+  let start = i;
+  while (start > 0) {
+    const c = text.charCodeAt(start - 1);
+    if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) break;
+    start--;
+  }
+  const previousLine = text.slice(start, i + 1).trim();
   return Boolean(previousLine) && !REQUIREMENT_HEADING.test(previousLine) && WRAPPED_CONTINUATION_END.test(previousLine);
 }
 
