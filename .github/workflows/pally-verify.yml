@@ -1,0 +1,87 @@
+name: pally-verify
+on:
+  push:
+    branches:
+      - fix/higherme-api-careers-url-fallback
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: verify and push
+        run: |
+          set -e
+          npm install --no-audit --no-fund --silent
+          echo '--- BASELINE (unpatched upstream providers/higherme.mjs) ---'
+          set +e
+          node --test tests/higherme-api-careers-url-fallback.test.mjs
+          echo "BASELINE_EXIT=$?"
+          set -e
+          cat > /tmp/patch.mjs <<'PATCH'
+          import fs from 'node:fs';
+          const file = 'providers/higherme.mjs';
+          let src = fs.readFileSync(file, 'utf8');
+          const marker = '/** @param {any} entry @returns {string | null} the brand id, or null */';
+          const start = src.indexOf(marker);
+          if (start < 0) throw new Error('marker not found');
+          const fnStart = src.indexOf('function resolveBrand(entry) {', start);
+          if (fnStart < 0) throw new Error('function not found');
+          let i = src.indexOf('{', fnStart), depth = 0, end = -1;
+          for (; i < src.length; i++) {
+            if (src[i] === '{') depth++;
+            else if (src[i] === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+          }
+          if (end < 0) throw new Error('function end not found');
+          const newFn = [
+            '/** @param {unknown} raw @returns {string | null} the brand id in one candidate URL, or null */',
+            'function brandFromUrl(raw) {',
+            "  if (typeof raw !== 'string' || !raw.trim()) return null;",
+            '  let parsed;',
+            '  try {',
+            '    parsed = new URL(raw.trim());',
+            '  } catch {',
+            '    return null;',
+            '  }',
+            "  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;",
+            "  if (parsed.hostname.replace(/\\.$/, '').toLowerCase() !== 'app.higherme.com') return null;",
+            "  const m = parsed.pathname.match(/^\\/careers\\/([^/]+)\\/?/i);",
+            '  if (!m) return null;',
+            '  let brand;',
+            '  try {',
+            '    brand = decodeURIComponent(m[1]);',
+            '  } catch {',
+            '    return null;',
+            '  }',
+            '  return BRAND_RE.test(brand) ? brand : null;',
+            '}',
+            '',
+            'function resolveBrand(entry) {',
+            "  if (!entry || typeof entry !== 'object') return null;",
+            '  for (const raw of [entry.api, entry.careers_url]) {',
+            '    const brand = brandFromUrl(raw);',
+            '    if (brand) return brand;',
+            '  }',
+            '  return null;',
+            '}',
+          ].join('\n');
+          src = src.slice(0, start) + newFn + src.slice(end);
+          fs.writeFileSync(file, src);
+          console.log('patched ' + file);
+          PATCH
+          node /tmp/patch.mjs
+          echo '--- PATCHED ---'
+          node --test tests/higherme-api-careers-url-fallback.test.mjs
+          node tests/providers/higherme.test.mjs
+          echo "PATCHED_OK"
+          git config user.name "T Mohan Aditya"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add providers/higherme.mjs
+          git commit -m "fix(higherme): keep reading careers_url when api is not a higherme board"
+          git rm -q .github/workflows/pally-verify.yml
+          git commit -m "chore: drop temporary verify workflow"
+          git push origin HEAD:fix/higherme-api-careers-url-fallback
