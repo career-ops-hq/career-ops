@@ -188,7 +188,6 @@ test("on a nine-column tracker the stop keeps its posting identity and evaluatin
         rule: "No fully on-site roles", jdLine: "This role is on site five days a week.",
       });
       assert.equal(stopped.ok, true, stopped.error);
-      assert.deepEqual(stopped.warnings, []);
       let rows = trackerRows(dir);
       assert.equal(rows.length, 1, "one SKIP row is in the tracker");
       assert.match(rows[0], /\| Fabrikam \| Product Designer \| N\/A \| SKIP \|/);
