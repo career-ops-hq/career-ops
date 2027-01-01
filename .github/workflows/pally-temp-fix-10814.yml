@@ -1,0 +1,84 @@
+name: pally-temp-fix-10814
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/role-family-city-state
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Update comp.mjs and test
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("web/src/lib/comp.mjs")
+          s = p.read_text(encoding="utf-8")
+
+          old_const = '''const STATE_CODE_RE = /^[A-Z]{2}$/;
+          const isLocationPart = (p) => LOCATION_WORD_RE.test(p) || STATE_RE.test(p);
+          const isCityStatePair = (part, next) =>
+            next != null && STATE_CODE_RE.test(next.trim()) && /[a-z]/.test(part) && CITY_PART_RE.test(part.trim());'''
+
+          new_const = '''// Recognised US state/DC and Canadian province codes: a bare two-letter part
+          // is only a region when it is one of these, so specialties like UX, HR and
+          // QA are not read as states.
+          const REGION_CODES = new Set(
+            ("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC " +
+              "AB BC MB NB NL NS NT NU ON PE QC SK YT").split(" "),
+          );
+          const isLocationPart = (p) => LOCATION_WORD_RE.test(p) || STATE_RE.test(p);
+          const isCityStatePair = (part, next) =>
+            next != null && REGION_CODES.has(next.trim()) && /[a-z]/.test(part) && CITY_PART_RE.test(part.trim());'''
+
+          assert old_const in s, "old const block not found"
+          s = s.replace(old_const, new_const, 1)
+          p.write_text(s, encoding="utf-8")
+
+          t = Path("web/tests/lib/comp-role-family-city-state.test.mjs")
+          ts = t.read_text(encoding="utf-8")
+          anchor = 'test("salaryView groups one role posted in two cities under one family", () => {'
+          assert anchor in ts, "anchor not found"
+          extra = '''test("roleFamily keeps distinct two-letter specialties like UX, HR and QA", () => {
+            assert.equal(roleFamily("Engineer, Search, UX"), "engineer search");
+            assert.equal(roleFamily("Engineer, Platform, UX"), "engineer platform");
+            assert.equal(roleFamily("Engineer, Search, HR"), "engineer search");
+            assert.equal(roleFamily("Engineer, Search, QA"), "engineer search");
+            assert.equal(roleFamily("Software Engineer - Austin, TX"), "software engineer");
+          });
+
+          test("salaryView keeps UX specialties in separate groups", () => {
+            const profile = profileComp({ target_range: "$150K-200K", currency: "USD", minimum: "$140K" });
+            const base = { score: "4.0/5", comp_min: 150000, comp_max: 180000, comp_currency: "USD", comp_period: "year", comp_source: "jd_stated" };
+            const rows = [
+              { ...base, id: 1, company: "Acme", role: "Engineer, Search, UX", location: "Remote" },
+              { ...base, id: 2, company: "Acme", role: "Engineer, Platform, UX", location: "Remote" },
+            ];
+            const v = salaryView(rows, profile);
+            assert.deepEqual(
+              v.groups.map((g) => [g.key, g.n]).sort(),
+              [["engineer platform", 1], ["engineer search", 1]],
+            );
+          });
+
+          '''
+          ts = ts.replace(anchor, extra + anchor, 1)
+          t.write_text(ts, encoding="utf-8")
+          print("files updated")
+          PY
+      - name: Run tests
+        run: |
+          node --test web/tests/lib/comp.test.mjs web/tests/lib/comp-role-family-city-state.test.mjs
+      - name: Commit and push
+        run: |
+          git config user.name "adityajai119"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add web/src/lib/comp.mjs web/tests/lib/comp-role-family-city-state.test.mjs
+          git commit -m "fix(web): restrict City, ST matching to recognised state and region codes"
+          git push origin HEAD:refs/heads/fix/role-family-city-state
+          git show --stat --oneline HEAD
