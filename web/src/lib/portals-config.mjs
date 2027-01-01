@@ -40,8 +40,8 @@ export function portalsConfigPath(root, env = process.env) {
  * CAREER_OPS_PORTALS against the web process's cwd so both read the same file.
  *
  * @param {string} cwd
- * @param {Record<string, string | undefined>} [env]
- * @returns {Record<string, string | undefined>}
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {NodeJS.ProcessEnv}
  */
 export function portalsChildEnv(cwd, env = process.env) {
   const override = env.CAREER_OPS_PORTALS?.trim();
