@@ -353,31 +353,6 @@ async function rowReportLink(row: TrackerRow): Promise<string> {
     .filter((field: { reportNumber: unknown }) => field.reportNumber != null).at(-1)?.link || "";
 }
 
-/**
- * merge-tracker keeps the report of a row that has an evaluation, and only adds
- * the kit's note. The placeholder reports written for the kit then have nothing
- * linking to them, so they go. One that a waiting addition still links to stays,
- * and so does a file that holds anything but the placeholder.
- */
-function dropUnusedReports(
-  root: string,
-  additionsDir: string,
-  id: string,
-  row: TrackerRow,
-  written: { link: string; content: string }[],
-) {
-  try {
-    const waiting = new Set(kitAdditions(additionsDir, id).map(({ link }) => link));
-    for (const { link, content } of written) {
-      if (waiting.has(link) || `${row.report} ${row.notes}`.includes(link)) continue;
-      const file = path.join(root, link);
-      if (fs.readFileSync(file, "utf8") === content) fs.rmSync(file);
-    }
-  } catch {
-    // A file too many is better than a save that fails here.
-  }
-}
-
 export class PartialSaveError extends Error {}
 
 /**
@@ -496,10 +471,6 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     // row whose title is similar, not equal.
     const marked = (await readTrackerRows(root)).filter(({ notes }) => hasKitMarker(notes, kit.id));
     selected = marked.length === 1 ? marked[0] : await findRow();
-    if (marked.length === 1) {
-      dropUnusedReports(root, additionsDir, String(kit.id), marked[0],
-        waiting.map(({ date, link }) => ({ link, content: reportFor(date) })));
-    }
   }
 
   let appliedAt = kit.appliedAt;
@@ -593,7 +564,6 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
     await releaseReservation();
 
-    dropUnusedReports(root, additionsDir, String(kit.id), mergedRows[0], [{ link: reportLink, content: reportContent }]);
     const rowReport = await rowReportLink(mergedRows[0]);
     const savedLink = rowReport.includes(reportLink) ? reportLink : rowReport;
 
@@ -611,6 +581,18 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     kit.reportLink = savedLink;
     if (kitFile) {
       writeAtomicBatch([{ path: kitFile, content: `${JSON.stringify(kit, null, 2)}\n` }]);
+    }
+
+    // A row with an evaluation keeps its own report, and nothing links to the
+    // placeholder this save wrote, by path or by number ("Superseded report [7]").
+    // After an interrupted save the placeholder stays: others may link to it.
+    const named = [...mergedRows[0].notes.matchAll(/\[(\d+)\]/g)].some(([, n]) => Number(n) === Number(reportNum));
+    if (savedLink !== reportLink && !named && !mergedRows[0].notes.includes(reportLink)) {
+      try {
+        fs.rmSync(reportPath, { force: true });
+      } catch {
+        // A file too many is better than a save that fails here.
+      }
     }
 
     return { rowNum: trackerRowNum, reportLink: savedLink };

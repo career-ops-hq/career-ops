@@ -2872,10 +2872,14 @@ export async function mergeTracker(options = {}) {
         // record that the user applied, with a placeholder report and at most a
         // match estimate. On a row that has a score or a report it only adds its
         // note, so the row's evaluation and status stay. The kit route then
-        // marks that row Applied.
+        // marks that row Applied. A score has a digit, and a report cell a digit,
+        // a `.md` or a link to a path: `DUP`, `❌` and `TBD` are neither. A kit
+        // with no score on such a row has nothing to fill it with.
         if (KIT_NOTES_RE.test(addition.notes)
-            && (!isUnscoreable(duplicate.score) || !isUnsetUrlCell(duplicate.report)
-              || extractReportNum('', duplicate.notes) != null)) {
+            && (/\p{Nd}/u.test(duplicate.score)
+              || /\p{Nd}|\.md\b|\]\([^)]*\//iu.test(duplicate.report)
+              || extractReportNum('', duplicate.notes) != null
+              || (isUnscoreable(addition.score) && !isUnscoreable(duplicate.score)))) {
           console.log(
             `⏭️  ${file}: application kit for #${duplicate.num} ${addition.company} — ${addition.role}; `
             + "kept the row's evaluation",

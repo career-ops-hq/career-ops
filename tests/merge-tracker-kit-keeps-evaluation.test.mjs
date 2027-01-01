@@ -74,9 +74,16 @@ for (const [label, rowScore, rowReport] of evaluated) {
   }
 }
 
-ok('a row with no score and no report is filled by the kit', () => {
-  const { after } = merge({ rowScore: 'N/A', rowReport: '—', score: '3.5/5' });
-  assert.match(after, /\| 3\.5\/5 \|.*008-fixture-co-2026-12-14\.md/);
+for (const [rowScore, rowReport] of [['N/A', '—'], ['', '—'], ['DUP', '—'], ['TBD', '—'], ['—', '❌'], ['N/A', 'TBD']]) {
+  ok(`a row scored "${rowScore}" with report "${rowReport}" has no evaluation, and the kit fills it`, () => {
+    const { after } = merge({ rowScore, rowReport, score: '3.5/5' });
+    assert.match(after, /\| 3\.5\/5 \|.*008-fixture-co-2026-12-14\.md/);
+  });
+}
+
+ok('a kit with no score still adds its note to a row scored DUP', () => {
+  const { before, after } = merge({ rowScore: 'DUP', rowReport: '—', score: '—' });
+  assert.equal(after, before.replace('| Mine |', `| Mine. ${KIT_NOTE} |`));
 });
 
 ok('an evaluation that mentions a kit still updates the row', () => {
