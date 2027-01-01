@@ -1,0 +1,70 @@
+name: pally-verify
+on: push
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - name: Verify and push
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "adityajai119"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('prescore.mjs')
+          s = p.read_text()
+          a = "    } else if (char === ';' && stack.length === 0) {\n      current = makeContext();\n    } else {"
+          assert a in s
+          b = ("    } else if ((char === ';' || (char === '.' && (i + 1 === text.length || /\\s/.test(text[i + 1]))))\n"
+               "      && stack.length === 0 && !current.events.some((event) => event.offsetEnd > current.chars.length)) {\n"
+               "      current = makeContext();\n"
+               "    } else {")
+          s = s.replace(a, b, 1)
+          p.write_text(s)
+          PY
+          cat > tests/prescore-jd-comp-sentence-boundary.test.mjs <<'EOF'
+          import test from 'node:test';
+          import assert from 'node:assert/strict';
+          import { extractJdComp, scoreComp, profileFloor } from '../prescore.mjs';
+
+          const floor = profileFloor({ compensation: { minimum: '$200,000', currency: 'USD' } });
+
+          test('a cadence word after a sentence end does not make a yearly range non-annual', () => {
+            for (const text of [
+              'Salary range: $135,000 - $150,000.',
+              'Salary range: $135,000 - $150,000. Free daily lunch.',
+              'Hybrid, 3 days per week in the office. Salary range: $135,000 - $150,000.',
+              'You will run monthly reviews with the team. Salary range: $135,000 - $150,000.',
+            ]) {
+              const r = scoreComp(extractJdComp(text), floor);
+              assert.equal(r.score, 1, text);
+            }
+          });
+
+          test('a cadence word in the same sentence still marks the rate non-annual', () => {
+            assert.equal(scoreComp(extractJdComp('Salary: $12,000 per month.'), floor).score, 4);
+          });
+          EOF
+          cp prescore.mjs /tmp/patched.mjs
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/05ec07d884fa93dc9d6280d7cec7d132c2729d69/prescore.mjs -o prescore.mjs
+          if node --test tests/prescore-jd-comp-sentence-boundary.test.mjs > /tmp/baseline.log 2>&1; then
+            echo BASELINE_UNEXPECTEDLY_PASSED; cat /tmp/baseline.log; exit 1
+          fi
+          echo baseline_failed_as_expected; tail -25 /tmp/baseline.log
+          cp /tmp/patched.mjs prescore.mjs
+          node --test tests/prescore-jd-comp-sentence-boundary.test.mjs
+          node --test tests/prescore.test.mjs
+          git add prescore.mjs tests/prescore-jd-comp-sentence-boundary.test.mjs
+          git commit -m "fix(prescore): end a figure's cadence context at a sentence boundary"
+          git push
+          git rm -q .github/workflows/pally-verify.yml
+          git commit -m "chore: remove temporary verify workflow"
+          git push
