@@ -140,8 +140,9 @@ function occupiedFromAdditions(additionsDir) {
   try {
     if (!statSync(additionsDir, { throwIfNoEntry: false })?.isDirectory()) return occupied;
     entries = readdirSync(additionsDir);
-  } catch {
-    return occupied;
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return occupied;
+    throw err;
   }
   for (const name of entries) {
     if (!name.endsWith('.tsv')) continue;

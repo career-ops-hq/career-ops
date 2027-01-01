@@ -7,7 +7,8 @@
 
 import { strict as assert } from 'assert';
 import { spawnSync } from 'child_process';
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+import fs, { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { reserveReportNumbers, releaseReportNumbers } from '../reserve-report-num.mjs';
@@ -217,3 +218,39 @@ await checkSkip('reserve keeps a skipped offer\'s number when its row cannot be 
   skippedOfferIn(dir, { id: 'job\0-1' });
   assert.equal(await reserveIn(dir), '003');
 });
+
+// An unreadable additions directory cannot be treated as empty: the pending row
+// still holds its number, so reservation must fail instead of reissuing it.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'rrn-additions-eacces-'));
+  const additions = join(dir, 'batch', 'tracker-additions');
+  const originalReaddirSync = fs.readdirSync;
+  try {
+    mkdirSync(additions, { recursive: true });
+    writeFileSync(join(additions, '001-fabrikam.tsv'), 'pending\n');
+    fs.readdirSync = function(path, ...args) {
+      if (path === additions) {
+        throw Object.assign(new Error(`EACCES: permission denied, scandir '${path}'`), { code: 'EACCES' });
+      }
+      return originalReaddirSync.call(this, path, ...args);
+    };
+    syncBuiltinESMExports();
+    let error;
+    try {
+      await reserveIn(dir);
+    } catch (err) {
+      error = err;
+    }
+    if (error?.code === 'EACCES') {
+      pass('reserve fails instead of reusing a number when tracker-additions cannot be read');
+    } else {
+      fail(`reserve treated an unreadable tracker-additions directory as empty: ${error?.message ?? 'reserved a number'}`);
+    }
+  } catch (err) {
+    fail(`reserve-report-num unreadable-additions test threw: ${err.message.split('\n')[0]}`);
+  } finally {
+    fs.readdirSync = originalReaddirSync;
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
