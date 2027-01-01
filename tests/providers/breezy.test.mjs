@@ -109,6 +109,32 @@ try {
     fail(`row 1 postedAt should be undefined, got ${JSON.stringify(jobs[1]?.postedAt)}`);
   }
 
+  // The public board mixes annual and hourly pay in the same free-text field.
+  {
+    const { buildSalaryFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    const floor = buildSalaryFilter({ min: 90000, currency: 'USD' });
+    const position = { name: 'Coordinator', url: 'https://acme.breezy.hr/p/1-coordinator' };
+    const unclear = [
+      '$25 / hour', '$3,500 / month', '$50,000', 'N/A', null,
+      'Monthly salary: USD 10,000 (plus annual bonus)',
+      'Hourly rate: USD 60 (plus annual bonus)',
+    ];
+    const [range, fixed, ...unknown] = parseBreezyResponse(
+      ['$48,000 – $50,000 / year', '€75,000 per year (plus annual bonus)', ...unclear]
+        .map((salary) => ({ ...position, salary })), 'Acme',
+    );
+    if (range?.salary?.min === 48000 && range.salary.max === 50000
+      && !range.salary.currency && !floor(range.salary)) {
+      pass('Breezy annual range below the floor is rejected without guessing a currency for $');
+    } else fail(`Breezy annual range = ${JSON.stringify(range?.salary)}`);
+    if (fixed?.salary?.min === 75000 && fixed.salary.max === 75000 && fixed.salary.currency === 'EUR') {
+      pass('Breezy keeps a single annual amount and its currency');
+    } else fail(`Breezy annual amount = ${JSON.stringify(fixed?.salary)}`);
+    if (unknown.length === unclear.length && unknown.every((job) => !('salary' in job) && floor(job.salary))) {
+      pass('Breezy leaves non-annual and unclear pay unfiltered');
+    } else fail(`Breezy unknown salaries = ${JSON.stringify(unknown)}`);
+  }
+
   // Empty vs broken (#6906, ADDING_A_PROVIDER.md "Defensive parsing"): only the
   // documented container, present and empty, is an empty board. Any other body
   // throws, naming the keys (or the type) it got.
@@ -198,6 +224,54 @@ try {
       pass('location_filter workplace_policy treats a hybrid position in Bordeaux as on-site, a remote one in France as remote');
     } else {
       fail(`workplace_policy (onsite Paris, remote France) gave hybrid ${keeps(policy, hybrid)}, remote ${keeps(policy, remoteInPlace)}`);
+    }
+  }
+
+  // A position open in several cities lists them all in `locations[]`, the
+  // primary included (active-dental-management.breezy.hr, 2026-12-22).
+  {
+    const place = (city, primary = false) => ({
+      name: `${city}, TX`, city, primary, is_remote: false,
+      state: { id: 'TX', name: 'Texas' }, country: { id: 'US', name: 'United States' },
+    });
+    const prosper = place('Prosper', true);
+    const url = 'https://acme.breezy.hr/p/b1-dental-assistant';
+    const same = (got, want) => JSON.stringify(got) === JSON.stringify(want);
+    const [multi, remote, single, badArray, noName, workModelOnly] = parseBreezyResponse([
+      { name: 'Dental Assistant', url, location: prosper, locations: [prosper, place('Frisco'), place('Plano'), null, 'Irving'] },
+      { name: 'Trainer', url, location: { ...prosper, is_remote: true }, locations: [prosper, place('Plano')] },
+      { name: 'Hygienist', url, location: prosper, locations: [prosper] },
+      { name: 'Coordinator', url, location: prosper, locations: 'Plano' },
+      { name: 'Manager', url, location: { ...prosper, name: '' } },
+      { name: 'Writer', url, location: { name: 'Remote', is_remote: true } },
+    ], 'Acme');
+
+    if (multi?.location === 'Prosper, TX, United States · Frisco, TX, United States · Plano, TX, United States'
+      && same(multi.locations, ['Prosper, TX, United States', 'Frisco, TX, United States', 'Plano, TX, United States'])) {
+      pass('parseBreezyResponse keeps every place of a multi-location position');
+    } else {
+      fail(`multi-location position was ${JSON.stringify(multi)}`);
+    }
+    if (remote?.location === 'Prosper, TX, United States · Plano, TX, United States · Remote' && !remote.locations.includes('Remote')) {
+      pass('parseBreezyResponse says the work model once, and never in locations');
+    } else {
+      fail(`remote multi-location position was ${JSON.stringify(remote)}`);
+    }
+    if ([single, badArray].every((job) => job?.location === 'Prosper, TX, United States' && same(job.locations, ['Prosper, TX, United States']))) {
+      pass('parseBreezyResponse falls back to location when locations adds nothing or is no array');
+    } else {
+      fail(`single-place positions were ${JSON.stringify([single, badArray])}`);
+    }
+    if (noName?.location === 'Prosper, Texas, United States') pass('parseBreezyResponse reads the name of a state object');
+    else fail(`position without location.name was ${JSON.stringify(noName?.location)}`);
+    if (workModelOnly?.location === 'Remote' && !('locations' in workModelOnly)) pass('parseBreezyResponse omits locations when the only place is a work model');
+    else fail(`work-model-only position was ${JSON.stringify(workModelOnly)}`);
+
+    const { buildLocationFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    if (buildLocationFilter({ allow: ['Plano'] })(multi?.location, multi?.url, multi?.title, multi)) {
+      pass('location_filter allow: [Plano] keeps a position whose primary place is Prosper');
+    } else {
+      fail('location_filter allow: [Plano] dropped a position open in Plano');
     }
   }
 

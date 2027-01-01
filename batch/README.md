@@ -47,8 +47,9 @@ Process multiple job offers via headless workers. By default (`--mode full`) eac
 | `--worker-timeout N` | `1800` | Stop a worker that runs longer than N seconds and mark the offer failed (0 = no limit) |
 | `--mode NAME` | `full` | Evaluation mode: `full` (A-G report + PDF + tracker line) or `match` (condensed single-pass CV match: report + tracker line, no PDF; implies `--skip-pdf`) |
 | `--single-pass` | off | Alias for `--mode match` |
-| `--thin-action MODE` | `webfetch` | What to do when no usable JD text could be fetched (JS-rendered page, empty shell). `webfetch`: the worker tries WebFetch. `skip`: record the offer as skipped (`needs-playwright`), spawn no worker. `browser-extract`: render the page with `browser-extract.mjs` (headless Chromium, no model tokens) and give the text to the worker. Retryable outcomes are recorded as `failed` and picked up again by `--retry-failed` (each spends one of `--max-retries`): no HTTP response from the fetch (DNS, refused, timeout, TLS), and for `browser-extract` a missing Playwright, `empty_text` or `navigation_error`. Anything else is terminal `skipped`; for a sign-in wall served in place of the posting (`sign_in_required`, LinkedIn's when logged out) the note asks for the JD text or the employer's posting URL |
+| `--thin-action MODE` | `webfetch` | What to do when no usable JD text could be fetched (JS-rendered page, empty shell). `webfetch`: the worker tries WebFetch. `skip`: record the offer as skipped (`needs-playwright`), spawn no worker. `browser-extract`: render the page with `browser-extract.mjs` (headless Chromium, no model tokens) and give the text to the worker. Retryable outcomes are recorded as `failed` and picked up again by `--retry-failed` (each spends one of `--max-retries`): no HTTP response from the fetch (DNS, refused, timeout, TLS), a transfer that broke off, HTTP 429 or 5xx, and for `browser-extract` a missing Playwright, `empty_text` or `navigation_error`. Anything else is terminal `skipped`; for a sign-in wall served in place of the posting (`sign_in_required`, LinkedIn's when logged out) the note asks for the JD text or the employer's posting URL |
 | `--liveness-gate` | off | Before each worker, run `check-liveness.mjs` (no model tokens, `--no-record`, no headed fallback). A posting it reports expired is recorded as `skipped` (`posting closed (liveness): ...`), spawns no worker, and is listed under "Dead postings" in the run summary. Any other outcome (active, uncertain, network error, timeout, no browser) lets the worker run |
+| `--stale-days N` | `180` | A posting whose JD carries a labelled posting date (`Posted: 2020-05-28`, `datePosted`, and similar) N or more days old is recorded as `skipped` (`stale requisition (posted <date>, <n> days old)`, no worker, no tokens), whatever its page still shows. Only the JD text the runner holds before a worker starts is read: a thin posting that the worker would fetch itself (`--thin-action webfetch`) and a date that only sits in a page script block (JSON-LD) are not checked. `0` turns it off |
 | `--rate-limit-sleep N` | `300` | Maximum adaptive retry delay in seconds (0–2147483647); use `0` to pause the batch immediately |
 
 ### Adaptive rate-limit retries (Claude and Grok)
@@ -58,6 +59,13 @@ already consumed by the offer (including persisted retries on resume), and
 saturate at `N`. A random integer percentage from 0 through 20 is added,
 rounded down to whole seconds, then capped at `N`. With the default ceiling,
 the first waits are 30–36s and 60–72s. Small ceilings can leave no jitter room.
+
+A Claude worker that stops because the API is overloaded (a 529 error, or "Opus
+is experiencing high load", or the same for Fable) counts as a rate limit too:
+it is retried with these waits, a parallel run drops to one worker, and
+`--rate-limit-sleep 0` pauses the batch. As with a rate limit, an overload that
+outlasts the waits uses up the offer's tries, and the offer then needs a higher
+`--max-retries` to run again.
 
 The current failed attempt's log may override exponential growth with a
 standalone `Retry-After: <non-negative integer seconds>` line (case insensitive,
@@ -117,6 +125,7 @@ Workers write one TSV per offer to `batch/tracker-additions/`. The merge script 
 - Column order conversion (TSV has status before score; applications.md has score before status)
 - In-place updates when a re-evaluation scores higher than the existing entry
 - Moving processed TSVs to `tracker-additions/merged/`
+- Leaving `{id}.tsv` where it is, with a warning, while `batch-state.tsv` marks that offer `failed`
 
 Run `npm run merge` manually if you need to merge outside of a batch run.
 
@@ -124,11 +133,13 @@ Run `npm run merge` manually if you need to merge outside of a batch run.
 
 Batch mode reads offers from `batch-input.tsv`, but the `data/pipeline.md` inbox is a separate list. Without reconciliation, an offer evaluated by a batch run stays in the pipeline "Pendientes" section and gets surfaced again on the next scan or `/career-ops pipeline` run -- producing duplicate reports.
 
-`reconcile-pipeline.mjs` (run as `npm run reconcile`) closes that gap: after the tracker merge, every `completed` or `skipped` offer in `batch-state.tsv` whose URL is still in pipeline "Pendientes" is moved to "Procesadas" with its report link and score (entries without a report file on disk are left in place). It is idempotent -- safe to run after every batch, or manually.
+`reconcile-pipeline.mjs` (run as `npm run reconcile`) closes that gap: after the tracker merge, every `completed` or `skipped` offer in `batch-state.tsv` whose URL is still in pipeline "Pendientes" is moved to "Procesadas" with its report link and score (entries without a report file on disk are left in place, except a dealbreaker skip or a posting the runner found closed, which are checked off as `SKIP`). It is idempotent -- safe to run after every batch, or manually.
 
 ## Resumability
 
-`batch-state.tsv` tracks the status of every offer (`pending`, `processing`, `completed`, `failed`, `skipped`, `rate_limited`, `paused_rate_limit`, `needs_confirmation`). If the batch is interrupted, re-running `batch-runner.sh` picks up where it left off -- completed offers are skipped automatically, and results that the stopped run never merged into the tracker are merged, even when no offer is left to process. They wait while an offer in `batch-input.tsv` is still marked `processing` or `rate_limited`, because its worker may still be running; a run without filters finishes it and merges everything. Use `node merge-tracker.mjs` when `batch-input.tsv` is empty, or when a waiting result belongs to an unfinished offer that is no longer in it. `rate_limited` is a non-completed state used while the runner waits before retrying, so interrupted rate-limited jobs are eligible on the next normal run.
+`batch-state.tsv` tracks the status of every offer (`pending`, `processing`, `completed`, `failed`, `skipped`, `rate_limited`, `paused_rate_limit`, `needs_confirmation`). If the batch is interrupted, re-running `batch-runner.sh` picks up where it left off -- completed offers are skipped automatically, and results that the stopped run never merged into the tracker are merged, even when no offer is left to process. They wait while an offer in `batch-input.tsv` is still marked `processing` or `rate_limited`, because its worker may still be running; a run without filters finishes it and merges everything. Use `node merge-tracker.mjs` when `batch-input.tsv` is empty. When a waiting result belongs to an unfinished offer that is no longer in the input, it merges the rest and leaves that one waiting. `rate_limited` is a non-completed state used while the runner waits before retrying, so interrupted rate-limited jobs are eligible on the next normal run.
+
+An offer whose row you take out of `batch-input.tsv` while a run is going, by hand or with `node sync-batch-input.mjs --prune`, is skipped if the run has not started it yet and it has no row in `batch-state.tsv`. A missing file, or one with nothing in it (not even the header), does not count as taking offers out: to end a run, stop it.
 
 Stopping a run with Ctrl+C or a TERM signal, or by closing its terminal, ends its workers first and then releases `batch-runner.pid`, which can take a few seconds. The offers they were working on stay `processing` (or `rate_limited`) and are evaluated again on the next run. A runner killed with SIGKILL cannot do this: its workers finish on their own, so wait for them before starting another run.
 
@@ -141,13 +152,15 @@ A worker that was already saving its result when the stop came tries to finish t
 
 If the result cannot be saved in `batch-state.tsv`, or the worker is killed first, the offer keeps its earlier status there, and `--status` shows that one. When a save fails, the runner's warning says whether the result was kept for the next run. A normal run first tries to recover the results that were kept. An offer whose result is recovered goes by its new status, as listed above; any other goes by its earlier status.
 
-`paused_rate_limit` is different: a worker hit a Claude session/usage limit, zero-wait pause, or a `Retry-After` above the configured ceiling, so the runner stopped scheduling new offers and preserved the retry count. Resume those rows explicitly after the limit resets:
+`paused_rate_limit` is different: a worker hit a Claude session/usage limit, zero-wait pause, or a `Retry-After` above the configured ceiling, so the runner stopped scheduling new offers and preserved the retry count. A spend cap, a team budget or used-up usage credits pauses the batch the same way, but it does not reset on a timer: add credits or ask your admin to raise the cap first. Resume those rows explicitly after the limit resets:
 
 ```bash
 ./batch/batch-runner.sh --resume-paused
 ```
 
-Before an offer that failed or was cut off runs again, the report and tracker row its last attempt left unmerged move to `batch/logs/quarantine/`. Files named after a report number that another offer also holds stay where they are.
+If the worker CLI fails on 3 offers in a row (an outage, an expired login, a broken install, a worker timeout), the runner stops starting offers and says why. In a parallel run, workers that finish within about a second of each other have no known order, so the count is approximate there. Workers already running finish, and their results are merged. If an earlier attempt at an offer the run did not get to was cut off, or failed and left a tracker row, the results wait in `batch/tracker-additions/` instead, and the runner says so. Next, run the batch with the options that the notice names, so that it gets to that offer and can merge them. Keep `batch-state.tsv` until then: a new batch that starts its ids over can write over a waiting result. The failed offers used at least one retry each; the offers not started keep their status and retries. Fix the CLI before the next run: a plain run goes in input order and takes the failed offers again, so a run during the outage can use up their retries.
+
+Before an offer that failed runs again, the report and tracker row its last attempt left unmerged move to `batch/logs/quarantine/`. What an offer cut off with its run left, one still marked `processing` or `rate_limited`, moves there when the next run starts, whether or not that run selects the offer, so a later merge cannot take a half-finished result. A report the tracker already links to stays where it is, and so do files named after a report number that another offer also holds. While a result of the offer still waits in `batch-state-recovery.d/`, a run that does not select the offer leaves its files in place. `node merge-tracker.mjs` likewise leaves a row named after an offer marked `processing`, `rate_limited` or `paused_rate_limit`, or linking its report, in `batch/tracker-additions/`, with a warning, while the offer is unfinished.
 
 A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. It is created as a hard link, so the filesystem holding `batch/` must support hard links. If a previous run crashed, the stale lock is detected and removed automatically. Only one run at a time can replace a stale lock. If a run is force-killed while doing so, the `batch-runner.pid.recover` directory stays behind. Before removing it, stop all other batch runs and make sure none starts until it is gone.
 

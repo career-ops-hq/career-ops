@@ -1,5 +1,4 @@
-import fs from "node:fs/promises";
-import path from "node:path";
+import { atomicWrite } from "./safe-write.ts";
 
 /**
  * Favicon lookup and cache write for app/api/logo/route.ts.
@@ -68,7 +67,9 @@ export async function resolveLogo(candidates, fetchFn = fetch) {
 /**
  * Write a lookup to the permanent cache: the icon for a hit, the empty
  * sentinel for a miss, and nothing at all for an unknown, so the next request
- * asks again. Best-effort, like every cache write.
+ * asks again. Best-effort, like every cache write, and whole or not at all:
+ * nothing refetches a file that is there, so one cut off by a full disk would
+ * be the company's logo forever, and an empty one would say it has none.
  * @param {string} file
  * @param {LogoLookup} result
  * @returns {Promise<boolean>} whether anything was written
@@ -76,8 +77,7 @@ export async function resolveLogo(candidates, fetchFn = fetch) {
 export async function cacheLogoResult(file, result) {
   if (result.kind === "unknown") return false;
   try {
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, result.kind === "hit" ? Buffer.from(result.bytes) : new Uint8Array(0));
+    atomicWrite(file, result.kind === "hit" ? Buffer.from(result.bytes) : new Uint8Array(0));
     return true;
   } catch {
     return false;

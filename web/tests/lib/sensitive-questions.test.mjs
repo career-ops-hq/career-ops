@@ -18,7 +18,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isSensitiveQuestion, sensitiveCategory, SENSITIVE_PATTERNS } from "../../src/lib/apply/sensitive-questions.mjs";
+import { isConsentLabel, isSensitiveQuestion, sensitiveCategory, SENSITIVE_PATTERNS } from "../../src/lib/apply/sensitive-questions.mjs";
 
 /** Real phrasings, taken from the shapes application forms actually use. */
 const MUST_REFUSE = [
@@ -130,5 +130,21 @@ test("plural pay wording is refused the same as the singular", () => {
     "Bonus expectations?",
   ]) {
     assert.equal(sensitiveCategory(question), "salary", `must never be drafted: ${question}`);
+  }
+});
+
+test("a consent checkbox is held back whatever it calls the document", () => {
+  for (const label of [
+    "Privacy Policy",
+    "Privacy notice *",
+    "I have read the candidate privacy statement",
+    "Terms *",
+    // The exception for "in terms of" is for free-text questions only.
+    "Email me about changes in terms of service",
+  ]) {
+    assert.equal(isConsentLabel(label), true, `must be left to the human: ${label}`);
+  }
+  for (const label of ["Health insurance", "Send me job alerts", "", null, undefined]) {
+    assert.equal(isConsentLabel(label), false, `${label} is not a consent`);
   }
 });

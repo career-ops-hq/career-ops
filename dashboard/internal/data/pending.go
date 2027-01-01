@@ -52,6 +52,7 @@ var pendingSectionPairs = [][2]string{
 	{"Pending", "Processed"},
 	{"Pendientes", "Procesadas"},
 	{"Pendentes", "Processadas"},
+	{"Väntande", "Bearbetade"},
 	{"Offen", "Verarbeitet"},
 	{"En attente", "Traitees"},
 	{"In attesa", "Elaborati"},
@@ -203,6 +204,11 @@ func ParsePendingRows(text string) []PendingRow {
 	return rows
 }
 
+// unescapeURLCell drops the backslash scan.mjs stores before `\`, `[` and `]` in
+// a URL, as unescapeMarkdownField in lib/pipeline-sections.mjs does. Left in,
+// it opens another page, and the row never matches its batch-input.tsv line.
+var unescapeURLCell = strings.NewReplacer(`\\`, `\`, `\[`, `[`, `\]`, `]`)
+
 func parsePendingLine(line string) (PendingRow, bool) {
 	m := rePendingItem.FindStringSubmatch(line)
 	if m == nil {
@@ -240,7 +246,7 @@ func parsePendingLine(line string) (PendingRow, bool) {
 		return ""
 	}
 	row := PendingRow{
-		URL:      cells[urlIndex],
+		URL:      unescapeURLCell.Replace(cells[urlIndex]),
 		Company:  at(0),
 		Role:     at(1),
 		Location: at(2),
