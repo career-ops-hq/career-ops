@@ -72,26 +72,31 @@ const NOT_FOUND_LOCATION_RE = /^https:\/\/404\.homerun\.co\//i;
  * @returns {string | null}
  */
 export function resolveHomerunFeedUrl(entry) {
-  const raw = entry?.api || entry?.careers_url;
-  if (typeof raw !== 'string' || !raw) return null;
-  let parsed;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return null;
+  // Try each candidate on its own: a malformed or unrelated `api` value must
+  // not hide a valid Homerun careers_url (an entry can carry an api URL that
+  // belongs to another provider). The first candidate naming a tenant wins.
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let parsed;
+    try {
+      parsed = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:') continue;
+    const host = parsed.hostname.toLowerCase();
+    let slug = '';
+    if (host === FEED_HOST) {
+      slug = parsed.pathname.split('/')[1] || '';
+    } else {
+      const m = host.match(TENANT_HOST_RE);
+      if (!m || RESERVED_SUBDOMAINS.has(m[1].toLowerCase())) continue;
+      slug = m[1];
+    }
+    if (!SLUG_RE.test(slug)) continue;
+    return `https://${FEED_HOST}/${slug.toLowerCase()}`;
   }
-  if (parsed.protocol !== 'https:') return null;
-  const host = parsed.hostname.toLowerCase();
-  let slug = '';
-  if (host === FEED_HOST) {
-    slug = parsed.pathname.split('/')[1] || '';
-  } else {
-    const m = host.match(TENANT_HOST_RE);
-    if (!m || RESERVED_SUBDOMAINS.has(m[1])) return null;
-    slug = m[1];
-  }
-  if (!SLUG_RE.test(slug)) return null;
-  return `https://${FEED_HOST}/${slug.toLowerCase()}`;
+  return null;
 }
 
 /** @type {Provider} */
