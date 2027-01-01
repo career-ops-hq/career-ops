@@ -67,6 +67,10 @@ it is retried with these waits, a parallel run drops to one worker, and
 outlasts the waits uses up the offer's tries, and the offer then needs a higher
 `--max-retries` to run again.
 
+The same goes for Claude Code's short server throttle, "Server is temporarily
+limiting requests (not your usage limit)". It is not a usage limit, so it does
+not pause the batch the way one does.
+
 The current failed attempt's log may override exponential growth with a
 standalone `Retry-After: <non-negative integer seconds>` line (case insensitive,
 surrounding whitespace and CRLF allowed). Its delay is `max(min(30, N), seconds)`
