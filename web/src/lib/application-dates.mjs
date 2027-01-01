@@ -60,3 +60,20 @@ export function lastStatusChangeByRow(applications, statusLogText, core) {
   }
   return dates;
 }
+
+/**
+ * The day a single tracker row moved to Applied in the status log, by the core's
+ * ledger rules (aliases like `sent`, corrections replace, retractions remove).
+ *
+ * @param {string | null | undefined} statusLogText data/status-log.tsv
+ * @param {number | string} rowNum
+ * @param {{ statusLogAppliedDates: (text: string) => Map<number, string> }} core followup-cadence.mjs
+ * @returns {string | null} YYYY-MM-DD or null
+ */
+export function statusLogAppliedDate(statusLogText, rowNum, core) {
+  if (!statusLogText) return null;
+  const num = typeof rowNum === "number" ? rowNum : parseInt(String(rowNum), 10);
+  if (Number.isNaN(num)) return null;
+  const dates = core.statusLogAppliedDates(statusLogText);
+  return dates.get(num) ?? null;
+}

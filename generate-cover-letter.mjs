@@ -408,6 +408,29 @@ function buildAchievementsBlock(achievements) {
   return `<ul class="achievements">\n${items}\n  </ul>`;
 }
 
+/**
+ * Scheme allowlist for a footnote URL in the generated cover-letter HTML.
+ * Mirrors build-cv-html.mjs normalizeUrl(): only mailto:, tel:, http: and
+ * https: are linked; an explicit but disallowed scheme (javascript:, data:,
+ * vbscript:, …) is dropped, and a bare domain gets https:// like the CV.
+ * The footnote URL comes from the tailoring model, which reads untrusted
+ * posting text, so it must never become a script-bearing href.
+ * Returns '' when the URL must not be linked.
+ */
+function safeFootnoteUrl(value) {
+  if (typeof value !== "string") return "";
+  const url = value.trim();
+  if (!url) return "";
+  if (/[\u0000-\u001f\u007f]/.test(url)) return "";
+  const allowedSchemes = ["mailto:", "tel:", "http:", "https:"];
+  const lower = url.toLowerCase();
+  if (allowedSchemes.some(s => lower.startsWith(s))) return url;
+  // An explicit scheme that is not in the allowlist — reject it.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return "";
+  if (url.includes("@") && !url.includes("/")) return "mailto:" + url;
+  return "https://" + url;
+}
+
 /** Build the optional footnotes block with escaped links. */
 function buildFootnotesBlock(footnotes) {
   if (!footnotes || !footnotes.length) return "";
@@ -415,8 +438,9 @@ function buildFootnotesBlock(footnotes) {
     if (typeof fn === "object" && fn !== null) {
       const marker = escapeHtml(fn.marker || "");
       const text = escapeHtml(fn.text || "");
-      const url = fn.url
-        ? ` <a href="${escapeHtml(fn.url)}">${escapeHtml(fn.url)}</a>`
+      const safeUrl = safeFootnoteUrl(fn.url);
+      const url = safeUrl
+        ? ` <a href="${escapeHtml(safeUrl)}">${escapeHtml(safeUrl)}</a>`
         : "";
       return `    <p>${marker} ${text}${url}</p>`;
     }

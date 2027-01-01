@@ -33,5 +33,11 @@ export function resolvePageBound(entry, ctx, { defaultMax, cap = Infinity }) {
     : Math.min(defaultMax, cap);
 
   const caller = ctx?.maxPages;
-  return Number.isInteger(caller) && caller > 0 ? Math.min(entryMax, caller) : entryMax;
+  if (typeof caller === 'number' && Number.isFinite(caller) && caller > 0) {
+    // A positive fractional caller bound (e.g. 0.5) asked for the narrowest
+    // walk there is: honour it as one page instead of falling back to the
+    // entry's bound.
+    return Math.min(entryMax, Math.max(1, Math.floor(caller)));
+  }
+  return entryMax;
 }
