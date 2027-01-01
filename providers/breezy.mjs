@@ -14,6 +14,7 @@
 // intentionally NOT used; only the public board feed.
 
 import { compensationCurrency, compensationPeriod, parseAnnualCompensation } from './_salary-text.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const BREEZY_HOST_RE = /^[a-z0-9][a-z0-9-]*\.breezy\.hr$/;
 
@@ -155,6 +156,11 @@ function placeNames(position) {
  *   else "Remote" when `is_remote` is truthy. Live boards set `is_remote` on a
  *   hybrid position too, and give the work model in `remote_details.value`
  *   ("remote", "remote-location" or "hybrid"; checked 2026-11-26).
+ * - workplaceType: the same two fields, read into the Job's work-model field
+ *   independently of the location text: "hybrid" when `remote_details.value`
+ *   is "hybrid", else "remote" when `is_remote` is truthy. A position with
+ *   neither carries no work model, so the field stays unset and
+ *   workplace_filter treats it as unknown rather than on-site.
  * - postedAt: parsed from the ISO `published_date` when present and valid — Breezy
  *   gives it for free in the list payload, so recency consumers can use it.
  * - salary: only explicitly annual amounts, since the same field also carries hourly rates.
@@ -204,6 +210,7 @@ export function parseBreezyResponse(json, companyName) {
       company: companyName,
       location,
       ...(locations.length > 0 ? { locations } : {}),
+      ...workplaceField(workModel),
     };
 
     if (typeof j.published_date === 'string' && j.published_date.trim()) {
