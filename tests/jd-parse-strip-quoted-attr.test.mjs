@@ -30,3 +30,13 @@ test('quotes inside an HTML comment do not swallow the text after it', () => {
   assert.ok(out.includes('visible'), JSON.stringify(out));
   assert.equal(stripMarkup('<!-- note: x=" -->Keep this'), ' Keep this');
 });
+
+test('a run of unclosed HTML comments stays bounded and fast', () => {
+  const blocks = 40000;
+  const src = '<!-- x >'.repeat(blocks);
+  const started = Date.now();
+  const out = stripMarkup(src);
+  const elapsed = Date.now() - started;
+  assert.equal(out, ' '.repeat(blocks));
+  assert.ok(elapsed < 3000, 'stripMarkup took ' + elapsed + ' ms on ' + src.length + ' bytes');
+});
