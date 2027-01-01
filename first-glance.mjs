@@ -48,6 +48,7 @@ import { writeFileAtomic } from './tracker-utils.mjs';
 import { releaseOrWarn, tryAcquireDirLockSync } from './lib/dir-lock.mjs';
 import { entryPosting, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { foldAccents } from './title-keywords.mjs';
 import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -149,7 +150,7 @@ export function loadLocationNeedles(profile) {
   const needles = new Set();
   for (const part of raw) {
     const s = String(part ?? '').trim();
-    if (s.length >= 2) needles.add(s.toLowerCase());
+    if (s.length >= 2) needles.add(foldAccents(s.toLowerCase()));
   }
   // Not \b, which is ASCII-only and never matches next to a letter like "Ł".
   return [...needles].map(n => new RegExp(`(?<![\\p{L}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu'));
@@ -225,7 +226,8 @@ export function assessLocation(location, needles) {
   // Both tests: a profile location of "Remote" is a needle too.
   const place = label.replace(NOT_REMOTE_RE, ' ');
   if (REMOTE_RE.test(place)) return { status: 'fit', label };
-  if (needles.some(re => re.test(place))) return { status: 'fit', label };
+  const folded = foldAccents(place.toLowerCase());
+  if (needles.some(re => re.test(folded))) return { status: 'fit', label };
   return { status: 'mismatch', label };
 }
 
