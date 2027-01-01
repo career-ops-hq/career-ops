@@ -69,6 +69,13 @@ test('a bonus named after a full stop does not remove the pay before it', () => 
   assert.equal(parseCompText('$20-$25 per hour bonus available'), null);
 });
 
+test('the full stop of an abbreviation does not end the sentence that names a figure', () => {
+  for (const abbr of ['e.g.', 'i.e.', 'incl.', 'excl.', 'approx.', 'vs.', 'e.g.,', 'i.e.,']) {
+    const read = parseCompText(`Base $30-$35; $120,000 (${abbr} RSUs)`);
+    assert.deepEqual([read.min, read.max, read.periodUnstated], [30, 35, true], abbr);
+  }
+});
+
 test('the period and currency said of a bonus go with it', () => {
   assert.deepEqual(range('$80,000 salary, $5,000 signing bonus paid monthly'), [80000, 80000, 'USD', 'year']);
   assert.deepEqual(range('$5,000 retention bonus paid monthly. Salary $80,000 per year'), [80000, 80000, 'USD', 'year']);
