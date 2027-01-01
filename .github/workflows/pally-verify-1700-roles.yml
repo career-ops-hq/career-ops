@@ -1,0 +1,53 @@
+name: pally-verify-1700-roles
+on:
+  push:
+    branches: ['fix/role-change-section-headings']
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Baseline fails on unpatched main
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/8c6af8888937c221b884c66c9c7ac240ef881252/lib/role-change-compare.mjs -o lib/role-change-compare.mjs
+          set +e
+          node --test tests/role-change-compare-skills-heading.test.mjs > baseline.log 2>&1
+          status=$?
+          cat baseline.log
+          set -e
+          test "$status" -ne 0 || { echo 'UNEXPECTED PASS ON UNPATCHED MAIN'; exit 1; }
+      - name: Apply fix
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const path = 'lib/role-change-compare.mjs';
+          const source = fs.readFileSync(path, 'utf8');
+          const from = 'do|skills?|qualifications?|requirements|location';
+          const to = String.raw`do|skills?(?:\s*(?:and|&)\s*(?:qualifications?|experience|requirements))?|qualifications?(?:\s*(?:and|&)\s*(?:skills?|requirements))?|requirements?(?:\s*(?:and|&)\s*(?:qualifications?|skills?))?|location`;
+          if (source.split(from).length !== 2) throw new Error('anchor not found exactly once');
+          fs.writeFileSync(path, source.replace(from, to));
+          NODE
+      - name: Patched test passes
+        run: node --test tests/role-change-compare-skills-heading.test.mjs
+      - name: Install dependencies for existing suites
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Related role-change tests pass
+        run: |
+          files=$(ls tests/*role-change*.test.mjs 2>/dev/null || true)
+          if [ -n "$files" ]; then node --test $files; else echo 'no existing role-change test files'; fi
+      - name: Commit fix and test, remove workflow
+        run: |
+          rm -f baseline.log
+          git config user.name "adityajai119"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git rm .github/workflows/pally-verify-1700-roles.yml
+          git add lib/role-change-compare.mjs
+          git commit -m "fix(role-change-compare): recognize paired section headings"
+          git push origin HEAD:fix/role-change-section-headings
