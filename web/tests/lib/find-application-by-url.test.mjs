@@ -15,6 +15,7 @@ const { findApplicationByUrl } = await import("../../src/lib/find-application-by
 // does not depend on the checkout's code root).
 const ASHBY_JOB = "123e4567-e89b-12d3-a456-426614174000";
 const LEVER_JOB = "223e4567-e89b-12d3-a456-426614174000";
+const HOOLI_JOB = "323e4567-e89b-12d3-a456-426614174000";
 
 function withUrlTracker(fn) {
   const root = mkdtempSync(join(tmpdir(), "find-app-url-"));
@@ -29,14 +30,25 @@ function withUrlTracker(fn) {
     `| 12 | 2026-07-02 | Globex | Analyst | 4.0/5 | Evaluated | | | | https://jobs.lever.co/globex/${LEVER_JOB} | [apply](https://jobs.lever.co/globex/${LEVER_JOB}/apply) |`,
     "| 14 | 2026-07-03 | Initech | SRE | 4.0/5 | Evaluated | | | | https://boards.greenhouse.io/initech/jobs/7654321?gh_src=abc123 | |",
     "| 15 | 2026-07-04 | Umbrella | Data Engineer | 4.0/5 | Evaluated | | | | | [apply](https://apply.workable.com/umbrella/j/AB12CD34/apply) |",
+    // URL and Apply Link name the role on two different boards, so their keys
+    // differ and each one has to match on its own.
+    `| 16 | 2026-07-05 | Hooli | Platform Engineer | 4.0/5 | Evaluated | | | | https://jobs.lever.co/hooli/${HOOLI_JOB} | https://boards.greenhouse.io/hooli/jobs/2468024 |`,
   ].join("\n"));
-  const prev = process.env.CAREER_OPS_ROOT;
+  // CAREER_OPS_ROOT points the readers at this fixture; a CAREER_OPS_TRACKER
+  // left in the environment would send them to another file.
+  const saved = {
+    CAREER_OPS_ROOT: process.env.CAREER_OPS_ROOT,
+    CAREER_OPS_TRACKER: process.env.CAREER_OPS_TRACKER,
+  };
   process.env.CAREER_OPS_ROOT = root;
+  delete process.env.CAREER_OPS_TRACKER;
   try {
     return fn();
   } finally {
-    if (prev === undefined) delete process.env.CAREER_OPS_ROOT;
-    else process.env.CAREER_OPS_ROOT = prev;
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -57,6 +69,10 @@ test("findApplicationByUrl matches a row by its posting URL or its application U
     // Workable: the row stored only the application form; the board URL still matches.
     assert.equal(findApplicationByUrl("https://apply.workable.com/umbrella/j/AB12CD34")?.company, "Umbrella");
     assert.equal(findApplicationByUrl("https://apply.workable.com/umbrella/j/ab12cd34/")?.company, "Umbrella");
+    // A row whose URL and Apply Link carry different keys is found by either one.
+    assert.equal(findApplicationByUrl(`https://jobs.lever.co/hooli/${HOOLI_JOB}`)?.company, "Hooli");
+    assert.equal(findApplicationByUrl(`https://jobs.lever.co/hooli/${HOOLI_JOB}/apply`)?.company, "Hooli");
+    assert.equal(findApplicationByUrl("https://boards.greenhouse.io/hooli/jobs/2468024")?.company, "Hooli");
     // No tracker row and inputs with no URL key stay null.
     assert.equal(findApplicationByUrl("https://jobs.ashbyhq.com/unknown/987e4567-e89b-12d3-a456-426614174000"), null);
     assert.equal(findApplicationByUrl(""), null);

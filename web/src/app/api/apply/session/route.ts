@@ -1,5 +1,6 @@
 import { openSession } from "@/lib/apply/session";
 import { resolveSessionCv } from "@/lib/apply/cv";
+import { findApplicationByUrl } from "@/lib/find-application-by-url";
 import { cliSubstitutionNotice, resolveCliOrFallback } from "@/lib/clis";
 import { blockedApplyUrlResponse, isUnsafeApplyUrlError, APPLY_URL_BLOCKED_MESSAGE } from "@/lib/apply/url-guard.mjs";
 import { unsupportedInAppAts, unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
@@ -31,8 +32,12 @@ export async function POST(req: Request) {
     const session = await openSession(url, cliId, body.agent, body._noApplyBtn);
     if ("unsupported" in session) return Response.json(unsupportedSessionJson(session.unsupported, body.n, true));
     if (substitution) session.issues.push({ level: "info", code: "cli-substituted", message: substitution });
-    const application = body.n != null && String(body.n).trim() ? String(body.n) : undefined;
-    const company = typeof body.company === "string" ? body.company : undefined;
+    // A form opened from a pasted URL carries no tracker number. When that URL
+    // (or its Apply Link) is already in the tracker, the row names the role, so
+    // the CV comes from its report instead of a company guessed off the title.
+    const tracked = body.n != null && String(body.n).trim() ? null : findApplicationByUrl(url);
+    const application = body.n != null && String(body.n).trim() ? String(body.n) : tracked?.n;
+    const company = typeof body.company === "string" ? body.company : tracked?.company;
     let cvAttached = false;
     try {
       cvAttached = !!(await resolveSessionCv({ company, application, title: session.title }));
