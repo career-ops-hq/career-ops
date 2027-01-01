@@ -509,8 +509,9 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   ];
   // A bonus-frequency note (twice a year, two bonuses a year) says how often a
   // bonus is paid, not the salary period, so blank it before the weak a-year
-  // hint can turn monthly or hourly pay into annual pay.
-  const FREQUENCY_YEAR_RE = /\b(?:once|twice|(?:\d+|one|two|three|four|five|six|several|multiple)\s+(?:times?|bonuse?s?))\s+(?:a|per)\s+(?:year|yr)\b/gi;
+  // hint can turn monthly or hourly pay into annual pay. A bare "paid once a
+  // year" describes the salary payout itself and stays annual.
+  const FREQUENCY_YEAR_RE = /\b(?:bonuse?s?\b[^.;)]{0,30}?(?:once|twice|(?:\d+|one|two|three|four|five|six|several|multiple)\s+times?)|(?:\d+|one|two|three|four|five|six|several|multiple)\s+bonuse?s?)\s+(?:a|per)\s+(?:year|yr)\b/gi;
   const weakText = withoutReviewTiming(value).replace(FREQUENCY_YEAR_RE, ' ');
   let first = null;
   let annual = null;
@@ -525,8 +526,9 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
     if (kind === 'payout') payouts.push(hit);
   }
   // A payout note followed only by punctuation and an annual marker
-  // ("(paid fortnightly; p.a.)") is still an annual figure.
-  if (annual && payouts.some((p) => p.at < annual.at && /^[\s\p{P}]*$/u.test(weakText.slice(p.end, annual.at)))) {
+  // ("(paid fortnightly; p.a.)") is still an annual figure unless an earlier
+  // rate ("a month") already controls the pay.
+  if (annual && payouts.some((p) => p.at === first?.at && p.at < annual.at && /^[\s\p{P}]*$/u.test(weakText.slice(p.end, annual.at)))) {
     return 'annual';
   }
   if (first) return first.period;

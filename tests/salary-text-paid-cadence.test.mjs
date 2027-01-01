@@ -83,3 +83,17 @@ test('a bonus-frequency note before the payout cadence does not turn pay annual'
   assert.equal(compensationPeriod('$100,000 a year, paid monthly'), 'annual');
   assert.equal(mid('$100,000 a year, paid monthly'), 100000);
 });
+
+test('a once-a-year salary payout with no bonus note stays annual', () => {
+  assert.equal(compensationPeriod('$100,000 (paid once a year)'), 'annual');
+  assert.equal(mid('$100,000 (paid once a year)'), 100000);
+  assert.equal(parseAnnualCompensation('$100,000 (paid once a year)')?.mid, 100000);
+});
+
+test('an earlier monthly rate beats a later payout note with p.a.', () => {
+  assert.equal(compensationPeriod('$4,000 a month (paid weekly; p.a.)'), 'monthly');
+  assert.equal(parseAmount('$4,000 a month (paid weekly; p.a.)'), null);
+  assert.equal(parseAnnualCompensation('$4,000 a month (paid weekly; p.a.)'), null);
+  assert.equal(compensationPeriod('$100,000 (paid weekly; p.a.)'), 'annual');
+  assert.equal(mid('$100,000 (paid weekly; p.a.)'), 100000);
+});
