@@ -1,0 +1,48 @@
+diff --git a/providers/remote-com.mjs b/providers/remote-com.mjs
+index 7bb2dc6..91f0686 100644
+--- a/providers/remote-com.mjs
++++ b/providers/remote-com.mjs
+@@ -40,8 +40,12 @@
+ //
+ // Unknown codes pass through verbatim. "Remote" comes from the `workplace`
+ // field, not from the company name.
++//
++// The same `workplace` code (remote, hybrid, onsite) is the posting's work
++// model and sets workplaceType, so workplace_filter sees it too.
+ 
+ import { safeEncodeURIComponent } from './_safe-url.mjs';
++import { workplaceField } from './_workplace-type.mjs';
+ 
+ const HOST = 'apply.remote.com';
+ const API_URL = `https://${HOST}/api/public/jobs`;
+@@ -131,6 +135,22 @@ export function formatRemoteLocation(location, workplace) {
+   return [wp, regions.join(' / ')].filter(Boolean).join(' · ');
+ }
+ 
++/**
++ * The posting's workplace_filter type from its `workplace` code (remote,
++ * hybrid, onsite). The label map above already folds the spellings the board
++ * sends into the three words normalizeWorkplaceType reads; an unknown or
++ * missing code leaves workplaceType unset.
++ * @param {unknown} workplace
++ * @returns {{ workplaceType: 'remote' | 'hybrid' | 'onsite' } | {}}
++ */
++function workplaceOf(workplace) {
++  const key = typeof workplace === 'string' ? workplace.trim().toLowerCase() : '';
++  const label = Object.prototype.hasOwnProperty.call(WORKPLACE_LABELS, key)
++    ? WORKPLACE_LABELS[/** @type {keyof typeof WORKPLACE_LABELS} */ (key)]
++    : undefined;
++  return workplaceField(label);
++}
++
+ /**
+  * Normalizes the /api/public/jobs response.
+  * Throws when the `jobs[]` envelope is missing or wrong-typed, so an endpoint
+@@ -167,6 +187,7 @@ export function parseRemoteJobs(json) {
+       url: `${POSTING_BASE}${seg}`,
+       company: COMPANY,
+       location: formatRemoteLocation(row.location, row.workplace),
++      ...workplaceOf(row.workplace),
+       externalId: id,
+     };
+     const postedAt = toEpochMs(row.opened_at);
