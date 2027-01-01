@@ -187,6 +187,10 @@ test('a dotted clock with a meridiem keeps its hour and minutes', () => {
   assert.equal(when('2027-01-04 at 9.15am'), '2027-01-04T09:15');
   assert.equal(when('3.15 on January 4'), '', 'a dot without a meridiem is a decimal');
   assert.equal(when('2027-01-04 at 9.00'), '', 'a dot without a meridiem is a decimal');
+  assert.equal(when('3.00 to 4.00pm on January 4'), '2027-01-04T15:00', 'a dotted range shares its meridiem');
+  assert.equal(when('2027-01-04 at 3.00 to 4.00pm'), '2027-01-04T15:00', 'an ISO dotted range shares its meridiem');
+  assert.equal(when('3.00 to 4.00 on January 4'), '', 'a dotted range with no meridiem is decimal text');
+  assert.equal(when('2027-01-04 at 3.00 to 4.00'), '', 'an ISO dotted range with no meridiem is decimal text');
   const r = inviteEvidence({
     subject: 'Interview',
     text: 'Your interview is confirmed for 9.00am on January 4.',
