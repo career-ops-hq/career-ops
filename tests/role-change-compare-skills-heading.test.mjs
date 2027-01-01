@@ -157,3 +157,21 @@ test('a child after a nested single-name heading returns to the paired section',
   assert.equal(result.changes.length, 1);
   assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
 });
+
+test('an indented flat bullet heading keeps its section for same-indent peers', () => {
+  const result = compareDescriptions(
+    '  - Skills\n  - Excel, Tableau\n',
+    '  - Skills\n  - Excel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
+});
+
+test('a sibling after a nested single-name bullet heading restores the enclosing section', () => {
+  const result = compareDescriptions(
+    '## Responsibilities\n- Skills\n  - Excel, Tableau\n- Prepare reports\n',
+    '## Responsibilities\n- Skills\n  - Excel, Tableau\n- Prepare weekly reports\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Responsibilities']);
+});
