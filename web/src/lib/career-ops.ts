@@ -13,6 +13,7 @@ import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
 import { carriesSampleEmail } from "@/lib/sample-profile.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
+import { referencedByAnother, reportReferenceCounts } from "@/lib/report-references.mjs";
 import { awaitingAge, agesByUrl, staleAfterDays, DEFAULT_STALE_AFTER_DAYS } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
 import { appliedDatesByRow, lastStatusChangeByRow } from "@/lib/application-dates.mjs";
@@ -809,7 +810,9 @@ export type ReportData = { content: string; file: string };
  *  resolving only by leading filename number misses those. Links are
  *  normalized relative to the tracker file's directory (see #760). Falls back
  *  to the filename scan (reports/{n}-{slug}-{date}.md, possibly zero-padded)
- *  for rows without a parseable link.
+ *  for rows without a usable link. That scan is skipped when another tracker
+ *  row already references the same report number (#9113): the file would be
+ *  that other application's report.
  *
  *  Both the linked lookup and the fallback scan skip `{n}-RESERVED.md`
  *  placeholder files.
@@ -827,17 +830,34 @@ export function findReportFile(n: string): string | null {
   const target = reportNumber(n);
   if (target === null) return null;
   const root = careerOpsRoot();
-  const app = readApplications().find((a) => parseInt(a.n, 10) === target);
-  return resolveReportFile(target, app?.report, root, () => listReportFiles(root));
+  const apps = readApplications();
+  const app = apps.find((a) => parseInt(a.n, 10) === target);
+  return resolveReportFile(
+    target,
+    app,
+    root,
+    () => listReportFiles(root),
+    reportReferenceCounts(apps),
+  );
 }
 
-export function requestReportReader(): (app: Pick<Application, "n" | "report">) => ReportData | null {
+/** One report reader for a page. `applications` is the full tracker already
+ *  in hand, notes included. The filename fallback refuses a number another
+ *  row references, and the reader does not open the tracker again. */
+export function requestReportReader(
+  applications: readonly Pick<Application, "n" | "report" | "notes">[],
+): (app: Pick<Application, "n" | "report" | "notes">) => ReportData | null {
   const root = careerOpsRoot();
   let files: string[] | null | undefined;
   const listReports = () => (files === undefined ? (files = listReportFiles(root)) : files);
+  const references = reportReferenceCounts(applications);
   return (app) => {
     const target = reportNumber(app.n);
-    return target === null ? null : readReportFile(resolveReportFile(target, app.report, root, listReports));
+    return target === null
+      ? null
+      : readReportFile(
+          resolveReportFile(target, app, root, listReports, references),
+        );
   };
 }
 
@@ -856,12 +876,14 @@ function listReportFiles(root: string): string[] | null {
 
 function resolveReportFile(
   target: number,
-  report: string | undefined,
+  app: { report?: string; notes?: string } | undefined,
   root: string,
   listReports: () => string[] | null,
+  references: ReadonlyMap<number, number>,
 ): string | null {
-  const linked = linkedReportFile({ report }, root);
+  const linked = linkedReportFile(app, root);
   if (linked) return linked;
+  if (referencedByAnother(references, app, target)) return null;
   const match = listReports()?.find(
     (f) => f.endsWith(".md") && !isReservedReportFile(f) && parseInt(f, 10) === target,
   );
