@@ -663,8 +663,31 @@ function sameCompany(a, b) {
   return left.key === right.key || corporateFormTokensMatch(left.tokens, right.tokens);
 }
 
+// An explicit unconfirmed-agency skip (#10741, modes/_shared.md) is written
+// with Company `?` and no Via value. On a tracker with a Via column every such
+// row keys to the same blind empty-Via bucket, so two different postings
+// skipped within the re-post window would be treated as duplicates and one
+// skip record deleted. merge-tracker refuses to merge `?` rows whose Via is
+// empty when the tracker has a Via column (#3410): with no channel to tell two
+// anonymous postings apart, a title match is not identity. Dedup applies the
+// same rule to these rows and leaves them out of every group.
+//
+// Without a Via column every row parses with via='', so the exception keys on
+// the note the rule writes (the same whole-entry match verify-pipeline.mjs
+// uses). Only those note-marked SKIP rows are kept; every other `?` row keeps
+// the legacy empty-Via grouping.
+const UNCONFIRMED_AGENCY_NOTE = 'agency was not confirmed';
+const isUnconfirmedAgencySkipRow = (entry) =>
+  String(entry.company ?? '').trim() === '?'
+  && resolveCanonicalStateId(entry.status, CANONICAL_STATES) === 'skip'
+  && (COLMAP.via != null
+    ? normalizeVia(entry.via || '') === ''
+    : hasNoteEntry(entry.notes, UNCONFIRMED_AGENCY_NOTE));
+
 const groups = new Map();
 for (const entry of entries) {
+  // Kept out of every group so a separate skip survives the run untouched.
+  if (isUnconfirmedAgencySkipRow(entry)) continue;
   // Every row, including a blind `?` that groups by Via instead. The company
   // key is cheap next to the pair loop, and a later sameCompany() hit is a
   // map lookup. Posting keys stay lazy: see cachedLanguageKey().

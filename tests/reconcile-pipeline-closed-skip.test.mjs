@@ -52,3 +52,19 @@ test('an offer nobody could read or whose report is missing stays Pending', (t) 
   for (const slug of ['unread', 'no-report', 'completed']) assert.ok(first.includes(`- [ ] ${url(slug)} | Acme | Engineer`), first);
   assert.doesNotMatch(first, /- \[x\]/);
 });
+
+test('an explicit unconfirmed-agency skip leaves Pending without a report', (t) => {
+  const { first, second } = reconcile(t, [['agency', 'skipped', '-', 'agency unconfirmed: user skipped']]);
+  assert.ok(first.includes(`- [x] SKIP | ${url('agency')} | Acme | Engineer | N/A | PDF ❌`), first);
+  assert.doesNotMatch(first, /- \[ \]/);
+  assert.equal(second, first);
+});
+
+test('a skipped row without a recognized finished reason stays Pending', (t) => {
+  const { first } = reconcile(t, [
+    ['vague', 'skipped', '-', 'agency not confirmed'],
+    ['dash', 'skipped', '-', '-'],
+  ]);
+  for (const slug of ['vague', 'dash']) assert.ok(first.includes(`- [ ] ${url(slug)} | Acme | Engineer`), first);
+  assert.doesNotMatch(first, /- \[x\]/);
+});

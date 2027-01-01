@@ -174,12 +174,14 @@ for (const line of existsSync(STATE_FILE) ? readFileSync(STATE_FILE, 'utf-8').sp
   const [, url, status, , , reportNum, score, error] = c;
   // "completed" and "skipped" (below --min-score) both produced a report. A
   // dealbreaker skip (batch-prompt.md Step 1.6) is finished without one: its
-  // SKIP tracker row is the record. So is a posting the runner found closed. A
-  // JD nobody could read ("no usable JD text") is not finished and stays Pending.
+  // SKIP tracker row is the record. So is a posting the runner found closed,
+  // and an unconfirmed-agency skip from the shared contract (modes/_shared.md).
+  // A JD nobody could read ("no usable JD text") is not finished and stays Pending.
   if (status !== 'completed' && status !== 'skipped') continue;
   if (!url || !url.trim()) continue;
-  const finished = status === 'skipped' && /^(dealbreaker:|posting closed \()/.exec(error || '');
-  const skip = finished ? (finished[1] === 'dealbreaker:' ? 'dealbreaker' : 'posting closed') : null;
+  const finished = status === 'skipped' && /^(dealbreaker:|posting closed \(|agency unconfirmed:)/.exec(error || '');
+  const skip = !finished ? null : finished[1] === 'dealbreaker:' ? 'dealbreaker'
+    : finished[1] === 'posting closed (' ? 'posting closed' : 'agency unconfirmed';
   DONE.set(urlKey(url.trim()), { reportNum: (reportNum || '').trim(), score: (score || '').trim(), skip });
 }
 

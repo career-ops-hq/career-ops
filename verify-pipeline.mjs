@@ -41,7 +41,7 @@ import {
 } from './tracker-parse.mjs';
 import {
   CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, corporateFormTokensMatch, MIN_STEM_CHARS,
-  resolveWorkspaceRoot, containedReportFile, reportUrlToken,
+  resolveWorkspaceRoot, containedReportFile, reportUrlToken, hasNoteEntry,
 } from './tracker-utils.mjs';
 import { normalizeUrl, postingUrlRelation } from './url-key.mjs';
 import { checkTrackerSync } from './tracker-sync-check.mjs';
@@ -612,6 +612,18 @@ if (orphanReports === 0) ok('No orphan reports');
 // collide with a real firm name.
 let viaIssues = 0;
 const CONFIDENTIAL_WORD_RE = /^(confidential|vertraulich|confidentiel|confidencial|riservato|gizli|機密|سري)$/i;
+// An explicit agency-confirmation skip (#4359, #10741) is the one row allowed
+// to carry Company `?` with no Via channel: the rule writes no agency name,
+// and the posting often names no end employer, so the SKIP row is recorded as
+// `?` with note `agency was not confirmed`. The note is matched as a whole
+// `; `-separated Notes entry: merge-tracker appends `; Location: Remote` when
+// the tracker has no Location column, and that valid SKIP row must still pass.
+// Status is read through the shared states.yml-driven normalizeStatus(), as
+// isNeverSubmitted below does. Every other `?` row with no Via channel is
+// still an error.
+const isUnconfirmedAgencySkip = (e) =>
+  normalizeStatus(String(e.status || '')) === 'skip'
+  && hasNoteEntry(e.notes, 'agency was not confirmed');
 for (const e of entries) {
   const company = String(e.company || '').trim();
   const via = String(e.via || '').trim();
@@ -620,7 +632,7 @@ for (const e of entries) {
       warn(`#${e.num}: unknown employer (?) but the tracker has no Via column — add it with: node merge-tracker.mjs --migrate-via`,
            "run node merge-tracker.mjs --migrate-via to add the Via column");
       viaIssues++;
-    } else if (!via || via === '—') {
+    } else if ((!via || via === '—') && !isUnconfirmedAgencySkip(e)) {
       error(`#${e.num}: unknown employer (?) with no Via channel — record the agency/recruiter firm`,
             "type the agency/recruiter firm into the row's Via cell in applications.md (use — only for direct applications)");
       viaIssues++;
