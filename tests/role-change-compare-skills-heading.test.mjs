@@ -25,6 +25,33 @@ test('a change under "Experience and Skills" is categorized like the reversed pa
   assert.deepEqual(result.changes[0].categories, ['Required experience', 'Skills and qualifications']);
 });
 
+test('a change under "Qualifications and Experience" is categorized as skills and experience', () => {
+  const result = compareDescriptions(
+    '## Qualifications and Experience\nExcel, Tableau\n',
+    '## Qualifications and Experience\nExcel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Required experience', 'Skills and qualifications']);
+});
+
+test('a change under "Requirements & Experience" is categorized as skills and experience', () => {
+  const result = compareDescriptions(
+    '## Requirements & Experience\nExcel, Tableau\n',
+    '## Requirements & Experience\nExcel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Required experience', 'Skills and qualifications']);
+});
+
+test('a change under "Experience, Qualifications" is categorized as skills and experience', () => {
+  const result = compareDescriptions(
+    '## Experience, Qualifications\nExcel, Tableau\n',
+    '## Experience, Qualifications\nExcel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Required experience', 'Skills and qualifications']);
+});
+
 test('a paired heading in a list item does not replace the inherited section', () => {
   const result = compareDescriptions(
     '## Responsibilities\n- Skills and Qualifications\n- Prepare reports\n',
