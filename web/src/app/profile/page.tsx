@@ -416,6 +416,7 @@ export default function ProfilePage() {
                     {!["remote", "hybrid", "onsite", "any"].includes(locationFlexibility) && locationFlexibility && (
                       <option value={locationFlexibility}>{locationFlexibility}</option>
                     )}
+                    <option value="">Not specified</option>
                     <option value="remote">Remote Only</option>
                     <option value="hybrid">Hybrid (Local Office)</option>
                     <option value="onsite">On-site (Relocation Open)</option>
