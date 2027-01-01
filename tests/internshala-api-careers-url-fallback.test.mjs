@@ -29,3 +29,27 @@ test('an entry with no valid internshala candidate is not detected', () => {
   assert.equal(provider.detect({ api: 'https://example.com/jobs', careers_url: FOREIGN }), null);
   assert.equal(provider.detect({}), null);
 });
+
+test('non-HTTPS internshala candidates are rejected, including the fallback to api', () => {
+  // The exact regression CodeRabbit flagged: foreign careers_url plus an
+  // http:/ftp: api must not claim Internshala.
+  assert.equal(provider.detect({ api: 'http://internshala.com/jobs', careers_url: FOREIGN }), null);
+  assert.equal(provider.detect({ api: 'ftp://internshala.com/jobs', careers_url: FOREIGN }), null);
+  // Same when the non-HTTPS URL is the only candidate.
+  assert.equal(provider.detect({ api: 'http://internshala.com/jobs' }), null);
+  assert.equal(provider.detect({ api: 'ftp://internshala.com/jobs' }), null);
+  assert.equal(
+    provider.detect({ careers_url: 'http://internshala.com/jobs', api: 'ftp://internshala.com/jobs' }),
+    null,
+  );
+  // A non-HTTPS careers_url is skipped in favour of a valid HTTPS api, and a
+  // valid HTTPS careers_url still wins over a non-HTTPS api.
+  assert.deepEqual(
+    provider.detect({ api: 'https://internshala.com/jobs', careers_url: 'http://internshala.com/jobs' }),
+    { url: LISTING },
+  );
+  assert.deepEqual(
+    provider.detect({ api: 'ftp://internshala.com/jobs', careers_url: 'https://internshala.com/jobs' }),
+    { url: LISTING },
+  );
+});

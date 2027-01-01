@@ -102,6 +102,9 @@ function isInternshalaBoardUrl(raw) {
   } catch {
     return false;
   }
+  // URL-pattern detection only claims HTTPS candidates; http:/ftp: must fall
+  // through (the fetch path always uses the fixed HTTPS origin).
+  if (parsed.protocol !== 'https:') return false;
   // Exact host, or a real subdomain. A hostname-suffix spoof like
   // internshala.com.evil.example must not match.
   const host = parsed.hostname.toLowerCase();
