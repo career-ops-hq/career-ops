@@ -1,6 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { resolvePageBound } from './_page-bound.mjs';
+import { normalizeWorkplaceType, workplaceField } from './_workplace-type.mjs';
 
 // 4 Day Week provider — board-wide aggregator of 4-day-week / reduced-hours
 // roles. Public, zero-auth JSON API: https://4dayweek.io/api/v2/jobs
@@ -98,7 +99,7 @@ function toEpochMs(j) {
  *
  * @param {any} j
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, postedAt?: number } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', postedAt?: number } | null}
  */
 export function normalize4dwJob(j, fallbackCompany) {
   if (!j || typeof j !== 'object') return null;
@@ -126,9 +127,12 @@ export function normalize4dwJob(j, fallbackCompany) {
   const base = [city, country].filter(Boolean).join(', ');
   const remote = j.work_arrangement === 'remote' || first.work_arrangement === 'remote';
   const location = [base, remote ? 'Remote' : ''].filter(Boolean).join(', ');
+  // work_arrangement enum: onsite / hybrid / remote; fall back to the first
+  // location's copy when the job omits it.
+  const arrangement = normalizeWorkplaceType(j.work_arrangement) ?? normalizeWorkplaceType(first.work_arrangement);
 
-  /** @type {{ title: string, url: string, company: string, location: string, postedAt?: number }} */
-  const job = { title, url, company, location };
+  /** @type {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', postedAt?: number }} */
+  const job = { title, url, company, location, ...workplaceField(arrangement) };
   const postedAt = toEpochMs(j);
   if (postedAt !== undefined) job.postedAt = postedAt;
   return job;
