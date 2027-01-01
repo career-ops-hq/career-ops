@@ -92,6 +92,18 @@ test("runTask hands the runner no variable the installer left unset", () => {
   });
 });
 
+test("runTask hands the runner the CAREER_OPS_PORTALS override too", () => {
+  assert.ok(TASK_ENV.includes("CAREER_OPS_PORTALS"));
+  withDir((dir) => {
+    const runner = fakeRunner(dir, 'process.stderr.write(`portals=${process.env.CAREER_OPS_PORTALS ?? "unset"}\\n`);\n');
+    const log = path.join(dir, "scheduled-jobs.log");
+    const portals = path.join(dir, "config", "portals.yml");
+    const code = runTask(["--env", `CAREER_OPS_PORTALS=${portals}`, "--log", log], { runner, env: cleanEnv(), ...quiet });
+    assert.equal(code, 0);
+    assert.equal(fs.readFileSync(log, "utf8"), `portals=${portals}\n`);
+  });
+});
+
 test("--help and -h print the usage and run nothing", () => {
   for (const flag of ["--help", "-h"]) {
     const result = spawnSync(process.execPath, [TASK, flag, "--env", "BOGUS=1"], { encoding: "utf8", env: cleanEnv() });
