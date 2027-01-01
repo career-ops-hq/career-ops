@@ -39,7 +39,7 @@ test('a sentence ending in "for" still wraps onto the next line', () => {
     const gapUnwrapped = classifySkillGaps(['React'], '# Experience' + eol + unwrapped);
     assert.deepEqual(gapWrapped, gapUnwrapped);
     assert.deepEqual(gapWrapped.gap, []);
-    assert.deepEqual(gapWrapped.existing, ['React']);
+    assert.deepEqual(gapWrapped.supportedByResume, ['React']);
   }
   assert.deepEqual([...extractSkills(unwrapped)].filter((s) => AMBIGUOUS.includes(s)), ['React']);
 });
