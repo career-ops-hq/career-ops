@@ -1,0 +1,39 @@
+// roleFamily drops a trailing "City, ST" location like the other location
+// parts, so the same role in two cities lands in one Salary-view group.
+//
+// Run:  node --test web/tests/lib/comp-role-family-city-state.test.mjs
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { roleFamily, salaryView, profileComp } from "../../src/lib/comp.mjs";
+
+test("roleFamily drops a trailing City, ST location after a dash or a comma", () => {
+  assert.equal(roleFamily("Software Engineer - Austin, TX"), "software engineer");
+  assert.equal(roleFamily("Software Engineer, Boston, MA"), "software engineer");
+  assert.equal(roleFamily("Senior Data Analyst - New York, NY"), "data analyst");
+  assert.equal(roleFamily("Data Analyst, Salt Lake City, UT"), "data analyst");
+  assert.equal(roleFamily("Product Manager, Washington, DC"), "product manager");
+  assert.equal(roleFamily("Software Engineer - Austin, TX, United States"), "software engineer");
+});
+
+test("roleFamily keeps the Remote/country location handling as it was", () => {
+  assert.equal(roleFamily("AML Analyst with Mandarin - Remote, Kuala Lumpur"), "aml analyst with mandarin");
+  assert.equal(roleFamily("Compliance Officer, Zimbabwe"), "compliance officer zimbabwe");
+  assert.equal(roleFamily("Lead AML Analyst (Remote)"), "aml analyst");
+});
+
+test("roleFamily does not take an acronym for a city", () => {
+  assert.equal(roleFamily("Data Analyst, SQL, BI"), "data analyst sql");
+  assert.equal(roleFamily("AI Engineer, ML Platform"), "ai engineer ml platform");
+});
+
+test("salaryView groups one role posted in two cities under one family", () => {
+  const profile = profileComp({ target_range: "$150K-200K", currency: "USD", minimum: "$140K" });
+  const base = { score: "4.0/5", comp_min: 150000, comp_max: 180000, comp_currency: "USD", comp_period: "year", comp_source: "jd_stated" };
+  const rows = [
+    { ...base, id: 1, company: "Acme", role: "Software Engineer - Austin, TX", location: "Austin, TX" },
+    { ...base, id: 2, company: "Acme", role: "Software Engineer, Boston, MA", location: "Boston, MA" },
+  ];
+  const v = salaryView(rows, profile);
+  assert.deepEqual(v.groups.map((g) => [g.key, g.n]), [["software engineer", 2]]);
+});

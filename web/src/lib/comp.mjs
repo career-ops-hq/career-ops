@@ -584,7 +584,13 @@ const LEVEL_RE = /\b(?:senior|sr|junior|jr|lead|principal|staff|associate|assist
 
 const LOCATION_WORD_RE = /\b(?:remote|hybrid|on-?site|united states|usa|canada)\b/i;
 const STATE_RE = /^\s*(?:[A-Z][a-z]+(?: [A-Z][a-z]+)*,?\s+)?[A-Z]{2}\s*$/;
+// A part that is the city of a "City, ST" pair: title-case words with at least
+// one lower-case letter, so an acronym like AI or ML is not taken for a city.
+const CITY_PART_RE = /^[A-Z][A-Za-z.'’-]*(?:\s+[A-Z][A-Za-z.'’-]*)*$/;
+const STATE_CODE_RE = /^[A-Z]{2}$/;
 const isLocationPart = (p) => LOCATION_WORD_RE.test(p) || STATE_RE.test(p);
+const isCityStatePair = (part, next) =>
+  next != null && STATE_CODE_RE.test(next.trim()) && /[a-z]/.test(part) && CITY_PART_RE.test(part.trim());
 
 /**
  * Role family for grouping: lower-case title without level words, a trailing
@@ -595,7 +601,7 @@ export function roleFamily(title) {
   let t = String(title).replace(/\(.*?\)|\[.*?\]/g, " ");
   // "AML Analyst - Remote, Kuala Lumpur": drop a trailing location part only.
   const parts = t.split(/\s[-|–—]\s|,\s+/);
-  const cut = parts.findIndex((p, i) => i > 0 && isLocationPart(p));
+  const cut = parts.findIndex((p, i) => i > 0 && (isLocationPart(p) || isCityStatePair(p, parts[i + 1])));
   t = (cut === -1 ? parts : parts.slice(0, cut)).join(" ").toLowerCase();
   t = t.replace(LEVEL_RE, " ").replace(/[^a-z0-9&/+ ]+/g, " ").replace(/\s+/g, " ").trim();
   return t;
