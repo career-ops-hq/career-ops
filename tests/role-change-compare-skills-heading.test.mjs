@@ -175,3 +175,48 @@ test('a sibling after a nested single-name bullet heading restores the enclosing
   assert.equal(result.changes.length, 1);
   assert.deepEqual(result.changes[0].categories, ['Responsibilities']);
 });
+
+test('a flat nested single-name heading restores the enclosing section when indentation decreases', () => {
+  const result = compareDescriptions(
+    '## Responsibilities\n- Skills and Qualifications\n  - Hiring\n    - Location\n    - Paris\n  - Excel, Tableau\n',
+    '## Responsibilities\n- Skills and Qualifications\n  - Hiring\n    - Location\n    - Paris\n  - Excel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
+});
+
+test('a same-indent peer under a nested single-name heading keeps that section', () => {
+  const result = compareDescriptions(
+    '## Responsibilities\n- Skills and Qualifications\n  - Hiring\n    - Location\n    - Paris\n  - Excel, Tableau\n',
+    '## Responsibilities\n- Skills and Qualifications\n  - Hiring\n    - Location\n    - Paris, France\n  - Excel, Tableau\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Location']);
+});
+
+test('a numbered-list heading scopes its nested children to its section', () => {
+  const result = compareDescriptions(
+    '## Responsibilities\n1. Skills\n   - Excel, Tableau\n',
+    '## Responsibilities\n1. Skills\n   - Excel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
+});
+
+test('a numbered paired heading scopes its nested children to its section', () => {
+  const result = compareDescriptions(
+    '## Responsibilities\n1. Skills and Qualifications\n   - Excel, Tableau\n',
+    '## Responsibilities\n1. Skills and Qualifications\n   - Excel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
+});
+
+test('an ordinary numbered list item keeps the inherited section', () => {
+  const result = compareDescriptions(
+    '## Responsibilities\n1. Prepare reports\n',
+    '## Responsibilities\n1. Prepare weekly reports\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Responsibilities']);
+});
