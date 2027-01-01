@@ -1,6 +1,10 @@
 name: pally-verify
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - fix/workday-workplace-type
+    paths:
+      - '.github/workflows/pally-verify.yml'
 permissions:
   contents: write
 jobs:
