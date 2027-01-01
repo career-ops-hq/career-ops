@@ -1,0 +1,37 @@
+name: pally-verify-remote-com
+on:
+  push:
+    branches:
+      - fix/remote-com-workplace-type
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/remote-com-workplace-type
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Baseline (upstream main provider) must fail
+        run: |
+          if node --test tests/providers/remote-com-workplace-type.test.mjs; then
+            echo 'baseline passed unexpectedly'; exit 1
+          fi
+          echo 'baseline failed as expected'
+      - name: Apply patch and run tests
+        run: |
+          git apply --verbose .github/pally-remote-com.patch
+          node --test tests/providers/remote-com-workplace-type.test.mjs
+          node --test tests/providers/remote-com.test.mjs
+      - name: Commit and remove temp files
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git rm -q .github/pally-remote-com.patch .github/workflows/pally-verify-remote-com.yml
+          git add providers/remote-com.mjs tests/providers/remote-com-workplace-type.test.mjs
+          git commit -m 'fix(remote-com): read the workplace code into workplaceType'
+          git push
