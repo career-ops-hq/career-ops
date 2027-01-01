@@ -121,3 +121,14 @@ test("the backfill confirm card uses the shared batch spend wording", async () =
   const result = dispatch("backfillScores", {}, ctx);
   assert.equal(result.summary, formatBatchSpendConfirmation("Backfill scores for 2 pending roles", 2, estimate));
 });
+
+test("archive clicks before the jobs list updates launch only one worker", () => {
+  const { ctx, started } = context();
+  const archivePending = { current: false };
+  const click = () => dispatch("archivePostings", {}, { ...ctx, archivePending });
+  assert.equal(click().status, "done");
+  assert.equal(click().status, "ignored");
+  assert.equal(started.length, 1);
+  archivePending.current = false;
+  assert.equal(click().status, "done");
+});

@@ -56,6 +56,7 @@ export type ActionCtx = {
   replace: (path: string) => void; // router.replace — incremental filter tweak
   startJob: (opts: StartJobInput) => string | null;
   isRunning?: (kind: string) => boolean;
+  archivePending?: { current: boolean };
   inbox: InboxJob[];
   applications: Application[]; // tracker snapshot — resolve #n → company/role for confirms
   jobForUrl: (url: string) => Job | undefined; // skip-if-done / retry logic
@@ -438,8 +439,9 @@ const ACTIONS: Record<string, ActionDef> = {
     sideEffect: "none",
     run: (_raw, ctx) => {
       // Two runs over the same pipeline save every PDF twice.
-      if (ctx.isRunning?.("archive")) return { status: "ignored", note: "Archiving is already running. Watch it in the Workers tray." };
+      if (ctx.archivePending?.current || ctx.isRunning?.("archive")) return { status: "ignored", note: "Archiving is already running. Watch it in the Workers tray." };
       const id = ctx.startJob({ title: "Archive postings", subtitle: "pending pipeline URLs", kind: "archive", input: "", page: "/" });
+      if (id && ctx.archivePending) ctx.archivePending.current = true;
       return { status: "done", jobIds: id ? [id] : [] };
     },
   },

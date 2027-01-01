@@ -39,8 +39,10 @@ export function ActionsPanel() {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   // The confirm card keeps its ctx, so the job lookup reads the live list.
   const jobsRef = useRef(jobs);
+  const archivePending = useRef(false);
   useEffect(() => {
     jobsRef.current = jobs;
+    archivePending.current = false;
   }, [jobs]);
 
   // Read the pipeline again when a worker finishes, so a scored role drops out.
@@ -56,6 +58,7 @@ export function ActionsPanel() {
       push: (p) => router.push(p),
       replace: (p) => router.replace(p),
       startJob,
+      archivePending,
       estimateCost: (kind, count) => estimateRunCost(jobsRef.current, kind, count),
       isRunning: (kind) => jobsRef.current.some((j) => j.kind === kind && j.status === "running"),
       inbox,
