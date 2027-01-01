@@ -168,7 +168,8 @@ function isoDate(y, m, d) {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : null;
 }
 
-const SLASH_DATE = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4}|\d{2})(?:[ T,].*)?$/;
+// A two-digit year after a hyphen is not read: "26-07-03" can also be year first.
+const SLASH_DATE = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|(?<!-)\d{2})(?:[ T,].*)?$/;
 
 // A spreadsheet's long date format leads with the weekday ("Tuesday, December 1, 2026"),
 // and a hand-typed date often carries an ordinal ("Dec 1st, 2026", "3rd Jul 2026").
