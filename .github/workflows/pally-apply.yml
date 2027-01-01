@@ -1,0 +1,74 @@
+name: pally-apply
+on:
+  push:
+    paths:
+      - '.github/workflows/pally-apply.yml'
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/dashboard-funnel-shared-tracker-number
+      - name: apply patch
+        run: |
+          python3 - <<'PY'
+          p = 'dashboard/internal/data/career.go'
+          s = open(p, encoding='utf-8').read()
+          old = (
+              '\t\tranks := make(map[int]int)\n'
+              '\t\tvar unnumberedRanks []int\n'
+              '\t\tfor _, app := range apps {\n'
+              '\t\t\tif NormalizeStatus(app.Status) == "skip" {\n'
+              '\t\t\t\tcontinue\n'
+              '\t\t\t}\n'
+              '\t\t\trank := funnelRank(app.Status)\n'
+              '\t\t\tif app.TrackerNumberMissing {\n'
+              '\t\t\t\tunnumberedRanks = append(unnumberedRanks, rank)\n'
+              '\t\t\t\tcontinue\n'
+              '\t\t\t}\n'
+              '\t\t\tif history[0][app.Number] > rank {\n'
+              '\t\t\t\trank = history[0][app.Number]\n'
+              '\t\t\t}\n'
+              '\t\t\tif rank > ranks[app.Number] {\n'
+              '\t\t\t\tranks[app.Number] = rank\n'
+              '\t\t\t}\n'
+              '\t\t}\n'
+              '\t\tfor _, rank := range ranks {\n'
+              '\t\t\tunnumberedRanks = append(unnumberedRanks, rank)\n'
+              '\t\t}\n'
+          )
+          new = (
+              '\t\t// One rank per row, never one per tracker #: two rows may share\n'
+              '\t\t// a # (a merge leaves them, #1704) and each is its own\n'
+              '\t\t// application, as Tracked and the count without a ledger take it.\n'
+              '\t\tvar rowRanks []int\n'
+              '\t\tfor _, app := range apps {\n'
+              '\t\t\tif NormalizeStatus(app.Status) == "skip" {\n'
+              '\t\t\t\tcontinue\n'
+              '\t\t\t}\n'
+              '\t\t\trank := funnelRank(app.Status)\n'
+              '\t\t\tif !app.TrackerNumberMissing && history[0][app.Number] > rank {\n'
+              '\t\t\t\trank = history[0][app.Number]\n'
+              '\t\t\t}\n'
+              '\t\t\trowRanks = append(rowRanks, rank)\n'
+              '\t\t}\n'
+          )
+          assert s.count(old) == 1, s.count(old)
+          s = s.replace(old, new)
+          old2 = '\t\tfor _, rank := range unnumberedRanks {\n'
+          new2 = '\t\tfor _, rank := range rowRanks {\n'
+          assert s.count(old2) == 1, s.count(old2)
+          s = s.replace(old2, new2)
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
+          git diff --stat
+      - name: commit and push
+        run: |
+          git config user.name "T Mohan Aditya"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add dashboard/internal/data/career.go
+          git commit -m "fix(dashboard): count every row of a shared tracker # in the funnel"
+          git push
