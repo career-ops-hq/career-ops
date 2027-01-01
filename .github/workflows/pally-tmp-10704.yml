@@ -18,6 +18,6 @@ jobs:
       - name: Install dependencies
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
-        run: npm ci --ignore-scripts
+        run: npm install --ignore-scripts --no-audit --no-fund
       - name: Run skill-extract and keyword-match suites
         run: node --test tests/skill-extract*.test.mjs tests/skill-spelling-variants.test.mjs tests/keyword-match*.test.mjs tests/jd-skill-gap.test.mjs
