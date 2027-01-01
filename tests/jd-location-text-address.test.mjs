@@ -62,3 +62,39 @@ test('a blank plain-text address adds no empty place', () => {
   assert.ok(result);
   assert.doesNotMatch(result.text, /Location/);
 });
+
+test('a blank first place still gives bareText the first nonblank location', () => {
+  const result = fromPage(jobPosting({ jobLocation: [' ', 'Austin, TX', 'Boston, MA'] }));
+  assert.ok(result);
+  assert.match(result.text, /^\*\*Location:\*\* Austin, TX; Boston, MA$/m);
+  assert.match(result.bareText, /^\*\*Location:\*\* Austin, TX$/m);
+});
+
+test('mixed text and structured places at the same encoding depth are deduplicated', () => {
+  const result = fromPage(jobPosting({
+    jobLocation: [
+      'R&amp;amp;D Park',
+      { '@type': 'Place', address: { addressLocality: 'R&amp;amp;D Park' } },
+    ],
+  }));
+  assert.ok(result);
+  assert.match(result.text, /^\*\*Location:\*\* R&amp;amp;D Park$/m);
+});
+
+test('a semicolon in a remaining entity reference survives in later text places', () => {
+  const result = fromPage(jobPosting({ jobLocation: ['Boston', 'R&amp;amp;D Park'] }));
+  assert.ok(result);
+  assert.match(result.text, /^\*\*Location:\*\* Boston; R&amp;D Park$/m);
+});
+
+test('a structured full address and the same text address are listed once', () => {
+  const structured = {
+    '@type': 'Place',
+    address: { streetAddress: '1 Main St', addressLocality: 'Berlin', addressRegion: 'DE' },
+  };
+  for (const jobLocation of [[structured, '1 Main St, Berlin, DE'], ['1 Main St, Berlin, DE', structured]]) {
+    const result = fromPage(jobPosting({ jobLocation }));
+    assert.ok(result);
+    assert.match(result.text, /^\*\*Location:\*\* 1 Main St, Berlin, DE$/m);
+  }
+});
