@@ -34,6 +34,8 @@ test('a receipt, a condition or an invitation is no rejection', () => {
     'Sans réponse de notre part sous 15 jours, considérez que votre candidature n’a pas été retenue.',
     'Nous ne manquerons pas de donner suite à votre candidature.',
     'Nous avons le plaisir de vous inviter à un entretien.',
+    "Nous ne pouvons pas encore vous adresser une proposition d'embauche. Votre dossier est en cours d'étude.",
+    "Si nous ne pouvons pas vous adresser une proposition d'embauche, nous vous en informerons.",
   ]) assert.notEqual(classifyEmail(text).classification, 'rejection', text);
 });
 
@@ -45,6 +47,10 @@ test('the company is read after "candidature chez"', () => {
     ['Merci pour votre candidature chez Acme, nous avons le regret de vous écrire.', 'Acme'],
     ['Merci pour votre candidature au sein de Crédit Exemple et nous revenons vers vous.', 'Crédit Exemple'],
     ['Votre candidature chez Acme pour le poste de comptable.', 'Acme'],
+    ["Merci pour votre candidature chez Acme et l'intérêt que vous portez à notre entreprise.", 'Acme'],
+    ["Merci pour votre candidature chez Acme et pour l'intérêt porté.", 'Acme'],
+    ['Votre candidature chez Acme que nous avons étudiée.', 'Acme'],
+    ['Votre candidature chez Dupont et Fils est en cours.', 'Dupont et Fils'],
   ]) assert.equal(extractCompany(text), company, text);
   for (const text of ['Votre candidature chez nous a été étudiée.', 'Votre candidature est en cours.']) assert.equal(extractCompany(text), null, text);
 });
