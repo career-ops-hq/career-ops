@@ -1,0 +1,73 @@
+name: pally-verify-talentlink
+on:
+  push:
+    branches:
+      - fix/talentlink-workplace-type
+    paths:
+      - '.github/workflows/pally-verify-talentlink.yml'
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/talentlink-workplace-type
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: Apply talentlink workplaceType patch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('providers/talentlink.mjs')
+          s = p.read_text()
+          imp = "import { markTruncated } from '../lib/board-truncation.mjs';"
+          assert imp in s
+          s = s.replace(imp, imp + "\nimport { normalizeWorkplaceType, workplaceField } from './_workplace-type.mjs';", 1)
+          anchor = "/**\n * Normalize one page of the FO jobs response."
+          assert anchor in s
+          doc = (
+            "/**\n"
+            " * The posting's work model from its `WorkMode` labels (\"Remote\", \"Hybrid\",\n"
+            " * \"On-site\"). One recognised model maps to workplaceType; a row naming\n"
+            " * several different models, or none, stays unknown.\n"
+            " * @param {Record<string, any>} f\n"
+            " */\n"
+            "function workplaceFromWorkMode(f) {\n"
+            "  const modes = Array.isArray(f?.WorkMode) ? f.WorkMode : [];\n"
+            "  const kinds = new Set();\n"
+            "  for (const m of modes) {\n"
+            "    const kind = normalizeWorkplaceType(clean(m));\n"
+            "    if (kind) kinds.add(kind);\n"
+            "  }\n"
+            "  return kinds.size === 1 ? workplaceField([...kinds][0]) : {};\n"
+            "}\n\n"
+          )
+          s = s.replace(anchor, doc + anchor, 1)
+          loc = "      externalId: String(id),\n    };"
+          assert loc in s
+          s = s.replace(loc, "      externalId: String(id),\n      ...workplaceFromWorkMode(f),\n    };", 1)
+          p.write_text(s)
+          PY
+      - name: Patched head passes new and existing talentlink tests
+        run: node --test tests/talentlink-workplace-type.test.mjs tests/providers/talentlink.test.mjs
+      - name: Baseline on main fails the new test
+        run: |
+          cp providers/talentlink.mjs /tmp/talentlink.patched.mjs
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/8c6af8888937c221b884c66c9c7ac240ef881252/providers/talentlink.mjs -o providers/talentlink.mjs
+          if node --test tests/talentlink-workplace-type.test.mjs; then
+            echo 'ERROR: new test passed on main talentlink.mjs'; exit 1
+          fi
+          echo 'baseline failed as expected'
+          cp /tmp/talentlink.patched.mjs providers/talentlink.mjs
+      - name: Commit patch
+        run: |
+          git config user.name 'adityajai119'
+          git config user.email 'tummalamohanaditya119@gmail.com'
+          git add providers/talentlink.mjs
+          git commit -m 'fix(talentlink): read WorkMode into workplaceType'
+          git push origin HEAD:fix/talentlink-workplace-type
