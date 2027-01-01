@@ -242,19 +242,25 @@ console.log('\n🧪 Testing preserved-file post-update import warnings (#10736).
         return { kill() {}, on() {} };
       };
       cp.execSync = function(cmd) {
+        if (/^npm install\\b/.test(String(cmd)) && process.env.CAREER_OPS_TEST_FAIL_NPM_INSTALL === '1') {
+          const err = new Error('simulated npm install failure');
+          err.stderr = 'npm ERR! E404 simulated registry failure';
+          throw err;
+        }
         if (/^(npm install|npx playwright install)\\b/.test(String(cmd))) return '';
         return realExecSync.apply(this, arguments);
       };
     `);
 
-    const runApply = (cwd) => {
+    const runApply = (cwd, extraEnv = {}) => {
       const env = {
         ...gitEnv,
         GIT_CONFIG_COUNT: '3',
         GIT_CONFIG_KEY_2: `url.${pathToFileURL(bare).href}.insteadOf`,
         GIT_CONFIG_VALUE_2: CANON,
-        NODE_OPTIONS: `--require ${preload}`,
+        NODE_OPTIONS: `--require ${JSON.stringify(preload)}`,
         CAREER_OPS_UPDATE_IN_WORKTREE: '1',
+        ...extraEnv,
       };
       return spawnSync(process.execPath, ['update-system.mjs', 'apply', '--channel', 'main', '--confirm'], {
         cwd, env, encoding: 'utf-8', timeout: 60000,
@@ -303,6 +309,32 @@ console.log('\n🧪 Testing preserved-file post-update import warnings (#10736).
       pass('E2E apply prints no broken-import warning when kept local file imports remain valid');
     } else {
       fail(`E2E healthy kept file triggered unexpected warning or non-zero exit (${resB.status}):\n${outB.slice(-800)}`);
+    }
+
+    // Case C: npm install fails after system files are updated -> keeps exit code 3 AND still prints the broken-import warning.
+    git(inst, 'reset', '-q', '--hard', installedSha);
+    git(inst, 'clean', '-qfdx');
+    for (const b of git(inst, 'branch', '--list', 'backup-pre-update-*', '--format=%(refname:short)').split('\n').filter(Boolean)) git(inst, 'branch', '-D', b);
+    for (const r of git(inst, 'for-each-ref', '--format=%(refname)', 'refs/career-ops', 'refs/backup-pre-update-wip').split('\n').filter(Boolean)) git(inst, 'update-ref', '-d', r);
+    writeFileSync(join(inst, CONSUMER), localEdit);
+    const resC = runApply(inst, { CAREER_OPS_TEST_FAIL_NPM_INSTALL: '1' });
+    const outC = `${resC.stdout}\n${resC.stderr}`;
+    if (resC.status === 3) {
+      pass('E2E apply preserves exit code 3 when npm install fails');
+    } else {
+      fail(`E2E failed-install path exited ${resC.status} (expected 3):\n${outC.slice(-800)}`);
+    }
+    if (
+      outC.includes(CONSUMER) &&
+      outC.includes('foldObservations') &&
+      outC.includes('parseStatusLog') &&
+      outC.includes('./funnel-velocity.mjs') &&
+      outC.includes('config/system-overlay.txt') &&
+      outC.includes('apply --force --confirm')
+    ) {
+      pass('E2E apply still warns about broken preserved-file imports when npm install fails');
+    } else {
+      fail(`E2E failed-install output missing broken-import warning:\n${outC.slice(-1400)}`);
     }
   } finally {
     rmSync(base, { recursive: true, force: true });

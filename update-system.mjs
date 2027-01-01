@@ -8411,6 +8411,20 @@ async function apply() {
       process.exit(1);
     }
 
+    // Verify preserved local JS/MJS files before returning on dependency failure
+    // too — system files are already updated on disk, so broken relative imports
+    // must still be surfaced even when npm install exits non-zero.
+    let brokenPreservedImportsWarning = null;
+    let brokenPreservedImportsError = null;
+    try {
+      const brokenPreservedImports = checkPreservedFileImports(preservedPaths, { root: ROOT });
+      if (brokenPreservedImports.length > 0) {
+        brokenPreservedImportsWarning = formatPreservedImportWarnings(brokenPreservedImports);
+      }
+    } catch (err) {
+      brokenPreservedImportsError = err;
+    }
+
     // The new system files are in place, but node_modules still holds the
     // dependencies of the version this install came from. Scripts that import a
     // new package, or a new major of an old one, fail when they load. Saying
@@ -8420,6 +8434,13 @@ async function apply() {
       console.error(`The system files were updated, but npm install failed: ${dependencies.reason}`);
       console.error('Scripts can fail to load until node_modules matches package.json.');
       console.error('Run `npm install`, then `node doctor.mjs`.');
+      if (brokenPreservedImportsWarning) {
+        console.error('');
+        console.error(brokenPreservedImportsWarning);
+        console.error('');
+      } else if (brokenPreservedImportsError) {
+        console.error(`Updater warning: could not verify imports of kept local files (${brokenPreservedImportsError.message}).`);
+      }
       console.error('Rollback available: node update-system.mjs rollback');
       process.exitCode = UPDATE_APPLIED_INSTALL_FAILED_EXIT;
       return;
@@ -8431,15 +8452,12 @@ async function apply() {
       console.log(`\nUpdate complete: v${local} → v${remote}`);
     }
     console.log(`Updated ${updated.length} system paths.${skippedBranchCommit ? ' Staged, not committed (see above).' : ''}`);
-    try {
-      const brokenPreservedImports = checkPreservedFileImports(preservedPaths, { root: ROOT });
-      if (brokenPreservedImports.length > 0) {
-        console.log('');
-        console.log(formatPreservedImportWarnings(brokenPreservedImports));
-        console.log('');
-      }
-    } catch (err) {
-      console.error(`Updater warning: could not verify imports of kept local files (${err.message}).`);
+    if (brokenPreservedImportsWarning) {
+      console.log('');
+      console.log(brokenPreservedImportsWarning);
+      console.log('');
+    } else if (brokenPreservedImportsError) {
+      console.error(`Updater warning: could not verify imports of kept local files (${brokenPreservedImportsError.message}).`);
     }
     console.log(`Rollback available: node update-system.mjs rollback`);
     try {
