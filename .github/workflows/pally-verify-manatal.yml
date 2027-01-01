@@ -1,0 +1,53 @@
+name: pally-verify-manatal
+on:
+  push:
+    branches:
+      - fix/manatal-workplace-type
+    paths:
+      - '.github/workflows/pally-verify-manatal.yml'
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/manatal-workplace-type
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: Apply manatal workplaceType patch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('providers/manatal.mjs')
+          s = p.read_text()
+          imp = "import { markTruncated } from '../lib/board-truncation.mjs';"
+          assert imp in s
+          s = s.replace(imp, imp + "\nimport { workplaceField } from './_workplace-type.mjs';", 1)
+          loc = "      location: parts.join('; '),\n"
+          assert loc in s
+          s = s.replace(loc, loc + "      ...workplaceField(row.is_remote === true ? 'remote' : undefined),\n", 1)
+          p.write_text(s)
+          PY
+      - name: Patched head passes new and existing manatal tests
+        run: node --test tests/manatal-workplace-type.test.mjs tests/providers/manatal.test.mjs
+      - name: Baseline on main fails the new test
+        run: |
+          cp providers/manatal.mjs /tmp/manatal.patched.mjs
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/8c6af8888937c221b884c66c9c7ac240ef881252/providers/manatal.mjs -o providers/manatal.mjs
+          if node --test tests/manatal-workplace-type.test.mjs; then
+            echo 'ERROR: new test passed on main manatal.mjs'; exit 1
+          fi
+          echo 'baseline failed as expected'
+          cp /tmp/manatal.patched.mjs providers/manatal.mjs
+      - name: Commit patch
+        run: |
+          git config user.name 'adityajai119'
+          git config user.email 'tummalamohanaditya119@gmail.com'
+          git add providers/manatal.mjs
+          git commit -m 'fix(manatal): read is_remote into workplaceType'
+          git push origin HEAD:fix/manatal-workplace-type
