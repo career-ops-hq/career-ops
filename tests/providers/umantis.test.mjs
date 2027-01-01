@@ -14,13 +14,14 @@ const { parseListPage } = mod;
 const check = (cond, msg) => (cond ? pass(msg) : fail(msg));
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const nav = (next, active = 1) => `<table-navigation async-object-lang-id="1" initial-data-string="${esc(JSON.stringify({
+const nav = (next, active = 1, counts = {}) => `<table-navigation async-object-lang-id="1" initial-data-string="${esc(JSON.stringify({
   TableCurrentPage: 1,
+  ...counts,
   NextLink: next ? { FieldIsActive: active, EnhancedUrl: `${next}#connectortable_66856`.replace(/&/g, '&amp;') } : { FieldIsActive: 0, EnhancedUrl: '' },
 }))}"></table-navigation>`;
 const row = (id, title, { extra = '', n = 1 } = {}) => `<tr class="tableaslist_contentrow1"><td><div class="tableaslist_cell"><span class="tableaslist_subtitle"><a href="/Vacancies/${id}/Description/${n}" target="_blank" class="HSTableLinkSubTitle" aria-label="x" id="link_${id}">${title}</a></span>${extra}<a href="/Vacancies/${id}/Application/CheckLogin/${n}" class="HSTableLink">Apply</a></div></td></tr>`;
 const labelled = (label, value) => `<li><span class="visually-hidden" id="column_label_1">${label}</span><span class="column-value" id="column_value_1">${value}</span></li>`;
-const page = (rows, next) => `<html><body>${nav(next)}<table class="tableaslist">${rows.join('')}</table></body></html>`;
+const page = (rows, next, counts) => `<html><body>${nav(next, 1, counts)}<table class="tableaslist">${rows.join('')}</table></body></html>`;
 
 const HOST = 'recruitingapp-1234.de.umantis.com';
 const entry = { name: 'ExampleCo', careers_url: `https://${HOST}/Jobs/1?lang=ger` };
@@ -103,7 +104,7 @@ const makeCtx = (pages, log = []) => ({
   ]);
   const jobs = await umantis.fetch(entry, makeCtx(pages, log));
   check(jobs.length === 4 && log.length === 3 && log[1].url === `${U}${N2}`, 'follows the pager NextLink to the last page and de-duplicates by url');
-  check(log.every((c) => c.opts.redirect === 'error'), "every request passes redirect: 'error'");
+  check(log.map((c) => c.opts.redirect).join() === 'error,manual,manual', 'no request follows a redirect');
 }
 {
   const log = [];
@@ -143,6 +144,45 @@ const makeCtx = (pages, log = []) => ({
   err = undefined;
   try { await umantis.fetch(entry, { fetchText: async () => { throw boom; }, sleep: async () => {}, maxPages: 1 }); } catch (e) { err = e; }
   check(err === boom, 'a probe-time rejection propagates unwrapped');
+}
+
+// ── end of the list: NextLink stays active on the last page ──
+{
+  const next = (html) => parseListPage(html, HOST, 'X').next;
+  check(next(page([row(1, 'T')], N2, { TableTo: 5, TableTotalLines: 5 })) === null, 'a page that reaches TableTotalLines is the last page, whatever NextLink says');
+  check(next(page([row(1, 'T')], N2, { TableTo: 20, TableTotalLines: 25 })) === N2, 'a page short of TableTotalLines links onward');
+  for (const unknown of [null, '', 0, '0', '1.234']) check(next(page([row(1, 'T')], N2, { TableTo: 10, TableTotalLines: unknown })) === N2, `a total of ${JSON.stringify(unknown)} is unknown and links onward`);
+
+  const log = [];
+  const pages = new Map([
+    [U, page([row(1, 'One')], N2, { TableTo: 1, TableTotalLines: null })],
+    [`${U}${N2}`, page([row(2, 'Two')], N3, { TableTo: 2, TableTotalLines: 2 })],
+  ]);
+  const jobs = await umantis.fetch({ ...entry, max_pages: 2 }, makeCtx(pages, log));
+  check(jobs.length === 2 && log.length === 2 && !jobs.truncated, 'the walk stops at the total, without a request past the end or a page-cap mark');
+}
+{
+  const redirectTo = (location, total = null) => ({
+    fetchText: async (url) => {
+      if (url.includes('tc66856=p2')) throw Object.assign(new Error('HTTP 302'), { status: 302, location });
+      return page([row(1, 'One'), row(2, 'Two')], N2, { TableTo: 2, TableTotalLines: total });
+    },
+    sleep: async () => {},
+  });
+  for (const ok of ['/Jobs/All?tc66856=p1&_search_token66856=2003966559', `${U}?tc66856=p1`]) {
+    const jobs = await umantis.fetch(entry, redirectTo(ok));
+    check(jobs.length === 2 && !jobs.truncated, `a later page redirecting to ${ok} ends the list and keeps the pages read`);
+  }
+  const short = await umantis.fetch(entry, redirectTo('/Jobs/All?tc66856=p1', 5));
+  check(short.length === 2 && short.truncated?.reason === 'short-page' && short.truncated.total === 5, 'a list that ends before its own total is kept and marked partly read');
+  for (const bad of ['/Login', '/Login?tc66856=p1', '/Jobs/All', '/Jobs/All?tc99=p1', '/Jobs/All?tc66856=p3', 'https://evil.example/Jobs/All?tc66856=p1', 'http://[', null]) {
+    let err;
+    try { await umantis.fetch(entry, redirectTo(bad)); } catch (e) { err = e; }
+    check(err?.status === 302, `a later page redirecting to ${bad} still fails`);
+  }
+  let err;
+  try { await umantis.fetch(entry, { fetchText: async () => { throw Object.assign(new Error('HTTP 302'), { status: 302, location: '/Jobs/All?tc66856=p1' }); }, sleep: async () => {} }); } catch (e) { err = e; }
+  check(err?.status === 302, 'a redirect on the first page is a failure, not an empty board');
 }
 
 // ── branded host (explicit provider): validated before any request ──

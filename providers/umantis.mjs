@@ -24,6 +24,12 @@
 // `table-navigation` element and checked against that shape), never a constructed
 // guess, and the walk is bounded by the provider's own page ceiling.
 //
+// The pager keeps NextLink active on the last page too (measured 2027-01-01, 9 of 9
+// tenants). The last page is the one whose TableTo reaches TableTotalLines; the total
+// is null while the pager has not counted that far. A page past the end answers 302 to
+// page 1 of the same table, which also ends the walk; if the pager had promised more
+// postings than were read, the board is marked partly read.
+//
 // A page with no Umantis table marker throws; a marked page with no postings is an
 // empty board; posting links that yield no row throw (markup change).
 
@@ -75,7 +81,7 @@ const LABELS = /^(?:location|standort|ort|arbeitsort|einsatzort|place of work)$/
  * @param {string} html
  * @param {string} host
  * @param {string} company
- * @returns {{ jobs: import('./_types.js').Job[], links: number, next: string | null }}
+ * @returns {{ jobs: import('./_types.js').Job[], links: number, next: string | null, total: number | null }} `total` is null while the pager does not know it
  */
 export function parseListPage(html, host, company) {
   const source = String(html ?? '');
@@ -108,6 +114,8 @@ export function parseListPage(html, host, company) {
 
   /** @type {string | null} */
   let next = null;
+  /** @type {number | null} */
+  let total = null;
   const nav = /<table-navigation\b[^>]*\binitial-data-string="([^"]*)"/i.exec(source)?.[1];
   if (nav !== undefined) { // an empty attribute is a present pager with unreadable data (it throws below), not a last page
     let data;
@@ -118,11 +126,31 @@ export function parseListPage(html, host, company) {
       throw new Error('umantis: the table-navigation pager data is not valid JSON — the listing markup changed');
     }
     const link = data?.NextLink;
-    // A valid pager whose next link is inactive (or absent) is the normal last page.
+    if (/^[1-9]\d*$/.test(String(data?.TableTotalLines))) total = Number(data.TableTotalLines);
+    const atEnd = total !== null && Number(data?.TableTo) >= total;
     const q = typeof link?.EnhancedUrl === 'string' ? decodeEntities(link.EnhancedUrl).replace(/#.*$/, '') : '';
-    if (link?.FieldIsActive !== 0 && NEXT_QUERY_RE.test(q)) next = q; // any other URL is never followed
+    if (!atEnd && link?.FieldIsActive !== 0 && NEXT_QUERY_RE.test(q)) next = q; // any other URL is never followed
   }
-  return { jobs, links, next };
+  return { jobs, links, next, total };
+}
+
+/**
+ * Whether a failed later-page request is the redirect to page 1 of the same table,
+ * which Umantis sends for a page past the last one. Any other redirect is a failure.
+ * @param {any} err
+ * @param {string} url - The requested page, with its `tc<id>=p<n>` query.
+ */
+function isPastLastPage(err, url) {
+  if (!(err?.status >= 300 && err.status < 400) || !err.location) return false;
+  try {
+    const from = new URL(url);
+    const to = new URL(String(err.location), url);
+    const table = [...from.searchParams.keys()].find((k) => /^tc\d+$/.test(k));
+    return table !== undefined && to.origin === from.origin && to.pathname === from.pathname
+      && to.searchParams.get(table) === 'p1';
+  } catch {
+    return false;
+  }
 }
 
 /** @type {Provider} */
@@ -149,11 +177,21 @@ export default {
     const seen = new Set();
     let query = '';
     let capped = false;
+    /** @type {number | null} The total of a page that said more rows follow. */
+    let promised = null;
     for (let page = 1; page <= maxPages; page++) {
       if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const url = `https://${host}/Jobs/All${query}`;
-      const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-      const { jobs: parsed, links, next } = parseListPage(html, host, company);
+      let html;
+      try {
+        // 'manual' never follows either; it keeps the Location that isPastLastPage reads.
+        html = await fetchTextWithRetry(ctx, url, { redirect: page === 1 ? 'error' : 'manual' });
+      } catch (err) {
+        if (!isPastLastPage(err, url)) throw err;
+        if (promised !== null) markTruncated(jobs, 'short-page', { fetched: jobs.length, total: promised });
+        break;
+      }
+      const { jobs: parsed, links, next, total } = parseListPage(html, host, company);
       if (links > 0 && parsed.length === 0) {
         throw new Error(`umantis: ${url} links to vacancies but no row could be parsed — the listing markup changed`);
       }
@@ -166,6 +204,7 @@ export default {
       // ceiling bounds a source that keeps linking.
       if (!next) break;
       query = next;
+      promised = total;
       if (page === maxPages && entryMax <= ctxMax) capped = true;
     }
     if (capped) {
