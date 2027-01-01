@@ -8,6 +8,7 @@
 // nothing otherwise. A closing date, a copyright year, or a bare date is never
 // read as the posting date.
 import { readFileSync } from 'node:fs';
+import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
@@ -52,7 +53,7 @@ export function postingDate(text) {
 }
 
 /** Whole days from the posting date to `today` (YYYY-MM-DD), 0 for a future date, null with no date. */
-export function postingAgeDays(text, today = new Date().toISOString().slice(0, 10)) {
+export function postingAgeDays(text, today = localToday()) {
   const date = postingDate(text);
   if (!date) return null;
   const days = Math.floor((Date.parse(today) - Date.parse(date)) / 86400000);
