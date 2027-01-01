@@ -38,9 +38,11 @@ export function stripJsoncSyntax(source) {
     const next = source[index + 1];
 
     if (comment === 'line') {
-      // Keep the newline: it terminates the comment and preserves line numbers
-      // in whatever error JSON.parse throws afterwards.
-      if (char === '\n') {
+      // Keep the line terminator: it ends the comment and preserves line numbers
+      // in whatever error JSON.parse throws afterwards. A lone \r (old Mac line
+      // endings) is a JSON whitespace and a line break to JSON.parse too, so it
+      // ends the comment the same way \n does.
+      if (char === '\n' || char === '\r') {
         comment = null;
         out += char;
       }
