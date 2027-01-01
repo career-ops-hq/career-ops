@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
       - name: Apply workday workplaceType patch
         run: |
           python3 - <<'PY'
@@ -52,8 +54,7 @@ jobs:
       - name: Patched head passes new and existing workday tests
         run: |
           shopt -s nullglob
-          ls tests/*workday*.test.mjs tests/providers/workday*.test.mjs
-          node --test tests/workday-workplace.test.mjs tests/*workday*.test.mjs tests/providers/workday*.test.mjs
+          node --test tests/workday-workplace.test.mjs tests/providers/workday.test.mjs tests/providers/workday-facet-split.test.mjs tests/providers/workday-identity.test.mjs tests/providers/workday-multi-location.test.mjs tests/providers/workday-board-budget.test.mjs tests/providers/workday-hyphen-tenant.test.mjs tests/providers/workday-posted-age-bound.test.mjs tests/providers/workday-request-timeout.test.mjs
       - name: Baseline on main fails the new test
         run: |
           cp providers/workday.mjs /tmp/workday.patched.mjs
