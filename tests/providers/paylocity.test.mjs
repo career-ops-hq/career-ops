@@ -158,6 +158,34 @@ try {
     });
   }
 
+  // An office label without the city gets the row's own City/State.
+  {
+    const at = (City, State) => ({ City, State, Country: 'USA' });
+    const cases = [
+      ['an office name', { LocationName: 'Headquarters', JobLocation: at('Edina', 'MN') }, 'Headquarters, Edina, MN'],
+      ['an office name on a hybrid posting', { LocationName: 'Plant 4', JobLocation: at('Oak Creek', 'WI'), IsRemote: true, IndeedRemoteType: 1 }, 'Plant 4, Oak Creek, WI, Hybrid'],
+      ['an office name with no state', { LocationName: 'Main Office', JobLocation: at('Boston', null) }, 'Main Office, Boston'],
+      ['a company name ending in a longer suffix', { LocationName: 'ExampleCo, LLC', JobLocation: at('Alexandria', 'LA') }, 'ExampleCo, LLC, Alexandria, LA'],
+      ['a city that is only part of a word in the label', { LocationName: 'Readington Hub', JobLocation: at('Reading', 'PA') }, 'Readington Hub, Reading, PA'],
+      ['a label that already has the city', { LocationName: 'Boston Office', JobLocation: at('BOSTON', 'MA') }, 'Boston Office'],
+      ['a label that spells the city with accents', { LocationName: 'Montréal-Centre', JobLocation: at('Montreal', 'QC') }, 'Montréal-Centre'],
+      ['a label that names another city and state', { LocationName: 'Fort Lauderdale, FL', JobLocation: at('Boca Raton', 'FL') }, 'Fort Lauderdale, FL'],
+      ['a label that ends in a state name', { LocationName: 'Reston, Virginia', JobLocation: at('Washington', 'DC') }, 'Reston, Virginia'],
+      ['a label that ends in a bare state code', { LocationName: 'Kingwood TX', JobLocation: at('The Woodlands', 'TX') }, 'Kingwood TX'],
+      ['a label that is only a state', { LocationName: 'Oklahoma', JobLocation: at('Tulsa', 'OK') }, 'Oklahoma, Tulsa, OK'],
+      ['a fully remote posting', { LocationName: 'Hawaii', JobLocation: at('Honolulu', 'HI'), IsRemote: true, IndeedRemoteType: 2 }, 'Hawaii, Remote'],
+      ['a label that says remote', { LocationName: 'Remote in AZ, CO and FL', JobLocation: at('Edina', 'MN') }, 'Remote in AZ, CO and FL'],
+      ['a row without a city', { LocationName: 'Main Office', JobLocation: at(null, 'CA') }, 'Main Office'],
+      ['a row without JobLocation', { LocationName: 'Main Office' }, 'Main Office'],
+      ['a hidden location', { LocationName: 'Main Office', JobLocation: at('Fresno', 'CA'), ShouldDisplayLocation: false }, ''],
+    ];
+    const parsed = parsePaylocityBoard(page({ Jobs: cases.map(([, extra], i) => ({ JobId: 6000 + i, JobTitle: `Role ${i}`, ...extra })) }), 'ExampleCo');
+    cases.forEach(([label, , expected], i) => {
+      if (parsed[i]?.location === expected) pass(`parsePaylocityBoard location for ${label} is ${JSON.stringify(expected)}`);
+      else fail(`parsePaylocityBoard location for ${label} was ${JSON.stringify(parsed[i]?.location)}, expected ${JSON.stringify(expected)}`);
+    });
+  }
+
   if (jobs.every(j => !('description' in j))) pass('parsePaylocityBoard does not emit the truncated description snippet');
   else fail('parsePaylocityBoard should not emit description');
 
