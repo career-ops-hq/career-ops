@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { portalsChildEnv } from "@/lib/portals-config.mjs";
 import { schedulerStatus } from "@/lib/scheduler-status";
 
 export const runtime = "nodejs";
@@ -23,8 +24,10 @@ export async function POST() {
   }
 
   try {
+    const cwd = process.cwd();
     const child = spawn(process.execPath, [script, "--interactive"], {
-      cwd: resolveCodeRoot(process.cwd(), process.env),
+      cwd: resolveCodeRoot(cwd, process.env),
+      env: portalsChildEnv(cwd, process.env),
       detached: true,
       stdio: "ignore",
       windowsHide: true,

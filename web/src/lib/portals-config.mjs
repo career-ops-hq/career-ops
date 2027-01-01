@@ -35,6 +35,20 @@ export function portalsConfigPath(root, env = process.env) {
   return override ? path.resolve(override) : path.join(root, "portals.yml");
 }
 
+/**
+ * Env for a child process spawned from a different cwd: resolve a relative
+ * CAREER_OPS_PORTALS against the web process's cwd so both read the same file.
+ *
+ * @param {string} cwd
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {Record<string, string | undefined>}
+ */
+export function portalsChildEnv(cwd, env = process.env) {
+  const override = env.CAREER_OPS_PORTALS?.trim();
+  if (!override || path.isAbsolute(override)) return env;
+  return { ...env, CAREER_OPS_PORTALS: path.resolve(cwd, override) };
+}
+
 /** @param {unknown} value */
 export function isMapping(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;

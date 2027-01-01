@@ -8,6 +8,7 @@ import { isSafeScheduledId } from "../../src/lib/scheduled-jobs-store.mjs";
 import { stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
 import { scheduledRunFeedback } from "../../src/lib/scheduled-run-feedback.mjs";
 import { MAX_ATTEMPTS, scanTimeoutMs } from "../../src/lib/scheduled-scan-timeout.mjs";
+import { portalsChildEnv } from "../../src/lib/portals-config.mjs";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const routeSource = readFileSync(new URL("../../src/app/api/scheduled-jobs/[id]/run/route.ts", import.meta.url), "utf8");
@@ -31,6 +32,7 @@ function routeHarness(job = {}, env = {}) {
     MAX_ATTEMPTS,
     scanTimeoutMs,
     resolveCodeRoot: () => "/synthetic",
+    portalsChildEnv,
     process: { env, execPath: "node", cwd: () => "/synthetic" },
     setTimeout: (callback, delay) => {
       const timer = { callback, delay, cleared: false };
