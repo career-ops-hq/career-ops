@@ -34,11 +34,9 @@ const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 250;
 const BRAND_RE = /^[a-z0-9][a-z0-9_-]*$/i;
 
-/** @param {any} entry @returns {string | null} the brand id, or null */
-function resolveBrand(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const raw = typeof entry.api === 'string' && entry.api.trim() ? entry.api : entry.careers_url;
-  if (typeof raw !== 'string') return null;
+/** @param {unknown} raw @returns {string | null} the brand id in one candidate URL, or null */
+function brandFromUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   let parsed;
   try {
     parsed = new URL(raw.trim());
@@ -56,6 +54,15 @@ function resolveBrand(entry) {
     return null;
   }
   return BRAND_RE.test(brand) ? brand : null;
+}
+
+function resolveBrand(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  for (const raw of [entry.api, entry.careers_url]) {
+    const brand = brandFromUrl(raw);
+    if (brand) return brand;
+  }
+  return null;
 }
 
 /** @param {any} v */
