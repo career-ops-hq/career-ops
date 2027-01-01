@@ -15,6 +15,8 @@ jobs:
           node-version: 22
       - name: syntax and new tests
         run: node --check lib/linkedin-import.mjs && node --test tests/linkedin-import-trailing-punctuation.test.mjs
+      - name: install js-yaml for the CLI tests
+        run: npm install --no-save --ignore-scripts --no-audit --no-fund js-yaml
       - name: existing linkedin-import suite
         run: node --test tests/linkedin-import.test.mjs
       - name: baseline on main (expected to fail)
