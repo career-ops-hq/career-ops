@@ -622,5 +622,21 @@ test('a keyword scan reports its searches, not 0 companies', () => {
     '2026-11-17T05:31:00.000Z\tcompleted\t0\t4\t30\t6\t0\t0',
   ].join('\n'));
   const facts = healthLine({ lastScan: run, portals: null, scoring: { counts: zero } }, NOW);
-  assert.equal(facts[0].text, 'Last scan 1 h ago: 4 searches run, 6 new roles');
+  assert.equal(facts[0].text, 'Last scan 1 h ago: 4 boards or searches checked, 6 new roles');
+});
+
+test('a board-only scan does not imply a keyword search', () => {
+  const lastScan = { timestamp: '2026-11-17T05:31:00.000Z', status: 'completed', companies: 0, boards: 1, newAdded: 6, errors: 0 };
+  const [fact] = healthLine({ lastScan, portals: null, scoring: { counts: zero } }, NOW);
+  assert.equal(fact.text, 'Last scan 1 h ago: 1 board or search checked, 6 new roles');
+});
+
+test('batch starts retain milliseconds for browser holds in the same second', () => {
+  const runner = readFileSync(new URL('../../../batch/batch-runner.sh', import.meta.url), 'utf8');
+  const assignment = runner.match(/^  started_at=.+$/m)[0];
+  assert.match(assignment, /toISOString/);
+  const batch = parseBatchState('url\tstatus\tstarted_at\nu\tcompleted\t2026-11-17T01:10:00.700Z');
+  const { byUrl } = inboxScoreStates(['u'], batch);
+  const browser = { needsReview: true, startedAt: Date.parse('2026-11-17T01:10:00.400Z') };
+  assert.equal(rowScoreState(browser, byUrl.u).state, 'unscored');
 });
