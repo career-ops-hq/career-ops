@@ -16,6 +16,12 @@
 // the same feed but cannot be recognised, so set `provider: peopleadmin`. Only
 // the host is used, and it must be a public named one.
 //
+// URLs are read from `api` then `careers_url`; only https values count, and a
+// malformed or non-https one is skipped. A tenant host (not `www.`) in either
+// field wins, so a tenant `careers_url` beats a custom-domain `api`; detect()
+// needs a tenant host. fetch() falls back to the first public named host, for
+// the custom-domain case above.
+//
 // Feed shape (checked live on 2026-12-31: 1,048 postings on four career sites,
 // the same number each site's search page counts):
 //   <feed xmlns="http://www.w3.org/2005/Atom"> ... <entry>
