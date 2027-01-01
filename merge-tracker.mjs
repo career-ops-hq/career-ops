@@ -293,6 +293,10 @@ const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 // `(old→new)` score clause is what makes it a marker.
 const REEVAL_MARKER_END_RE = /Re-eval\s[^();]*\([^()→]*→[^()]*\)(?: — Superseded report \[\d+\] \(was [^)]*\))?:\s+$/;
 
+// The Notes of a tracker addition written by the web app's application-kit save
+// (web/src/app/api/application-kit/route.ts).
+const KIT_NOTES_RE = /^Applied via Workspace; Application kit: [^;]+$/;
+
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -967,6 +971,15 @@ export async function mergeTracker(options = {}) {
     // Preserve the entire place name, including punctuation such as "D.C.".
     if (/\blocation:[^;]*$/i.test(prevRaw)) return `${prevRaw}; ${tail}`;
     return prev ? `${prev}. ${tail}` : tail;
+  }
+
+  // A clause after a trailing Location label is joined with `; `, as
+  // mergeNotes() does: the dashboard reads the label to the next `;`.
+  function appendClause(notes, clause) {
+    const prevNotes = String(notes ?? '').trim();
+    const base = ['—', '-', 'N/A'].includes(prevNotes) ? '' : prevNotes.replace(/\s*\.\s*$/, '');
+    return !base ? clause
+      : (/\blocation:[^;]*$/i.test(prevNotes) ? `${prevNotes}; ${clause}` : `${base}. ${clause}`);
   }
 
   /**
@@ -2855,6 +2868,39 @@ export async function mergeTracker(options = {}) {
       }
 
       if (duplicate) {
+        // An application kit is not an evaluation: the web app writes it to
+        // record that the user applied, with a placeholder report and at most a
+        // match estimate. On a row that has a score or a report it only adds its
+        // note, so the row's evaluation and status stay. The kit route then
+        // marks that row Applied.
+        if (KIT_NOTES_RE.test(addition.notes)
+            && (!isUnscoreable(duplicate.score) || extractReportNum(duplicate.report, duplicate.notes) != null)) {
+          console.log(
+            `⏭️  ${file}: application kit for #${duplicate.num} ${addition.company} — ${addition.role}; `
+            + "kept the row's evaluation",
+          );
+          if (!notesAlreadyHold(duplicate.notes, addition.notes)) {
+            const notes = appendClause(duplicate.notes, addition.notes);
+            warnNoteUnwritten(file, addition, notes);
+            const keptLine = buildRow({ ...duplicate, notes });
+            if (!replaceTrackerLine(duplicate.raw, keptLine)) {
+              console.error(
+                `❌ ${file}: could not locate tracker row #${duplicate.num} `
+                + `(${duplicate.company} — ${duplicate.role}) to record the application kit; this addition was NOT merged.`,
+              );
+              failedAdditions.push(file);
+              continue;
+            }
+            const refreshed = parseAppLine(keptLine);
+            if (refreshed) Object.assign(duplicate, refreshed);
+            else duplicate.raw = keptLine;
+            updated++;
+          } else {
+            skipped++;
+          }
+          continue;
+        }
+
         // An unscoreable re-evaluation (N/A/—/-) carries no score to write through. Its
         // score parses to 0, so the downgrade path below would read it as a genuine
         // zero and overwrite a real score with the sentinel — unrecoverably, since
@@ -2999,14 +3045,6 @@ export async function mergeTracker(options = {}) {
             );
           }
           if (writeNote || fillUrl || keepsIdentity) {
-            // A clause after a trailing Location label is joined with `; `, as
-            // mergeNotes() does: the dashboard reads the label to the next `;`.
-            const appendClause = (notes, clause) => {
-              const prevNotes = String(notes ?? '').trim();
-              const base = ['—', '-', 'N/A'].includes(prevNotes) ? '' : prevNotes.replace(/\s*\.\s*$/, '');
-              return !base ? clause
-                : (/\blocation:[^;]*$/i.test(prevNotes) ? `${prevNotes}; ${clause}` : `${base}. ${clause}`);
-            };
             let notes = duplicate.notes;
             if (reqClause) {
               // Appended, unless a file name earlier in Notes would then be read

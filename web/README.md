@@ -49,8 +49,10 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
   are saved only when you select **Mark applied now**; reloading before
   then discards them. Marking applied adds a new tracker row through
   `merge-tracker`, or updates the existing row for that company and role
-  through `set-status`, and sets it to Applied. A row already past Applied, or
-  Rejected, Timeout, Offline or Discarded, keeps its status. If a save is cut
+  through `set-status`, and sets it to Applied. A row with a similar title that
+  has a score or a report keeps them: the kit adds only its note and the status.
+  A row already past Applied, or Rejected, Timeout, Offline or Discarded, keeps
+  its status. If a save is cut
   off, select it again: it finishes once any tracker error it reports is
   repaired. If one of the two saves set the row to Applied, it also adds the
   history line, and the follow-up when follow-ups are on, if they are missing.
