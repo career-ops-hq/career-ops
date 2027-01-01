@@ -27,3 +27,19 @@ test("skip writes a SKIP row with the unconfirmed-agency note and no agency name
 test("no answer leaves the posting pending", () => {
   assert.match(section, /No answer, silence or ambiguity leaves the posting pending and writes nothing/);
 });
+
+test("skip closes the pending pipeline entry as a processed SKIP row", () => {
+  assert.match(section, /move the URL to Processed/);
+  assert.ok(section.includes("- [x] SKIP | {url} | {company} | {role} | N/A | PDF ❌"));
+});
+
+test("a held batch row is closed as a report-free skipped row", () => {
+  assert.match(section, /status=skipped/);
+  assert.match(section, /report_num=-/);
+  assert.ok(section.includes("error=agency unconfirmed: user skipped"));
+});
+
+test("reconcile closes the same unconfirmed-agency reason without a report", () => {
+  const reconcile = readFileSync(join(root, "reconcile-pipeline.mjs"), "utf8");
+  assert.match(reconcile, /agency unconfirmed:/);
+});
