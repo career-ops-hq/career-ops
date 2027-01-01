@@ -168,7 +168,7 @@ replaceOnce(TF,
       const rows = rowsOf(env.tracker);
       assert.equal(rows.length, 2, \`two rows expected:\\n\${rows.join('\\n')}\`);
       const keyedRow = rows.find((r) => r.includes('003-acme-2026-12-03.md'));
-      const keylessRow = rows.find((r) => r.includes('002-acme-2026-12-03.md') || r.includes('002-acme-2026-12-02.md'));
+      const keylessRow = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
       assert.ok(keyedRow && keylessRow, \`both rows expected:\\n\${rows.join('\\n')}\`);
       assert.ok(keyedRow.includes('local:jds/aaa.md'), \`the survivor lost its JD reference: \${keyedRow}\`);
       assert.ok(keylessRow.includes('local:jds/bbb.md'), \`the keyless row lost its JD reference: \${keylessRow}\`);
@@ -178,7 +178,6 @@ replaceOnce(TF,
   });
 }`);
 
-// Append the two new regression tests.
 const tfSrc = readFileSync(TF, 'utf8');
 writeFileSync(TF, tfSrc + `
 
