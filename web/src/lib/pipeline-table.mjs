@@ -39,9 +39,10 @@ const ROW_TARGET = /^(?:https?:\/\/|local:\S)/i;
  *  (`- [!] {url} — JD unavailable; paste text or provide employer URL`). */
 const CHECKBOX = /^\s*-\s*\[([ xX!])\]\s*(.+)$/;
 
-/** A trailing ` — note` in one cell: what comes after the first spaced em
- *  dash is the note, the rest is the value the cell held. */
-const TRAILING_NOTE = /^(.*?)\s+—\s+(.+)$/;
+/** A trailing note in one cell: what comes after the first spaced em dash or
+ *  ASCII `--` (modes/es/pipeline.md writes that form) is the note, the rest is
+ *  the value the cell held. */
+const TRAILING_NOTE = /^(.*?)\s+(?:—|--)\s+(.+)$/;
 
 /** Parse data/pipeline.md — `- [ ] URL | Company | Role [| Location [| Compensation]] [| label: …]*`.
  *  The http(s) or `local:` cell is the URL, so `#NNN | URL | …` and a bare

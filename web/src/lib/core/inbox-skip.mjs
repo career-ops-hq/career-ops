@@ -1,7 +1,8 @@
 /**
  * inbox-skip.mjs — the Inbox Skip/undo write to data/pipeline.md (#5269).
  *
- * Skip flips `- [ ]` (or a blocked `- [!]`) to `- [x]` on the Pending rows whose posting URL is one
+ * Skip flips `- [ ]` to `- [x]` (or a blocked `- [!]` to `- [X]`, keeping the marker to restore) on
+ * the Pending rows whose posting URL is one
  * URL (or whose `local:jds/` reference is one reference), and undo flips it back. Only the checkbox character changes: company,
  * role and every other line stay byte-identical. The URL is a matcher, never a
  * filesystem path.
@@ -28,9 +29,10 @@ const MAX_URL_LEN = 2048;
 // `!` is the blocked row kept in Pending (`- [!] {url} — JD unavailable; …`).
 const CHECKBOX_LINE = /^(\s*-\s*)\[([ xX!])\](.*)$/;
 
-/** A trailing ` — note` on one cell: what comes after the spaced em dash is the
- *  note, as the web inbox reader splits it (#9162). */
-const TRAILING_NOTE = /^(.*?)\s+—\s+(.+)$/;
+/** A trailing note on one cell: what comes after the spaced em dash or the
+ *  ASCII `--` (modes/es/pipeline.md writes that form) is the note, as the web
+ *  inbox reader splits it (#9162). */
+const TRAILING_NOTE = /^(.*?)\s+(?:—|--)\s+(.+)$/;
 
 /** What a row points at: a posting URL, or a `local:jds/…` reference. */
 const ROW_TARGET = /^(?:https?:\/\/|local:\S)/i;
@@ -38,11 +40,6 @@ const ROW_TARGET = /^(?:https?:\/\/|local:\S)/i;
 /** A labeled trailing state cell (`posted:`, `trust:`, `yrs:`, `note:`,
  *  `rank:`), as the web inbox reader parses it. */
 const LABELED_SEGMENT = /^(posted|trust|yrs|note|rank):\s(.*)$/i;
-
-/** The scan keeps a row whose JD was unreadable, or is on hold, `- [ ]` on
- *  purpose (modes/pipeline.md) with this note; such a row is not blocked, so
- *  undo returns it to `[ ]`. */
-const SCAN_HOLD_NOTE = /^(?:unreadable|needs_confirmation):/i;
 
 /**
  * The posting URL, trimmed, when it is a plain http(s) URL with a host and no
@@ -113,42 +110,6 @@ function noteFree(cell) {
 }
 
 /**
- * The ` — note` the web inbox reader shows on a Pending row at `rest`, or ""
- * when the row has none. Mirrors that reader: the last cell carries the note
- * on a bare URL row and on a row with columns beyond URL, company and role,
- * while `rank:` and `note:` cells keep their own dash.
- *
- * @param {string} rest text after the checkbox
- * @returns {string}
- */
-function pendingNoteOf(rest) {
-  const cells = rest.split("|").map((s) => s.trim());
-  const urlIndex = cells.findIndex((seg) => ROW_TARGET.test(seg));
-  if (urlIndex < 0) return "";
-  const last = cells.length - 1;
-  const label = cells[last].match(LABELED_SEGMENT);
-  if (label && ["rank", "note"].includes(label[1].toLowerCase())) return "";
-  if (last !== urlIndex && cells.length - 1 - urlIndex < 3) return "";
-  const split = cells[last].match(TRAILING_NOTE);
-  return split ? split[2].trim() : "";
-}
-
-/**
- * The marker Undo writes. Skip changes no character but the checkbox, so the
- * note is the only trace a blocked row leaves: a Pending row that carries one
- * is blocked (`- [!]`, needs the user) and returns to `[!]`; the scan's own
- * `unreadable:` / `needs_confirmation:` holds and every unnoted row return to
- * `[ ]`.
- *
- * @param {string} rest text after the checkbox
- * @returns {" " | "!"}
- */
-function restoredMarker(rest) {
-  const note = pendingNoteOf(rest);
-  return note && !SCAN_HOLD_NOTE.test(note) ? "!" : " ";
-}
-
-/**
  * Job URL on a pipeline checkbox line: the first `|` cell, same rule as the
  * web inbox's reader (a trailing ` — note` is not part of the URL). The whole
  * cell must be an http(s) posting URL; a substring elsewhere on the line is
@@ -191,9 +152,10 @@ function candidateLines(lines) {
 
 /**
  * Check or uncheck Pending rows whose job URL equals `url`: Skip writes `[x]`
- * on an open `[ ]`, a checked box or a blocked `[!]` row, and Undo writes
- * `[ ]` again (`[!]` on a blocked row, so it needs the user once more). The
- * URL is the row's first cell without the reader's trailing ` — note`.
+ * on an open `[ ]` row and `[X]` on a blocked `[!]` row (so Undo can tell what
+ * it was), leaving an already-checked row alone; Undo writes `[ ]` back, or
+ * `[!]` when the skipped row was `[X]`. The URL is the row's first cell
+ * without the reader's trailing note (` — note` or ` -- note`).
  * scan.mjs stores `[`, `]` and `\` in a URL with a backslash in front; both
  * the posting's own URL and the cell as stored match.
  *
@@ -238,7 +200,8 @@ export function applyInboxSkip(text, url, done) {
     matched += 1;
     const currentlyDone = m[2].toLowerCase() === "x";
     if (currentlyDone === done) continue;
-    const want = done ? "x" : restoredMarker(rest);
+    // The skipped checkbox remembers what it was: `[X]` was blocked `[!]`.
+    const want = done ? (m[2] === "!" ? "X" : "x") : (m[2] === "X" ? "!" : " ");
     parts[lineOffsets[i]] = `${m[1]}[${want}]${rest}`;
     changed += 1;
   }

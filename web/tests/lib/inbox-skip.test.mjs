@@ -241,7 +241,7 @@ test("Skip matches a blocked [!] row by its URL without the trailing note, and U
   assert.equal(skipped.ok, true);
   assert.equal(skipped.matched, 1);
   assert.equal(skipped.changed, 1);
-  assert.equal(skipped.text, ["## Pending", "", BLOCKED_BARE.replace("- [!]", "- [x]"), ""].join("\n"));
+  assert.equal(skipped.text, ["## Pending", "", BLOCKED_BARE.replace("- [!]", "- [X]"), ""].join("\n"));
 
   const undone = applyInboxSkip(skipped.text, BLOCKED, false);
   assert.equal(undone.ok, true);
@@ -255,7 +255,7 @@ test("Skip and Undo work on a blocked row that has columns and a note", () => {
   const skipped = applyInboxSkip(text, BLOCKED, true);
   assert.equal(skipped.ok, true);
   assert.equal(skipped.changed, 1);
-  assert.equal(skipped.text, text.replace("- [!]", "- [x]"));
+  assert.equal(skipped.text, text.replace("- [!]", "- [X]"));
   const undone = applyInboxSkip(skipped.text, BLOCKED, false);
   assert.equal(undone.text, text);
 });
@@ -279,5 +279,29 @@ test("Undo on another row's pending note keeps that row's own parser state intac
   assert.equal(skipped.ok, true);
   assert.equal(skipped.text, text.replace("- [ ]", "- [x]"));
   const undone = applyInboxSkip(skipped.text, BLOCKED, false);
+  assert.equal(undone.text, text);
+});
+
+test("Undo restores the marker the row had before Skip, not one guessed from a dash", () => {
+  const openDash = `- [ ] ${BLOCKED} | Acme | Engineer | Remote — EMEA`;
+  const text = ["## Pending", "", openDash, ""].join("\n");
+  const skipped = applyInboxSkip(text, BLOCKED, true);
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.text, text.replace("- [ ]", "- [x]"));
+  const undone = applyInboxSkip(skipped.text, BLOCKED, false);
+  assert.equal(undone.ok, true);
+  assert.equal(undone.text, text, "an open row with a dash in its location must stay [ ]");
+});
+
+test("Skip and Undo accept the ASCII `--` note modes/es/pipeline.md writes on a blocked row", () => {
+  const row = `- [!] ${BLOCKED} -- Error: requiere inicio de sesión`;
+  const text = ["## Pending", "", row, ""].join("\n");
+  const skipped = applyInboxSkip(text, BLOCKED, true);
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.matched, 1);
+  assert.equal(skipped.changed, 1);
+  assert.equal(skipped.text, text.replace("- [!]", "- [X]"));
+  const undone = applyInboxSkip(skipped.text, BLOCKED, false);
+  assert.equal(undone.ok, true);
   assert.equal(undone.text, text);
 });

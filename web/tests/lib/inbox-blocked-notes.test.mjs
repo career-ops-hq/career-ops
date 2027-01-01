@@ -105,3 +105,11 @@ test("a bare pending URL row splits its trailing note off the URL", () => {
   assert.equal(row.role, "");
   assert.equal(row.done, false);
 });
+
+test("a blocked row with the ASCII `--` note separator parses its clean URL and note", () => {
+  const [row] = parseInbox("- [!] https://private.url/job -- Error: login required\n");
+  assert.equal(row.done, false);
+  assert.equal(row.needsUser, true);
+  assert.equal(row.url, "https://private.url/job");
+  assert.equal(row.note, "Error: login required");
+});
