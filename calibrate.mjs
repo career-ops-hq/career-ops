@@ -80,14 +80,16 @@ export const JOURNAL_OUTCOMES = {
 };
 
 // Tracker statuses that resolve an application even without a journal.
-// `interview`/`offer`/`hired` prove tier reach; `rejected` is terminal
-// negative. Everything else (applied, responded, assessment, evaluated…) is
+// `interview`/`offer`/`hired` prove tier reach; `rejected`, `timeout` and
+// `offline` are terminal negatives. Everything else (applied, responded, assessment, evaluated…) is
 // in-flight or pre-application and carries no outcome evidence.
 const TRACKER_TERMINAL = {
   hired: { reachedInterview: true, reachedOffer: true },
   offer: { reachedInterview: true, reachedOffer: true },
   interview: { reachedInterview: true, reachedOffer: false },
   rejected: { reachedInterview: false, reachedOffer: false },
+  timeout: { reachedInterview: false, reachedOffer: false },
+  offline: { reachedInterview: false, reachedOffer: false },
 };
 
 const BANDS = [
