@@ -1,0 +1,72 @@
+name: pally-fix-10722
+on:
+  push:
+    branches:
+      - fix/merge-tracker-url-order-10606
+permissions:
+  contents: write
+concurrency:
+  group: pally-fix-10722
+  cancel-in-progress: false
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: fix/merge-tracker-url-order-10606
+          fetch-depth: 1
+      - name: Setup Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Apply fix and run tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const fs = require('node:fs');
+          let src = fs.readFileSync('merge-tracker.mjs', 'utf8');
+          if (src.includes('const priorRole = duplicate.role;')) {
+            console.log('already patched');
+            process.exit(0);
+          }
+          const a1 = "        warnNoteUnwritten(file, addition, updatedNotes);\n        const updatedLine = buildRow({\n";
+          if (src.split(a1).length !== 2) throw new Error('anchor 1 not found');
+          const r1 = "        warnNoteUnwritten(file, addition, updatedNotes);\n"
+            + "        // The title the row had before this update: a URL match may rename the\n"
+            + "        // row (the employer edited a live posting's title). The reconciliation\n"
+            + "        // below only folds a keyless row that was kept apart from THIS posting\n"
+            + "        // under the title it already had; a keyless row that shares only the\n"
+            + "        // incoming title was a separate posting all along.\n"
+            + "        const priorRole = duplicate.role;\n"
+            + "        const updatedLine = buildRow({\n";
+          src = src.replace(a1, r1);
+          const a2 = "              && !userOwnedRow(app)\n              && fuzzyTierMatch(app, false));\n";
+          if (src.split(a2).length !== 2) throw new Error('anchor 2 not found');
+          const r2 = "              && !userOwnedRow(app)\n"
+            + "              // Kept apart under the survivor's own (pre-update) title, not\n"
+            + "              // just the incoming one: a keyless row matching only the new\n"
+            + "              // title belongs to a different posting.\n"
+            + "              && roleFuzzyMatch(priorRole, app.role)\n"
+            + "              && fuzzyTierMatch(app, false));\n";
+          src = src.replace(a2, r2);
+          fs.writeFileSync('merge-tracker.mjs', src);
+          console.log('patched merge-tracker.mjs');
+          NODE
+          node --check merge-tracker.mjs
+          npm install --ignore-scripts --no-audit --no-fund
+          node --test tests/merge-tracker-url-dedup.test.mjs
+          node --test tests/merge-tracker-url-order.test.mjs
+          node --test tests/merge-tracker*.test.mjs tests/dedup*.test.mjs tests/verify-pipeline*.test.mjs
+      - name: Commit and push, removing this workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "adityajai119"
+          git config user.email "139571373+adityajai119@users.noreply.github.com"
+          git rm -q .github/workflows/pally-fix-10722.yml
+          git add merge-tracker.mjs
+          git commit -m "fix(merge-tracker): only fold keyless rows the keyed row matched before its title update"
+          git push origin HEAD:refs/heads/fix/merge-tracker-url-order-10606
