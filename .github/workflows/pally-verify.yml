@@ -1,0 +1,22 @@
+name: pally-verify
+on: [push]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: blobs
+        run: git hash-object providers/magneto.mjs tests/magneto-api-fallback.test.mjs
+      - name: new tests on fix
+        run: node --test tests/magneto-api-fallback.test.mjs
+      - name: existing provider tests on fix
+        run: node --test tests/providers/magneto.test.mjs
+      - name: new tests on main
+        run: |
+          git checkout c5f5bd1df7392e93293d8627fbfbd0e90cd5e17d -- providers/magneto.mjs
+          node --test tests/magneto-api-fallback.test.mjs && { echo UNEXPECTED_PASS_ON_MAIN; exit 1; } || echo FAILED_ON_MAIN_AS_EXPECTED
