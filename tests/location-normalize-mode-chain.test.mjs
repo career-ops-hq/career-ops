@@ -33,6 +33,12 @@ test('parenthesized mode alternatives with place separators keep the place', () 
   });
 });
 
+test('parenthesized mode text the suffix parser does not consume keeps its spelling', () => {
+  for (const raw of ['Berlin (vor Ort), Germany', 'Berlin (Hybrid | Vor Ort), Germany']) {
+    assert.deepEqual(normalizeLocation(raw), { location: raw, workMode: '', metro: '' }, raw);
+  }
+});
+
 test('places with a mode word in their name are unchanged', () => {
   assert.equal(normalizeLocation('Hybrid Cloud Lab, Austin, TX').location, 'Hybrid Cloud Lab, Austin, TX');
   assert.deepEqual(normalizeLocation('Remote'), { location: 'Remote', workMode: 'remote', metro: '' });
