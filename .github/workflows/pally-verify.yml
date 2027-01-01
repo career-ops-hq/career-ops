@@ -18,6 +18,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      - name: Print base divider line
+        run: |
+          curl -s https://raw.githubusercontent.com/adityajai119/career-ops/1a2dedc0663c469e151d8ed56944f83804333352/web/src/lib/comp.mjs -o /tmp/base_comp.mjs
+          node -e 'const fs=require("fs");const l=fs.readFileSync("/tmp/base_comp.mjs","utf8").split("\n").find(x=>x.includes("Profile target"));console.log("BASELINE_DIVIDER_LEN="+l.length);console.log("BASELINE_DIVIDER_DASHES="+(l.match(/\u2500/g)||[]).length);console.log("BASELINE_DIVIDER_JSON="+JSON.stringify(l))'
       - run: npm install --ignore-scripts --no-audit --no-fund
       - name: Run comp tests
         run: node --test web/tests/lib/comp.test.mjs web/tests/lib/comp-role-family-city-state.test.mjs
