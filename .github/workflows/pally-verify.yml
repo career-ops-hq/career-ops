@@ -1,0 +1,26 @@
+name: pally-verify
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - name: Baseline (upstream main provider file)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/c4eccd72433ea44e24f0691ed6a4607638664985/providers/remoteok.mjs -o providers/remoteok.mjs
+          if node --test tests/providers/remoteok-workplace-type.test.mjs; then
+            echo "BASELINE UNEXPECTEDLY PASSED"
+            exit 1
+          fi
+          echo "BASELINE FAILED AS EXPECTED"
+          git checkout -- providers/remoteok.mjs
+      - name: Patched
+        run: node --test tests/providers/remoteok-workplace-type.test.mjs tests/providers/remoteok.test.mjs
