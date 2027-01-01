@@ -849,15 +849,21 @@ export async function probeRegistryBoard(company, board, ctx) {
  * The `--summary` note on a guessed board. A guess is not the registry entry;
  * when the registry does list the company under its name but that board could
  * not be confirmed, it says so instead of "not in the employer registry".
- * @param {{guessed?: boolean, registryBoard?: {careers_url: string, status: string}}} r
+ * @param {{guessed?: boolean, registryBoard?: {careers_url: string, status: string}, registryOutsideProbed?: string[]}} r
  * @returns {string} empty when the board is not a guess
  */
 export function guessOwnershipNote(r) {
   if (!r?.guessed) return '';
   const board = r.registryBoard;
-  if (!board) return 'guess — not in the employer registry; verify ownership';
-  const what = board.status === 'empty' ? 'lists no open jobs today' : 'did not answer';
-  return `guess — the employer registry lists ${board.careers_url}, which ${what}; verify ownership`;
+  if (board) {
+    const what = board.status === 'empty' ? 'lists no open jobs today' : 'did not answer';
+    return `guess — the employer registry lists ${board.careers_url}, which ${what}; verify ownership`;
+  }
+  const outside = r.registryOutsideProbed;
+  if (outside?.length) {
+    return `guess — the employer registry lists ${outside.join(', ')}, outside the probed systems; verify ownership`;
+  }
+  return 'guess — not in the employer registry; verify ownership';
 }
 
 /** One registry board as the JSON report lists it. */
@@ -958,6 +964,9 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
       // board below is still a guess, yet "not in the employer registry" would
       // be false about this company, so record what that board answered.
       if (registryAttempt) resolved.registryBoard = registryBoardReport(registryAttempt.board, registryAttempt.result);
+      else if (registryMatches.length === 0 && allRegistryMatches.length) {
+        resolved.registryOutsideProbed = allRegistryMatches.map((b) => b.careers_url);
+      }
       if (cfg.api) resolved.api = cfg.api(candidate.slug);
       return { resolved };
     }

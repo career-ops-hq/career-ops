@@ -211,6 +211,22 @@ test('resolveCompany: a restricted vendor run does not probe a registry board on
   assert.match(result.unresolved.reason, /outside the probed systems/i);
 });
 
+test('resolveCompany: a guess under restricted vendors still names an outside-probed registry board', async () => {
+  const { ctx, requested } = fakeCtx({
+    '/v1/boards/restricted-co/jobs': ghJobs('restricted-co'),
+  });
+  const result = await resolveCompany({ name: 'Restricted Co' }, {
+    boardsDir, ctx, includeWorkday: false, vendors: ['gh'], allRegistrySystems: false,
+  });
+  assert.equal(result.resolved.source, 'guess');
+  assert.equal(requested.some((u) => u.includes('paylocity')), false, requested.join('\n'));
+  assert.deepEqual(result.resolved.registryOutsideProbed, [
+    'https://recruiting.paylocity.com/Recruiting/Jobs/All/restricted-co',
+  ]);
+  assert.equal(guessOwnershipNote(result.resolved),
+    'guess — the employer registry lists https://recruiting.paylocity.com/Recruiting/Jobs/All/restricted-co, outside the probed systems; verify ownership');
+});
+
 test('probeRegistryBoard: a full Avature first page is one request — the page cap is on the entry', async () => {
   const cards = Array.from({ length: 6 }, (_, i) => `
     <article class="article article--result">
