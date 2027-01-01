@@ -553,6 +553,44 @@ test('a generated Location label confirmed by the archived TSV still folds the k
   }
 });
 
+for (const kind of ['contact', 'follow-up', 'salary observation', 'active-interviews reference']) {
+  test(`a keyless row with a ${kind} of its own is kept when the keyed row is re-evaluated`, async () => {
+    const env = makeRoot();
+    try {
+      const evals = [
+        null,
+        evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+        evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+        evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+      ];
+      await mergeAll(env, [[evals[1]], [evals[2]]]);
+      const keylessRow = rowsOf(env.tracker).find((r) => r.includes(evals[2].file));
+      assert.ok(keylessRow, `the keyless row is on the tracker:\n${readFileSync(env.tracker, 'utf8')}`);
+      const keylessNum = Number(cellsOf(keylessRow)[1]);
+      if (kind === 'contact') {
+        writeFileSync(join(env.root, 'data', 'contacts.tsv'),
+          `# name\tcompany\ttype\ttitle\tphone\temail\tlinkedin\ttracker\tnotes\nJo Lee\tAcme\trecruiter\t\t\t\t\t${keylessNum}\t\n`);
+      } else if (kind === 'follow-up') {
+        writeFileSync(join(env.root, 'data', 'follow-ups.md'),
+          `- next #${keylessNum} 2026-12-09 (set 2026-12-09)\n| 1 | ${keylessNum} | 2026-12-05 | Acme | Solutions Architect | Email | - | Sent |\n`);
+      } else if (kind === 'salary observation') {
+        writeFileSync(join(env.root, 'data', 'salary-observations.tsv'),
+          `${keylessNum}\t2026-12-05\tstated\t100k\tUSD\tuser\n`);
+      } else {
+        writeFileSync(join(env.root, 'data', 'active-interviews.md'),
+          `| Company | Stage | Notes |\n|---|---|---|\n| Acme | Screen | #${keylessNum} in tracker |\n`);
+      }
+      await mergeAll(env, [[evals[3]]]);
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+      assert.ok(rows.some((r) => r.includes(evals[2].file)), `the keyless row with its ${kind} was removed:\n${rows.join('\n')}`);
+      assert.ok(rows.some((r) => r.includes(evals[3].file)), `the keyed row is missing:\n${rows.join('\n')}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
 const NO_REPORT_HEADER = '| # | Date | Company | Role | Score | Status | PDF | Notes | URL |';
 const NO_REPORT_SEP = '|---|---|---|---|---|---|---|---|---|';
 

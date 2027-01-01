@@ -3329,6 +3329,35 @@ export async function mergeTracker(options = {}) {
               const parts = String(app.raw ?? '').split('|').map(s => s.trim());
               return parts.some((value, idx) => idx > 0 && !merged.includes(idx) && value !== '' && !PLACEHOLDER_CELL.test(value));
             };
+            // A keyless row that still owns user records (contacts, follow-ups,
+            // salary observations, active-interviews references) is kept: deleting
+            // it would leave those records pointing at a tracker number that no
+            // longer exists.
+            const [{ parseFollowups, parseNextOverrides, parseClearedDirectives }, { interviewsPath, countTrackerRefs }, { observationsPath, normalizeId }] = await Promise.all([
+              import('./followup-cadence.mjs'),
+              import('./tracker-sync-check.mjs'),
+              import('./salary-gap.mjs'),
+            ]);
+            const readIfExists = (path) => {
+              try { return existsSync(path) ? readFileSync(path, 'utf-8') : ''; } catch { return ''; }
+            };
+            const contactNums = new Set(readIfExists(join(dirname(APPS_FILE), 'contacts.tsv'))
+              .split(/\r?\n/).filter(line => line && !line.startsWith('#'))
+              .map(line => line.split('\t')).filter(cells => cells.length >= 8)
+              .map(cells => cells[7].trim()).filter(key => /^\d+$/.test(key)).map(Number));
+            const followups = readIfExists(process.env.CAREER_OPS_FOLLOWUPS || join(dirname(APPS_FILE), 'follow-ups.md'));
+            const followupNums = new Set([
+              ...parseFollowups(followups).map(entry => entry.appNum),
+              ...parseNextOverrides(followups).keys(),
+              ...parseClearedDirectives(followups).keys(),
+            ]);
+            const workspaceRoot = resolveWorkspaceRoot(APPS_FILE);
+            const salaryNums = new Set(readIfExists(observationsPath(workspaceRoot))
+              .split(/\r?\n/).filter(line => line.trim() && !line.trim().startsWith('#'))
+              .map(line => normalizeId(line.split('\t')[0])).filter(key => /^\d+$/.test(key)));
+            const interviews = readIfExists(interviewsPath(workspaceRoot));
+            const hasUserRecords = (app) => contactNums.has(app.num) || followupNums.has(app.num)
+              || salaryNums.has(String(app.num)) || countTrackerRefs(interviews, app.num) > 0;
             const reconciled = existingApps.filter(app => app !== duplicate
               && !normalizeUrl(postingUrl(app))
               && ISO_DAY_RE.test(String(app.date ?? '').trim())
@@ -3340,6 +3369,7 @@ export async function mergeTracker(options = {}) {
               && (isUnscoreable(app.score) || !isUnscoreable(duplicate.score))
               && !conflictsWithSurvivor(app)
               && !userOwnedRow(app)
+              && !hasUserRecords(app)
               // Kept apart under the survivor's own (pre-update) title, not
               // just the incoming one: a keyless row matching only the new
               // title belongs to a different posting.
