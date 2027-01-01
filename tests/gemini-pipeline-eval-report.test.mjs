@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 import {
   backtickFence, buildReport, classifyFailure, collectPendingJobs, evalArgs, evaluateJob, failureLine, parseLimit, resolveReportDestination, runReport,
 } from '../scripts/gemini-pipeline-eval-report.mjs';
@@ -310,7 +311,7 @@ test('CLI rejects unknown flags, missing values, and positionals before evaluati
   ];
   for (const [args, pattern] of cases) {
     const result = runCli(t, args);
-    assert.notEqual(result.status, 0, `${args.join(' ')} must fail`);
+    assert.ok(exitedNonZero(result), describeSpawn(result, `${args.join(' ')} must fail`));
     assert.match(result.stderr, pattern);
     assert.doesNotMatch(result.stdout, /Report written:/);
   }
