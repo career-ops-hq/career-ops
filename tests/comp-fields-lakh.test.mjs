@@ -210,6 +210,23 @@ test('a salary given twice, per year and per month, counts once', () => {
   assert.deepEqual([fields.comp_min, fields.comp_max], [18 * LAKH, 24 * LAKH]);
 });
 
+test('a salary given twice keeps its range, its period and its "up to"', () => {
+  for (const text of [
+    'Posted range: ₹18-24 LPA (minimum ₹18,00,000, maximum ₹24,00,000)', 'Minimum ₹18,00,000, maximum ₹24,00,000 (18-24 LPA)',
+    '₹18-24 LPA (₹18,00,000 - ₹24,00,000), paid monthly', '₹18,00,000 - ₹24,00,000 (18-24 LPA), paid monthly',
+    '18-24 LPA (Rs. 1,50,000 - 2,00,000/- per month)',
+  ]) assert.deepEqual(read(text), [18 * LAKH, 24 * LAKH, 'INR', 'year'], text);
+  for (const text of [
+    'Up to 18 LPA (₹18,00,000 per annum)', 'Up to ₹18,00,000 (18 LPA)', 'Up to ₹1.5 lakh per month (₹18,00,000 per annum)', '18 LPA (up to ₹18,00,000)',
+  ]) assert.deepEqual(read(text), [null, 18 * LAKH, 'INR', 'year'], text);
+  for (const text of ['18 LPA+ (₹18,00,000 per annum)', '₹18,00,000 per annum (18 LPA+)']) {
+    assert.deepEqual(read(text), [18 * LAKH, null, 'INR', 'year'], text);
+  }
+  const report = '# Acme\n\n## D) Comp\n\n- Posted range: ₹18-24 LPA (minimum ₹18,00,000, maximum ₹24,00,000)\n\n## E) Plan\n';
+  const { fields } = compFromReport(report);
+  assert.deepEqual([fields.comp_min, fields.comp_max], [18 * LAKH, 24 * LAKH]);
+});
+
 test('a range that is no extra stays', () => {
   assert.deepEqual(read('Pune: ₹18-24 lakh; Bengaluru salary: ₹30-40 lakh'), [18 * LAKH, 40 * LAKH, 'INR', 'year']);
   assert.deepEqual(read('₹18,00,000 - ₹18 lakh'), [18 * LAKH, 18 * LAKH, 'INR', 'year']);
