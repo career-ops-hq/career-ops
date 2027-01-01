@@ -23,6 +23,7 @@ import { employmentTypeField } from './_employment-type.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const BOARD_HOSTS = new Set(['careers-page.com', 'www.careers-page.com']);
 const API_BASE = 'https://api.manatal.com/open/v3/career-page';
@@ -106,6 +107,7 @@ export function parseManatalResponse(json, companyName, slug) {
       url: `https://www.careers-page.com/${slug}/job/${hash}`,
       company: companyName,
       location: parts.join('; '),
+      ...workplaceField(row.is_remote === true ? 'remote' : undefined),
       ...(place && !namesRemote ? { locations: [place] } : {}),
       ...(description ? { description } : {}),
       ...employmentTypeField(row.contract_details),
