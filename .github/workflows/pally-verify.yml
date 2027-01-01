@@ -1,0 +1,31 @@
+name: pally-verify
+on: push
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - name: Patched new test
+        run: node --test tests/providers/appone-workplace-type.test.mjs
+      - name: Existing suite
+        run: |
+          if [ -f tests/providers/appone.test.mjs ]; then node tests/providers/appone.test.mjs; else echo "no existing suite"; fi
+      - name: Baseline on upstream main must fail
+        run: |
+          git remote add upstream https://github.com/career-ops-hq/career-ops.git
+          git fetch --depth 1 upstream c4eccd72433ea44e24f0691ed6a4607638664985
+          git checkout FETCH_HEAD -- providers/appone.mjs
+          if node --test tests/providers/appone-workplace-type.test.mjs; then
+            echo "BASELINE_UNEXPECTED_PASS"
+            exit 1
+          else
+            echo "BASELINE_FAILED_AS_EXPECTED"
+          fi
