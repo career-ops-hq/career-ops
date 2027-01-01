@@ -285,7 +285,8 @@ test("a semicolon-bearing posting URL round-trips in Notes and keeps its own row
       assert.equal(stopped.ok, true, stopped.error);
       let rows = trackerRows(dir);
       assert.equal(rows.length, 1, "one SKIP row is in the tracker");
-      assert.ok(rows[0].includes(`Posting: ${SEMI}`), rows[0]);
+      const notesCell = rows[0].split('|').map((cell) => cell.trim()).at(-2);
+      assert.equal(notesCell.slice(notesCell.indexOf('Posting: ') + 'Posting: '.length), SEMI);
 
       // A different posting that is a prefix of the URL is another row.
       const other = await persistEvaluation({
