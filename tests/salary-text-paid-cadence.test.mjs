@@ -154,3 +154,14 @@ test('leave-frequency notes do not override the stated pay rate', () => {
   assert.equal(compensationPeriod('$100,000 a year, paid monthly'), 'annual');
   assert.equal(mid('$100,000 a year, paid monthly'), 100000);
 });
+
+
+test('leave-frequency cleanup does not cross a salary amount', () => {
+  for (const raw of [
+    'Paid leave, \u00a350,000 a year',
+    '25 days holiday, \u00a345,000 per year',
+  ]) {
+    assert.equal(compensationPeriod(raw), 'annual', raw);
+  }
+  assert.equal(compensationPeriod('\u00a350,000 a year, 25 days holiday a year'), 'annual');
+});

@@ -477,7 +477,7 @@ const WORK_SCHEDULE_RE = /(?:\d\s*h|\b(?:hours?|hrs?|std\.?|stunden|uur|heures?|
 const WORK_SCHEDULE_ADVERB_RE = /(?<!\d[.,]?)\d(?:[\d.,]*\d)?\s*(?:h|hours?|hrs?|std\.?|stunden|uur|heures?|horas?|days?|tage?n?|dag(?:en)?|jours?|d[ií]as?)\s*(?:weekly|daily|w[öo]chentlich|t[äa]glich|wekelijks|dagelijks|hebdomadaire|semanal(?:mente)?|settimanale)(?![\p{L}\p{N}])/giu;
 // A holiday or leave allowance ("five weeks holiday a year") says how much
 // time off is given, not the period the figure is paid in.
-const LEAVE_FREQUENCY_YEAR_RE = /\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off)\b[^.;)]{0,30}?\b(?:a|per)\s+(?:year|yr)\b/giu;
+const LEAVE_FREQUENCY_YEAR_RE = /\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off)\b[^.;)\d£$€]{0,30}?\b(?:a|per)\s+(?:year|yr)\b/giu;
 
 /**
  * The pay period a compensation string names, or null when it names none.
