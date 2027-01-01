@@ -95,6 +95,7 @@ import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { everyTargetFailed } from './lib/scan-exit.mjs';
+import { safeForTerminal } from './lib/terminal-safe.mjs';
 import { EMPTY_BOARD_RECHECK_DAYS, emptyBoardRestorer, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
 import { boardKey, boardRestorer, DEAD_BOARD_MISSES, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
 import { clearUnreachableBoard, formatCauseCounts, isRetiringFailure, loadUnreachableBoards, recordUnreachableBoard, saveUnreachableBoards } from './unreachable-boards.mjs';
@@ -3411,7 +3412,7 @@ async function main() {
     for (const o of offers) {
       const posted = o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : 'n/a';
       const blacklistSuffix = o.blacklisted ? ' [BLACKLISTED — on your do-not-apply list]' : '';
-      log(`  + [${o.source}] ${posted} | ${o.company} | ${o.title} | ${o.location || 'N/A'}${blacklistSuffix}\n    ${o.url}`);
+      log(`  + [${o.source}] ${posted} | ${safeForTerminal(o.company)} | ${safeForTerminal(o.title)} | ${safeForTerminal(o.location || 'N/A')}${blacklistSuffix}\n    ${safeForTerminal(o.url)}`);
     }
   }
 

@@ -92,6 +92,7 @@ import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { safeForTerminal } from './lib/terminal-safe.mjs';
 import { includeBlocklisted, resolveBlocklistPath } from './lib/blocklist-path.mjs';
 import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
@@ -5620,19 +5621,19 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
               const migratedOffer = migrateOfferToUrl(offer, newUrl);
               migrated.push(migratedOffer);
               verificationStatusByOffer.set(migratedOffer, 'active');
-              console.log(`  🔄 migrated  ${offer.company} | ${offer.title} → ${newUrl}`);
+              console.log(`  🔄 migrated  ${safeForTerminal(offer.company)} | ${safeForTerminal(offer.title)} → ${safeForTerminal(newUrl)}`);
               continue;
             }
           }
         }
         expired.push({ ...offer, reason });
-        console.log(`  ❌ expired   ${offer.company} | ${offer.title} (${reason})`);
+        console.log(`  ❌ expired   ${safeForTerminal(offer.company)} | ${safeForTerminal(offer.title)} (${safeForTerminal(reason)})`);
       } else if (result === 'uncertain' && GUARD_CODES.has(code)) {
         // Guard failures are permanent (not transient like a timeout) — record them
         // separately so they don't end up in pipeline.md but DO appear in scan-history
         // with a precise status, dedup-blocking them on subsequent scans.
         invalid.push({ ...offer, code, reason });
-        console.log(`  ⛔ invalid   ${offer.company} | ${offer.title} (${reason})`);
+        console.log(`  ⛔ invalid   ${safeForTerminal(offer.company)} | ${safeForTerminal(offer.title)} (${safeForTerminal(reason)})`);
       } else if (result === 'uncertain' && (code === 'no_apply_control' || isUnreadableVerdict({ code }))) {
         // Page loaded but classifier could not find an Apply control (or too
         // little text to hold one: insufficient_content). Drop from
@@ -5641,13 +5642,13 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
         // --verify scan checks it again rather than losing a live posting whose
         // button the classifier does not recognise (#4832).
         dropped.push({ ...offer, reason });
-        console.log(`  ⚠️ no-apply  ${offer.company} | ${offer.title} (${reason})`);
+        console.log(`  ⚠️ no-apply  ${safeForTerminal(offer.company)} | ${safeForTerminal(offer.title)} (${safeForTerminal(reason)})`);
       } else {
         // 'active' or 'uncertain' due to navigation_error (transient — retry next scan)
         verified.push(offer);
         verificationStatusByOffer.set(offer, result);
         const icon = result === 'active' ? '✅' : '⚠️';
-        console.log(`  ${icon} ${result.padEnd(9)} ${offer.company} | ${offer.title}`);
+        console.log(`  ${icon} ${result.padEnd(9)} ${safeForTerminal(offer.company)} | ${safeForTerminal(offer.title)}`);
       }
     }
   } finally {
@@ -7644,9 +7645,9 @@ async function main() {
   if (experienceDropped.length > 0) {
     console.log(`\nRemoved by experience_filter (the JD's lowest stated requirement is above your band):`);
     for (const offer of experienceDropped) {
-      console.log(`  - ${offer.company} — ${offer.title}: requires ${offer.years.req?.display}`);
-      console.log(`    "${offer.years.req?.mentions.find(m => m.kind === 'required' && m.scope === 'overall' && m.floor === offer.years.req?.min)?.quote ?? ''}"`);
-      console.log(`    ${offer.url}`);
+      console.log(`  - ${safeForTerminal(offer.company)} — ${safeForTerminal(offer.title)}: requires ${safeForTerminal(offer.years.req?.display)}`);
+      console.log(`    "${safeForTerminal(offer.years.req?.mentions.find(m => m.kind === 'required' && m.scope === 'overall' && m.floor === offer.years.req?.min)?.quote ?? '')}"`);
+      console.log(`    ${safeForTerminal(offer.url)}`);
     }
   }
   if (experienceFilter.enabled && verifiedOffers.length > 0) {
@@ -7658,10 +7659,10 @@ async function main() {
   if (crossListings.length > 0) {
     console.log(`\n⚠️  Possible cross-listings (same JD text, different company) — warn only, nothing was dropped:`);
     for (const { offer, row, score } of crossListings) {
-      console.log(`  - ${offer.company} — ${offer.title}`);
-      console.log(`    ≈ ${Math.round(score * 100)}% of ${row.company} — ${row.title} (seen ${row.dateStr})`);
-      console.log(`    ${offer.url}`);
-      console.log(`    vs ${row.url}`);
+      console.log(`  - ${safeForTerminal(offer.company)} — ${safeForTerminal(offer.title)}`);
+      console.log(`    ≈ ${Math.round(score * 100)}% of ${safeForTerminal(row.company)} — ${safeForTerminal(row.title)} (seen ${safeForTerminal(row.dateStr)})`);
+      console.log(`    ${safeForTerminal(offer.url)}`);
+      console.log(`    vs ${safeForTerminal(row.url)}`);
     }
     console.log(`  If one side is an agency, apply through ONE channel only — a double submission burns both (#1596).`);
   }
@@ -7677,9 +7678,9 @@ async function main() {
     if (aggregatorMatches.length > 0) {
       console.log(`\n⚠️  Possible aggregator reposts (listed on a known aggregator domain) — warn only, nothing was dropped:`);
       for (const { offer, match } of aggregatorMatches) {
-        console.log(`  - ${offer.company} — ${offer.title}`);
-        console.log(`    ${offer.url}`);
-        console.log(`    (${match.domain}: ${match.reason || 'known aggregator'})`);
+        console.log(`  - ${safeForTerminal(offer.company)} — ${safeForTerminal(offer.title)}`);
+        console.log(`    ${safeForTerminal(offer.url)}`);
+        console.log(`    (${safeForTerminal(match.domain)}: ${safeForTerminal(match.reason || 'known aggregator')})`);
       }
       console.log(`  Aggregators often scrape primary boards — consider applying directly on the employer's career site (#3577).`);
     }
@@ -7716,7 +7717,7 @@ async function main() {
     console.log(`Invalid (guarded):     ${invalidOffers.length} dropped`);
   }
   console.log(`New offers added:      ${addedOffers.length}${unsafeOffers.length > 0 ? ` (${unsafeOffers.length} dropped: no safe http(s) URL)` : ''}`);
-  for (const o of unsafeOffers) console.log(`  - ${o.company} | ${o.title}`);
+  for (const o of unsafeOffers) console.log(`  - ${safeForTerminal(o.company)} | ${safeForTerminal(o.title)}`);
   // What the Map added to this scan, only when it was read.
   const indexStat = boardStats.get(INDEX_TARGET_NAME);
   // One identity for the count and the names below: company_aliases first,
@@ -7901,7 +7902,7 @@ async function main() {
     console.log(`\n❌ ${failedBoards.size} board(s) NOT read this run — their postings were not seen (this is not an empty board):`);
     for (const { name, reason, kind } of failedBoards.values()) {
       const after = kind === 'rate_limited' && rlRounds > 0 ? ` (still refused after ${rlRounds} retry round${rlRounds === 1 ? '' : 's'})` : '';
-      console.log(`  ✗ ${name}: ${reason}${after}`);
+      console.log(`  ✗ ${safeForTerminal(name)}: ${safeForTerminal(reason)}${after}`);
     }
   }
   if (recoveredBoards.size > 0) {
@@ -7924,7 +7925,7 @@ async function main() {
         indexNewCompanyKeys.has(indexCompanyKey(o.company)) ? ' [Map · not in your portals]' : '',
         o.note ? ` [${o.note}]` : '',
       ].join('');
-      console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}${mapSuffix}`);
+      console.log(`  + ${safeForTerminal(o.company)} | ${safeForTerminal(o.title)} | ${safeForTerminal(o.location || 'N/A')}${safeForTerminal(trustSuffix)}${blacklistSuffix}${mapSuffix}`);
     }
     const newCompanyLines = formatIndexNewCompanies(indexNewCompanyList);
     if (newCompanyLines.length > 0) console.log(['', ...newCompanyLines].join('\n'));

@@ -32,6 +32,7 @@ installPiiInterceptor();
 // Import the deterministic provider
 import hnProvider from './providers/hackernews.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { safeForTerminal } from './lib/terminal-safe.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 
@@ -216,7 +217,7 @@ async function main() {
       const judged = extracted.location === UNKNOWN_LOCATION ? { ...offer, location: job.location || '' } : offer;
       if (gate.check(judged, { titleText: job.title })) continue;
       newOffers.push(offer);
-      console.log(`  ✅ AI Match: ${extracted.company}`);
+      console.log(`  ✅ AI Match: ${safeForTerminal(extracted.company)}`);
     }
   } else {
     // STEP 3: Fallback Mode (Deterministic/No-Key)
