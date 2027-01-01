@@ -159,6 +159,29 @@ test('after an interview held, only a date that expects the reader invites', () 
   }
 });
 
+test('after an interview held, an instruction to attend the next one invites', () => {
+  const read = (text) => inviteEvidence({ subject: 'Invitation à un entretien', text: `Merci pour votre entretien. ${text}`, date: new Date('2026-12-01T09:00:00') });
+  for (const instruction of [
+    'Veuillez venir le 16 décembre 2026 à 14h dans nos bureaux.',
+    'Rejoignez-nous le 16 décembre 2026 à 14h.',
+    'Merci de venir le 16 décembre 2026 à 14h.',
+    'Venez le 16 décembre 2026 à 14h dans nos bureaux.',
+    'Présentez-vous à l’accueil le 16 décembre 2026 à 14h.',
+    'Veuillez vous connecter le 16 décembre 2026 à 14h.',
+  ]) {
+    const evidence = read(instruction);
+    assert.equal(evidence.invite, true, instruction);
+    assert.equal(evidence.when, '2026-12-16T14:00', instruction);
+  }
+  for (const notice of [
+    'Nos bureaux seront fermés le 16 décembre 2026 à 14h.',
+    'Veuillez noter que notre bureau sera fermé le 16 décembre 2026 à 14h.',
+    'Veuillez ne pas venir le 16 décembre 2026 à 14h, nos bureaux seront fermés.',
+    'Ne venez pas le 16 décembre 2026 à 14h, nos bureaux seront fermés.',
+    'Rejoignez-nous sur LinkedIn avant le 16 décembre 2026 à 14h.',
+  ]) assert.equal(read(notice).invite, false, notice);
+});
+
 test('one endless word stays fast', () => {
   const started = Date.now();
   inviteEvidence({ subject: 'Entretien', text: 'remerci'.repeat(10000), date: new Date('2026-12-01T09:00:00') });
