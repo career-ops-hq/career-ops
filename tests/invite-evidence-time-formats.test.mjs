@@ -366,3 +366,12 @@ test('a labeled replacement time after a cancellation is read from live text onl
   assert.equal(cancelledOnly.calledOff, true);
   assert.equal(cancelledOnly.when, '', 'a canceled-only mail does not keep a time');
 });
+
+test('maintainer deadline, PM seconds and invalid ISO suffix cases', () => {
+  assert.equal(when('Please confirm your interview by 2027-01-02 at 17:00.'), '');
+  assert.equal(when('2027-01-04 at 3:05:00 PM'), '2027-01-04T15:05');
+  assert.equal(when('2027-01-04T15:00:59Z'), '2027-01-04T15:00');
+  assert.equal(when('2027-01-04T15:00+05:00'), '2027-01-04T15:00');
+  assert.equal(when('2027-01-04T15:00:99Z'), '');
+  assert.equal(when('2027-01-04T15:00+99:99'), '');
+});
