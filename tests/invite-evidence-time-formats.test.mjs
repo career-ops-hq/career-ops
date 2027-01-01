@@ -375,3 +375,36 @@ test('maintainer deadline, PM seconds and invalid ISO suffix cases', () => {
   assert.equal(when('2027-01-04T15:00:99Z'), '');
   assert.equal(when('2027-01-04T15:00+99:99'), '');
 });
+
+test('compact ISO offsets with or without a colon are accepted', () => {
+  assert.equal(when('2027-01-04T15:00+0500'), '2027-01-04T15:00');
+  assert.equal(when('2027-01-04T15:00-0500'), '2027-01-04T15:00');
+  assert.equal(when('2027-01-04T15:00+05:00'), '2027-01-04T15:00');
+  assert.equal(when('2027-01-04T15:00-05:00'), '2027-01-04T15:00');
+  assert.equal(when('2027-01-04T15:00-0530'), '2027-01-04T15:00');
+  assert.equal(when('2027-01-04T15:00+0000'), '2027-01-04T15:00');
+  const r = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview is confirmed for 2027-01-04T15:00+0500.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(r.invite, true);
+  assert.equal(r.score, 5);
+  assert.equal(r.when, '2027-01-04T15:00');
+  const neg = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview is confirmed for 2027-01-04T15:00-0500.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(neg.invite, true);
+  assert.equal(neg.when, '2027-01-04T15:00');
+});
+
+test('out-of-range compact offsets are still rejected', () => {
+  assert.equal(when('2027-01-04T15:00+2500'), '');
+  assert.equal(when('2027-01-04T15:00-2500'), '');
+  assert.equal(when('2027-01-04T15:00+0575'), '');
+  assert.equal(when('2027-01-04T15:00-0599'), '');
+});
