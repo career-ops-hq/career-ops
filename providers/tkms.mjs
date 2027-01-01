@@ -34,10 +34,8 @@ const MAX_PAGES = 60; // safety cap on request count (60*20 = 1200 postings)
 const MAX_JOBS = 1000; // cap total postings pulled
 const PAGE_DELAY_MS = 150; // polite pacing between page requests
 
-/** @param {import('./_types.js').PortalEntry} entry */
-export function resolveConfig(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const raw = entry.api || entry.careers_url || '';
+/** @param {unknown} raw @returns {string | null} */
+function verifiedOrigin(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   let u;
   try {
@@ -49,7 +47,16 @@ export function resolveConfig(entry) {
   const host = u.hostname.replace(/\.$/, '').toLowerCase();
   if (host !== 'jobs.tkmsgroup.com') return null;
   // Only the validated hostname is kept: an input port never picks the service.
-  const origin = `https://${host}`;
+  return `https://${host}`;
+}
+
+/** @param {import('./_types.js').PortalEntry} entry */
+export function resolveConfig(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  // Try each configured field: a malformed or foreign `api` must not hide a
+  // valid `careers_url`. A valid `api` still wins.
+  const origin = verifiedOrigin(entry.api) ?? verifiedOrigin(entry.careers_url);
+  if (!origin) return null;
   const block = entry.tkms && typeof entry.tkms === 'object' ? entry.tkms : {};
   const locale = typeof block.locale === 'string' ? block.locale : 'en';
   return {
@@ -67,7 +74,7 @@ export function resolveConfig(entry) {
 export function slugify(title) {
   return String(title)
     .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-zA-Z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '') || 'job';
 }
@@ -153,9 +160,10 @@ export default {
 
   detect(entry) {
     if (!entry || typeof entry !== 'object') return null;
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
-    return resolveConfig({ api: url }) ? { url } : null;
+    for (const raw of [entry.api, entry.careers_url]) {
+      if (verifiedOrigin(raw)) return { url: raw };
+    }
+    return null;
   },
 
   async fetch(entry, ctx) {
