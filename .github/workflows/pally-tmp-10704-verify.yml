@@ -1,0 +1,36 @@
+name: pally-tmp-10704-verify
+on:
+  push:
+    branches: [fix/skill-extract-common-word-skills]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch-test-push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/skill-extract-common-word-skills
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Apply the fix and the regression test
+        run: node .github/scripts/pally-patch-10704.mjs
+      - name: Run affected test files
+        run: node --test tests/skill-extract-common-word-skills.test.mjs tests/skill-extract.test.mjs tests/skill-extract-blank-lines.test.mjs tests/skill-extract-pyspark.test.mjs tests/skill-extract-spelled-out-aliases.test.mjs tests/skill-spelling-variants.test.mjs tests/keyword-match*.test.mjs tests/jd-skill-gap.test.mjs tests/skill-canonical-jd-and-keyword.test.mjs tests/upskill-known-skills.test.mjs
+      - name: Commit and push to the PR branch
+        run: |
+          git config user.name "T Mohan Aditya"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git rm -f .github/scripts/pally-patch-10704.mjs .github/workflows/pally-tmp-10704-verify.yml
+          git add skill-extract.mjs tests/skill-extract-common-word-skills.test.mjs
+          git commit -m "fix(skill-extract): keep sentences ending in 'for' as wrapped lines"
+          git push origin HEAD:fix/skill-extract-common-word-skills
