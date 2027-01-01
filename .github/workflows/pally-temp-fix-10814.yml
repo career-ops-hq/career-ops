@@ -1,5 +1,8 @@
 name: pally-temp-fix-10814
-on: workflow_dispatch
+on:
+  push:
+    paths:
+      - '.github/workflows/pally-temp-fix-10814.yml'
 permissions:
   contents: write
 jobs:
