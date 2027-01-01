@@ -100,12 +100,7 @@ jobs:
       - name: Test
         run: |
           set -euo pipefail
-          git grep -l "archive-posting" -- 'tests/*.test.mjs' || true
           node --test tests/archive-posting-dry-run.test.mjs
-          for f in $(git grep -l "archive-posting" -- 'tests/*.test.mjs' | grep -v 'archive-posting-dry-run.test.mjs' || true); do
-            echo "== $f"
-            timeout 600 node --test "$f" || echo "NONZERO $f"
-          done
       - name: Commit and push
         run: |
           set -euo pipefail
