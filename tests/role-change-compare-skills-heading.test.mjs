@@ -60,3 +60,30 @@ test('a paired heading in a list item does not replace the inherited section', (
   assert.equal(result.changes.length, 1);
   assert.deepEqual(result.changes[0].categories, ['Responsibilities']);
 });
+
+test('a change under "Skills and Requirement" is categorized as a skills change', () => {
+  const result = compareDescriptions(
+    '## Skills and Requirement\nExcel, Tableau\n',
+    '## Skills and Requirement\nExcel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
+});
+
+test('a change under "Requirement and Experience" is categorized as skills and experience', () => {
+  const result = compareDescriptions(
+    '## Requirement and Experience\nExcel, Tableau\n',
+    '## Requirement and Experience\nExcel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Required experience', 'Skills and qualifications']);
+});
+
+test('a parent list item heading with a nested bullet keeps its section', () => {
+  const result = compareDescriptions(
+    '- Responsibilities\n  - Excel, Tableau\n',
+    '- Responsibilities\n  - Excel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Responsibilities']);
+});
