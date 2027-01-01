@@ -585,6 +585,7 @@ async function main() {
 
   if (dryRun) {
     // Dry-run: no browser needed — use URL-based detection only
+    const previewed = new Set();
     for (const { url, company, role } of targets) {
       const urlCompany = extractCompanyFromUrl(url);
       const resolvedCompany = overrideCompany || company || urlCompany || 'unknown';
@@ -593,9 +594,10 @@ async function main() {
       // Mirror the real run's collision rule (-2, -3, …) against what is on disk
       // so the preview names the same file the archive would actually write.
       let filename = baseFilename;
-      for (let attempt = 1; existsSync(join(JDS_DIR, filename)); attempt++) {
+      for (let attempt = 1; previewed.has(filename) || existsSync(join(JDS_DIR, filename)); attempt++) {
         filename = baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`);
       }
+      previewed.add(filename);
       console.log(`\n🔗  ${url}`);
       console.log(`   Company: ${resolvedCompany}`);
       console.log(`   Role:    ${resolvedRole}`);

@@ -76,3 +76,44 @@ test('dry-run writes no files', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+function runPipelineDryRun(root) {
+  return spawnSync(
+    process.execPath,
+    [SCRIPT, '--dry-run', '--pipeline'],
+    { cwd: ROOT, env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' },
+  );
+}
+
+function outputNames(stdout) {
+  return [...stdout.matchAll(/Output:\s+jds\/(\S+)/g)].map(m => m[1]);
+}
+
+test('dry-run preview reserves names it already previewed for a repeated pending line', () => {
+  const root = freshRoot();
+  try {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    const row = `- [ ] ${URL_ARG} | Acme | Engineer`;
+    writeFileSync(join(root, 'data', 'pipeline.md'), ['## Pending', row, row, ''].join('\n'));
+
+    const first = runPipelineDryRun(root);
+    assert.equal(first.status, 0, first.stderr);
+    const names = outputNames(first.stdout);
+    assert.equal(names.length, 2, first.stdout);
+    assert.match(names[0], /\.pdf$/);
+    assert.equal(names[1], names[0].replace(/\.pdf$/, '-2.pdf'));
+
+    const jds = join(root, 'jds');
+    mkdirSync(jds, { recursive: true });
+    writeFileSync(join(jds, names[0]), '%PDF-1.4 placeholder\n');
+    const second = runPipelineDryRun(root);
+    assert.equal(second.status, 0, second.stderr);
+    assert.deepEqual(outputNames(second.stdout), [
+      names[0].replace(/\.pdf$/, '-2.pdf'),
+      names[0].replace(/\.pdf$/, '-3.pdf'),
+    ]);
+    assert.deepEqual(readdirSync(jds), [names[0]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
