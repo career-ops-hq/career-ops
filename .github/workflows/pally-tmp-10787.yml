@@ -1,0 +1,19 @@
+name: pally-tmp-10787
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/pally-tmp-10787.yml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/computrabajo-api-fallback
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run computrabajo tests
+        run: node --test tests/computrabajo-api-fallback.test.mjs tests/providers/computrabajo.test.mjs
