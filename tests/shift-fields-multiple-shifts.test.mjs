@@ -194,3 +194,12 @@ test('employee-work wording carries into a parenthesized store-hours range (#107
   assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['evening', '15:00', '23:00']);
   assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'hit');
 });
+
+test('weekday ranges that wrap past Sunday cover the whole range (#10706)', () => {
+  const full = parseShiftFields('Work hours: Sun-Sat 6am-2pm, Sat-Sun 3pm-11pm');
+  assert.deepEqual([full.shift_class, full.shift_start, full.shift_end], ['rotating', '06:00', '14:00']);
+  assert.equal(shiftDealbreaker(['1st shift only'], full).state, 'hit');
+  const wrap = parseShiftFields('Work hours: Fri-Mon 6am-2pm, Sat-Sun 3pm-11pm');
+  assert.equal(wrap.shift_class, 'rotating');
+  assert.equal(shiftDealbreaker(['1st shift only'], wrap).state, 'hit');
+});
