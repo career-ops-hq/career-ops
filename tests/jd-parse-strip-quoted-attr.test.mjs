@@ -40,3 +40,12 @@ test('a run of unclosed HTML comments stays bounded and fast', () => {
   assert.equal(out, ' '.repeat(blocks));
   assert.ok(elapsed < 3000, 'stripMarkup took ' + elapsed + ' ms on ' + src.length + ' bytes');
 });
+
+test('empty <!--> and <!---> comments end at their own > and keep the text after', () => {
+  for (const open of ['<!-->', '<!--->']) {
+    const out = stripMarkup(open + 'Keep this<!-- c --> end');
+    assert.ok(out.includes('Keep this'), open + ' ' + JSON.stringify(out));
+    assert.ok(out.includes('end'), open + ' ' + JSON.stringify(out));
+    assert.equal(stripMarkup(open + 'Keep this'), ' Keep this');
+  }
+});
