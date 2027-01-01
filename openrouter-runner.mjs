@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
-import { loadYaml } from './lib/yaml-document.mjs';
+import { parseScanConfig } from './lib/scan-config.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 import {
@@ -1024,7 +1024,7 @@ ${text}` : text, JD_TEXT_CAP);
 export function parsePortals(rawOverride) {
   const raw = rawOverride ?? readFile('portals.yml');
   if (!raw) throw new Error('portals.yml not found');
-  const config = loadYaml(raw) || {};
+  const config = parseScanConfig(raw) || {};
 
   // The shared predicate rather than a second copy of the matching rules. This
   // path kept its own `includes` loop, and the two had drifted three ways: an

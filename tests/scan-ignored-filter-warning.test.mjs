@@ -167,6 +167,11 @@ try {
     };
   };
 
+  const numeric = scan(`${COMPANY}title_filter:\n  positive: [7]\nvisa_filter:\n  enabled: false\n`);
+  check('cleaning title filters keeps the warning about a non-string entry', numeric.status === 0
+    && numeric.titles === 'Platform Engineer,Office Nurse,Data Engineer'
+    && numeric.warnings.some((line) => line.includes('title_filter.positive[0]')), numeric);
+
   const good = scan(`${COMPANY}title_filter:\n  positive: [Platform]\nvisa_filter:\n  enabled: false\n`);
   check('scan.mjs applies a good filter and warns about nothing', good.status === 0 && good.json
     && good.titles === 'Platform Engineer' && good.warnings.length === 0, good);
