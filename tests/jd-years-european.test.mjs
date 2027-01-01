@@ -253,3 +253,18 @@ test('the candidate as the subject is no company name', () => {
     'Die Acme hat 12 Jahre Erfahrung und begleitet Sie.',
   ]) assert.equal(parseYearsRequirement(text).status, 'none', text);
 });
+
+test('training named after the bar is another way in', () => {
+  for (const text of [
+    "5 ans d'expérience ou formation supérieure.",
+    "5 ans d'expérience ou études supérieures.",
+    '5 años de experiencia o formación superior.',
+    '5 años de experiencia o estudios superiores.',
+  ]) assert.equal(parseYearsRequirement(text).display, '5+ or equivalent', text);
+  // A place or a trade is no training of the reader's.
+  for (const text of [
+    "5 ans d'expérience et formation supérieure.",
+    "5 ans d'expérience en cabinet ou bureau d'études.",
+    "5 ans d'expérience en entreprise ou centre de formation.",
+  ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
+});
