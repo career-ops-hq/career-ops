@@ -120,24 +120,17 @@ for (const [name, mark] of [['U+2028', '\u2028'], ['U+2029', '\u2029'], ['a lone
     assert.ok(saved.includes(`1. **City:** ${city}\n2. **Work:** - One\n\t    - Two\n`), saved);
   });
 
-  const refusedOrKept = (report, next, count) => {
-    let saved;
-    try {
-      saved = upsertApplicationAnswersSection(report, next);
-    } catch (error) {
-      assert.match(error.message, /1 unreadable entry: 1\. \*\*City:\*\*/);
-      return;
-    }
-    assert.equal(saved.split(city).length - 1, count, saved);
-  };
-
-  test(`a save that leaves out a value with ${name} is refused or keeps it in the history`, () => {
-    refusedOrKept(sealed(answers), { ...answers, state: 'submitted', fieldValues: answers.fieldValues.slice(1) }, 1);
+  test(`a save that leaves out a value with ${name} keeps it in the history`, () => {
+    const saved = upsertApplicationAnswersSection(sealed(answers), { ...answers, state: 'submitted', fieldValues: answers.fieldValues.slice(1) });
+    assert.deepEqual(parseApplicationAnswersHistory(saved).map((entry) => entry.fieldValues), [answers.fieldValues]);
   });
 
-  test(`an answer edited by hand next to a value with ${name} is refused or archived with that value`, () => {
+  test(`an answer edited by hand next to a value with ${name} is archived with that value`, () => {
     const freeText = [{ question: 'One?', answer: 'edited' }, ANSWERS.freeText[1]];
-    refusedOrKept(sealed(answers).replace('> one\n', '> edited\n'), { ...answers, freeText }, 2);
+    const edited = sealed(answers).replace('> one\n', '> edited\n');
+    assert.equal(upsertApplicationAnswersSection(edited, { ...answers, freeText }), edited);
+    const [archived] = parseApplicationAnswersHistory(upsertApplicationAnswersSection(edited, OTHER));
+    assert.deepEqual([archived.freeText, archived.fieldValues], [freeText, answers.fieldValues]);
   });
 }
 
