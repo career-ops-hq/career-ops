@@ -36,6 +36,17 @@ export function resolveReturnPath(from) {
   // A trailing slash reaches the same route, so it has to be refused too.
   const pathname = path.split(/[?#]/, 1)[0].replace(/\/+$/, "");
   if (pathname === "/apply") return DEFAULT_RETURN_PATH;
+  // Browsers also resolve dot segments before routing, plain ("/foo/../apply")
+  // or percent-encoded ("/%2e%2e/apply"), and treat a backslash in a path as a
+  // slash. Any of those reaches the Apply page, so compare the normalised
+  // pathname as well.
+  let normalised = pathname;
+  try {
+    normalised = new URL(path, "http://career-ops.invalid").pathname.replace(/\/+$/, "");
+  } catch {
+    /* unparseable as a URL path: the checks above already stand */
+  }
+  if (normalised === "/apply") return DEFAULT_RETURN_PATH;
   return path;
 }
 
