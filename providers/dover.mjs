@@ -33,6 +33,7 @@
 
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { normalizeWorkplaceType, workplaceField } from './_workplace-type.mjs';
 
 const HOST = 'app.dover.com';
 // The public host of the same slug boards (https://jobs.dover.com/<slug>). Only the
@@ -147,6 +148,16 @@ function formatLocation(loc) {
   return place;
 }
 
+/** Map Dover's workplace_type (REMOTE / IN_OFFICE / HYBRID, or a label) to the shared workplaceType values. */
+function workplaceFromDoverType(value) {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const key = value.trim().toUpperCase();
+  if (key === 'REMOTE') return 'remote';
+  if (key === 'HYBRID') return 'hybrid';
+  if (key === 'IN_OFFICE' || key === 'ONSITE' || key === 'ON_SITE') return 'onsite';
+  return normalizeWorkplaceType(value);
+}
+
 /**
  * Parse one page of the careers-page jobs endpoint. Exported for unit tests.
  *
@@ -163,7 +174,7 @@ function formatLocation(loc) {
  *
  * @param {any} json
  * @param {{ companyName: string, companySegment: string }} opts
- * @returns {{ jobs: Array<{title: string, url: string, company: string, location: string}>, rawCount: number, hasNext: boolean }}
+ * @returns {{ jobs: Array<{title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite'}>, rawCount: number, hasNext: boolean }}
  */
 export function parseDoverPage(json, { companyName, companySegment }) {
   if (!json || typeof json !== 'object' || !Array.isArray(json.results)) {
@@ -192,6 +203,7 @@ export function parseDoverPage(json, { companyName, companySegment }) {
       url: `https://${HOST}/apply/${companySegment}/${idSeg}`,
       company: companyName,
       location,
+      ...workplaceField(workplaceFromDoverType(j.workplace_type)),
     });
   }
   return { jobs, rawCount, hasNext: typeof json.next === 'string' && json.next !== '' };
