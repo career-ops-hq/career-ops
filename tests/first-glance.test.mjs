@@ -264,6 +264,35 @@ eq('a non-remote posting does not fit a profile that says Remote',
 eq('a place that starts with a non-ASCII letter still matches',
   assessLocation('Łódź, Poland', loadLocationNeedles({ location: { city: 'Łódź' } })).status, 'fit');
 
+// Accent folding matches scan.mjs location_filter while preserving the display label.
+{
+  const loc = assessLocation('Zürich, Switzerland', loadLocationNeedles({ location: { city: 'Zurich' } }));
+  eq('unaccented profile city matches accented posting location', loc.status, 'fit');
+  eq('accent-folded match preserves original posting label', loc.label, 'Zürich, Switzerland');
+  eq('accent-folded match puts strong primary role in worth', bucketFor({ level: 'strong', fit: 'primary' }, loc), 'worth');
+}
+eq('accented profile city matches unaccented posting location',
+  assessLocation('Zurich, Switzerland', loadLocationNeedles({ location: { city: 'Zürich' } })).status, 'fit');
+for (const [city, location] of [
+  ['São Paulo', 'Sao Paulo, Brazil'],
+  ['Malmö', 'Malmo, Sweden'],
+  ['Łódź', 'Lodz, Poland'],
+  ['Lodz', 'Łódź, Poland'],
+  ['Istanbul', 'İstanbul, Turkey'],
+  ['Málaga', 'Malaga, Spain'],
+]) {
+  eq(`accent folding matches "${city}" against "${location}"`,
+    assessLocation(location, loadLocationNeedles({ location: { city } })).status, 'fit');
+}
+eq('different city stays a mismatch after accent folding',
+  assessLocation('Geneva, Switzerland', loadLocationNeedles({ location: { city: 'Zurich' } })).status, 'mismatch');
+eq('combining marks alone do not produce an empty needle',
+  loadLocationNeedles({ location: { city: '\u0301\u0302' } }).length, 0);
+eq('NFC recomposition keeps voiced kana distinct',
+  assessLocation('ナゴヤ', loadLocationNeedles({ location: { city: 'ナコ' } })).status, 'mismatch');
+eq('NFC recomposition still matches identical voiced kana',
+  assessLocation('ナゴヤ', loadLocationNeedles({ location: { city: 'ナゴヤ' } })).status, 'fit');
+
 // ── bucketFor ───────────────────────────────────────────────────────────────
 
 const FIT = { status: 'fit', label: 'Remote' };

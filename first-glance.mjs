@@ -42,6 +42,7 @@ import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { BASELINE_TOKENS } from './role-matcher.mjs';
 import { GENERIC_TITLE_NOUNS, normalizeRoleTitle } from './prescore.mjs';
+import { foldAccents } from './title-keywords.mjs';
 import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
 import { lockDirFor } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
@@ -131,6 +132,9 @@ export function loadTargets(profile) {
   return targets;
 }
 
+// Recompose after NFD stripping so voiced kana stay whole ("ナゴヤ" never matches "ナコ").
+const foldPlaceName = (lower) => foldAccents(lower).normalize('NFC');
+
 /**
  * Location needles from the profile: location.city, location.country, and the
  * comma-separated parts of candidate.location, minus two-letter codes there: the
@@ -148,11 +152,11 @@ export function loadLocationNeedles(profile) {
   ];
   const needles = new Set();
   for (const part of raw) {
-    const s = String(part ?? '').trim();
-    if (s.length >= 2) needles.add(s.toLowerCase());
+    const s = foldPlaceName(String(part ?? '').trim().toLowerCase());
+    if (s.length >= 2) needles.add(s);
   }
   // Not \b, which is ASCII-only and never matches next to a letter like "Ł".
-  return [...needles].map(n => new RegExp(`(?<![\\p{L}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu'));
+  return [...needles].map(n => new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{M}\\p{N}])`, 'iu'));
 }
 
 // ── Scoring ─────────────────────────────────────────────────────────────────
@@ -225,7 +229,8 @@ export function assessLocation(location, needles) {
   // Both tests: a profile location of "Remote" is a needle too.
   const place = label.replace(NOT_REMOTE_RE, ' ');
   if (REMOTE_RE.test(place)) return { status: 'fit', label };
-  if (needles.some(re => re.test(place))) return { status: 'fit', label };
+  const foldedPlace = foldPlaceName(place.toLowerCase());
+  if (needles.some(re => re.test(foldedPlace))) return { status: 'fit', label };
   return { status: 'mismatch', label };
 }
 
