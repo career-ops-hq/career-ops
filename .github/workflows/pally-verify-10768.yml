@@ -1,0 +1,15 @@
+name: pally-verify-10768
+on:
+  push:
+    branches: [fix/10740-web-dealbreaker-skip]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --check reserve-report-num.mjs
+      - run: npm install --no-save --ignore-scripts js-yaml dotenv
+      - run: node --test tests/evaluator-persistence.test.mjs tests/batch-gemini-summary-identity.test.mjs
