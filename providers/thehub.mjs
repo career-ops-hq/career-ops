@@ -33,6 +33,7 @@ import { resolvePageBound } from './_page-bound.mjs';
 
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const FEED_BASE = 'https://thehub.io/api/v2/jobsandfeatured';
@@ -74,13 +75,16 @@ export function parseThehubConfig(entry) {
  *               "The Hub".
  *   - location: `location.address`, else assembled from `location.locality` /
  *               `location.country`; "Remote" is appended when `isRemote` is true.
+ *   - workplaceType: `'remote'` when `isRemote` is true; otherwise unset, so a
+ *               posting the feed does not mark remote stays unknown to
+ *               workplace_filter (the feed carries no hybrid/on-site signal).
  *   - externalId: `id`, the feed's own posting id. Every returned row has a
  *               usable id (rows without one are dropped above), so it is
  *               always set here.
  *
  * @param {any} j
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, externalId?: string } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote', externalId?: string } | null}
  */
 export function normalizeHubJob(j, fallbackCompany) {
   if (!j || typeof j !== 'object') return null;
@@ -112,7 +116,14 @@ export function normalizeHubJob(j, fallbackCompany) {
   const location = [base, j.isRemote === true ? 'Remote' : ''].filter(Boolean).join(', ');
 
   const externalId = coerceId(j.id);
-  return { title, url, company, location, ...(externalId ? { externalId } : {}) };
+  return {
+    title,
+    url,
+    company,
+    location,
+    ...workplaceField(j.isRemote === true ? 'remote' : undefined),
+    ...(externalId ? { externalId } : {}),
+  };
 }
 
 /**
