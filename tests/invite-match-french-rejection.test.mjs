@@ -14,6 +14,7 @@ test('a French rejection is a strong rejection', () => {
     'Malheureusement, nous ne donnerons pas suite à votre candidature.',
     'Nous avons décidé de poursuivre avec d’autres candidats.',
     "Nous n'avons pas retenu votre candidature.",
+    "Nous n'avons pas encore finalisé le recrutement, mais nous ne pouvons pas vous adresser une proposition d'embauche.",
     "À cette date, votre profil n'a pas été retenu.",
     'Nous ne sommes pas en mesure de vous adresser une proposition d’embauche.',
   ]) {
@@ -41,6 +42,8 @@ test('a receipt, a condition or an invitation is no rejection', () => {
     'Nous ne manquerons pas de donner suite à votre candidature.',
     'Nous avons le plaisir de vous inviter à un entretien.',
     "Nous ne pouvons pas encore vous adresser une proposition d'embauche. Votre dossier est en cours d'étude.",
+    "Nous ne pouvons pas, pour le moment, vous adresser une proposition d'embauche.",
+    "Pour l'instant, nous ne pouvons pas vous adresser une proposition d'embauche.",
     "Si nous ne pouvons pas vous adresser une proposition d'embauche, nous vous en informerons.",
   ]) assert.notEqual(classifyEmail(text).classification, 'rejection', text);
 });
@@ -57,6 +60,9 @@ test('the company is read after "candidature chez"', () => {
     ["Merci pour votre candidature chez Acme et pour l'intérêt porté.", 'Acme'],
     ['Votre candidature chez Acme que nous avons étudiée.', 'Acme'],
     ['Votre candidature chez Acme pour Tous n’a pas été retenue.', 'Acme pour Tous'],
+    ['Votre candidature chez Acme et les Fils n’a pas été retenue.', 'Acme et les Fils'],
+    ["Votre candidature chez Acme et l'Atelier n'a pas été retenue.", "Acme et l'Atelier"],
+    ['Votre candidature chez Acme et les échanges qui ont suivi.', 'Acme'],
     ['Votre candidature chez Dupont et Fils est en cours.', 'Dupont et Fils'],
   ]) assert.equal(extractCompany(text), company, text);
   for (const text of ['Votre candidature chez nous a été étudiée.', 'Votre candidature est en cours.']) assert.equal(extractCompany(text), null, text);
