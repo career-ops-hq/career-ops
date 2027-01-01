@@ -8,7 +8,6 @@ const row = (id, extra = {}) => ({
   hash: `HASH${id}`,
   position_name: `Engineer ${id}`,
   location_display: 'Limassol, Cyprus',
-  is_remote: null,
   ...extra,
 });
 const parse = (rows) => parseManatalResponse({ results: rows }, 'Acme', 'acme');
