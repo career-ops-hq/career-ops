@@ -5,7 +5,7 @@
 //
 // Pure and browser-safe so the schedule forms can import it.
 
-/** @typedef {{ positive: string[], negative: string[], negativeFull: string[], allow: string[], block: string[], blockHard: string[], alwaysAllow: string[] }} PortalsFilterDefaults */
+/** @typedef {{ positive: string[], negative: string[], negativeFull: string[], hasTitleFilterFull: boolean, allow: string[], block: string[], blockHard: string[], alwaysAllow: string[] }} PortalsFilterDefaults */
 
 /** @param {unknown} value */
 function wordList(value) {
@@ -32,6 +32,7 @@ export function portalsFilterDefaults(doc) {
     positive: wordList(title.positive),
     negative: wordList(title.negative),
     negativeFull: wordList(titleFull.negative),
+    hasTitleFilterFull: Boolean(root.title_filter_full),
     allow: wordList(location.allow),
     block: wordList(location.block),
     blockHard: wordList(location.block_hard),
@@ -62,7 +63,9 @@ export const PORTALS_DEFAULTS_FIELDS = Object.freeze([
 export function emptyListDefaults(filters, defaults, engine = "full") {
   if (!defaults) return [];
   const job = mapping(filters);
-  const negative = engine === "full" && defaults.negativeFull?.length ? defaults.negativeFull : defaults.negative ?? [];
+  // writeJobPortals() keeps an explicitly empty title_filter_full.negative as
+  // [], and only absent title_filter_full falls back to title_filter.negative.
+  const negative = engine === "full" && defaults.hasTitleFilterFull ? defaults.negativeFull ?? [] : defaults.negative ?? [];
   return PORTALS_DEFAULTS_FIELDS
     .map(({ field, label }) => ({
       field,

@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import type { ExploreFilters } from "@/lib/explore";
 import { emptyListDefaults } from "@/lib/portals-filter-defaults.mjs";
 import { PORTALS_DEFAULTS_LABEL, PORTALS_FILE_LINK } from "@/lib/schedule-label.mjs";
@@ -8,6 +9,7 @@ export type PortalsFilterValues = {
   positive: string[];
   negative: string[];
   negativeFull: string[];
+  hasTitleFilterFull: boolean;
   allow: string[];
   block: string[];
   blockHard: string[];
@@ -15,6 +17,35 @@ export type PortalsFilterValues = {
 };
 
 type DefaultRow = { field: string; label: string; values: string[] };
+
+export function usePortalsFilterDefaults(isOpen: boolean) {
+  const [defaults, setDefaults] = useState<PortalsFilterValues | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setDefaults(null);
+    setError("");
+    if (!isOpen) return;
+    let cancelled = false;
+    fetch("/api/portals/filters")
+      .then(async (response) => {
+        const data = (await response.json().catch(() => null)) as { values?: PortalsFilterValues; error?: string } | null;
+        if (!response.ok || !data?.values) throw new Error(data?.error || "could not read portals.yml");
+        return data.values;
+      })
+      .then((values) => {
+        if (!cancelled) setDefaults(values);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error && err.message ? err.message : "could not read portals.yml");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  return { defaults, error };
+}
 
 /**
  * The lists the schedule form leaves empty, with the read-only portals.yml

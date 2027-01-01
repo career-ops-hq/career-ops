@@ -30,6 +30,7 @@ const EMPTY_DEFAULTS = {
   positive: [],
   negative: [],
   negativeFull: [],
+  hasTitleFilterFull: false,
   allow: [],
   block: [],
   blockHard: [],
@@ -41,6 +42,7 @@ test("portalsFilterDefaults reads each filter list portals.yml holds", () => {
     positive: ["Engineer", "Developer"],
     negative: ["Intern"],
     negativeFull: [],
+    hasTitleFilterFull: false,
     allow: ["Remote", "Toronto"],
     block: ["India"],
     blockHard: ["USA"],
@@ -121,6 +123,56 @@ test("the shipped portals.example.yml has lists the form would show", () => {
 // Parity with the runner (web/AGENTS.md rule 1): the lists the form shows are
 // the lists writeJobPortals() really falls back to for a job that leaves its
 // filters empty, for both engines.
+test("an explicit empty title_filter_full.negative stays empty", () => {
+  const defaults = portalsFilterDefaults({
+    title_filter: { positive: ["Engineer"], negative: ["Intern"] },
+    title_filter_full: { negative: [] },
+  });
+  assert.equal(defaults.hasTitleFilterFull, true);
+  const full = emptyListDefaults({ negative: [] }, defaults, "full").find((row) => row.field === "negative");
+  assert.equal(full, undefined);
+  const portals = emptyListDefaults({ negative: [] }, defaults, "portals").find((row) => row.field === "negative");
+  assert.deepEqual(portals.values, ["Intern"]);
+});
+
+test("parity: an explicit empty title_filter_full.negative stays empty in the overlay too", () => {
+  const root = mkdtempSync(join(tmpdir(), "portals-filter-defaults-empty-"));
+  try {
+    writeFileSync(join(root, "portals.yml"), yaml.dump({
+      title_filter: { positive: ["Engineer"], negative: ["Intern"] },
+      title_filter_full: { negative: [] },
+    }));
+    const defaults = portalsFilterDefaults(yaml.load(readFileSync(join(root, "portals.yml"), "utf8")));
+    const file = writeJobPortals(root, { id: randomUUID(), engine: "full", filters: { positive: [] } });
+    const overlay = yaml.load(readFileSync(file, "utf8"));
+    rmSync(file, { force: true });
+    const shown = emptyListDefaults({ positive: [], negative: [] }, defaults, "full").find((row) => row.field === "negative");
+    assert.deepEqual(overlay.title_filter_full.negative, []);
+    assert.equal(shown, undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("writeJobPortals() reads the CAREER_OPS_PORTALS override like the filters route", () => {
+  const root = mkdtempSync(join(tmpdir(), "portals-filter-override-"));
+  const previous = process.env.CAREER_OPS_PORTALS;
+  try {
+    const override = join(root, "override.yml");
+    writeFileSync(join(root, "portals.yml"), yaml.dump({ title_filter: { positive: ["RootRole"], negative: [] } }));
+    writeFileSync(override, yaml.dump({ title_filter: { positive: ["OverrideRole"], negative: [] } }));
+    process.env.CAREER_OPS_PORTALS = override;
+    const file = writeJobPortals(root, { id: randomUUID(), engine: "full", filters: { positive: [] } });
+    const overlay = yaml.load(readFileSync(file, "utf8"));
+    rmSync(file, { force: true });
+    assert.deepEqual(overlay.title_filter.positive, ["OverrideRole"]);
+  } finally {
+    if (previous === undefined) delete process.env.CAREER_OPS_PORTALS;
+    else process.env.CAREER_OPS_PORTALS = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the values shown match the lists writeJobPortals() falls back to", () => {
   const root = mkdtempSync(join(tmpdir(), "portals-filter-defaults-"));
   try {
