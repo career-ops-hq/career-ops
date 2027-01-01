@@ -44,7 +44,10 @@ export function sanitizeAtsText(text) {
 // normalizeAtsBullet produced before adding ours.
 function atsBullet(value) {
   const unmarked = value.replace(/^\s*[\u2022\u2023\u25B6\u25C6\u25CA\u25E6\u25AA\u25AB][\uFE0E\uFE0F]?\s*/, '');
-  return sanitizeAtsText(unmarked).replace(/^-\s+/, '');
+  const sanitized = sanitizeAtsText(unmarked);
+  // Skip the hyphen strip when a glyph was removed so a content dash survives
+  // ("• - 5% churn" -> "- - 5% churn").
+  return unmarked === value ? sanitized.replace(/^-\s+/, '') : sanitized;
 }
 
 // A job date line. Year-first ("2020-2024"), a month and a year

@@ -17,6 +17,14 @@ test('bullets that already carry a bullet glyph are not double-marked', () => {
     experience: [{ role: 'Engineer', company: 'Acme', bullets: ['•Led migration', '-5% churn'] }],
   });
   assert.ok(unspaced.includes('- Led migration\n- -5% churn'), unspaced);
+
+  const contentDash = formatAtsText({
+    name: 'Jane Doe',
+    experience: [{ role: 'Engineer', company: 'Acme', bullets: ['• - 5% churn'] }],
+    projects: [{ name: 'Tool', bullets: ['• - 5% churn'] }],
+  });
+  assert.ok(contentDash.includes('Engineer at Acme\n- - 5% churn'), contentDash);
+  assert.ok(contentDash.includes('Tool\n- - 5% churn'), contentDash);
 });
 
 test('sanitizeAtsText keeps a joiner outside emoji and strips emoji ZWJ sequences', () => {
