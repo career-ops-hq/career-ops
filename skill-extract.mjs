@@ -390,7 +390,7 @@ const AMBIGUOUS_SKILL_PHRASES = [
 const AMBIGUOUS_SKILL_OPENER = new RegExp(
   String.raw`${SENTENCE_START}(Rails|Swift|Rust|Scala|Spark|Spring|React)(?!\w)`, 'gm'
 );
-const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|for|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|expertise|knowledge|framework|frameworks|skills?|runtime|toolchain|compiler|library|libraries|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine|hooks?|components?|states?|props|contexts?|jobs?|clusters?|streams?|dataframes?|pipelines?|modules?|plugins?|extensions?|packages?|tools?|queries|query|templates?|functions?|classes?|scripts?|projects?|deployments?|containers?|endpoints?|models?|agents?|workflows?|integrations?|implementations?|configurations?|config|setups?|patterns?|concepts?|fundamentals?|basics?|internals?|sdks?|cli|tests?|testing|dashboards?|interfaces?|systems?|platforms?|architectures?|solutions?|ios|macos|watchos|tvos|swiftui|uikit)\b/i;
+const AMBIGUOUS_SKILL_QUALIFIER = /^(?:is|are|for|language|programming|developer|developers|engineer|engineers|development|application|applications|app|apps|experience|expertise|knowledge|framework|frameworks|skills?|runtime|toolchain|compiler|library|libraries|code|coding|ui|boot|native|js|api|apis|services?|web|backend|frontend|full-stack|stack|version|versions|ecosystem|engine|hooks?|components?|states?|props|contexts?|jobs?|clusters?|streams?|dataframes?|pipelines?|modules?|plugins?|extensions?|packages?|tools?|queries|query|templates?|functions?|classes?|scripts?|projects?|deployments?|containers?|endpoints?|models?|agents?|workflows?|integrations?|implementations?|configurations?|config|setups?|patterns?|concepts?|fundamentals?|basics?|internals?|sdks?|cli|tests?|testing|dashboards?|interfaces?|systems?|platforms?|architectures?|solutions?|ios|macos|watchos|tvos|swiftui|uikit|(?:server|client)[ -]side(?:[ \t]+rendering)?|dependency(?:[ \t]+injection)?)\b/i;
 
 // A list or annotation delimiter after optional spaces still introduces the
 // skill's context ("- React (required)", "- React – 3+ years"); a spaced dash
@@ -455,8 +455,7 @@ function isProseAmbiguousOpener(text, wordEnd) {
     const context = /^[ \t]+(\S+)/.exec(rest);
     if (!context) return true;
     if (/^[A-Z]/.test(context[1]) || isKnownSkillWord(context[1])) return false;
-    const contextWord = context[1].toLowerCase().replace(/[^\p{L}\p{N}-]+$/u, '');
-    return !AMBIGUOUS_SKILL_QUALIFIER.test(contextWord);
+    return !AMBIGUOUS_SKILL_QUALIFIER.test(rest.trimStart());
   }
   return !AMBIGUOUS_SKILL_QUALIFIER.test(word);
 }

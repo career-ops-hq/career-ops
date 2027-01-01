@@ -117,6 +117,30 @@ test('with needs technical context to count as a skill qualifier', () => {
   assert.ok(extractSkills('- React with node.js').has('React'));
 });
 
+test('with recognizes multiword technical phrases but not empathy or care', () => {
+  const cases = [
+    ['- React with server-side rendering', 'React'],
+    ['React with server-side rendering', 'React'],
+    ['- React with server side rendering', 'React'],
+    ['- React with client-side rendering', 'React'],
+    ['- Spring with dependency injection', 'Spring'],
+    ['Spring with dependency injection', 'Spring'],
+    ['- Spring with dependency injection and testing', 'Spring'],
+  ];
+  for (const [text, skill] of cases) assert.ok(extractSkills(text).has(skill), `${skill} in "${text}"`);
+  for (const text of [
+    '- React with empathy to customer concerns',
+    '- React with care and attention',
+    '- Spring with care and attention',
+    '- React with strong communication skills',
+  ]) {
+    assert.deepEqual([...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill)), [], text);
+  }
+  const result = classifySkillGaps(['React'], '# Skills\n- React with server-side rendering');
+  assert.deepEqual(result.existing, ['React']);
+  assert.deepEqual(result.gap, []);
+});
+
 test('spaced list or annotation delimiters after a bullet-opening skill keep the skill', () => {
   const cases = [
     ['- React (required)', 'React'],
