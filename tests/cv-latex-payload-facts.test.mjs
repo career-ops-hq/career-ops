@@ -95,11 +95,20 @@ test('explicit factual waivers retain their existing meaning', t => {
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.report.factCheck.verdict, 'pass');
 });
-test('unrendered certification/summary payload keys do not create findings', t => {
-  const result = build(t, { certifications: [{ title: 'Invented Credential' }], summary: 'Invented 999 users.' });
+test('unrendered certification payload keys do not create findings', t => {
+  const result = build(t, { certifications: [{ title: 'Invented Credential' }] });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.report.factCheck.verdict, 'pass');
   assert.equal(readFileSync(result.output, 'utf8').includes('Invented'), false);
+});
+// summary is a rendered key now: the LaTeX layout carries a Professional
+// Summary block, so the text lands in the .tex. The structured gate binds
+// records (employers, dates, degrees, awards), not free prose.
+test('a summary payload key renders into the .tex', t => {
+  const result = build(t, { summary: 'Platform engineer.' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.report.factCheck.verdict, 'pass');
+  assert.ok(readFileSync(result.output, 'utf8').includes('Platform engineer.'));
 });
 test('missing cv.md follows the existing compiler skip convention', t => {
   const result = build(t, {}, { source: null });
@@ -107,11 +116,46 @@ test('missing cv.md follows the existing compiler skip convention', t => {
   assert.equal(result.report.factCheck.verdict, 'skipped');
   assert.match(result.report.factCheck.reason, /no cv.md/);
 });
-test('custom template semantics are explicitly unverified by the structured gate', t => {
-  const result = build(t, job({ dates: '2016 – 2024' }), { custom: true });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.report.factCheck.verdict, 'skipped');
-  assert.match(result.report.factCheck.reason, /bundled LaTeX templates only/);
+test('a bundled summary is projected into the structured fact gate', t => {
+  const result = build(t, { summary: 'A prohibited phrase here.' }, { config: { forbidden_phrases: ['prohibited phrase'] } });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(result.report.factCheck.verdict, 'block');
+  assert.match(result.report.factCheck.reason, /forbidden phrases found: prohibited phrase/);
+  assert.equal(existsSync(result.output), false);
+});
+test('a portfolio label is projected only when its link renders', t => {
+  const template = '{{PORTFOLIO_BLOCK}}';
+  assert.equal(latexPayloadFactHtml({ ...TRUE, portfolio: { display: 'Prohibited phrase' } }, template), '');
+  assert.match(latexPayloadFactHtml({ ...TRUE, portfolio: { display: 'Prohibited phrase', url: 'https://example.com' } }, template), /Prohibited phrase/);
+});
+test('a portfolio destination is projected into the fact gate', t => {
+  const html = latexPayloadFactHtml({ ...TRUE, portfolio: { display: 'Site', url: 'https://example.com/prohibited-phrase' } }, '{{PORTFOLIO_BLOCK}}');
+  assert.match(html, /prohibited-phrase/);
+  assert.equal(latexPayloadFactHtml({ ...TRUE, portfolio: { display: 'Site' } }, '{{PORTFOLIO_BLOCK}}'), '');
+});
+test('a numeric summary is projected like the builder renders it', t => {
+  assert.match(latexPayloadFactHtml({ ...TRUE, summary: 2026 }, '{{SUMMARY}}'), /2026/);
+  assert.equal(latexPayloadFactHtml({ ...TRUE, summary: 0 }, '{{SUMMARY}}'), '');
+});
+test('a custom template rendered text is checked before the .tex is written', t => {
+  const root = mkdtempSync(join(tmpdir(), 'latex-payload-facts-custom-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'cv.md'), CV);
+  mkdirSync(join(root, 'config'));
+  writeFileSync(join(root, 'config', 'cv-facts.json'), JSON.stringify({ forbidden_phrases: ['prohibited phrase'] }));
+  mkdirSync(join(root, 'data', 'templates'), { recursive: true });
+  writeFileSync(join(root, 'data', 'templates', 'cv-template.custom.tex'),
+    '\\documentclass{article}\n\\newcommand{\\unused}{\\begin{document}Nothing forbidden here\\end{document}}\n\\begin{document}\n{{NAME}}\n{{SUMMARY}}\n\\end{document}\n');
+  const input = join(root, 'input.json'), output = join(root, 'cv.tex');
+  writeFileSync(input, JSON.stringify({ ...TRUE, summary: 'A prohibited phrase here.' }));
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../build-cv-latex.mjs', import.meta.url)), input, output, '--template=custom'], {
+    encoding: 'utf8', env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: join(root, 'config', 'profile.yml') },
+  });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  const report = result.stdout.trim() ? JSON.parse(result.stdout) : null;
+  assert.equal(report.factCheck.verdict, 'block');
+  assert.match(report.factCheck.reason, /forbidden phrases found: prohibited phrase/);
+  assert.equal(existsSync(output), false);
 });
 test('projection cannot invent fields from HTML-looking bullet text or absent slots', () => {
   const html = latexPayloadFactHtml({ ...TRUE, ...job({ bullets: ['</div><div class="job-company">Globex</div>'] }) }, '{{EXPERIENCE}}');

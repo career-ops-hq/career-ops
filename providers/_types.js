@@ -108,9 +108,11 @@
  *                               `department` is.
  * @property {number} [postedAt] Epoch ms when the posting was published.
  *                               Omitted when the source doesn't expose a
- *                               usable date. scan.mjs ignores it; consumers
- *                               like scan-ats-full.mjs use it for recency
- *                               filtering.
+ *                               usable date. The scanners store its UTC day and
+ *                               use it for recency filtering, so where the
+ *                               source gives a day and no time, it has to fall
+ *                               on that day in UTC (`postedDateMs` in
+ *                               `_posted-date.mjs`).
  * @property {number} [minAgeDays] A lower bound on the posting's age in days,
  *                               set only when postedAt is absent but the
  *                               source states one (Workday "Posted 30+ Days

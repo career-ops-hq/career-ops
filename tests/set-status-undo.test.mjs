@@ -100,6 +100,58 @@ test('undo refuses when the tracker no longer matches the last logged change', (
   } finally { s.cleanup(); }
 });
 
+test('undo finishes one that was stopped before it logged the retraction', () => {
+  // The state a kill between the two writes leaves: status back, change still logged.
+  const s = sandbox('Evaluated', '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n');
+  try {
+    const r = s.run('--row', '7', '--undo');
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.match(r.stdout, /undid Evaluated → Applied \(status was already Evaluated\)/);
+    assert.equal(s.status7(), 'Evaluated');
+    assert.deepEqual(s.timeline(), []);
+    const again = s.run('--row', '7', '--undo', '--json');
+    assert.equal(again.status, 2, describeSpawn(again));
+    assert.equal(JSON.parse(again.stdout).code, 'nothing-to-undo');
+  } finally { s.cleanup(); }
+});
+
+test('undo of a row already back still checks the reviewed status', () => {
+  const s = sandbox('Evaluated', '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n');
+  try {
+    const before = s.log();
+    const r = s.run('--row', '7', '--undo', '--expect-status', 'Interview', '--json');
+    assert.equal(r.status, 3, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).code, 'status-changed');
+    assert.equal(s.log(), before);
+  } finally { s.cleanup(); }
+});
+
+test('undo of a row already back keeps a date in its Status cell', () => {
+  const s = sandbox('Evaluated 2026-02-01', '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n');
+  try {
+    const r = s.run('--row', '7', '--undo', '--json');
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(s.status7(), 'Evaluated 2026-02-01');
+    assert.deepEqual(s.timeline(), []);
+  } finally { s.cleanup(); }
+});
+
+test('undo of a row already back is refused when another row has its number', () => {
+  const s = sandbox('Evaluated', '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n');
+  try {
+    const tracker = join(s.dir, 'data', 'applications.md');
+    writeFileSync(tracker, `${readFileSync(tracker, 'utf-8')}| 7 | 2026-02-02 | Example Co | Data Engineer | 4.1/5 | Applied | ❌ | | |\n`);
+    const before = s.log();
+    const r = s.run('Acme', '--undo', '--json');
+    assert.equal(r.status, 3, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).code, 'undo-stale');
+    assert.equal(s.log(), before);
+    // The row that shows the logged status can still take it back.
+    const other = s.run('Example Co', '--undo', '--json');
+    assert.equal(other.status, 0, describeSpawn(other));
+  } finally { s.cleanup(); }
+});
+
 test('undo with no logged change fails without writing', () => {
   const s = sandbox('Applied');
   try {

@@ -37,6 +37,14 @@ func TestDeriveNoteFields(t *testing.T) {
 			workMode: "Remote",
 		},
 		{
+			name: "work from home label with extra spaces is remote, not on-site",
+			app: model.CareerApplication{
+				Notes: "Applied via Workday; Location: Work  from  Home, United States",
+			},
+			location: "Work From Home, United States",
+			workMode: "Remote",
+		},
+		{
 			name: "WFH next to a city is remote, not on-site",
 			app: model.CareerApplication{
 				Notes: "WFH, Austin, TX",

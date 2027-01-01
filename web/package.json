@@ -19,10 +19,10 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "js-yaml": "^5.6.0",
-    "lucide-react": "^1.89.0",
-    "next": "16.5.1",
+    "lucide-react": "^1.94.0",
+    "next": "16.5.3",
     "pdfjs-dist": "^6.5.438",
-    "playwright-core": "^1.66.0",
+    "playwright-core": "^1.66.1",
     "react": "^19.2.5",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.0.0",
@@ -31,12 +31,12 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "postcss": "^8.5.34",
+    "postcss": "^8.5.35",
     "tailwindcss": "^4.3.5",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "overrides": {
     "postcss": "$postcss"

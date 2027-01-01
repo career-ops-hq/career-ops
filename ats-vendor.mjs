@@ -83,6 +83,10 @@ export const ATS_HOST_PATTERNS = [
     test: (h) => /^[a-z0-9][a-z0-9-]*\.intervieweb\.it$/.test(h) && h !== 'inrecruiting.intervieweb.it' && h !== 'www.intervieweb.it',
   },
   { id: 'paycom', test: (h) => h === 'www.paycomonline.net' },
+  {
+    id: 'peopleforce',
+    test: (h) => /^[a-z0-9][a-z0-9-]*\.peopleforce\.io$/.test(h) && h !== 'app.peopleforce.io',
+  },
   { id: 'velorahr', test: (h) => /^[a-z0-9][a-z0-9-]*\.career\.velorahr\.com$/.test(h) },
   {
     id: 'zoho-recruit',

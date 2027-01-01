@@ -87,11 +87,11 @@ if (parsed.rawCount === 7 && parsed.total === 7 && parsed.jobs.length === 2) pas
 else fail(`parseClearCompanyPage() counts wrong: ${JSON.stringify({ raw: parsed.rawCount, total: parsed.total, n: parsed.jobs.length })}`);
 if (
   j1?.title === 'Engineer 1' && j1.url === row(1).applyLink && j1.company === 'Acme' &&
-  j1.location === 'Springfield, IL' && j1.postedAt === Date.parse('2026-10-02T00:00:00') &&
+  j1.location === 'Springfield, IL' && new Date(j1.postedAt).toISOString().startsWith('2026-10-02') &&
   j1.requisitionId === 'REQ-1' && j1.description === 'Build things & ship'
 ) pass('parseClearCompanyPage() maps title/applyLink/location/postedDate/userDefinedId/description');
 else fail(`parseClearCompanyPage() row 1 wrong: ${JSON.stringify(j1)}`);
-if (j2 && !('requisitionId' in j2) && j2.postedAt === Date.parse('2026-10-01T00:00:00') && j2.location === 'Springfield, IL, US') {
+if (j2 && !('requisitionId' in j2) && new Date(j2.postedAt).toISOString().startsWith('2026-10-01') && j2.location === 'Springfield, IL, US') {
   pass('parseClearCompanyPage() falls back to openDate and locations[], omits a null requisition id');
 } else fail(`parseClearCompanyPage() row 2 wrong: ${JSON.stringify(j2)}`);
 if (jobLocation({ locations: [{ country: 'US', isRemote: true }] }) === 'Remote (US)' && jobLocation({}) === '') pass('jobLocation() marks a remote location and tolerates none');

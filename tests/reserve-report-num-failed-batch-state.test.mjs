@@ -6,11 +6,18 @@
 // scripts must agree: a number batch-state marks "failed" is not available.
 
 import { strict as assert } from 'assert';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+import { spawnSync } from 'child_process';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { reserveReportNumbers, releaseReportNumbers } from '../reserve-report-num.mjs';
-import { pass, fail } from './helpers.mjs';
+import { ROOT, pass, fail } from './helpers.mjs';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
+
+// The allocator and the merge both read these, and each fixture is its own root.
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith('CAREER_OPS_')) delete process.env[key];
+}
 
 async function reserveIn(dir) {
   // Pass the fixture path explicitly so a CAREER_OPS_BATCH_STATE set in the
@@ -117,3 +124,96 @@ async function reserveIn(dir) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// An unfinished offer keeps its number once its sentinel is gone: the runner
+// starts it again by moving every report and tracker row under that number to
+// batch/logs/quarantine, whoever wrote them. A finished one is never started
+// again, so its row alone holds nothing.
+for (const [status, expected] of [
+  ['processing', '002'],
+  ['rate_limited', '002'],
+  ['paused_rate_limit', '002'],
+  ['completed', '001'],
+]) {
+  const dir = mkdtempSync(join(tmpdir(), 'rrn-unfinished-'));
+  try {
+    mkdirSync(join(dir, 'batch'), { recursive: true });
+    writeFileSync(
+      join(dir, 'batch/batch-state.tsv'),
+      'id\turl\tstatus\tstarted\tcompleted\treport_num\tscore\terror\tretries\n'
+      + `job-1\thttps://example.com/job\t${status}\t2026-09-01T00:00:00Z\t\t001\t\t-\t0\n`
+    );
+
+    const got = await reserveIn(dir);
+    assert.equal(got, expected);
+    pass(`reserve next to a batch-state "${status}" row holding 001 → ${got}`);
+  } catch (err) {
+    fail(`reserve-report-num "${status}" batch-state test: ${err.message.split('\n')[0]}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A dealbreaker skip writes a SKIP tracker row and no report, so once its
+// sentinel is collected as stale only that waiting row says the number is in
+// use. The hold ends when the merge takes the row: the tracker row holds the
+// number then, or nothing does because the skip folded into an existing row.
+const SKIP_URL = 'https://example.com/job';
+const SKIP_ROW = 'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl\n'
+  + `002\t2026-09-01\tFabrikam\tProduct Designer\tSKIP\tN/A\t❌\t-\tDealbreaker: "No on-site" vs "On site"\t${SKIP_URL}\n`;
+
+function skippedOfferIn(dir, { id = 'job-1' } = {}) {
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  mkdirSync(join(dir, 'batch', 'tracker-additions'), { recursive: true });
+  writeFileSync(
+    join(dir, 'data/applications.md'),
+    '# Applications Tracker\n\n'
+    + '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n'
+    + '|---|---|---|---|---|---|---|---|---|---|\n'
+    + `| 1 | 2026-08-01 | Fabrikam | Product Designer | 4.0/5 | Evaluated | ❌ | - | - | ${SKIP_URL} |\n`
+  );
+  writeFileSync(
+    join(dir, 'batch/batch-state.tsv'),
+    'id\turl\tstatus\tstarted\tcompleted\treport_num\tscore\terror\tretries\n'
+    + `${id}\t${SKIP_URL}\tskipped\t2026-09-01T00:00:00Z\t2026-09-01T00:05:00Z\t002\t-\tdealbreaker: "No on-site"\t0\n`
+  );
+}
+
+async function checkSkip(name, fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'rrn-skipped-'));
+  try {
+    await fn(dir);
+    pass(name);
+  } catch (err) {
+    fail(`${name}: ${err.message.split('\n')[0]}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+await checkSkip('reserve skips a skipped offer\'s number until the merge takes its row', async (dir) => {
+  skippedOfferIn(dir);
+  const waiting = join(dir, 'batch', 'tracker-additions', 'job-1.tsv');
+  writeFileSync(waiting, SKIP_ROW);
+  assert.equal(await reserveIn(dir), '003', 'the row still waits');
+
+  // The real merge, so the hold and the merge agree on where a row waits.
+  const env = { ...process.env, CAREER_OPS_ROOT: dir };
+  const merge = spawnSync(process.execPath, [join(ROOT, 'merge-tracker.mjs')], { cwd: dir, encoding: 'utf8', env });
+  assert.equal(merge.status, 0, describeSpawn(merge));
+  assert.equal(existsSync(waiting), false, 'the merge took the row');
+  assert.equal(await reserveIn(dir), '002', 'the skip folded into row 1, so nothing uses its number');
+});
+
+await checkSkip('reserve ignores a skipped offer that has no waiting row', async (dir) => {
+  skippedOfferIn(dir);
+  writeFileSync(join(dir, 'batch', 'tracker-additions', 'job-2.tsv'), SKIP_ROW);
+  assert.equal(await reserveIn(dir), '002');
+});
+
+// A NUL makes the lookup throw on every platform, standing in for a folder
+// that cannot be read.
+await checkSkip('reserve keeps a skipped offer\'s number when its row cannot be looked up', async (dir) => {
+  skippedOfferIn(dir, { id: 'job\0-1' });
+  assert.equal(await reserveIn(dir), '003');
+});

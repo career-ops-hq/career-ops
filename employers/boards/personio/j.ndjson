@@ -1,5 +1,6 @@
 {"ats":"personio","board":"ja-solar","careers_url":"https://ja-solar.jobs.personio.de","name":"JA Solar GmbH","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.7","added":"2026-11-22"}
 {"ats":"personio","board":"jaai","careers_url":"https://jaai.jobs.personio.de","name":"JUST ADD AI GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
+{"ats":"personio","board":"jacks-beauty-gmbh","careers_url":"https://jacks-beauty-gmbh.jobs.personio.de","name":"JACKS beauty line","source":"web-index:commoncrawl@2026-12-23","contribution":"2026-12-27-santifer.6","added":"2026-12-27"}
 {"ats":"personio","board":"jacob-elektronik","careers_url":"https://jacob-elektronik.jobs.personio.de","name":"JACOB Elektronik GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"jam-software-gmbh","careers_url":"https://jam-software-gmbh.jobs.personio.de","name":"JAM Software GmbH","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"jambit-gmbh","careers_url":"https://jambit-gmbh.jobs.personio.de","name":"jambit GmbH","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.7","added":"2026-11-22"}
@@ -27,6 +28,7 @@
 {"ats":"personio","board":"joinpolitics","careers_url":"https://joinpolitics.jobs.personio.de","name":"JoinPolitics","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"jom-group","careers_url":"https://jom-group.jobs.personio.de","name":"JOM Group","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"jonasundderwolf","careers_url":"https://jonasundderwolf.jobs.personio.de","name":"Jonas und der Wolf GmbH","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.7","added":"2026-11-22"}
+{"ats":"personio","board":"jordi-ag","careers_url":"https://jordi-ag.jobs.personio.de","name":"Jordi AG","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"personio","board":"joviva","careers_url":"https://joviva.jobs.personio.de","name":"joviva.de (Sani Future GmbH & Co. KG)","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"jpm","careers_url":"https://jpm.jobs.personio.de","name":"JPM Unternehmensgruppe","source":"ats-directory","contribution":"2026-12-14-santifer.96","added":"2026-12-14"}
 {"ats":"personio","region":"com","board":"jpm","careers_url":"https://jpm.jobs.personio.com","name":"JPM Unternehmensgruppe","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20","retired":true,"retired_reason":"duplicate"}

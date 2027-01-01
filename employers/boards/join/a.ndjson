@@ -17,6 +17,7 @@
 {"ats":"join","board":"abat","careers_url":"https://join.com/companies/abat","name":"abat AG","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"abbruch-otto","careers_url":"https://join.com/companies/abbruch-otto","name":"Werner Otto GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"abc-extrusionstechnik","careers_url":"https://join.com/companies/abc-extrusionstechnik","name":"ABC Kunststoff- und Extrusionstechnik GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.78","added":"2026-11-24"}
+{"ats":"join","board":"abele-metallwarende","careers_url":"https://join.com/companies/abele-metallwarende","name":"Abele Metallwaren GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"abex-berlin","careers_url":"https://join.com/companies/abex-berlin","name":"ABEX Stahlbau-Rohrbiegen-Stadtmöbel GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"abfluss-as-allianz","careers_url":"https://join.com/companies/abfluss-as-allianz","name":"Abfluss-AS-Allianz Holding GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.78","added":"2026-11-24"}
 {"ats":"join","board":"abflusstechnik-krausgrill","careers_url":"https://join.com/companies/abflusstechnik-krausgrill","name":"Abflusstechnik Krausgrill GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.13","added":"2026-11-20"}
@@ -32,6 +33,7 @@
 {"ats":"join","board":"accept-reisen","careers_url":"https://join.com/companies/accept-reisen","name":"Accept Reisen","source":"ats-directory","contribution":"2026-11-24-santifer.78","added":"2026-11-24"}
 {"ats":"join","board":"accessfulde","careers_url":"https://join.com/companies/accessfulde","name":"Accessful GmbH","source":"web-index:commoncrawl@2026-11-22","contribution":"2026-11-22-santifer.11","added":"2026-11-22"}
 {"ats":"join","board":"accor","careers_url":"https://join.com/companies/accor","name":"Sczygiel Hotelmanagement GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.80","added":"2026-11-24"}
+{"ats":"join","board":"accountable","careers_url":"https://join.com/companies/accountable","name":"Accountable","source":"public-inbox@2026-12-27","contribution":"2026-12-27-santifer.4","added":"2026-12-27"}
 {"ats":"join","board":"accountone","careers_url":"https://join.com/companies/accountone","name":"AccountOne GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.78","added":"2026-11-24"}
 {"ats":"join","board":"accountsb310de","careers_url":"https://join.com/companies/accountsb310de","name":"B310 Digital GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"accuridscom","careers_url":"https://join.com/companies/accuridscom","name":"Accurids GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.71","added":"2026-11-24"}
@@ -53,6 +55,7 @@
 {"ats":"join","board":"actaport","careers_url":"https://join.com/companies/actaport","name":"dokSAFE GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"acteno","careers_url":"https://join.com/companies/acteno","name":"acteno energy GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.71","added":"2026-11-24"}
 {"ats":"join","board":"actilingua","careers_url":"https://join.com/companies/actilingua","name":"ActiLingua Academy","source":"ats-directory","contribution":"2026-11-20-santifer.13","added":"2026-11-20"}
+{"ats":"join","board":"actimicom","careers_url":"https://join.com/companies/actimicom","name":"Actimi GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"active-nutrition-international","careers_url":"https://join.com/companies/active-nutrition-international","name":"Active Nutrition International GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.13","added":"2026-11-20"}
 {"ats":"join","board":"activetepde","careers_url":"https://join.com/companies/activetepde","name":"DORA Digitale Orthopädie Anwendungen GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.95","added":"2026-11-24"}
 {"ats":"join","board":"actus-tax","careers_url":"https://join.com/companies/actus-tax","name":"actus ag Steuerberatung","source":"ats-directory","contribution":"2026-11-24-santifer.95","added":"2026-11-24"}
@@ -131,9 +134,11 @@
 {"ats":"join","board":"agfmilano","careers_url":"https://join.com/companies/agfmilano","name":"Arti Grafiche Fimognari srl","source":"ats-directory","contribution":"2026-11-24-santifer.78","added":"2026-11-24"}
 {"ats":"join","board":"agha-schantlcom","careers_url":"https://join.com/companies/agha-schantlcom","name":"Agha-Schantl Speaking & Training GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.78","added":"2026-11-24"}
 {"ats":"join","board":"agicap","careers_url":"https://join.com/companies/agicap","name":"AGICAP Deutschland","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"ago","careers_url":"https://join.com/companies/ago","name":"AGO GmbH Energie + Anlagen","source":"prior-mit:kalil0321/ats-scrapers@3124192e4edf2f823d4c01a7c21639ff8944533d","contribution":"2026-12-27-santifer.2","added":"2026-12-27"}
 {"ats":"join","board":"agroterra","careers_url":"https://join.com/companies/agroterra","name":"Agroterraconsult AG","source":"ats-directory","contribution":"2026-11-24-santifer.78","added":"2026-11-24"}
 {"ats":"join","board":"ah-scholtalbers","careers_url":"https://join.com/companies/ah-scholtalbers","name":"Autohaus Scholtalbers GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.78","added":"2026-11-24"}
 {"ats":"join","board":"ah-trading","careers_url":"https://join.com/companies/ah-trading","name":"MB Outdoor GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"aha","careers_url":"https://join.com/companies/aha","name":"aha! Agentur für Handelsmarketing","source":"prior-mit:kalil0321/ats-scrapers@3124192e4edf2f823d4c01a7c21639ff8944533d","contribution":"2026-12-27-santifer.2","added":"2026-12-27"}
 {"ats":"join","board":"ahad-cleaning","careers_url":"https://join.com/companies/ahad-cleaning","name":"AHAD Cleaning Company GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.13","added":"2026-11-20"}
 {"ats":"join","board":"ahb-bremen","careers_url":"https://join.com/companies/ahb-bremen","name":"AHB Ambulanter Hauspflegeverbund Bremen GmbH & Co. KG","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"ahg-cars","careers_url":"https://join.com/companies/ahg-cars","name":"AHG Holding AG (ahg group)","source":"ats-directory","contribution":"2026-11-24-santifer.78","added":"2026-11-24"}
@@ -206,6 +211,7 @@
 {"ats":"join","board":"allintheboxde","careers_url":"https://join.com/companies/allintheboxde","name":"Allinthebox.de GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"allocator","careers_url":"https://join.com/companies/allocator","name":"Allocator One Group","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"alltagsengel-graetzde","careers_url":"https://join.com/companies/alltagsengel-graetzde","name":"Alltagsengel Celina Grätz","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
+{"ats":"join","board":"alltagsfreunde24de","careers_url":"https://join.com/companies/alltagsfreunde24de","name":"Breisgau Pflege GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"alltagsmutcom","careers_url":"https://join.com/companies/alltagsmutcom","name":"Alltagsmut UG","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"allunity","careers_url":"https://join.com/companies/allunity","name":"AllUnity GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"alma-immobilier","careers_url":"https://join.com/companies/alma-immobilier","name":"alma immobilier","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
@@ -216,6 +222,7 @@
 {"ats":"join","board":"alpen1com","careers_url":"https://join.com/companies/alpen1com","name":"Alquileres Peñiscola 1","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"alpenhotel-sonneck","careers_url":"https://join.com/companies/alpenhotel-sonneck","name":"Alpenhotel Sonneck Betriebs GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"alpha-energieausweis","careers_url":"https://join.com/companies/alpha-energieausweis","name":"ALPHA Software GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"alpha-laytronde","careers_url":"https://join.com/companies/alpha-laytronde","name":"ALPHA-LAYTRON GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"alphacrc","careers_url":"https://join.com/companies/alphacrc","name":"Alpha CRC Ltd.","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"alphapet","careers_url":"https://join.com/companies/alphapet","name":"Alphapet Ventures GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"alphatrail","careers_url":"https://join.com/companies/alphatrail","name":"Alphatrail GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
@@ -247,6 +254,7 @@
 {"ats":"join","board":"ambivalenz","careers_url":"https://join.com/companies/ambivalenz","name":"AMBIVALENZ","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"ambrosia-finefoodsde","careers_url":"https://join.com/companies/ambrosia-finefoodsde","name":"Ambrosia fine food, drinks & coffee GmbH & Co. KG","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"ambulant-betreutes-wohnen","careers_url":"https://join.com/companies/ambulant-betreutes-wohnen","name":"Ambulant Betreutes Wohnen Ostler GmbH & Co. KG","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"ambulantepneumologieonmicrosoftcom","careers_url":"https://join.com/companies/ambulantepneumologieonmicrosoftcom","name":"Ambulante Pneumologie mit Allergiezentrum","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"amcgroupcom","careers_url":"https://join.com/companies/amcgroupcom","name":"AMC Group","source":"web-index:commoncrawl@2026-11-22","contribution":"2026-11-22-santifer.11","added":"2026-11-22"}
 {"ats":"join","board":"amersports","careers_url":"https://join.com/companies/amersports","name":"Amer Sports","source":"ats-directory","contribution":"2026-11-24-santifer.80","added":"2026-11-24"}
 {"ats":"join","board":"ametras","careers_url":"https://join.com/companies/ametras","name":"AMETRAS informatik AG","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
@@ -258,6 +266,7 @@
 {"ats":"join","board":"ampere-dynamic","careers_url":"https://join.com/companies/ampere-dynamic","name":"Ampere Dynamic Schweiz GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"amperecloud1","careers_url":"https://join.com/companies/amperecloud1","name":"Amperecloud GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"amphenol-airlb","careers_url":"https://join.com/companies/amphenol-airlb","name":"Amphenol-Air LB GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
+{"ats":"join","board":"amphenol-aopcom","careers_url":"https://join.com/companies/amphenol-aopcom","name":"Amphenol AOP/FCI Deutschland GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"ams-gruppe","careers_url":"https://join.com/companies/ams-gruppe","name":"AMS Gruppe","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"amz-advertise","careers_url":"https://join.com/companies/amz-advertise","name":"AMZ Advertise GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"an-electrorecycling","careers_url":"https://join.com/companies/an-electrorecycling","name":"A&N Electrorecycling GmbH & Co. KG","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
@@ -273,6 +282,7 @@
 {"ats":"join","board":"andymen","careers_url":"https://join.com/companies/andymen","name":"Andymen Baugesellschaft GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"anest-iwata-europe","careers_url":"https://join.com/companies/anest-iwata-europe","name":"ANEST IWATA EUROPE GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"anevoch","careers_url":"https://join.com/companies/anevoch","name":"Anevo AG","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
+{"ats":"join","board":"angelgymcom","careers_url":"https://join.com/companies/angelgymcom","name":"Angelgym GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"animalalternativetechnologies","careers_url":"https://join.com/companies/animalalternativetechnologies","name":"Cellcraft","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"anio","careers_url":"https://join.com/companies/anio","name":"Anio","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"anivahealthcom","careers_url":"https://join.com/companies/anivahealthcom","name":"Aniva Health","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
@@ -290,6 +300,7 @@
 {"ats":"join","board":"antholzer","careers_url":"https://join.com/companies/antholzer","name":"ANTHOLZER GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"anthropos","careers_url":"https://join.com/companies/anthropos","name":"Anthropos","source":"ats-directory","contribution":"2026-11-24-santifer.60","added":"2026-11-24"}
 {"ats":"join","board":"antiboringcontent","careers_url":"https://join.com/companies/antiboringcontent","name":"Anti Boring Content Club GmbH","source":"web-index:commoncrawl@2026-11-22","contribution":"2026-11-22-santifer.11","added":"2026-11-22"}
+{"ats":"join","board":"anton-roboticscom","careers_url":"https://join.com/companies/anton-roboticscom","name":"Anton Robotics","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"anwaltsbuero-lehrter","careers_url":"https://join.com/companies/anwaltsbuero-lehrter","name":"Anwaltsbüro Lehrter","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"anytax","careers_url":"https://join.com/companies/anytax","name":"AnyTax","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"aobackoffice","careers_url":"https://join.com/companies/aobackoffice","name":"A&O Backoffice","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
@@ -297,6 +308,7 @@
 {"ats":"join","board":"ap-fachuebersetzungende","careers_url":"https://join.com/companies/ap-fachuebersetzungende","name":"AP Fachübersetzungen","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"ap-pm","careers_url":"https://join.com/companies/ap-pm","name":"AM.PM Europe GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"ap-systems","careers_url":"https://join.com/companies/ap-systems","name":"ap-systems GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"apartmentbarcelona","careers_url":"https://join.com/companies/apartmentbarcelona","name":"AB APARTMENT BARCELONA ( COME2BCN S.L)","source":"prior-mit:kalil0321/ats-scrapers@3124192e4edf2f823d4c01a7c21639ff8944533d","contribution":"2026-12-27-santifer.2","added":"2026-12-27"}
 {"ats":"join","board":"apd-schlauchtechnik","careers_url":"https://join.com/companies/apd-schlauchtechnik","name":"Ocono APD Schlauchtechnik GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"apex-crocom","careers_url":"https://join.com/companies/apex-crocom","name":"Apex CRO","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"apfelbaum-walbeck","careers_url":"https://join.com/companies/apfelbaum-walbeck","name":"Heilpädagogisch-Inklusionstherapeutische Praxis Apfelbaum - Petra Schumacher","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
@@ -334,6 +346,7 @@
 {"ats":"join","board":"arceclima","careers_url":"https://join.com/companies/arceclima","name":"Arce Clima","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"archenoah-brocki","careers_url":"https://join.com/companies/archenoah-brocki","name":"Arche Noah Brocki","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"archi-graphi","careers_url":"https://join.com/companies/archi-graphi","name":"Archi Graphi","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
+{"ats":"join","board":"architekt-ulpts","careers_url":"https://join.com/companies/architekt-ulpts","name":"ULPTS Architekten GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"architektur-fallegger","careers_url":"https://join.com/companies/architektur-fallegger","name":"Architektur Fallegger AG","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"architekturwerk","careers_url":"https://join.com/companies/architekturwerk","name":"Architekturwerk","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"architrave","careers_url":"https://join.com/companies/architrave","name":"Architrave GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
@@ -368,6 +381,7 @@
 {"ats":"join","board":"artscience-node","careers_url":"https://join.com/companies/artscience-node","name":"Art & Science Node Berlin (ASN)","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"arvana","careers_url":"https://join.com/companies/arvana","name":"Arvana","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"arxadacom","careers_url":"https://join.com/companies/arxadacom","name":"arxada","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
+{"ats":"join","board":"as-schneider","careers_url":"https://join.com/companies/as-schneider","name":"Armaturenfabrik Franz Schneider GmbH + Co. KG.","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"asb-luebben","careers_url":"https://join.com/companies/asb-luebben","name":"Arbeiter-Samariter-Bund Kreisverband Lübben e.V.","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"ascom","careers_url":"https://join.com/companies/ascom","name":"Ascom","source":"ats-directory","contribution":"2026-11-24-santifer.80","added":"2026-11-24"}
 {"ats":"join","board":"asconcept","careers_url":"https://join.com/companies/asconcept","name":"AS Concept Sàrl","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
@@ -406,6 +420,7 @@
 {"ats":"join","board":"atithi","careers_url":"https://join.com/companies/atithi","name":"Atithi Indian Restaurant","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"atix","careers_url":"https://join.com/companies/atix","name":"ATIX AG","source":"ats-directory","contribution":"2026-11-24-santifer.80","added":"2026-11-24"}
 {"ats":"join","board":"atlantidaformacionprofesional","careers_url":"https://join.com/companies/atlantidaformacionprofesional","name":"ATLANTIDA FORMACION","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"atlantis-schulsoftware","careers_url":"https://join.com/companies/atlantis-schulsoftware","name":"SWH Softwarehaus Heider GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"atlas","careers_url":"https://join.com/companies/atlas","name":"Atlas Blech Center GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.80","added":"2026-11-24"}
 {"ats":"join","board":"atlas-robots","careers_url":"https://join.com/companies/atlas-robots","name":"Atlas Robots S.L.","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"atlastitanberlin","careers_url":"https://join.com/companies/atlastitanberlin","name":"ATLAS TITAN Ost GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
@@ -452,6 +467,7 @@
 {"ats":"join","board":"authentic-network","careers_url":"https://join.com/companies/authentic-network","name":"authentic.network GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"authilde","careers_url":"https://join.com/companies/authilde","name":"AutHilde GmbH & Co. KG","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"autismus-westpfalzde","careers_url":"https://join.com/companies/autismus-westpfalzde","name":"autismus Westpfalz e.V.-Regionalverband zur Förderung von Menschen mit Autismus","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
+{"ats":"join","board":"autismustherapie-kuhnde","careers_url":"https://join.com/companies/autismustherapie-kuhnde","name":"Autismustherapie Kuhn","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"auto-birk","careers_url":"https://join.com/companies/auto-birk","name":"Autohaus Armin Birk GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"auto-gyro","careers_url":"https://join.com/companies/auto-gyro","name":"AutoGyro GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"auto-roehr","careers_url":"https://join.com/companies/auto-roehr","name":"Auto Röhr","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
@@ -463,6 +479,7 @@
 {"ats":"join","board":"autofiedlerde","careers_url":"https://join.com/companies/autofiedlerde","name":"Auto & Service am Stadtwald GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"autofox","careers_url":"https://join.com/companies/autofox","name":"autofox GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"autohaus-baeckmann","careers_url":"https://join.com/companies/autohaus-baeckmann","name":"Autohaus Bäckmann GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"autohaus-determannde","careers_url":"https://join.com/companies/autohaus-determannde","name":"Autohaus Determann GmbH & Co. KG","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"autohaus-freier","careers_url":"https://join.com/companies/autohaus-freier","name":"Autohaus Freier GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"autohaus-knaller","careers_url":"https://join.com/companies/autohaus-knaller","name":"Autohaus Knaller GmbH & Co. KG","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"autohaus-kraus","careers_url":"https://join.com/companies/autohaus-kraus","name":"Autohaus Kraus GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
@@ -480,6 +497,7 @@
 {"ats":"join","board":"automationx","careers_url":"https://join.com/companies/automationx","name":"AutomationX GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"automobile-kallies","careers_url":"https://join.com/companies/automobile-kallies","name":"Kallies Automobile e.K.","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"automobile-lopp","careers_url":"https://join.com/companies/automobile-lopp","name":"Automobile LOPP","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"automobile-werner","careers_url":"https://join.com/companies/automobile-werner","name":"Automobile Werner Handel und Service GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"autoservice-wollgarten","careers_url":"https://join.com/companies/autoservice-wollgarten","name":"Autoservice Wollgarten GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"autovio","careers_url":"https://join.com/companies/autovio","name":"AUTOVIO GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"auxiliusai","careers_url":"https://join.com/companies/auxiliusai","name":"Auxilius.ai","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
@@ -488,6 +506,7 @@
 {"ats":"join","board":"avaasaja","careers_url":"https://join.com/companies/avaasaja","name":"AVA-ASAJA","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"avacab-audiovisuales","careers_url":"https://join.com/companies/avacab-audiovisuales","name":"AVACAB AUDIOVISUALES","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"avantgarde","careers_url":"https://join.com/companies/avantgarde","name":"AVANTGARDE Group","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"avenard-automobilesfr","careers_url":"https://join.com/companies/avenard-automobilesfr","name":"AVENARD AUTOMOBILES","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"avendiscom","careers_url":"https://join.com/companies/avendiscom","name":"AVENDIS GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"avento-hausverwaltungde","careers_url":"https://join.com/companies/avento-hausverwaltungde","name":"Avento Immobilien Services","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"aventur","careers_url":"https://join.com/companies/aventur","name":"Aventur Family Office GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
@@ -498,6 +517,8 @@
 {"ats":"join","board":"avs-systeme","careers_url":"https://join.com/companies/avs-systeme","name":"AVS Systeme AG","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"avt-arnstadt","careers_url":"https://join.com/companies/avt-arnstadt","name":"Arnstädter Verzahnungstechnik GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"awa-ev","careers_url":"https://join.com/companies/awa-ev","name":"AWA e.V.","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
+{"ats":"join","board":"awa-hv","careers_url":"https://join.com/companies/awa-hv","name":"AWA Haus- und Immobilienverwaltung","source":"prior-mit:kalil0321/ats-scrapers@3124192e4edf2f823d4c01a7c21639ff8944533d","contribution":"2026-12-27-santifer.2","added":"2026-12-27"}
+{"ats":"join","board":"awiagch","careers_url":"https://join.com/companies/awiagch","name":"Andy Wickart Haustechnik AG","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"awo-nordsachsen","careers_url":"https://join.com/companies/awo-nordsachsen","name":"AWO Kreisverband Nordsachsen e.V.","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"awtomated","careers_url":"https://join.com/companies/awtomated","name":"Awtomated","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}
 {"ats":"join","board":"awus-dienstleistungen","careers_url":"https://join.com/companies/awus-dienstleistungen","name":"AWUS Dienstleistungs GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.25","added":"2026-11-20"}

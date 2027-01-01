@@ -2,11 +2,9 @@
 
 A durable bridge between *looking at* the pipeline and *acting on* it. career-ops
 runs from an AI session, but there's no place to drop a request when you're not
-in one. The agent inbox is that place: an append-only checklist
-(`data/agent-inbox.md`; the one exception is `add --supersede`, which can tick
-existing pending items) that any tool — this CLI, a dashboard button, a cron job,
-or you by hand — can append to, and that the agent drains at the start of a
-session.
+in one. The agent inbox is that place: a checklist (`data/agent-inbox.md`) that
+any tool — this CLI, a dashboard button, a cron job, or you by hand — can append
+to, and that the agent drains at the start of a session.
 
 Local-first, human-in-the-loop, zero dependencies: **nothing here auto-submits.**
 Queued items are *intents* for the agent to action and the user to review.
@@ -37,20 +35,30 @@ job writes: anything pending that starts with it is superseded.
 ```bash
 node agent-inbox.mjs list            # pending items
 node agent-inbox.mjs list --all      # include resolved items
-node agent-inbox.mjs resolve 1 --expect "Acme" --result "scored 4.3 — report 012"
+node agent-inbox.mjs resolve 1 --expect "acme.com/jobs/42" --result "scored 4.3 — report 012"
+node agent-inbox.mjs reopen 1 --expect "acme.com/jobs/42"  # back to pending, result dropped
+node agent-inbox.mjs delete 1 --expect "acme.com/jobs/42"  # remove one item, pending or resolved
+node agent-inbox.mjs clear-resolved                       # remove every resolved item
 ```
 
-**Item numbers are stable file positions, not positions in the pending list.**
-`add` only appends (with `--supersede` it also ticks older items in place, never moving them), so a number never changes meaning once printed: you can read
-a whole batch off a single `list` and resolve them in any order. `list` shows
-gaps as items get resolved (1, 3, 5) — that is the receipt that something was
-already handled, not a display bug.
+**Item numbers are file positions, not positions in the pending list.** `add`,
+`resolve` and `reopen` never move an item, so `list` shows gaps as items get
+resolved (1, 3, 5) — that is the receipt that something was already handled, not
+a display bug. `delete` and `clear-resolved` remove lines for good, and every
+item below a removed one gets a lower number. Run them only when the user asks.
+The user can also do both on the web inbox page while you work, so a number from
+an earlier `list` may now belong to another request. Run `list` again after a
+removal, and pass `--expect` on every `resolve`, `reopen` and `delete`.
 
 Two loud failures protect the write: resolving an item that is already `[x]`
 aborts rather than overwriting its result, and `--expect "<substring>"` aborts
-unless the target item contains that substring (case-insensitive). Prefer
-`--expect` whenever you know what you mean to resolve — it turns "right command,
-wrong row" into an error instead of a plausible-looking wrong result line.
+unless the target item contains that substring (case-insensitive). That turns
+"right command, wrong row" into an error instead of a plausible-looking wrong
+result line. Another item with the same words still passes; to tell those apart,
+`--expect-exact "<request>"` compares the whole request and
+`--expect-stamp "<YYYY-MM-DD HH:MM>"` the time it was queued. After an abort,
+look the item up with `list --all` and retry with its current number, unless it
+is gone or already as you wanted it (`[x]` for `resolve`, `[ ]` for `reopen`).
 
 `data/agent-inbox.md` is user-layer (gitignored) and lives under the data root,
 like the rest of `data/`: `CAREER_OPS_ROOT` / `CAREER_OPS_DATA_DIR`, the
@@ -72,6 +80,8 @@ like the rest of `data/`: `CAREER_OPS_ROOT` / `CAREER_OPS_DATA_DIR`, the
    or with `node agent-inbox.mjs resolve <n> --expect "<distinctive words from
    the item>" --result "..."`. Pass `--expect` every time: this is a provenance
    log, and a result stamped onto the wrong item is worse than no result.
+   The result starts at the last `→ result:` on the line, so when you mark an
+   item by hand, always append one, with no second `→ result:` inside it.
 4. Items that need **live user input** (a mock interview, a pasted transcript, a
    decision, anything that would submit an application) → do **not** run them;
    ask the user to start them instead. The inbox never bypasses human review.

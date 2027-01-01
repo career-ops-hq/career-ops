@@ -351,8 +351,46 @@ function cleanCompanyName(raw) {
   return s;
 }
 
+// The words that lead from the name to the verb belong to neither: "Lovable just raised", "Acme
+// has closed", "Perplexity wrapping talks to raise". Kept in the name, they made a second company
+// ("Lovable just" next to "Lovable"), whose sources and score were not added to the first.
+const LEAD_ADVERB = String.raw`(?:just|recently|reportedly|quietly|officially|finally)`;
+const LEAD_AUX = String.raw`(?:has|have|had|is|are|was|were)(?:\s+(?:${LEAD_ADVERB}|now|also|already|still)){0,3}`;
+const RAISE_TALKS = String.raw`(?:in\s+(?:(?:early|advanced|active|final|late(?:-stage)?|preliminary|exploratory|funding)\s+)?talks|near(?:s|ing)\s+(?:an?\s+)?deal|(?:wrapping|finali[sz]ing)(?:\s+up)?\s+(?:talks|(?:an?\s+)?deal))\s+to`;
+const RAISE_PLAN = String.raw`(?:trying|looking|planning|aiming|seeking|preparing|hoping|expected|poised|set|about|ready|plans|aims|seeks|looks|wants|hopes|expects|prepares)\s+to`;
+const NAME_TO_VERB_RE = new RegExp(String.raw`\s+(?:(?:${LEAD_AUX}|${LEAD_ADVERB}(?:\s+${LEAD_ADVERB}){0,2})\s+(?=(?:raised|landed|secured|closed|nabbed|bagged|announced|got|received|hit|reached|valued)\b)|(?:${LEAD_AUX}\s+)?(?:${LEAD_ADVERB}\s+)?(?:${RAISE_TALKS}|${RAISE_PLAN})\s+(?=(?:raise|hit|reach)\b)|as\s+it\s+(?=(?:raises|lands|secures|closes|nabs|bags|announces|gets|receives|hits|reaches)\b))`, 'i');
+const IN_TALKS_RE = new RegExp(String.raw`^(.+?)(?:\s+${LEAD_AUX})?(\s+${LEAD_ADVERB})?\s+${RAISE_TALKS}\s+(raise)\b`, 'i');
+
+// A plan or talks to raise something that is not funding: "in advanced talks to raise wages",
+// "plans to raise $15 minimum wage". The words up to the funding noun or the amount may not
+// start another clause ("raise wages after $50M round", "raise wages as funding dries up"). They
+// are compared whole, so the "on" of "on-chain funding" starts none. A full stop ends the
+// sentence ("raise wages. Funding remains tight"), unless it closes initials or an abbreviation ("U.S. funding",
+// "approx. $50M"). A closing quote or bracket can stand behind it ('raise wages." Funding remains').
+const SENTENCE_CLOSER = String.raw`["'\u2019\u201d\u00bb)\]]`;
+const CLAUSE_WORDS = 'after|although|amid|and|because|before|but|despite|following|for|if|on|once|since|though|until|when|while|with';
+const ABOUT_AMOUNT = String.raw`(?:(?:an?|about|additional|almost|another|approximately|around|estimated|extra|nearly|over|reported|roughly|some)\s+){0,3}`;
+const RAISE_WORDS = String.raw`(?:\s+(?!(?:${CLAUSE_WORDS}|to(?!\s+${ABOUT_AMOUNT}[$€£\d])|(?<!\b(?:much|high|many|little)\s)as(?!\s+(?:much|high|many|little)\b))(?![\w-]))(?:(?:[a-z]\.)+|(?:approx|est|no)\.|(?:[^\s$€£,;:.!?]|[.!?](?=[^\s.!?])(?!${SENTENCE_CLOSER}+(?:[\s.!?]|$)))+)(?=\s|$|[$€£,;:.!?])){0,5}`;
+// A comma may part two modifiers ("new, non-dilutive funding"), but not a new verb ("prices, closes
+// $50M round") or a new clause ("wages, but funding remains tight"). An amount under six digits
+// counts when the funding noun or the investors follow it ("$50,000 in pre-seed funding", "$50,000
+// from angel investors") or nothing does, but not in "$15 minimum wage". The noun is a word of its own, so "$50 round-trip fares" has none;
+// a series can carry a number ("Series A-1", "Series C1").
+const FUNDING_NOUN_END = String.raw`(?!\w|-(?!(?:stage|funding|financing|round|raise|investment)\b))`;
+const FUNDING_OBJECT = String.raw`${RAISE_WORDS}(?:,\s+(?!(?:${CLAUSE_WORDS}|as|or|so|to|yet|[\w-]*s)(?![\w-]))[\w-]+)?\s+(?:[$€£]?\d[\d.,]*\s*(?:trillion|billion|million|bn|mn|[tbmk])\b|[$€£]\d{1,3}(?:,\d{3}){2,}|[$€£](?:\d{3},\d{3}|\d{6,})\b|[$€£]\d(?:[\d.,]*[\d,])?${RAISE_WORDS}\s+(?:funding|financing|round|series\s+[a-h](?:-?\d)?|seed|pre-seed|investment)${FUNDING_NOUN_END}|[$€£]\d{1,3},?\d{3}(?=\s*(?:$|[;:]|[,.!?]${SENTENCE_CLOSER}*(?:\s|$))|\s+from\s+(?:[\w-]+\s+){0,2}(?:investors?|backers?|angels?|VCs?)\b)|(?:funding|funds?|round|series\s+[a-h](?:-?\d)?|seed|pre-seed|capital|money|cash|financing|investment|equity|debt|valuation)${FUNDING_NOUN_END})`;
+const OTHER_RAISE_RE = new RegExp(String.raw`(?:\s+${LEAD_AUX})?(?:\s+${LEAD_ADVERB})?\s+(?:in\s+(?:[\w-]+\s+){0,2}talks\s+to|${RAISE_TALKS}|${RAISE_PLAN})\s+raise\b(?!${FUNDING_OBJECT}|\s+(?:from|again)\b|\s*(?:$|[^\s\w$€£]))${RAISE_WORDS}`, 'i');
+
+// What is left of the lead-in words. "Eat Just raised $200M", "Eat Just plans to raise $200M": a
+// capital in front of a lower-case verb is still the name.
+function leadInLeft(words, verb) {
+  return /^\s+\p{Lu}/u.test(words) && /^\p{Ll}/u.test(verb) ? /^\s+\S+\s*/.exec(words)[0] : ' ';
+}
+const dropLeadIn = (title) => title.replace(NAME_TO_VERB_RE, (words, offset) => leadInLeft(words, title[offset + words.length]));
+const dropOtherRaise = (title) => title.replace(OTHER_RAISE_RE, (words) => leadInLeft(words, /raise/i.exec(words)[0]));
+
 export function extractCompanyFromFundingTitle(title) {
-  const t = stripPublisher(xmlText(title));
+  const headline = dropOtherRaise(stripPublisher(xmlText(title)));
+  const t = dropLeadIn(headline);
   if (/^(ask hn|tell hn|who is hiring|launch hn)\b/i.test(t)) return '';
 
   const patterns = [
@@ -366,19 +404,58 @@ export function extractCompanyFromFundingTitle(title) {
     /^(.+?)\s+(?:hits?|hit|reaches?|reached)\s+(?:a\s+)?\$[\d.,]+(?:\.\d+)?\s*(?:billion|million|bn|[bkmt])?\s+valuation\b/i,
     /^(.+?)\s+valued\s+at\s+\$[\d.,]+(?:\.\d+)?\s*(?:billion|million|bn|[bkmt])?\b/i,
     /^(.+?)\s+emerges? from stealth\b/i,
-    /^(.+?)\s+in\s+talks\s+to\s+raise\b/i,
   ];
 
   for (const re of patterns) {
     const match = t.match(re);
     if (match?.[1]) return cleanCompanyName(match[1]);
   }
+  // No amount and no round: "Kalshi in talks to raise money".
+  const [, name = '', adverb = '', verb = ''] = headline.match(IN_TALKS_RE) ?? [];
+  return cleanCompanyName(name + leadInLeft(adverb, verb));
+}
+
+// A headline often prices the company as well as the round, in either order:
+// "Lovable reaches $1.8B valuation with $200M Series A raise". The figure named
+// as the valuation is not the amount raised. The words around it say which it
+// is: "$1.8B valuation", "$730B pre-money", "valued at $12B", "valuing the
+// startup over $1B", "valuation leaps to $5.2B".
+const VALUATION_AFTER_RE = /^\+?(?:(?:\s+|-)(?:(?:pre|post)[\s-]?money|(?:ipo\s+)?valuation)|-valued)\b/i;
+// Up to the figure, neither a word that starts a funding clause ("closes Series A at
+// $20M") nor "thanks to" may come in between, and "value-based" is no valuation. Right
+// after "valuation" the same verbs describe it: "valuation was recently raised to $2B".
+const VALUATION_GAP = String.raw`(?:(?!\b(?:rais(?:es|ing)|raised|raise\s+up|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|announc(?:es|ed)|gets|got|receiv(?:es|ed)|wins|won)\b)[^$.,;:!?])`;
+// Revenue is not raised either: "hits $100M ARR", "$50M in annual revenue". Before a
+// hyphen or a product word it is no figure's label: "$20M revenue-based financing".
+const REVENUE = String.raw`\b(?:(?:arr|mrr|run[\s-]rate)\b|revenues?\b(?!-|\s+(?:intelligence|operations|ops|cycle|management|platform|software|share)\b))`;
+// "ARR grows 20% year-over-year to $50M", "revenue has passed $50M", "doubles revenue to $50M". A
+// few words may stand around the verb, but none that starts another clause or names a cause
+// ("as revenue grows thanks to $20M investment"). "then" and "since" may lead to the verb ("revenue then
+// grows to $50M", "has since grown to $50M"), but otherwise start the next clause ("revenue grows then
+// investors double the round"). A word for the funding itself ends the search as well: in "revenue
+// grows since doubling the round to $20M" the figure is the round's. In "revenue from financing grows"
+// it names what the company sells.
+const revenueWords = (stop = '') => String.raw`(?:(?!(?:${stop}and|as|after|amid|because|before|but|due|for|owing|so(?!\s+far)|thanks|until|when|where|while|with|announc(?:es|ed|ing)|rais(?:es|ing)|raised|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|gets|got|receiv(?:es|ed)|wins|won|rounds?|series|funding|financing)\b)(?:\d[\d.,]*[x%]?|[^\s$.,;:!?]+)\s+){0,5}`;
+const REVENUE_GROWS = String.raw`(?:gr(?:ows?|ew|own|owing)|climb(?:s|ed|ing)?|r(?:ises?|ose|isen|ising)|jump(?:s|ed|ing)?|soar(?:s|ed|ing)?|surg(?:es?|ed|ing)|swell(?:s|ed|ing)?|doubl(?:es?|ed|ing)|tripl(?:es?|ed|ing)|quadrupl(?:es?|ed|ing)|increas(?:es?|ed|ing)|expand(?:s|ed|ing)?|scal(?:es?|ed|ing)|up)`;
+const NEXT_CLAUSE = String.raw`(?:then|since)(?!\s+(?:(?:\w+ly|again|almost|also|more\s+than|then|goes|went|gone|going|shot)\s+){0,2}${REVENUE_GROWS}\b)|`;
+const REVENUE_MOVE = String.raw`(?:from\s+(?:funding|financing)\s+)?(?:(?:has|have|had|is|was|now)\s+){0,2}(?:of|at|above|over|to|is|now|(?:hit|reach|pass|cross|top|exceed|surpass)(?:s|es|ed|ing)?|topp(?:ed|ing)|${revenueWords(NEXT_CLAUSE)}${REVENUE_GROWS}\s+${revenueWords('then|since|')}(?:to|past|above|beyond))`;
+const REVENUE_AFTER_RE = new RegExp(String.raw`^\+?\s+(?:(?:in|of)\s+)?(?:(?:annual(?:i[sz]ed)?|yearly|monthly|recurring)\s+){0,2}${REVENUE}`, 'i');
+const VALUATION_BEFORE_RE = new RegExp(String.raw`\b(?:valu(?:ed|es?|ing)\b(?!-)${VALUATION_GAP}{0,60}\b(?:at|over|above)|${REVENUE}\s+${REVENUE_MOVE}|valuation\s+(?:of|at|above|over|tops|hits|reaches)|valuation\b(?:\s+(?:is|was|has|had|been|being|gets|got|raised|just|now|since|also|again|\w+ly)\b){0,4}${VALUATION_GAP}{0,40}\b(?<!\b(?:thanks|due|owing)\s+)to)\s+(?:(?:an?|up|to|as|much|more|than|over|about|around|nearly|almost|roughly|approximately|at|least)\s+){0,4}$`, 'i');
+
+function raisedAmount(raw) {
+  for (const match of raw.matchAll(/\$[\d,.]*\d(?:\s*(?:trillion|billion|million|bn|mn|[tbmk])\b)?/gi)) {
+    const end = match.index + match[0].length;
+    const after = raw.slice(end, end + 40);
+    if (VALUATION_AFTER_RE.test(after) || REVENUE_AFTER_RE.test(after)) continue;
+    if (VALUATION_BEFORE_RE.test(raw.slice(Math.max(0, match.index - 120), match.index))) continue;
+    return match[0];
+  }
   return '';
 }
 
 export function extractFundingDetails(text) {
   const raw = xmlText(text);
-  const amount = raw.match(/\$[\d,.]+(?:\.\d+)?\s*(?:billion|million|bn|m|b|k)?/i)?.[0] || '';
+  const amount = raisedAmount(raw);
   const round = raw.match(/\b(?:pre-seed|seed|series\s+[a-h]|strategic|venture|growth)\b/i)?.[0] || '';
   return {
     amount: compact(amount),
@@ -677,7 +754,9 @@ function confidenceFor(item, details) {
 function candidateFromItem(item, { now }) {
   if (isExcludedFundingItem(item)) return null;
   const observed = bestObservedDate(item, now);
-  const details = extractFundingDetails(`${item.title || ''} ${item.text || ''}`);
+  // One field at a time: joined, a body that opens with "Revenue doubled" labelled the title's figure.
+  const [title, body] = [item.title, item.text].map((field) => extractFundingDetails(field || ''));
+  const details = { amount: title.amount || body.amount, round: title.round || body.round };
   const sourceCompany = item.source === 'prnewswire' ? cleanCompanyName(item.source_company || '') : '';
   const company = extractCompanyFromFundingTitle(item.title) || sourceCompany;
   if (!company) return null;

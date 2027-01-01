@@ -1,0 +1,15 @@
+{
+  "id": "2026-12-21-kevin-boyle",
+  "contributor": "kevin-boyle",
+  "signed_by": "@kevin-boyle",
+  "rows": 30,
+  "source": "community",
+  "origin": "Added through the employer registry inbox in a pull request from the GitHub account @kevin-boyle, without a manifest of its own.",
+  "no_conflicting_contract": true,
+  "personal_data": false,
+  "exclusive": false,
+  "license": "CC-BY-4.0",
+  "also_permits": ["ODbL-1.0", "CC0-1.0"],
+  "attribution": "Boards contributed by @kevin-boyle",
+  "date": "2026-12-21"
+}

@@ -50,11 +50,11 @@ const MSG = 'No URL provided.';
 {
   const ok = runRejects(
     NODE,
-    ['-e', `console.error(${JSON.stringify(MSG)}); setTimeout(() => {}, 10000);`],
+    ['-e', `console.error(${JSON.stringify(MSG)}); setTimeout(() => {}, 60000);`],
     // status: null matches the killed child's status, so only the signal guard
     // can reject it.
     { stderr: MSG, status: null },
-    { ...QUIET, timeout: 500 },
+    { ...QUIET, timeout: 5000 },
   );
   const f = lastRunFailure();
   // Windows kills the child before its stderr is flushed; the signal and status
@@ -126,7 +126,7 @@ const MSG = 'No URL provided.';
   if (!refused(crash, { stderr: MSG })) pass('refused() rejects a spawnSync() crash even when its text matches');
   else fail('refused() counted a spawnSync() crash as the intended refusal');
 
-  const hung = spawnSync(NODE, ['-e', `console.error(${JSON.stringify(MSG)}); setTimeout(() => {}, 10000);`], { encoding: 'utf8', timeout: 500 });
+  const hung = spawnSync(NODE, ['-e', `console.error(${JSON.stringify(MSG)}); setTimeout(() => {}, 60000);`], { encoding: 'utf8', timeout: 5000 });
   if (!refused(hung, { stderr: MSG, status: hung.status })) pass('refused() rejects a spawnSync() child killed by the timeout');
   else fail(`refused() counted a timed-out spawnSync() child as the intended refusal: ${JSON.stringify({ status: hung.status, signal: hung.signal, error: hung.error?.code })}`);
 

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { atomicWrite, captureJd, captureName, commitCapture, deriveLabels, appendPendingRow, urlAlreadyPresent, today } from '../capture-jd.mjs';
 import { captureIdentity, findCaptureForUrl } from '../jd-capture.mjs';
 import { ensureToken, createServer, startEvaluation, isLoopbackHost } from '../capture-server.mjs';
@@ -26,6 +27,8 @@ Object.assign(process.env, {
   GIT_CONFIG_VALUE_0: hooks,
   GIT_TERMINAL_PROMPT: '0',
   GIT_ALLOW_PROTOCOL: 'file',
+  // captureJd() writes to the inbox this names, whatever dataRoot a test passes.
+  CAREER_OPS_PIPELINE: '',
   // A broken server-side guard must never launch a real, potentially paid CLI.
   CAREER_OPS_CLI: path.join(sandbox, 'forbidden-evaluation'),
 });
@@ -36,6 +39,11 @@ function scratch({ pipeline = '# Pipeline\n\n## Pending\n\n## Processed\n' } = {
   mkdirSync(path.join(root, 'data'), { recursive: true });
   writeFileSync(path.join(root, 'data', 'pipeline.md'), pipeline);
   return root;
+}
+
+/** A worker that never prints or exits: enough for a spawn-site assertion. */
+function fakeChild() {
+  return Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
 }
 
 const readPipeline = (root) => readFileSync(path.join(root, 'data', 'pipeline.md'), 'utf-8');
@@ -231,23 +239,16 @@ test('duplicate on a different day and labels produces no new archive', async ()
   assert.deepEqual(readdirSync(path.join(root, 'jds')), before);
 });
 
-test('URL-only then text duplicate creates no jds directory', async () => {
-  const root = scratch();
-  const url = 'https://acme.test/jobs/url-only';
-  await captureJd({ url, dataRoot: root });
-  const before = readPipeline(root);
-  const second = await captureJd({ url, text: 'later text', dataRoot: root });
-  assert.equal(second.duplicate, true);
-  assert.equal(existsSync(path.join(root, 'jds')), false);
-  assert.equal(readPipeline(root), before);
-});
-
 for (const row of [
   '- [x] #143 | https://acme.test/jobs/processed | Acme | Engineer | 4.2/5 | PDF ✅',
   '- [x] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired (liveness sweep)',
+  '- [ ] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired',
+  '- [ ] ~~#7 | https://acme.test/jobs/processed | Acme | Engineer | note: url only~~',
+  '- [!] https://acme.test/jobs/processed | Acme | Engineer',
 ]) {
-  test(`documented Processed row is a genuine no-op: ${row}`, async () => {
-    const root = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n## Processed\n\n${row}\n` });
+  test(`closed or failed row is a genuine no-op: ${row}`, async () => {
+    // Under Pending, so that the row's own state is what stops the write.
+    const root = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n${row}\n\n## Processed\n` });
     const before = readPipeline(root);
     const result = await captureJd({ url: 'https://acme.test/jobs/processed/', text: 'must not archive', dataRoot: root });
     assert.equal(result.duplicate, true);
@@ -331,6 +332,35 @@ test('a data root nested inside another repository is never committed into it', 
   const result = commitCapture({ dataRoot: nested, files: ['anything.md'], message: 'x', push: false });
   assert.equal(result.committed, false);
   assert.equal(result.reason, 'data-root-not-repo-root');
+});
+
+test('a lane inbox outside the data repo is left out of the commit, not a reason to skip it', () => {
+  const root = scratch();
+  const git = initRepo(root);
+  mkdirSync(path.join(root, 'jds'), { recursive: true });
+  const capture = path.join(root, 'jds', 'capture.md');
+  writeFileSync(capture, 'JD\n');
+  const lane = path.join(mkdtempSync(path.join(sandbox, 'lane-')), 'pipeline.md');
+  writeFileSync(lane, '- [ ] https://acme.test/jobs/lane | Acme | Engineer\n');
+
+  const result = commitCapture({ dataRoot: root, files: [lane, capture], message: 'capture', push: false });
+
+  assert.equal(result.committed, true, result.reason);
+  assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD').stdout.trim().split('\n'), ['jds/capture.md']);
+});
+
+test('a capture commit keeps an inbox reached through an aliased data root, or named ..lane.md', { skip: process.platform === 'win32' && 'directory symlinks need a privilege on Windows' }, () => {
+  const root = scratch();
+  const git = initRepo(root);
+  const alias = path.join(mkdtempSync(path.join(sandbox, 'alias-')), 'root');
+  symlinkSync(root, alias);
+  const inbox = path.join(root, '..lane.md');
+  writeFileSync(inbox, '- [ ] https://acme.test/jobs/alias | Acme | Engineer\n');
+
+  const result = commitCapture({ dataRoot: alias, files: [inbox], message: 'capture', push: false });
+
+  assert.equal(result.committed, true, result.reason);
+  assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD').stdout.trim().split('\n'), ['..lane.md']);
 });
 
 test('a capture commit contains only its own two files, leaving the rest dirty', async () => {
@@ -694,11 +724,28 @@ test('startEvaluation off win32 spawns without a shell and passes the URL unquot
   const root = scratch();
   const calls = [];
   const url = 'https://acme.test/jobs?a=1&b=2';
-  const result = startEvaluation({ url, dataRoot: root, cli: 'claude', platform: 'linux', spawnFn: (bin, args, options) => { calls.push({ args, options }); return { on() { return this; }, unref() {} }; } });
+  const result = startEvaluation({ url, dataRoot: root, cli: 'opencode', platform: 'linux', spawnFn: (bin, args, options) => { calls.push({ args, options }); return { on() { return this; }, unref() {} }; } });
   assert.equal(result.started, true);
   assert.notEqual(calls[0].options.shell, true);
   assert.ok(calls[0].args[1].split(/\s+/).some((token) => token === url), 'the URL reaches the spawned CLI as a whole token');
   assert.ok(!/\n/.test(calls[0].args[1]));
+});
+
+// Under a read-only CLI the URL goes to the worker in a task file, never on the
+// command line, and no shell runs on any platform, so a URL with a cmd.exe
+// metacharacter needs no refusal. tests/capture-evaluation.test.mjs covers the
+// command line itself.
+test('startEvaluation under a read-only CLI keeps the posting URL off the command line on every platform', () => {
+  const root = scratch();
+  for (const platform of ['win32', 'linux']) {
+    for (const url of ['https://acme.test/jobs?a=1&b=2', 'https://acme.test/%PATH%', 'https://acme.test/a^b']) {
+      const calls = [];
+      const result = startEvaluation({ url, dataRoot: root, jdText: 'Posting text.', cli: 'claude', platform, spawnFn: (bin, args, options) => { calls.push({ args, options }); return fakeChild(); } });
+      assert.equal(result.started, true, `${platform} ${url}`);
+      assert.equal(calls[0].options.shell, undefined);
+      assert.ok(calls[0].args.every((arg) => !arg.includes(url) && !/[\r\n]/.test(arg)), `${platform} ${url}`);
+    }
+  }
 });
 
 // The suite traps CAREER_OPS_CLI at the top of this file (`forbidden-evaluation`),
@@ -707,7 +754,7 @@ test('startEvaluation off win32 spawns without a shell and passes the URL unquot
 test('startEvaluation refuses a CLI outside the known agent list, from an explicit cli or the environment', () => {
   const root = scratch();
   const calls = [];
-  const spawnSpy = (...a) => { calls.push(a); return { on() { return this; }, unref() {} }; };
+  const spawnSpy = (...a) => { calls.push(a); return fakeChild(); };
   const explicit = startEvaluation({ url: 'https://acme.test/jobs/1', dataRoot: root, cli: path.join(sandbox, 'forbidden-evaluation'), platform: 'linux', spawnFn: spawnSpy });
   assert.equal(explicit.started, false, JSON.stringify(explicit));
   assert.match(explicit.reason, /recognized CLI/i);
@@ -787,10 +834,9 @@ test('the CLI pushes only with --push', () => {
 });
 
 test('startEvaluation keeps the server alive when the spawned child emits error', async () => {
-  const { EventEmitter } = await import('node:events');
   const root = scratch();
-  const child = Object.assign(new EventEmitter(), { unref() {} });
-  const result = startEvaluation({ url: 'https://acme.test/jobs/1', dataRoot: root, cli: 'claude', platform: 'linux', spawnFn: () => child });
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+  const result = startEvaluation({ url: 'https://acme.test/jobs/1', dataRoot: root, jdText: 'Posting text.', cli: 'claude', platform: 'linux', spawnFn: () => child });
   assert.equal(result.started, true);
   assert.ok(child.listenerCount('error') > 0, 'an error listener is attached');
   assert.doesNotThrow(() => child.emit('error', Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' })));

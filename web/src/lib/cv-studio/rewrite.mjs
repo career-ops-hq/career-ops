@@ -66,10 +66,12 @@ export function unsupportedClaims(cv, bullet) {
 
 // Grok has no read-only mode career-ops can apply, but it may still rewrite
 // (#5234): the run goes ahead and the fencing notice is shown with the result.
+// What the notice means is said here, not in the panel, which shows warnings
+// about the wording too: those runs could not touch a file.
 const RUNS_UNFENCED = new Set(["grok"]);
 
 /** @param {string} cliId @param {{level: string, notice: string|null}} report */
 export function rewriteGate(cliId, report) {
   if (report.level === "full") return { run: true, warning: null };
-  return RUNS_UNFENCED.has(cliId) ? { run: true, warning: report.notice } : { run: false, warning: null };
+  return RUNS_UNFENCED.has(cliId) ? { run: true, warning: `${report.notice}. It could read or change files while drafting this.` } : { run: false, warning: null };
 }

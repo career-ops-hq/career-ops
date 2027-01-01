@@ -5,6 +5,7 @@ import { X, Ban, Clock, MapPin, ChevronDown, SlidersHorizontal } from "lucide-re
 import { cn } from "@/lib/cn";
 import { ATS_LABEL, ATS_SOURCES, cleanChips, type AtsSource, type ExploreFilters } from "@/lib/explore";
 import { commitsOnPaste, commitsOnType, splitChipText } from "@/lib/chip-text.mjs";
+import { recencyOptions } from "@/lib/recency.mjs";
 
 import { CHINA_PRESET, CHINA_SOURCES, EMPLOYER_LABEL } from "@/lib/employer-preset.mjs";
 import type { EmployerSource } from "@/lib/explore";
@@ -27,14 +28,6 @@ function translateRecency(t: T, label: string): string {
       return label;
   }
 }
-
-const RECENCY = [
-  { label: "24h", days: 1 },
-  { label: "3d", days: 3 },
-  { label: "7d", days: 7 },
-  { label: "14d", days: 14 },
-  { label: "30d", days: 30 },
-];
 
 const STYLE = `
 .co-fb__chip{display:inline-flex;align-items:center;gap:.3rem;border-radius:999px;padding:.2rem .5rem .2rem .6rem;font-size:12.5px;line-height:1.2;border:1px solid transparent}
@@ -144,13 +137,19 @@ export function FilterBuilder({
   onChange,
   seededFrom = [],
   disabled = false,
+  hidePreset = false,
+  hideSourceControls = false,
 }: {
   filters: ExploreFilters;
   onChange: (f: ExploreFilters) => void;
   seededFrom?: string[];
   disabled?: boolean;
+  /** Hide Discovery sources: a scheduled scan reads no preset. */
+  hidePreset?: boolean;
+  /** Hide Sources and Scan depth: a saved-company scan reads neither. */
+  hideSourceControls?: boolean;
 }) {
-  const employer = filters.preset === CHINA_PRESET;
+  const employer = !hidePreset && filters.preset === CHINA_PRESET;
   const [advanced, setAdvanced] = useState(false);
   const t = useT();
   const set = (patch: Partial<ExploreFilters>) => onChange({ ...filters, ...patch });
@@ -163,13 +162,13 @@ export function FilterBuilder({
   return (
     <fieldset disabled={disabled} className="space-y-4">
       <style>{STYLE}</style>
-      <fieldset>
+      {!hidePreset && <fieldset>
         <legend className="mb-1.5 text-[13px] font-medium">{t("Discovery sources")}</legend>
         <div className="flex flex-wrap gap-4 text-sm">
           <label className="inline-flex items-center gap-2"><input type="radio" name="explore-preset" checked={!employer} onChange={() => set({ preset: undefined })} />{t("Public ATS network")}</label>
           <label className="inline-flex items-center gap-2"><input type="radio" name="explore-preset" checked={employer} onChange={() => set({ preset: CHINA_PRESET, employers: [...CHINA_SOURCES] as EmployerSource[] })} />{t("China employer preset")}</label>
         </div>
-      </fieldset>
+      </fieldset>}
       {employer && <fieldset aria-describedby="employer-scope employer-selection">
         <legend className="mb-2 text-[13px] font-medium">{t("Employers")}</legend>
         <div className="flex flex-wrap gap-4">{CHINA_SOURCES.map(id => <label key={id} className="inline-flex items-center gap-2 text-sm">
@@ -217,7 +216,7 @@ export function FilterBuilder({
             </span>
           </Label>
           <div className="inline-flex rounded-lg border border-border bg-surface/40 p-0.5">
-            {RECENCY.map((r) => (
+            {recencyOptions(filters.sinceDays).map((r) => (
               <button
                 key={r.days}
                 type="button"
@@ -233,7 +232,7 @@ export function FilterBuilder({
           </div>
         </div>
 
-        <div>
+        {!hideSourceControls && <div>
           <Label hint={filters.ats.length === 0 ? t("pick at least one") : undefined}>{t("Sources")}</Label>
           <div className="flex flex-wrap gap-1.5">
             {ATS_SOURCES.map((a) => {
@@ -253,7 +252,7 @@ export function FilterBuilder({
               );
             })}
           </div>
-        </div>
+        </div>}
       </div>}
 
       {!employer && <button
@@ -262,7 +261,7 @@ export function FilterBuilder({
         className="inline-flex items-center gap-1.5 text-[12px] text-muted hover:text-foreground transition-colors max-sm:min-h-[44px]"
       >
         <SlidersHorizontal className="size-3.5" />
-        {t("More location controls & scan depth")}
+        {hideSourceControls ? t("More location controls") : t("More location controls & scan depth")}
         <ChevronDown className={cn("size-3.5 transition-transform", advanced && "rotate-180")} />
       </button>}
 
@@ -283,7 +282,7 @@ export function FilterBuilder({
             <KeywordField ariaLabel={t("Never include")} describedBy={QUOTE_HINT_MORE} values={filters.blockHard} tone="exc" placeholder={t("USA, Brazil…")} onChange={(v) => set({ blockHard: v })} />
             <QuoteHint id={QUOTE_HINT_MORE} />
           </div>
-          <div>
+          {!hideSourceControls && <div>
             <Label hint={t("{n} companies / source", { n: filters.limitPerAts })}>{t("Scan depth")}</Label>
             <input
               type="range"
@@ -295,7 +294,7 @@ export function FilterBuilder({
               onChange={(e) => set({ limitPerAts: Number(e.target.value) })}
               className="w-full accent-brand"
             />
-          </div>
+          </div>}
         </div>
       )}
     </fieldset>

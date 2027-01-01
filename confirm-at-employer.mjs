@@ -51,6 +51,7 @@ import { resolveTenant as resolveInrecruitingTenant } from './providers/inrecrui
 import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { buildCandidateUrls, deriveSlug, emptyProbeProvesNothing } from './discover-ats.mjs';
 import { buildBoardUrl } from './lib/ats-board-url.mjs';
+import { TRADEMARK_SIGNS_RE } from './lib/output-names.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
@@ -214,10 +215,17 @@ export function knownBoards(company, { portalsText = '', historyText = '', histo
 
 /** Slugs to probe for a company name: hyphenated and joined, legal suffixes dropped. */
 export function companySlugs(company) {
-  const base = String(company || '').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim().replace(LEGAL, '');
-  // deriveSlug keeps ASCII only: fold accents first, so "Café" probes "cafe", not "caf".
-  const slug = deriveSlug(base.replace(/ß/g, 'ss').normalize('NFKD').replace(/\p{Mn}/gu, ''));
-  return [...new Set([slug, slug.replace(/-/g, '')])].filter((s) => s && s.length >= 3);
+  const base = String(company || '').replace(/\([^)]*\)/g, ' ').replace(TRADEMARK_SIGNS_RE, ' ').replace(/\s+/g, ' ').trim().replace(LEGAL, '');
+  // A domain-style brand ("Blockchain.com", "Gate.io") may board under the bare name or the full one: probe both.
+  const names = [base, base.replace(/\.(?:com|io|ai|co|xyz|app|net|org)$/i, '')];
+  return [...new Set(names.flatMap((name) => {
+    const slug = deriveSlug(name);
+    // Lever and Ashby board slugs are case-sensitive ("Termius" answers, "termius" is a 404): also probe the name as written.
+    // deriveSlug lowercases, so fold here too: "Café" probes "Cafe". Only ß and NFKD accents fold; ø, ł and ı are still dropped.
+    const folded = name.replace(/ß/g, 'ss').normalize('NFKD').replace(/\p{Mn}/gu, '');
+    const cased = folded.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    return [slug, slug.replace(/-/g, ''), cased];
+  }))].filter((s) => s && s.length >= 3);
 }
 
 /** Probe candidates for a company: the discover-ats vendors, then Personio. */
@@ -273,7 +281,9 @@ const liveOf = (v) => (v?.result === 'active' ? 'open' : v?.result === 'expired'
 // the shared list names builtin.com only, so the allowlist in providers/builtin.mjs covers the rest.
 // AGENTS.md (Aggregator Listings) also names boards the shared list lacks. They are
 // added here only: the shared list also drives dedup in merge-tracker and scan.
-const EXTRA_AGGREGATORS = ['instahyre.com', 'cutshort.io', 'internshala.com', 'naukri.com'];
+// t.me/telegram.me are Telegram channel posts (the opt-in post_link_fallback
+// uses the permalink as a stand-in url): a message page, never the employer's.
+const EXTRA_AGGREGATORS = ['instahyre.com', 'cutshort.io', 'internshala.com', 'naukri.com', 't.me', 'telegram.me'];
 // A board configured under `job_boards` in portals.yml lists other employers'
 // postings: Getro's vanity domains (#8844), and every other board the scanner
 // reads there (Senjob, Just Join IT, Kalibrr, a Consider VC board, ...). Use

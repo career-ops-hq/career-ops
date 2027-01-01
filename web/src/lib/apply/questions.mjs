@@ -71,6 +71,27 @@ export function wordCapFrom(text) {
  */
 
 /**
+ * What the limits in sanitizeQuestions would cut from a list, or "" when it fits.
+ *
+ * A save replaces the whole stored list, so whatever is cut is deleted. Callers
+ * that save check this first and refuse with the limit named.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function pastLimit(raw) {
+  if (!Array.isArray(raw)) return "";
+  if (raw.length > MAX_QUESTIONS) return `${raw.length} questions, and the limit is ${MAX_QUESTIONS}`;
+  for (const [i, item] of raw.entries()) {
+    const question = String(item?.question ?? "").trim().length;
+    const answer = String(item?.answer ?? "").length;
+    if (question > MAX_QUESTION_CHARS) return `question ${i + 1} has ${question} characters, and the limit is ${MAX_QUESTION_CHARS}`;
+    if (answer > MAX_ANSWER_CHARS) return `the answer to question ${i + 1} has ${answer} characters, and the limit is ${MAX_ANSWER_CHARS}`;
+  }
+  return "";
+}
+
+/**
  * Coerce an untrusted list into questions, dropping anything unusable.
  *
  * A question with no text is dropped rather than kept as an empty prompt; an

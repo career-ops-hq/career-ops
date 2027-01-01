@@ -28,10 +28,10 @@ function applicationByNumber<T extends { n: string }>(apps: T[], n: string): T |
 export const BATCH_CAP = 12; // hard ceiling on a single fan-out
 
 // Canonical states (templates/states.yml) — the web validates against the same set.
-const CANON_STATUS = ["Evaluated", "Speculative", "Applied", "Responded", "Assessment", "Interview", "Offer", "Hired", "Rejected", "Discarded", "SKIP"];
+const CANON_STATUS = ["Evaluated", "Speculative", "Applied", "Responded", "Assessment", "Interview", "Offer", "Hired", "Rejected", "Timeout", "Offline", "Discarded", "SKIP"];
 
 const TAB_VALUES = [
-  "INBOX", "ALL", "EVALUATED", "SPECULATIVE", "APPLIED", "RESPONDED", "ASSESSMENT", "INTERVIEW", "OFFER", "HIRED", "REJECTED", "DISCARDED", "SKIP", "OTHER",
+  "INBOX", "ALL", "EVALUATED", "SPECULATIVE", "APPLIED", "RESPONDED", "ASSESSMENT", "INTERVIEW", "OFFER", "HIRED", "REJECTED", "TIMEOUT", "OFFLINE", "DISCARDED", "SKIP", "OTHER",
 ] as const;
 const SORT_VALUES = ["company", "role", "score", "status", "date"] as const;
 
@@ -58,7 +58,7 @@ export type ActionCtx = {
   applications: Application[]; // tracker snapshot — resolve #n → company/role for confirms
   jobForUrl: (url: string) => Job | undefined; // skip-if-done / retry logic
   estimateCost?: (kind: string, count: number) => { tokens?: number; usd?: number };
-  rememberFact: (fact: string) => void;
+  rememberFact: (fact: string) => Promise<string | null>; // null once saved, else why it was not
   writeStatus: (n: string, status: string) => void | Promise<void>; // UPDATE-only writeback via /api/status
   setApplyField: (idOrLabel: string, value: string) => boolean; // edit an apply-proxy answer
   startApply: (url: string) => void; // open the apply form-proxy for a posting URL
@@ -350,10 +350,7 @@ const ACTIONS: Record<string, ActionDef> = {
       return {
         status: "confirm",
         summary: tx(ctx, "Save to your profile (modes/_profile.md): \"{fact}\"?", { fact }),
-        run: () => {
-          ctx.rememberFact(fact);
-          return {};
-        },
+        run: () => ({ failure: ctx.rememberFact(fact) }),
       };
     },
   },

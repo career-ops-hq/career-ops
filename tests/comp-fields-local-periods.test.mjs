@@ -41,7 +41,8 @@ test('an English period word still wins over a later local one', () => {
 
 test('working hours per week are not the pay period', () => {
   // "35h/Woche" is the contract's hours; the figure is not paid weekly.
-  assert.deepEqual(range('bis zu 3.200 € (35h/Woche)'), [3200, 3200, 'EUR', 'year']);
+  // "bis zu" makes the figure a ceiling (tests/comp-fields-local-caps-floors.test.mjs).
+  assert.deepEqual(range('bis zu 3.200 € (35h/Woche)'), [null, 3200, 'EUR', 'year']);
   assert.deepEqual(range('3.500 € brutto, 38,5h pro Woche'), [3500, 3500, 'EUR', 'year']);
   assert.deepEqual(range('3.500 € brutto pro Monat, 38,5h pro Woche'), [42000, 42000, 'EUR', 'year']);
 });

@@ -136,7 +136,7 @@ function detectHeader(lines, aliases) {
     /** @type {Record<string, number>} */
     const m = {};
     cells.forEach((c, i) => {
-      const k = WEB_FIELD[aliases[c.toLowerCase()]];
+      const k = WEB_FIELD[aliases[c.toLowerCase().normalize("NFC")]];
       if (k) m[k] = i; // unconditional: last occurrence wins, same as detectColumns
     });
     if (["n", "company", "role", "score", "status"].every((k) => m[k] != null)) return { map: m, width: cells.length };

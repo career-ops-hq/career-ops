@@ -189,6 +189,15 @@ test('query-identified postings require liveness for the same authoritative stro
   assert.equal((await lookupJobFacts({ ...f.args, fingerprint, liveness: { ...f.liveness, url, listing_fingerprint: fingerprint } })).status, 'hit');
 });
 
+test('a PeopleForce vacancy 404 is explicit closure evidence for the job-facts cache', async (t) => {
+  const f = fixture(t);
+  f.write('001-example.md', { captured_at: iso(NOW - HOUR) });
+  assert.equal((await lookupJobFacts(f.args)).status, 'hit');
+  const result = await invalidateJobFacts({ ...f.args, liveness: { ...f.liveness, result: 'expired', code: 'peopleforce_not_found' } });
+  assert.equal(result.status, 'invalidated');
+  assertMiss(await lookupJobFacts(f.args));
+});
+
 test('newest capture wins independently of filenames; invalidation blocks older fallback', async (t) => {
   const f = fixture(t);
   f.write('999-old.md', { captured_at: iso(NOW - 2 * HOUR) }, { ...FACTS, role: 'Old title' });

@@ -233,6 +233,32 @@ const KEY = companyRoleDedupKey('Anduril', 'Strategic Finance');
   rmSync(sb.dir, { recursive: true, force: true });
 }
 
+// ── 7b. Telegram fallback permalinks do not seed the company+role key ───────
+// The channel provider's opt-in post_link_fallback stores the t.me post URL as
+// the job url. That is a message page, not the employer's posting: it must not
+// suppress the employer's own listing (or an updated post carrying an employer
+// link) for the same company and role. Exact-URL dedup still handles the
+// permalink itself.
+{
+  const sb = sandbox({
+    history: `${HISTORY_HEADER}\nhttps://t.me/devjobs/12453\t2026-08-24\tTelegram\tStrategic Finance\tAnduril\tadded\t\n`,
+    pipeline: '- [ ] https://t.me/devjobs/12453 | Anduril | Strategic Finance\n',
+    tracker: `# Applications Tracker
+
+| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |
+|---|------|---------|------|-------|--------|-----|--------|-------|-----|
+| 1 | 2026-08-24 | Anduril | Strategic Finance | 4.0/5 | Applied | ✅ | — | telegram fallback | https://t.me/devjobs/12453 |
+`,
+  });
+  const seen = seenFor(sb);
+  if (!seen.has(KEY) && seen.size === 0) {
+    pass('Telegram post permalinks in scan-history, pipeline.md and applications.md seed no company+role key');
+  } else {
+    fail(`a Telegram permalink seeded the role key — [${[...seen].join(', ')}]`);
+  }
+  rmSync(sb.dir, { recursive: true, force: true });
+}
+
 // ── 8. Absent sources are not an error ──────────────────────────────────────
 // A fresh install has no scan-history or pipeline yet.
 {

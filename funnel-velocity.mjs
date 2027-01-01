@@ -113,10 +113,17 @@ const CLAIM_MIN_N = 20;
 const HOP_MIN_N = 3;
 
 // --- Date helpers ---
+// The shape check alone is not enough: V8 rolls an impossible day over instead
+// of failing (`new Date('2026-02-30T00:00:00Z')` is 2026-03-02), so a status-log
+// row dated 2026-02-30 used to count as a real observation while 2026-13-01 was
+// reported as a bad date. The round trip rejects the rolled-over day; a leap
+// day that exists (2024-02-29) still parses (#9547).
 export function parseISODate(s) {
-  if (!DATE_RE.test(String(s ?? '').trim())) return null;
-  const d = new Date(`${String(s).trim()}T00:00:00Z`);
-  return Number.isNaN(d.getTime()) ? null : d;
+  const str = String(s ?? '').trim();
+  if (!DATE_RE.test(str)) return null;
+  const d = new Date(`${str}T00:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== str) return null;
+  return d;
 }
 
 export function daysBetween(fromStr, toStr) {
@@ -393,7 +400,10 @@ export function computeWaiting(rows, timelines, benchmarks, todayStr) {
     if (normalizeStatus(row.status) !== 'applied') continue;
     const timeline = timelines.get(row.num) || [];
     const ledgerApplied = timeline.filter(o => o.to === 'Applied' && o.dayMath).pop();
-    const appliedDate = ledgerApplied?.date ?? parseAppliedDate(row.notes) ?? null;
+    // An impossible date in the notes ("Applied 2026-02-30") is not an applied
+    // date: requireValidCalendarDate degrades it to unknown, the way
+    // followup-cadence.mjs and close-stale.mjs read the same note.
+    const appliedDate = ledgerApplied?.date ?? parseAppliedDate(row.notes, { requireValidCalendarDate: true }) ?? null;
     if (!appliedDate) { unknownDates++; items.push({ num: row.num, company: row.company, appliedDate: null, elapsedDays: null, beyondTypicalWindow: false, dateSource: 'unknown' }); continue; }
     const elapsed = daysBetween(appliedDate, todayStr);
     items.push({

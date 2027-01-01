@@ -39,6 +39,7 @@
 
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
+import { postedDateMs } from './_posted-date.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const ORIGIN = 'https://www.it-jobbank.dk';
@@ -140,12 +141,6 @@ function cleanUrl(value) {
   }
 }
 
-function toEpochMs(value) {
-  if (!value) return undefined;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? undefined : parsed;
-}
-
 /**
  * The text of the first element whose class list holds `cls`, tags stripped.
  * It ends at the first closing tag of the same name: the card's employer,
@@ -219,7 +214,8 @@ export function parseItJobbankFeed(xml) {
       continue;
     }
     const location = classText(card, 'job-location');
-    const postedAt = toEpochMs(clean(tagText(item, 'pubDate')));
+    // The feed stamps the posting's day at Danish midnight.
+    const postedAt = postedDateMs(clean(tagText(item, 'pubDate')));
     jobs.push({
       title,
       url,

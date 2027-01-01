@@ -479,7 +479,7 @@ Default behavior:
 - Include contact block for direct application emails.
 - Omit phone in short social outreach; this mode is not short social outreach.
 
-Use:
+Translate the contact heading, labels and preference line into `language.output`. Keep the contact details unchanged. Example in Chinese:
 
 ```text
 联系方式：
@@ -507,7 +507,7 @@ only.
 **Contact channel preference:** If `application_email.include_contact_block` is
 `true` (or absent/default), check `contact_preferences.preferred_channel` in
 `config/profile.yml`. If it is absent or set to `"either"`, the contact block
-stays exactly as above — no change. If it is set to `"email"` or `"phone"`, add
+uses the localized labels without a preference line. If it is set to `"email"` or `"phone"`, add
 one short line directly under the contact block naming that preference, e.g.:
 
 ```text

@@ -59,3 +59,59 @@ test('a blocked bare US label stays blocked even when remote', () => {
   const accepts = buildLocationFilter({ ...chicagoOrRemoteUs, block: ['United States'] });
   assert.equal(accepts('United States', '', 'Analyst', { workplaceType: 'remote' }), false);
 });
+
+// Every region name homeCountryCodes knows (REGION_KEYWORD in providers/_country.mjs).
+const REGIONS = [
+  'EU', 'European Union', 'Europe', 'EMEA', 'APAC', 'Asia', 'Africa', 'LATAM',
+  'North America', 'South America', 'Latin America', 'Worldwide', 'Global', 'International',
+];
+const US_NAMES = ['United States', 'United States of America', 'USA', 'US', 'U.S.', 'U.S', 'U.S.A.', 'U.S.A'];
+
+test('a region next to the US in the list does not drop a remote US label', () => {
+  // modes/_onboarding.md adds "Worldwide" and "Global" to `allow` for a yes to remote roles.
+  const lists = [['Worldwide', 'Global'], ...REGIONS.map((region) => [region]), REGIONS];
+  for (const regions of lists) {
+    for (const [name, filter] of Object.entries({
+      'US in both lists': { always_allow: ['United States', 'USA'], allow: ['United States', 'USA', ...regions] },
+      'US in allow': { allow: [...regions, 'United States'] },
+      'a US state': { allow: ['Illinois', ...regions] },
+      'exact: US': { allow: ['exact:United States', ...regions] },
+    })) {
+      const accepts = buildLocationFilter(filter);
+      for (const us of US_NAMES) {
+        const where = `${us} with ${regions.join(', ')} (${name})`;
+        for (const loc of [`Remote - ${us}`, `Remote (${us})`, `${us} Remote`, `${us}; Remote`]) {
+          assert.equal(accepts(loc, '', 'Analyst'), true, `${loc}: ${where}`);
+        }
+        assert.equal(accepts(us, '', 'Analyst', { workplaceType: 'remote' }), true, `marked remote: ${where}`);
+      }
+      assert.equal(accepts('Remote - US', '', 'Analyst', { workplaceType: 'hybrid' }), false, `hybrid: ${regions} (${name})`);
+      assert.equal(accepts('US', '', 'Analyst'), false, `no work mode: ${regions} (${name})`);
+      for (const loc of ['Remote', 'Remote (Non-US)', 'Remote - US or Canada', 'Remote - Canada', 'Canada; Remote', 'Remote - India', 'Remote - AUS', 'Berlin, Germany', 'Toronto, ON, CA']) {
+        assert.equal(accepts(loc, '', 'Analyst'), false, `${loc}: ${regions} (${name})`);
+      }
+    }
+  }
+});
+
+test('a region admits a remote US label only when the list also names the US, and block still wins', () => {
+  for (const region of REGIONS) {
+    for (const allow of [[region], ['Canada', region], ['Germany', region]]) {
+      const accepts = buildLocationFilter({ allow });
+      assert.equal(accepts('Remote - US', '', 'Analyst'), false, allow.join(', '));
+      assert.equal(accepts('US', '', 'Analyst', { workplaceType: 'remote' }), false, `${allow.join(', ')}, marked remote`);
+    }
+    const blocked = buildLocationFilter({ allow: ['United States', region], block: ['US'] });
+    assert.equal(blocked('Remote - US', '', 'Analyst'), false, `US blocked, with ${region}`);
+  }
+});
+
+test('a region next to the US still turns the home check off for a generic Remote entry', () => {
+  const locations = ['Remote (Hong Kong)', 'Remote - Toronto', 'Remote - Berlin, Germany'];
+  const usOnly = buildLocationFilter({ allow: ['United States', 'Remote'] });
+  for (const loc of locations) assert.equal(usOnly(loc, '', 'Analyst'), false, loc);
+  for (const region of REGIONS) {
+    const accepts = buildLocationFilter({ allow: ['United States', 'Remote', region] });
+    for (const loc of locations) assert.equal(accepts(loc, '', 'Analyst'), true, `${loc} with ${region}`);
+  }
+});

@@ -16,7 +16,7 @@ try {
 import { readFileSync, existsSync } from 'fs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import { appendToPipeline, appendToScanHistory, PORTALS_PATH } from './scan.mjs';
+import { appendToPipeline, appendToScanHistory, saveOrWarn, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
@@ -228,9 +228,12 @@ async function main() {
     }
   }
 
+  // Another scan may have added some of these since this one read the pipeline.
+  let added = 0;
   if (newOffers.length > 0) {
-    await appendToPipeline(newOffers);
-    await appendToScanHistory(newOffers, localToday(), 'added');
+    added = await appendToPipeline(newOffers);
+    gate.counts.seen += newOffers.length - added;
+    await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(newOffers, localToday(), 'added'));
   }
 
   // Printed on every run, including the zero-match one. This scanner used to
@@ -238,7 +241,7 @@ async function main() {
   // died at the fetch — the summary is what tells those apart (#3560).
   printScanSummaryHeader('HN Scan', localToday());
   console.log(`Postings fetched:   ${rawJobs.length}`);
-  console.log(`New offers:         ${newOffers.length}`);
+  console.log(`New offers:         ${added}`);
   const skipped = formatSkipCounts(gate.counts);
   if (skipped) console.log(`Skipped:            ${skipped}`);
   if (aiFailures > 0) {
@@ -248,7 +251,7 @@ async function main() {
     // not a result. Exit non-zero so a scheduled run does not report success.
     if (aiFailures === aiCalls) process.exitCode = 1;
   }
-  if (newOffers.length > 0) console.log(`\n🎉 Success: ${newOffers.length} offers added.`);
+  if (added > 0) console.log(`\n🎉 Success: ${added} offers added.`);
 }
 
 if (isMainModule(import.meta.url)) {
