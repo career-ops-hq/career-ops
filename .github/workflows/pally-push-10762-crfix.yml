@@ -1,0 +1,178 @@
+name: pally-push-10762-crfix
+on:
+  push:
+    paths:
+      - '.github/workflows/pally-push-10762-crfix.yml'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/10741-agency-skip
+      - name: Apply tested changes
+        run: |
+          python3 - <<'PY'
+          def sub(path, old, new):
+              s = open(path, encoding='utf-8').read()
+              assert old in s, 'anchor not found in %s: %r' % (path, old[:70])
+              assert new not in s, 'change already applied in %s' % path
+              s = s.replace(old, new, 1)
+              open(path, 'w', encoding='utf-8').write(s)
+
+          sub('verify-pipeline.mjs',
+          '''const CONFIDENTIAL_WORD_RE = /^(confidential|vertraulich|confidentiel|confidencial|riservato|gizli|機密|سري)$/i;
+          ''',
+          '''const CONFIDENTIAL_WORD_RE = /^(confidential|vertraulich|confidentiel|confidencial|riservato|gizli|機密|سري)$/i;
+          // An explicit agency-confirmation skip (#4359, #10741) is the one row allowed
+          // to carry Company `?` with no Via channel: the rule writes no agency name,
+          // and the posting often names no end employer, so the SKIP row is recorded as
+          // `?` with note `agency was not confirmed`. Status is read through the shared
+          // states.yml-driven normalizeStatus(), as isNeverSubmitted below does. Every
+          // other `?` row with no Via channel is still an error.
+          const isUnconfirmedAgencySkip = (e) =>
+            normalizeStatus(String(e.status || '')) === 'skip'
+            && String(e.notes || '').trim() === 'agency was not confirmed';
+          ''')
+
+          sub('verify-pipeline.mjs',
+          "    } else if (!via || via === '\u2014') {\n",
+          "    } else if ((!via || via === '\u2014') && !isUnconfirmedAgencySkip(e)) {\n")
+
+          sub('modes/_shared.md',
+          '''Write the tracker row with status `SKIP`, note `agency was not confirmed`, and no Via value (no agency name is written); no report or CV is written.''',
+          '''Record `?` as the Company when the posting does not name the end employer (the structural marker for an unnamed employer; verify-pipeline accepts `?` with an empty Via on this SKIP row only). Write the tracker row with status `SKIP`, note `agency was not confirmed`, and no Via value (no agency name is written); no report or CV is written.''')
+
+          sub('modes/_shared.md',
+          '''write the `SKIP` tracker row with note `agency was not confirmed` and no Via value, close the pending pipeline entry''',
+          '''write the `SKIP` tracker row with Company `?` when the posting does not name the end employer, note `agency was not confirmed` and no Via value, close the pending pipeline entry''')
+
+          print('patch applied')
+          PY
+          cat > tests/verify-pipeline-unknown-employer-skip.test.mjs <<'EOF'
+          // tests/verify-pipeline-unknown-employer-skip.test.mjs — Check 11 must accept
+          // the SKIP row an explicit unconfirmed-agency skip writes (#4359, #10741).
+          //
+          // The rule writes status SKIP, note `agency was not confirmed` and no Via value
+          // (no agency name is written). Agency postings often don't name the end
+          // employer, so Company is `?` — which Check 11 otherwise rejects as an unknown
+          // employer with no Via channel. The row is merged through the real
+          // merge-tracker.mjs (which fills an empty Via cell with `—`), then
+          // verify-pipeline.mjs runs on the result:
+          //   1. merged SKIP row (`?`, no agency name written, note `agency was not confirmed`) → passes
+          //   2. control — the same row as Applied → still an error
+          //   3. control — a SKIP `?` row with no Via but another note → still an error
+          import { test } from 'node:test';
+          import assert from 'node:assert/strict';
+          import { spawnSync } from 'node:child_process';
+          import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { NODE, ROOT, rmSync } from './helpers.mjs';
+
+          const HEADER =
+            '# Applications Tracker\n\n' +
+            '| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |\n' +
+            '|---|------|---------|-----|------|-------|--------|-----|--------|-------|\n';
+
+          // One ordinary row, so the skip row is merged into a populated tracker.
+          const BASE = HEADER + '| 1 | 2026-09-02 | ExampleCorp | — | Engineer | 3.8/5 | Applied | ❌ | — | — |\n';
+
+          const TSV_HEADER = 'num\tdate\tcompany\tvia\trole\tstatus\tscore\tpdf\treport\tnotes\turl';
+
+          function fixture(t) {
+            const root = mkdtempSync(join(tmpdir(), 'co-vp-unknown-employer-'));
+            t.after(() => rmSync(root, { recursive: true, force: true }));
+            const additions = join(root, 'batch', 'tracker-additions');
+            const reports = join(root, 'reports');
+            mkdirSync(additions, { recursive: true });
+            mkdirSync(reports, { recursive: true });
+            const tracker = join(root, 'applications.md');
+            writeFileSync(tracker, BASE, 'utf8');
+            const env = {
+              ...process.env,
+              CAREER_OPS_ROOT: root,
+              CAREER_OPS_DATA_DIR: root,
+              CAREER_OPS_TRACKER: tracker,
+              CAREER_OPS_ADDITIONS: additions,
+              CAREER_OPS_REPORTS: reports,
+            };
+            const merge = () => {
+              const r = spawnSync(NODE, [join(ROOT, 'merge-tracker.mjs')], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+              assert.ifError(r.error);
+              assert.equal(r.status, 0, `merge-tracker failed:\n${r.stdout}\n${r.stderr}`);
+            };
+            const verify = () => spawnSync(NODE, [join(ROOT, 'verify-pipeline.mjs'), '--no-hints'], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+            const addTsv = (row) => writeFileSync(join(additions, '1.tsv'), `${TSV_HEADER}\n${row}\n`, 'utf8');
+            return { tracker, merge, verify, addTsv };
+          }
+
+          const row = (over = {}) => {
+            const f = {
+              num: '2',
+              date: '2026-01-01',
+              company: '?',
+              via: '', // no Via value in the TSV; merge-tracker writes `—` into the tracker
+              role: 'Staff Engineer',
+              status: 'SKIP',
+              score: 'N/A',
+              pdf: '❌',
+              report: '-',
+              notes: 'agency was not confirmed',
+              url: 'https://jobs.example.test/agency-skip',
+              ...over,
+            };
+            return [f.num, f.date, f.company, f.via, f.role, f.status, f.score, f.pdf, f.report, f.notes, f.url].join('\t');
+          };
+
+          test('a merged unconfirmed-agency SKIP row with Company ? and no Via passes verification', (t) => {
+            const fx = fixture(t);
+            fx.addTsv(row());
+            fx.merge();
+            const merged = readFileSync(fx.tracker, 'utf8');
+            assert.ok(
+              merged.includes('| 2 | 2026-01-01 | ? | — | Staff Engineer | N/A | SKIP | ❌ | - | agency was not confirmed |'),
+              `the merged SKIP row was not written as expected:\n${merged}`,
+            );
+            const r = fx.verify();
+            const out = `${r.stdout}\n${r.stderr}`;
+            assert.equal(r.status, 0, `verify-pipeline failed on the accepted skip row:\n${out}`);
+            assert.match(out, /Via channels consistent/);
+            assert.doesNotMatch(out, /unknown employer/);
+          });
+
+          test('control: a non-SKIP ? row with no Via still fails, even with the skip note', (t) => {
+            const fx = fixture(t);
+            fx.addTsv(row({ status: 'Applied' }));
+            fx.merge();
+            const r = fx.verify();
+            const out = `${r.stdout}\n${r.stderr}`;
+            assert.equal(r.status, 1, `verify-pipeline should have failed the non-SKIP ? row:\n${out}`);
+            assert.match(out, /#2: unknown employer \(\?\) with no Via channel/);
+          });
+
+          test('control: a SKIP ? row with no Via but a different note still fails', (t) => {
+            const fx = fixture(t);
+            fx.addTsv(row({ notes: 'no longer open' }));
+            fx.merge();
+            const r = fx.verify();
+            const out = `${r.stdout}\n${r.stderr}`;
+            assert.equal(r.status, 1, `verify-pipeline should have failed the SKIP row with another note:\n${out}`);
+            assert.match(out, /#2: unknown employer \(\?\) with no Via channel/);
+          });
+          EOF
+          test "$(git hash-object verify-pipeline.mjs)" = "6fc6815ec76eb1e8becead0d2fe315ff76abb460"
+          test "$(git hash-object modes/_shared.md)" = "1dfd5a676b8f33b89f14fe0248431e1a4d099a37"
+          test "$(git hash-object tests/verify-pipeline-unknown-employer-skip.test.mjs)" = "88c55503261d2c785b1ed73fd2ae7398fdb57f61"
+          echo 'hashes match'
+
+      - name: Commit and push
+        run: |
+          git rm -q .github/workflows/pally-push-10762-crfix.yml
+          git config user.name "pally"
+          git config user.email "pally@users.noreply.github.com"
+          git add -A
+          git commit -q -m "fix(verify-pipeline): accept Company ? with no Via on an unconfirmed-agency SKIP row"
+          git push origin HEAD:feat/10741-agency-skip
