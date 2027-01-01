@@ -1,0 +1,35 @@
+name: pally-verify-internshala
+on:
+  push:
+    paths:
+      - '.github/workflows/pally-verify-internshala.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Baseline test against unpatched main provider (expect fail)
+        run: |
+          set +e
+          git show 8c6af8888937c221b884c66c9c7ac240ef881252:providers/internshala.mjs > providers/internshala.mjs
+          node --test tests/internshala-api-careers-url-fallback.test.mjs
+          code=$?
+          echo "baseline_exit_code=$code"
+          git checkout -- providers/internshala.mjs
+          if [ "$code" -eq 0 ]; then echo "baseline unexpectedly passed"; exit 1; fi
+      - name: Patched test (expect pass)
+        run: node --test tests/internshala-api-careers-url-fallback.test.mjs
+      - name: Existing internshala tests
+        run: |
+          shopt -s nullglob
+          files=(tests/providers/internshala*.test.mjs tests/internshala*.test.mjs)
+          if [ ${#files[@]} -gt 0 ]; then node --test "${files[@]}"; else echo "no existing internshala test files found"; fi
