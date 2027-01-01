@@ -27,6 +27,7 @@ const REJECTED = [
   'Lamentamos informarle de que, en esta ocasión, no ha sido seleccionado para el puesto.',
   'Tu candidatura para el puesto de Backend Developer (Madrid) no ha sido seleccionada.',
   'Tu candidatura no pasará a la siguiente fase.',
+  'Tu candidatura, lamentablemente, no ha sido seleccionada.',
   'Tu candidatura a la oferta Programador Java ha sido descartada por la empresa.',
   'Has sido descartado del proceso de selección.',
   'Hemos descartado tu candidatura para esta vacante.',
@@ -91,6 +92,8 @@ const NOT_A_REJECTION = {
   ],
   'a negation': [
     'Tu candidatura no ha sido descartada.',
+    'Tu candidatura nunca ha sido descartada.',
+    'Tu candidatura para Backend tampoco ha sido rechazada.',
     'No hemos seleccionado a otro candidato.',
     'En ningún momento has sido descartado.',
     'Nunca hemos decidido no continuar con tu candidatura.',
@@ -110,6 +113,7 @@ const NOT_A_REJECTION = {
     'Tu candidatura está completa y la fecha de la entrevista no ha sido seleccionada.',
     'No has sido seleccionado para la franja de las 10:00, te proponemos las 12:00.',
     'Tu solicitud de cambio de fecha ha sido rechazada.',
+    'Tu candidatura sustituye a la que ha sido descartada.',
     'Hemos seleccionado a otra persona de nuestro equipo para acompañarte en el proceso.',
     'Lamentamos tener que cancelar la entrevista del lunes.',
   ],
@@ -122,6 +126,7 @@ const NOT_A_REJECTION = {
     'Hemos decidido no continuar con tu candidatura para el puesto senior, pero te ofrecemos el puesto junior.',
     'Hemos decidido seguir adelante contigo y con otros dos candidatos.',
     'Hemos decidido continuar con otros candidatos, además de ti.',
+    'No has sido seleccionado para el puesto senior. Te ofrecemos el puesto junior y guardaremos tu CV para futuras oportunidades.',
     'No has sido seleccionado para el puesto. Te ofrecemos un contrato en un equipo con mucho futuro.',
   ],
   'wording left to the user on purpose': [
@@ -150,8 +155,13 @@ test('a receipt that says anything else stays with the user', () => {
     'Lamentablemente tu perfil no encaja.',
     'La vacante ya no está disponible.',
     'Si quieres avanzar, reserva una hora aquí: https://acme.example/x',
+    'Si no recibimos tu CV en dos días, no contactaremos contigo.',
+    'Si no respondes en dos días, tu candidatura ha sido descartada.',
+    '¿Puedes enviarnos tu expediente para resolver las dudas?',
+    '¿Tienes dudas sobre la entrevista del martes?',
   ]) assert.equal(classify(`Hemos recibido tu candidatura. ${rest}`).suggestedTrackerUpdate, 'Needs Review', rest);
-  for (const body of ['No hemos recibido tu candidatura.', 'Hemos recibido tu candidatura fuera de plazo.', 'Gracias por tu candidatura.']) {
+  for (const body of ['No hemos recibido tu candidatura.', 'Hemos recibido tu candidatura fuera de plazo.', 'Gracias por tu candidatura.',
+    'Tu candidatura está incompleta aunque el CV fue recibido.']) {
     assert.equal(classify(body).suggestedTrackerUpdate, 'Needs Review', body);
   }
 });
@@ -160,7 +170,10 @@ test('the subject counts when it is new, not when a reply kept it', () => {
   assert.equal(classify('Adjuntamos nuestra respuesta.', 'Tu candidatura ha sido descartada').type, 'Rejected');
   assert.equal(classify('Gracias por tu interés en Acme.', 'Hemos recibido tu candidatura').type, 'Auto-confirmation');
   assert.equal(classify('Envíanos tu expediente.', 'Hemos recibido tu candidatura').type, 'Unknown');
-  assert.equal(classify('Hemos recibido tu candidatura.', 'Entrevista con Acme').type, 'Unknown');
+  assert.equal(classify('Hemos recibido tu candidatura.', 'Confirmación de candidatura').type, 'Auto-confirmation');
+  for (const subject of ['Entrevista con Acme', 'Por favor, envíanos tu expediente', 'Te ofrecemos el puesto']) {
+    assert.equal(classify('Hemos recibido tu candidatura.', subject).type, 'Unknown', subject);
+  }
   assert.equal(classify('Te escribe Marta mañana.', 'RE: No has sido seleccionado').type, 'Unknown');
   assert.equal(classify('Te escribe Marta mañana.', 'RV: Hemos recibido tu candidatura').type, 'Unknown');
 });
@@ -168,6 +181,10 @@ test('the subject counts when it is new, not when a reply kept it', () => {
 test('the message quoted below a reply is not read', () => {
   const quoted = 'El lun, 4 ene 2027, Acme escribió:';
   assert.equal(classify(`Perdona, seguimos contigo. ${quoted} No has sido seleccionado.`).type, 'Unknown');
+  for (const body of ['Gracias por avisarnos.\n> No has sido seleccionado.', 'Perdona, seguimos contigo.\n> No has sido seleccionado.', 'Hola.\r\n>> Hemos recibido tu candidatura.']) {
+    assert.equal(classify(body).type, 'Unknown', body);
+  }
+  assert.equal(classify('No has sido seleccionado.\n\n> Hola, ¿hay novedades?').type, 'Rejected');
   assert.equal(classify(`Te llamo luego. ${quoted} Hemos recibido tu candidatura.`).type, 'Unknown');
 });
 

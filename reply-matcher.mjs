@@ -1111,11 +1111,12 @@ const liveFrenchInvite = (ctx) => {
 // another opening), "tu perfil no encaja" (often followed by a role that does) and
 // "no podemos continuar con tu candidatura" (often a missing document).
 const SPANISH_YOURS = String.raw`(?:tu|su|vuestra) (?:candidatura|perfil|solicitud)`;
-// "tu candidatura" up to its verb: "para el puesto de Backend". Another subject
-// ("y la fecha") or a negation ends the reach. "Tu perfil de LinkedIn" and "tu
-// solicitud de cambio de fecha" are not the application.
-const SPANISH_YOURS_TO_VERB = String.raw`\b(?:tu|su|vuestra) (?:candidatura|(?:perfil|solicitud)(?! de (?!empleo\b)))(?:(?! y (?:el|la|los|las|tu|su)\b| no\b)[^,:]){0,120}?`;
 const SPANISH_ASIDE = String.raw`(?:,? (?:lamentablemente|desafortunadamente|desgraciadamente|por desgracia|finalmente|en esta ocasion|esta vez)\b,?){0,3}`;
+// "tu candidatura" up to its verb: nothing, or what it is for ("para el puesto de
+// Backend"). A negation, a relative clause or another subject ends the reach:
+// "nunca ha sido descartada", "sustituye a la que ha sido descartada". "Tu perfil
+// de LinkedIn" and "tu solicitud de cambio de fecha" are not the application.
+const SPANISH_YOURS_TO_VERB = String.raw`\b(?:tu|su|vuestra) (?:candidatura|(?:perfil|solicitud)(?! de (?!empleo\b)))(?: (?:para|a|al|en|como|de)\b(?:(?! (?:no|ni|nunca|jamas|tampoco|que|aunque|pero|cuando|y (?:el|la|los|las|tu|su|otr[oa]|un[oa]|es[ae]|est[ae]))\b)[^,:]){0,120}?)?${SPANISH_ASIDE}`;
 const SPANISH_GO_ON = String.raw`(?:continuar|seguir|avanzar|proseguir|proceder)(?: adelante)?`;
 const SPANISH_CHOSEN = String.raw`(?:pre)?(?:seleccionad|elegid|escogid)[oa]s?\b`;
 const SPANISH_OTHERS = String.raw`(?:otr[oa]s?|un[oa]? otr[oa]) (?:candidat[oa]s?|candidaturas?|perfil(?:es)?|aspirantes?|personas?(?! para (?:el|la) \S+ de\b))\b`;
@@ -1181,6 +1182,9 @@ const SPANISH_OPEN = new RegExp(String.raw`\b(?:${[
   String.raw`envianos|enviame|adjunta|reenvia|reenvianos|vuelve a enviar\w*`,
 ].join('|')})\b`);
 const SPANISH_LATER = /\b(?:futur[oa]s? (?:proces|vacant|ofert|oportunidad|ocasi|posicion|puesto|seleccion)\w*|(?:proces|vacant|ofert|oportunidad|ocasi|posicion|puesto)\w* futur[oa]s?|en (?:el|un) futuro|mas adelante)\b/;
+// `sentence` without its clauses about a later opening: "te ofrecemos el puesto
+// junior y guardaremos tu CV para futuras ofertas" still offers the first.
+const withoutLater = (sentence) => sentence.split(/(?<=,)| (?=(?:y|e|pero|aunque) )/).filter((clause) => !SPANISH_LATER.test(clause)).join(' ');
 // A turn after the refusal ("pero no es así", "en su lugar ...") can take it
 // back, unless it only keeps the CV or wishes well.
 const SPANISH_TURN = /\b(?:pero|sin embargo|no obstante|en su lugar|en cambio|asi que|ahora|y no)\b(?! (?:si (?:surge|surgen|aparece|hay)|(?:\S+ ){0,3}?(?:guard|conserv|manten|mantendr|anim|dese|agradec)\w+))/;
@@ -1192,23 +1196,34 @@ const SPANISH_RECEIPT = [
 // A receipt is filed away unread, so it may hold nothing but these words, names
 // and the opening. One word of anything else ("te ofrecemos", "el 12 de enero",
 // "Marta te escribirá") and the user reads the message.
-const SPANISH_ROUTINE_PHRASE = /\b(?:gracias por enviar(?:nos)? (?:tu|su) (?:candidatura|solicitud|perfil|cv|curriculum)|est[eo] es un|con nosotros|no (?:respond|contest)\w+|no pod(?:emos|remos) (?:responder|contestar|contactar|atender) (?:individualmente )?a tod[oa]s|si tienes (?:alguna duda|dudas|preguntas)|buen[oa]s (?:dias|tardes)|mucha suerte|(?:mensaje|correo|email|e-mail) (?:generado )?automatic(?:o|amente))\b/g;
+const SPANISH_ROUTINE_PHRASE = /\b(?:candidatura recibida|confirmacion de (?:recepcion|(?:tu |su )?(?:candidatura|inscripcion|solicitud))|gracias por enviar(?:nos)? (?:tu|su) (?:candidatura|solicitud|perfil|cv|curriculum)|est[eo] es un|con nosotros|no (?:respond|contest)\w+|no pod(?:emos|remos) (?:responder|contestar|contactar|atender) (?:individualmente )?a tod[oa]s|si tienes (?:alguna duda|dudas|preguntas)|buen[oa]s (?:dias|tardes)|mucha suerte|(?:mensaje|correo|email|e-mail) (?:generado )?automatic(?:o|amente))\b/g;
 const SPANISH_ROUTINE_WORD = new RegExp(String.raw`^(?:${[
   'a|al|con|de|del|e|el|la|las|lo|los|en|este|esta|estos|estas|ha|han|has|haber|he|hemos|le|mas|nos|nuestr[oa]s?|o|para|por|que|se|sido|su|sus|te|tu|tus|un|una|unos|y',
   'hola|estimad[oa]s?|gracias|muchas|agradecemos|saludos?|cordial|atentamente|cordialmente|equipo|seleccion|talento|recursos|humanos|rrhh|favor',
   'candidat[oa]s?|candidaturas?|solicitud(?:es)?|perfil|cv|curriculum|inscripcion|inscrito|puesto|vacante|posicion|oferta|proceso|empresa|interes|confianza|tiempo',
-  'correctamente|exito|inscribirte|postularte|formar|parte|trabajar|mostrado|usar|web|pagina|consulta',
+  'confirmacion|correctamente|exito|inscribirte|postularte|formar|parte|trabajar|mostrado|usar|web|pagina|consulta',
   '(?:revis|valor|analiz|evalu|estudi)(?:aremos|ara|aran|ando)(?:la|lo)?|estamos|detenidamente|atencion|cuidado',
   'pondremos|pondra|pondran|contacto|contigo|contactaremos|contactara|contactaran|avisaremos|informaremos|responderemos|antes|posible|breve|pronto|proximos|proximas|dias?|semanas?|plazo|maximo|novedades|debido|alto|volumen|numero|recibidas|recibimos',
 ].join('|')})$`);
-// Said under a condition only: "si no te contactamos en 15 días, entiende que no
-// has sido seleccionado", "si tu perfil encaja, te llamaremos para una entrevista".
-const SPANISH_CONDITIONAL_WORD = /^(?:si|no|caso|hay|sin|\d{1,2}|dos|tres|cuatro|pasad[oa]s|transcurrid[oa]s|recibes|reciba|recibir|respuesta|noticias|contactamos|llamaremos|entrevista|encaj[ae]|ajust[ae]|coincide|cumple|requisitos|buscamos|necesitamos|entiende|entenderemos|considera|seleccionad[oa]|descartad[oa]|correo)$/;
+// Conditions are known as whole phrases: "si no te contactamos en 15 días, entiende
+// que no has sido seleccionado", "si tu perfil encaja, te llamaremos para una
+// entrevista". Word by word, "si no recibimos tu CV en dos días" would pass.
+const SPANISH_DAYS = String.raw`(?:\d{1,2}|un|una|dos|tres|cuatro) (?:dias?|semanas?|mes)(?: habiles| laborables)?`;
+const SPANISH_WITHIN = String.raw`(?:(?:en|antes de|dentro de)(?: (?:el|un) plazo(?: maximo)? de)? ${SPANISH_DAYS})`;
+const SPANISH_ROUTINE_CONDITION = new RegExp(String.raw`\b(?:${[
+  String.raw`si(?: ${SPANISH_WITHIN})? no (?:(?:te|le) (?:contactamos|llamamos|escribimos)|contactamos contigo|(?:recibes|recibe|has recibido|ha recibido|tienes|tiene) (?:respuesta|noticias)(?: nuestras)?)(?: ${SPANISH_WITHIN})?`,
+  String.raw`(?:pasad|transcurrid)[oa]s ${SPANISH_DAYS}(?: sin (?:respuesta|noticias)(?: nuestras)?)?`,
+  'en caso de no (?:haber sido seleccionad[oa]|recibir (?:respuesta|noticias))',
+  '(?:(?:entiende|entienda|considera|considere|entenderemos) que )?(?:no (?:has|ha) sido seleccionad[oa]|tu candidatura (?:ha sido descartada|no ha sido seleccionada))',
+  String.raw`si (?:tu|su) (?:perfil|candidatura) (?:encaja|se ajusta|coincide|cumple)(?: (?:con|a))?(?: (?:lo que (?:buscamos|necesitamos)|(?:los|nuestros) requisitos|(?:el|la|nuestra) (?:puesto|vacante|oferta|posicion)))?`,
+  '(?:te|le) (?:llamaremos|contactaremos) para una entrevista', 'si hay novedades', '(?:te|le) avisaremos por correo',
+].join('|')})\b`, 'g');
 // A name or a job title, by its capitals: after "Hola", a preposition or the
 // sign-off. Runs before the text is folded.
 const SPANISH_NAME = /(?<=\b(?:[Hh]ola,?|[Ee]stimad[oa]|de|en|a|para|por|con|oferta|[Ss]aludos?,?|[Aa]tentamente,?)\s+)\p{Lu}[\p{L}\p{M}\p{N}&+#/-]*(?:\.[\p{L}\p{M}\p{N}]+)*(?:,?\s+(?:de\s+)?\p{Lu}[\p{L}\p{M}\p{N}&+#/-]*(?:\.[\p{L}\p{M}\p{N}]+)*){0,6}/gu;
-const SPANISH_SMALL_TALK = /\b(?:dudas?|preguntas?|consultas?|y ahora que|siguientes pasos|que pasa ahora)\b/;
-// The message a reply quotes below its own text says nothing new.
+const SPANISH_SMALL_TALK = /^¿? ?(?:(?:tienes|tiene|alguna) (?:(?:alguna|mas) )?(?:dudas?|preguntas?|consultas?)|y ahora que|que pasa ahora|cuales son los siguientes pasos) ?\?$/;
+// The message a reply quotes, in ">" lines or below its own text, says nothing new.
+const SPANISH_QUOTED_LINE = /^[ \t]*>.*$/gm;
 const SPANISH_QUOTED = /\bescribio ?:|-{2,} ?mensaje (?:original|reenviado)|\bde: .{1,200}\b(?:enviado|fecha): /;
 const SPANISH_REPLY_SUBJECT = /^\s*(?:re|rv|fw|fwd)\s*:/;
 // The dot of "Sr.", "S.L." or "Node.js" ends no sentence. "?" stays with its
@@ -1220,7 +1235,7 @@ const foldSpanish = (text) => foldFrench(text.normalize('NFC').replace(/(?<!\p{L
 
 // The sentences of `text`, each with the place of its first condition. A blank
 // line ends a sentence too.
-const spanishSentences = (text) => foldSpanish(text.replace(/\r?\n\s*\n/g, ' ; ')).split(SPANISH_QUOTED, 1)[0]
+const spanishSentences = (text) => foldSpanish(text.replace(SPANISH_QUOTED_LINE, '').replace(/\r?\n\s*\n/g, ' ; ')).split(SPANISH_QUOTED, 1)[0]
   .split(SPANISH_SENTENCE_END)
   .map((sentence) => ({ sentence: sentence.trim() }))
   .map(({ sentence }) => ({ sentence, condition: sentence.search(SPANISH_CONDITION_RE), question: sentence.endsWith('?') }));
@@ -1255,21 +1270,25 @@ const spanishSubject = (subject) => (SPANISH_REPLY_SUBJECT.test(foldSpanish(subj
 
 function spanishRejections(subject, body) {
   const sentences = [...spanishSubject(subject), ...spanishSentences(body)];
-  const open = sentences.some((s) => spanishAsks(s) || (SPANISH_OPEN.test(s.sentence) && !SPANISH_LATER.test(s.sentence)));
+  const open = sentences.some((s) => spanishAsks(s) || SPANISH_OPEN.test(withoutLater(s.sentence)));
   if (open) return [];
-  const turns = (text) => SPANISH_TURN.test(text) && !SPANISH_LATER.test(text);
+  const turns = (text) => SPANISH_TURN.test(withoutLater(text));
   const lastTurn = sentences.reduce((last, s, at) => (turns(s.sentence) ? at : last), -1);
   return spanishStated(SPANISH_REJECTION, sentences, (after, at) => SPANISH_TAIL.test(after) && !turns(after) && lastTurn <= at);
 }
 
 function spanishReceipts(subject, body) {
-  if (SPANISH_MEETING_RE.test(foldSpanish(subject)) || spanishSentences(subject).some(spanishAsks)) return [];
+  if (SPANISH_MEETING_RE.test(foldSpanish(subject))) return [];
   const found = spanishStated(SPANISH_RECEIPT, [...spanishSubject(subject), ...spanishSentences(body)]);
-  const known = (sentence) => SPANISH_RECEIPT.reduce((rest, phrase) => rest.replace(phrase, ' '), sentence).replace(SPANISH_ROUTINE_PHRASE, ' ');
-  const routine = found.length > 0 && spanishSentences(body.replace(SPANISH_NAME, '')).every((s) => (s.question ? !spanishAsks(s)
-    : known(s.sentence).split(/[^\p{L}\p{M}\p{N}@-]+/u).every((word) => !word || SPANISH_ROUTINE_WORD.test(word)
-      || (s.condition !== -1 && SPANISH_CONDITIONAL_WORD.test(word)))));
-  return routine ? found : [];
+  if (found.length === 0) return [];
+  const routine = (s) => {
+    if (s.question) return !spanishAsks(s);
+    const phrases = [...(s.condition === -1 ? [] : [SPANISH_ROUTINE_CONDITION]), ...SPANISH_RECEIPT, SPANISH_ROUTINE_PHRASE];
+    return phrases.reduce((rest, phrase) => rest.replace(phrase, ' '), s.sentence)
+      .split(/[^\p{L}\p{M}\p{N}@-]+/u).every((word) => !word || SPANISH_ROUTINE_WORD.test(word));
+  };
+  const unnamed = (text) => text.replace(SPANISH_NAME, '');
+  return [...spanishSubject(unnamed(subject)), ...spanishSentences(unnamed(body))].every(routine) ? found : [];
 }
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
