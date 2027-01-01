@@ -1053,7 +1053,13 @@ async function verifyOne(company, { fetchJson, fetchText, providers, httpCtx }) 
   // it would report a live board as a wrong slug; the provider layer below
   // reads the embed page instead.
   const embedOnly = match?.ats === 'ashby' && /** @type {any} */ (company).ashby?.embed === true;
-  if (match && !embedOnly) {
+  // Tier 1 reads a Greenhouse/Ashby/Lever slug straight from the entry's URL.
+  // It must not override a different provider the scan routes this entry to:
+  // with `provider: peopleadmin`, a stale Greenhouse `api` and a PeopleAdmin
+  // `careers_url`, the scan reads PeopleAdmin, so the health probe has to
+  // check that provider instead of returning the stale board's status.
+  const tierOneFollowsScan = !resolved?.provider || resolved.provider.id === match?.ats;
+  if (match && !embedOnly && tierOneFollowsScan) {
     // The entry's own board is read with its timeout_ms and max_response_mb,
     // as scan.mjs reads it. Alternates below are other boards and keep the
     // defaults.

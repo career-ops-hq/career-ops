@@ -22,6 +22,11 @@
 // needs a tenant host. fetch() falls back to the first public named host, for
 // the custom-domain case above.
 //
+// Remove a stale `api` left over from another ATS (a Greenhouse board URL, say)
+// when a PeopleAdmin tenant is identified by `careers_url`: detect() runs in
+// provider order, so a recognizable ATS `api` can claim the entry before
+// PeopleAdmin and the scan keeps reading that old board.
+//
 // Feed shape (checked live on 2026-12-31: 1,048 postings on four career sites,
 // the same number each site's search page counts):
 //   <feed xmlns="http://www.w3.org/2005/Atom"> ... <entry>
