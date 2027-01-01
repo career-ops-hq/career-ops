@@ -347,3 +347,24 @@ test('ordinary sentences ending in "looking for" or "responsible for" still wrap
   assert.deepEqual(wrapped, unwrapped);
   assert.deepEqual(wrapped.gap, []);
 });
+
+test('indented requirement headings stay sentence boundaries', () => {
+  for (const text of [
+    '  Looking for\nSwift and friendly communication',
+    '\tLooking for\nSwift and friendly communication',
+    '  Looking for  \nSwift and friendly communication',
+    '  Looking for\n  Swift and friendly communication',
+    '    The skills we are looking for\nSwift and friendly communication',
+    '  What we are looking for\nSwift and friendly communication',
+    '  What you will be responsible for\nReact to incidents quickly',
+  ]) {
+    assert.deepEqual([...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill)), [], text);
+  }
+  assert.deepEqual(keywordsFromJdText('  Looking for\nSwift and friendly communication'), []);
+  const indentedHeading = classifySkillGaps(['Swift'], '# Requirements\n  Looking for\nSwift and friendly communication');
+  const unindentedHeading = classifySkillGaps(['Swift'], '# Requirements\nLooking for\nSwift and friendly communication');
+  assert.deepEqual(indentedHeading, unindentedHeading);
+  // Indented wrapped continuations still count.
+  assert.ok(extractSkills('  We build services in\n  Rust daily').has('Rust'));
+  assert.ok(extractSkills('  in\n  React every day.').has('React'));
+});

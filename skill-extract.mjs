@@ -517,7 +517,7 @@ function isWrappedSkillContinuation(text, skillStart) {
   if (!lineBreak) return false;
   const previous = beforeLineBreak.slice(0, beforeLineBreak.length - lineBreak[0].length);
   if (!previous || /[\r\n\u2028\u2029]$/.test(previous)) return false; // blank line
-  const previousLine = /[^\r\n\u2028\u2029]*$/.exec(previous)[0].trimEnd();
+  const previousLine = /[^\r\n\u2028\u2029]*$/.exec(previous)[0].trim();
   return Boolean(previousLine) && !REQUIREMENT_HEADING.test(previousLine) && WRAPPED_CONTINUATION_END.test(previousLine);
 }
 
