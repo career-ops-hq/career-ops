@@ -1,0 +1,62 @@
+name: pally-tmp
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        required: true
+        type: string
+      branch:
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Save script outside the branch
+        run: cp .github/pally/run.mjs /tmp/pally-run.mjs
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test on main, apply change, test again, push branch
+        env:
+          TASK: ${{ inputs.task }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/career-ops-hq/career-ops.git
+          git fetch upstream main --depth=50
+          git config user.name "adityajai119"
+          git config user.email "139571373+adityajai119@users.noreply.github.com"
+          git switch -c "$BRANCH" upstream/main
+          node /tmp/pally-run.mjs tests "$TASK"
+          set +e
+          if [ "$TASK" = "10739" ]; then
+            node --experimental-strip-types --test web/tests/lib/filter-syntax-help.test.mjs
+          else
+            node --test tests/agency-confirmation-skip.test.mjs
+          fi
+          BEFORE=$?
+          set -e
+          echo "BEFORE_EXIT=$BEFORE"
+          if [ "$BEFORE" -eq 0 ]; then echo "expected new test to fail on main"; exit 1; fi
+          node /tmp/pally-run.mjs apply "$TASK"
+          if [ "$TASK" = "10739" ]; then
+            (cd web && npm ci --no-audit --no-fund && npx tsc --noEmit)
+            FILES=$(cd web && ls tests/lib | grep -E '(filter|explore|i18n-nb-integrity|i18n-core)' | grep '\.test\.mjs$' | grep -v '\.browser\.test\.mjs$' | sed 's#^#tests/lib/#')
+            (cd web && node --experimental-strip-types --test $FILES)
+            MSG="fix(web): show filter syntax help with examples next to the filter boxes"
+          else
+            node --test tests/agency-confirmation-skip.test.mjs tests/delegated-agency-confirmation.test.mjs tests/localized-guardrails.test.mjs
+            MSG="feat(modes): let the user skip a posting while its agency is unconfirmed"
+          fi
+          git status --short
+          git diff --stat
+          git add -A
+          git commit -m "$MSG"
+          git push origin "HEAD:refs/heads/$BRANCH"
