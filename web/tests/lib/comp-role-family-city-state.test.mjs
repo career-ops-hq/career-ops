@@ -87,3 +87,17 @@ test("salaryView keeps Healthcare and Software specialties with PE apart", () =>
     [["analyst healthcare", 1], ["analyst software", 1]],
   );
 });
+
+test("salaryView keeps the confirming city after a semicolon or pipe for role grouping", () => {
+  const profile = profileComp({ target_range: "$150K-200K", currency: "USD", minimum: "$140K" });
+  const base = { score: "4.0/5", comp_min: 150000, comp_max: 180000, comp_currency: "USD", comp_period: "year", comp_source: "jd_stated" };
+  const rows = [
+    { ...base, id: 1, company: "Acme", role: "Software Engineer - Portland, OR", location: "Remote; Portland, OR" },
+    { ...base, id: 2, company: "Acme", role: "Software Engineer - Austin, TX", location: "Remote | Austin, TX" },
+  ];
+  const v = salaryView(rows, profile);
+  assert.deepEqual(v.groups.map((g) => [g.key, g.n]), [["software engineer", 2]]);
+  // Display and location grouping still show the first location only.
+  assert.equal(v.rows.find((r) => r.id === "1").location, "Remote");
+  assert.deepEqual(salaryView(rows, profile, { groupBy: "location" }).groups.map((g) => [g.key, g.n]), [["Remote", 2]]);
+});
