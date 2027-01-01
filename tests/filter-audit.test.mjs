@@ -64,6 +64,56 @@ test('a duplicated keyword is audited once and does not zero its own unique', ()
   }
 });
 
+test('two spellings of one keyword are audited once, and the spaced one is kept', () => {
+  // Both match the offer (#10586), so audited apart each would take the other's
+  // unique hit and both would be called safe to delete. The spaced spelling is
+  // kept whichever comes first: it matches everything the hyphenated one does.
+  const offer = [{ url: 'https://x.example/1', title: 'Full-Stack Engineer' }];
+  for (const [positive, kept, duplicates] of [
+    [['full stack', 'full-stack'], 'full stack', ['full-stack']],
+    [['Full-Stack', 'Full Stack'], 'Full Stack', ['Full-Stack']],
+    [['full-stack', 'Full-Stack', 'full stack'], 'full stack', ['Full-Stack', 'full-stack']],
+    [['word:full-stack', 'word:full stack'], 'word:full stack', ['word:full-stack']],
+    [['full-stack + engineer', 'full stack + engineer'], 'full stack + engineer', ['full-stack + engineer']],
+  ]) {
+    const r = audit({ positive }, offer, new Map());
+    assert.deepEqual(
+      { rows: r.rows.map((x) => [x.keyword, x.unique]), duplicates: r.duplicates, redundant: r.redundant },
+      { rows: [[kept, 1]], duplicates, redundant: [] },
+      JSON.stringify(positive),
+    );
+  }
+});
+
+test('two spellings that each keep a hyphen are audited once, and the first is kept', () => {
+  // Audited apart, each would take the other's unique hits and both would be
+  // called safe to delete.
+  const r = audit({ positive: ['go-to market', 'go to-market'] }, [{ url: 'https://x.example/1', title: 'Go-to-Market Lead' }], new Map());
+  assert.deepEqual(
+    { rows: r.rows.map((x) => [x.keyword, x.unique]), duplicates: r.duplicates, redundant: r.redundant },
+    { rows: [['go-to market', 1]], duplicates: ['go to-market'], redundant: [] },
+  );
+});
+
+test('a title only the reported spelling matches is counted under the kept one', () => {
+  // A match on a written hyphen may start mid-word ("Ecommerce"), so here only
+  // the second spelling matches.
+  const r = audit(
+    { positive: ['commerce-platform engineering', 'commerce platform-engineering'] },
+    [{ url: 'https://x.example/1', title: 'Ecommerce Platform-Engineering Lead' }],
+    new Map(),
+  );
+  assert.equal(r.unmatchedRows, 0);
+  assert.deepEqual(r.rows.map((x) => [x.keyword, x.hits, x.unique]), [['commerce-platform engineering', 1, 1]]);
+});
+
+test('spellings that match different titles stay separate keywords', () => {
+  for (const positive of [['e-commerce', 'e commerce'], ['full stack', 'word:full-stack'], ['full stack', 'fullstack']]) {
+    const r = audit({ positive }, [{ url: 'https://x.example/1', title: 'Office Manager' }], new Map());
+    assert.deepEqual([r.keywords, r.duplicates], [2, []], JSON.stringify(positive));
+  }
+});
+
 test('skipped_title rows are left out, and a posting counts once', () => {
   const tsv = [
     HEADER,
@@ -109,6 +159,39 @@ test('the CLI reads the user layer under CAREER_OPS_ROOT', () => {
     const text = execFileSync(process.execPath, [SCRIPT, '--summary'], { env, encoding: 'utf-8', timeout: 20000 });
     assert.match(text, /DUPLICATE \(1\)/);
     assert.match(text, /NEVER MATCHED \(1\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the summary warns when deleting a duplicate can lose a title', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'filter-audit-warn-'));
+  try {
+    mkdirSync(join(dir, 'data'));
+    writeFileSync(join(dir, 'data', 'scan-history.tsv'), `${HEADER}\nhttps://x.example/1\t2026-10-01\tgh\tGo-to-Market Lead\tA\tadded\n`);
+    const env = { ...process.env, CAREER_OPS_ROOT: dir };
+    delete env.CAREER_OPS_PORTALS;
+    delete env.CAREER_OPS_SCAN_HISTORY;
+    const summary = (positive) => {
+      writeFileSync(join(dir, 'portals.yml'), JSON.stringify({ title_filter: { positive } }));
+      return execFileSync(process.execPath, [SCRIPT, '--summary'], { env, encoding: 'utf-8', timeout: 20000 });
+    };
+    // Neither spelling covers the other; the spaced one covers both.
+    assert.match(summary(['go-to market', 'go to-market']), /can match titles the kept one misses[^\n]*\n\s+go to market\n/);
+    assert.match(summary(['word:lead + go-to market', 'word:lead + go to-market']), /the kept one misses/);
+    // The kept spelling covers the other: it is the same one, it has a space
+    // wherever the other does, or the prefix makes both match at a word start.
+    for (const positive of [
+      ['go-to market', 'go to market'],
+      ['go-to market', 'Go-To Market'],
+      ['go to-market', 'go-to-market'],
+      ['word:go-to market', 'word:go to-market'],
+      ['stem:go-to market', 'stem:go to-market'],
+    ]) {
+      const text = summary(positive);
+      assert.match(text, /DUPLICATE \(1\)/);
+      assert.doesNotMatch(text, /the kept one misses/, JSON.stringify(positive));
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
