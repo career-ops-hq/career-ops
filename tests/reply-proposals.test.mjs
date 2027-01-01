@@ -119,7 +119,9 @@ function run(f, input = '', env = {}) {
   const result = spawnSync(process.execPath, [join(f.code, 'reply-watch.mjs')], {
     cwd: f.cwd, input, encoding: 'utf8', timeout: 30_000, env: envFor(f, env),
   });
-  assert.equal(result.error, undefined, result.error?.message);
+  // A run with nothing to review exits without reading its input, and writing
+  // that input can then fail with EPIPE. The exit status still has to be 0.
+  if (result.error?.code !== 'EPIPE') assert.equal(result.error, undefined, result.error?.message);
   assert.equal(result.status, 0, describeSpawn(result, `\n`));
   return result;
 }
