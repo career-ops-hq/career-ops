@@ -266,6 +266,55 @@ test('a sentence-opening "At" after an abbreviated month keeps its sentence brea
   assert.equal(moved.when, '2027-01-05T10:00');
 });
 
+test('a time-first clock with seconds keeps its hour and minutes', () => {
+  assert.equal(when('10:05:00 AM on January 4'), '2027-01-04T10:05');
+  assert.equal(when('10:05 AM on January 4'), '2027-01-04T10:05');
+  const r = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview is confirmed for 10:05:00 AM on January 4.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(r.invite, true);
+  assert.equal(r.when, '2027-01-04T10:05');
+});
+
+test('a labeled replacement time survives a refusal in the same email', () => {
+  const r = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview was cancelled. We cannot invite you to our office. We would like to invite you to another interview.\nYour interview is confirmed\nDate: 5 January 2027 at 10:00',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(r.invite, true);
+  assert.equal(r.calledOff, false);
+  assert.equal(r.when, '2027-01-05T10:00');
+});
+
+test('a calendar fallback reads only live offered text after a cancellation', () => {
+  const r = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview was cancelled. We would like to invite you to another interview.\n5 January 2027 at 10:00',
+    from: 'hr@acme.example',
+    date: REF,
+    hasCalendar: true,
+  });
+  assert.equal(r.invite, true);
+  assert.equal(r.calledOff, false);
+  assert.equal(r.when, '2027-01-05T10:00');
+
+  const cancelledOnly = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview on 2027-01-04 at 15:00 has been cancelled.',
+    from: 'hr@acme.example',
+    date: REF,
+    hasCalendar: true,
+  });
+  assert.equal(cancelledOnly.invite, false);
+  assert.equal(cancelledOnly.calledOff, true);
+  assert.equal(cancelledOnly.when, '', 'a cancelled time is not restored');
+});
+
 test('a labeled replacement time after a cancellation is read from live text only', () => {
   const moved = inviteEvidence({
     subject: 'Interview',
