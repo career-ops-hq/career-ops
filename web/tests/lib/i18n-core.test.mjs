@@ -33,6 +33,17 @@ test("t.n picks singular/plural in English and falls back to English for unknown
   assert.equal(other.n(2, "{n} widget", "{n} widgets"), "2 widgets");
 });
 
+test("t.n falls back to the English form of the same number when one form is untranslated", () => {
+  const nb = makeT("nb");
+  // "{n} candidate" IS translated in nb; its plural pair has no nb entry, so a
+  // plural count must fall back to the English `other`, not render the singular
+  // nb template with a plural count.
+  assert.equal(nb.n(3, "{n} candidate", "{n} candidates not yet translated"), "3 candidates not yet translated");
+  // The reverse: only the plural is translated, so a singular count falls back
+  // to the English `one`, not the nb plural.
+  assert.equal(nb.n(1, "{n} untranslated role", "{n} candidates"), "1 untranslated role");
+});
+
 test("t.ctx falls back to key in English and untranslated contexts", () => {
   const en = makeT("en");
   assert.equal(en.ctx("star", "Action"), "Action");

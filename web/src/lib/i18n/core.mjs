@@ -61,10 +61,10 @@ export function makeT(locale) {
     const all = { n: count, ...(vars || {}) };
     if (locale === "en") return interpolate(count === 1 ? one : other, all);
     const dict = DICTIONARIES[locale] || {};
-    const text =
-      count === 1
-        ? dict[one] ?? dict[other] ?? one
-        : dict[other] ?? dict[one] ?? other;
+    // Each form falls back to the English key for that same form: a missing
+    // plural translation must not render the singular template with a plural
+    // count (e.g. "3 rolle"), and the other way round.
+    const text = count === 1 ? dict[one] ?? one : dict[other] ?? other;
     return interpolate(text, all);
   };
   // Same English word, different meaning (gettext msgctxt): the dictionary key
