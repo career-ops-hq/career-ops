@@ -83,6 +83,8 @@ const RENDER_WAIT_MS = 10_000;
 // How long text that arrived late has to stay the same. The same page held an
 // incomplete JobPosting for 2 s before the sections with the requirements came.
 const SETTLED_MS = 3_000;
+// Growth up to this many characters is a clock or a counter, not more of the JD.
+const GROWTH_SLACK_CHARS = 20;
 // Playwright's error when the page navigated while page.evaluate() ran: a
 // client-side redirect after DOMContentLoaded (careers.ibm.com sends a closed
 // posting to /closedjob about two seconds in) or a page that reloads itself.
@@ -2100,10 +2102,11 @@ export async function readDom(page) {
  *
  * `unsettled(raw, stableMs)` says whether the page should be read again, given
  * the last read and for how long its text has not changed: the page is then
- * re-read every RENDER_POLL_MS, up to RENDER_WAIT_MS in all. Without it the page
- * is read once.
+ * re-read every RENDER_POLL_MS, up to RENDER_WAIT_MS in all, and SETTLED_MS more
+ * while `unsettled`, told how long it has been, still asks for it. Without it the
+ * page is read once.
  */
-async function loadAndRead(page, url, { timeout = DEFAULT_TIMEOUT_MS, unsettled = () => false } = {}) {
+async function loadAndRead(page, url, { timeout = DEFAULT_TIMEOUT_MS, unsettled = (/** @type {any} */ _raw, /** @type {number} */ _stableMs, /** @type {number} */ _waited) => false } = {}) {
   // Every document the page is served, for the headers of the one that is read.
   /** @type {any[]} */ const served = [];
   const onResponse = (/** @type {any} */ res) => {
@@ -2172,7 +2175,7 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
   }
   let stableMs = 0;
   let interrupted = false;
-  for (let waited = HYDRATION_WAIT_MS; waited < RENDER_WAIT_MS && (interrupted || unsettled(raw, stableMs)); waited += RENDER_POLL_MS) {
+  for (let waited = HYDRATION_WAIT_MS; waited < RENDER_WAIT_MS + SETTLED_MS && (interrupted ? waited < RENDER_WAIT_MS : unsettled(raw, stableMs, waited)); waited += RENDER_POLL_MS) {
     await page.waitForTimeout(RENDER_POLL_MS);
     const nextUrl = page.url();
     failure = cannotRead(nextUrl);
@@ -2298,10 +2301,18 @@ export async function readPostingPage(page, url, { onAnswer = (/** @type {{ url:
   let late = settle;
   const jdText = (raw) => normalizeJd(raw, url, maxChars).text;
   const floor = Math.min(MIN_JD_TEXT_CHARS, maxChars);
+  // The JD's length at each read, to tell a description that is still arriving from
+  // a page where something small keeps changing.
+  /** @type {number[]} */ const lengths = [];
+  const growing = (/** @type {number} */ length) => length - (lengths.at(-SETTLED_MS / RENDER_POLL_MS) ?? lengths[0] ?? length) > GROWTH_SLACK_CHARS;
   const read = await loadAndRead(page, url, {
     timeout,
-    unsettled: (raw, stableMs) => {
-      if (jdText(raw).length >= floor) return late && stableMs < SETTLED_MS;
+    unsettled: (raw, stableMs, waited) => {
+      const { length } = jdText(raw);
+      const grows = growing(length);
+      lengths.push(length);
+      if (length >= floor) return late && stableMs < SETTLED_MS && (waited < RENDER_WAIT_MS || grows);
+      if (waited >= RENDER_WAIT_MS) return false;
       late = true;
       // Only the posting's own frame ends the wait: beside another job's, the
       // page may still be rendering this one.
@@ -2360,7 +2371,12 @@ export async function readPostingPage(page, url, { onAnswer = (/** @type {{ url:
   // caller can tell an outage's wording from a closed posting.
   const refusal = failure?.code === 'unavailable' && (documentStatus === 429 || documentStatus >= 500) ? { ...failure, status: documentStatus } : failure;
   const ambiguous = postingsAreAmbiguous(raw.jobPostings ?? [], url);
-  return { ...(refusal ? { failure: refusal } : { result }), documentUrl, documentStatus, retryAfter: read.retryAfter, ambiguous };
+  // Half a description must not pass for all of it. `unsettled`: a caller that holds
+  // a short description from an API does not settle for that one either.
+  const partial = !failure && !ambiguous && documentStatus < 400 && late && growing(result.text.length)
+    ? { error: 'the description was still growing when the wait for it ended', code: 'empty_text', url: finalUrl, unsettled: true } : null;
+  const reason = refusal ?? partial;
+  return { ...(reason ? { failure: reason } : { result }), documentUrl, documentStatus, retryAfter: read.retryAfter, ambiguous };
 }
 
 async function main() {

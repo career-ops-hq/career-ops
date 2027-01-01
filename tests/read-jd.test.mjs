@@ -20,6 +20,9 @@ const { createBrowserSession } = await import('../lib/browser-session.mjs');
 const { prefetch } = await import('../prefetch-jds.mjs');
 const { findCaptureForUrl } = await import('../jd-capture.mjs');
 
+// A lane's own inbox, set in the developer's shell, must not receive the fixtures' rows.
+delete process.env.CAREER_OPS_PIPELINE;
+
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
@@ -211,6 +214,34 @@ test('429 first, then a client-rendered JD: read on the retry', async () => {
   assert.equal(results[A].ok, true);
   assert.deepEqual(slept, [30_000]);
   assert.equal(seen.visits.length, 2);
+});
+
+test('a description still growing when the wait ends is not saved, one that settles is', async () => {
+  const text = (n) => `${JD}\n${'You will review designs with the team. '.repeat(n)}`;
+  const grows = (until) => Array.from({ length: until * 2 }, (_, i) => [1000 + i * 500, text(i)]);
+  const never = await inBrowser([A], { alpha: () => ({ at: [[0, ''], ...grows(30)] }) }, { retries: 1 });
+  assert.equal(never.results[A].code, 'empty_text');
+  assert.match(never.results[A].reason, /still growing/);
+  assert.equal(never.seen.visits.length, 2, 'worth another try');
+  const settles = await inBrowser([A], { alpha: () => ({ at: [[0, ''], ...grows(4)] }) });
+  assert.equal(settles.results[A].ok, true, JSON.stringify(settles.results[A]));
+  const late = await inBrowser([A], { alpha: () => ({ at: [[0, ''], [9000, JD]] }) });
+  assert.equal(late.results[A].ok, true, 'all there after 9 seconds, and it stays so');
+  // A clock changes the text without adding to the description.
+  const clock = Array.from({ length: 40 }, (_, i) => [i * 500, `${JD}\n${i} s ago`]);
+  assert.equal((await inBrowser([A], { alpha: () => ({ at: clock }) })).results[A].ok, true);
+  // An error page, or another posting, is still reported as that.
+  assert.equal((await inBrowser([A], { alpha: () => ({ status: 503, at: [[0, ''], ...grows(30)] }) }, { retries: 0 })).results[A].code, 'http_error');
+  assert.equal((await inBrowser([A], { alpha: () => ({ landsOn: B, at: [[0, ''], ...grows(30)] }) }, { retries: 0 })).results[A].code, 'moved');
+});
+
+test('a short API description is not kept for a page that was still growing', async () => {
+  const url = 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-1';
+  const api = { status: 200, ok: true, body: JSON.stringify({ jobPostingInfo: { title: 'Engineer', jobDescription: '<p>Short blurb about the role.</p>' } }) };
+  const at = Array.from({ length: 60 }, (_, i) => [1000 + i * 500, `${JD}\n${'You will review designs with the team. '.repeat(i)}`]);
+  const { results } = await inBrowser([url], { acme: () => ({ api, at: [[0, ''], ...at] }) }, { retries: 0 });
+  assert.equal(results[url].ok, false, JSON.stringify(results[url]));
+  assert.match(results[url].reason, /still growing/);
 });
 
 test('429 every time: four tries, then rate_limited; the other posting on the site is still read', async () => {
