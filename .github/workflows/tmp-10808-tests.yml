@@ -13,4 +13,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: npm install --no-save --ignore-scripts js-yaml
       - run: node --test tests/export-ats-indented-headings.test.mjs tests/export-ats-text.test.mjs
