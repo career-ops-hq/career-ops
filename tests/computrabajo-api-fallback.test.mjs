@@ -37,3 +37,21 @@ test('no valid candidate still returns null and fetch throws the first validatio
     /not a Computrabajo country host/,
   );
 });
+
+test('non-string candidates are ignored, never coerced', async () => {
+  assert.equal(provider.detect({ careers_url: ['https://co.computrabajo.com/'] }), null);
+  assert.equal(provider.detect({ careers_url: 42 }), null);
+  assert.equal(provider.detect({ api: ['https://co.computrabajo.com/'] }), null);
+  assert.equal(resolveEntryListUrl({ api: ['https://co.computrabajo.com/'] }), null);
+  await assert.rejects(
+    provider.fetch({ name: 'X', careers_url: ['https://co.computrabajo.com/'] }, { fetchText: async () => '' }),
+    /no URL provided/,
+  );
+});
+
+test('a non-string api does not block fallback to a valid string careers_url', () => {
+  assert.deepEqual(
+    provider.detect({ api: ['https://co.computrabajo.com/'], careers_url: BASE }),
+    { url: BASE },
+  );
+});

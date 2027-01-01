@@ -70,16 +70,17 @@ export function resolveListUrl(raw) {
  * Pick the first usable search URL from the entry's `api` and `careers_url`,
  * validating each candidate on its own so an unusable `api` value (malformed,
  * or belonging to another provider on the same entry) does not hide a valid
- * Computrabajo careers_url. When no candidate is usable the first candidate's
- * error is thrown; an entry with no candidate at all returns null.
+ * Computrabajo careers_url. Non-string candidates (an array, number, ...) are
+ * ignored, never coerced. When no candidate is usable the first string
+ * candidate's error is thrown; an entry with no string candidate at all
+ * returns null.
  * @param {any} entry
  * @returns {URL | null}
  */
 export function resolveEntryListUrl(entry) {
   let firstError = null;
   for (const raw of [entry?.api, entry?.careers_url]) {
-    if (raw === undefined || raw === null) continue;
-    if (typeof raw === 'string' && !raw.trim()) continue;
+    if (typeof raw !== 'string' || !raw.trim()) continue;
     try {
       return resolveListUrl(raw);
     } catch (err) {
