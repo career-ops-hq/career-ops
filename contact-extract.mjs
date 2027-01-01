@@ -95,10 +95,10 @@ const USAGE = `Usage:
 export { parseFromHeader };
 
 // "The hiring manager's decision" and "the hiring manager assistant" name someone else.
-const NOT_THE_MANAGER = String.raw`(?!['’]s|[ -](?:[Aa]ssistant|[Cc]oordinator|[Rr]ecruiter|[Ll]iaison)\b)`;
+const NOT_THE_MANAGER = String.raw`(?!['’]s|[ -](?:[Aa]ssistant|[Cc]oordinator|[Rr]ecruiter|[Ll]iaison|[Ii]nterviews?|[Cc]alls?|[Mm]eetings?|[Ss]creens?)\b)`;
 // The sender calls themselves the hiring manager: "I'm the hiring manager". A recruiter
 // only mentions one: "I shared your profile with the hiring manager".
-const SENDER_IS_HIRING_MANAGER = new RegExp(String.raw`\b(?:i am|i['’]m) (?:(?:the|your|a) (?:(?!(?:with|to|by|from|for|of|and|the|your|our|my|who|an?|former|ex|previous|assistant|recruit\w*|sourcer|talent|supporting|assisting|helping|advising|representing|between)\b)[\w&/-]+ ){0,3})?hiring manager\b${NOT_THE_MANAGER}`);
+const SENDER_IS_HIRING_MANAGER = new RegExp(String.raw`\b(?:i am|i['’]m) (?:(?:the|your|a) (?:(?!(?:with|to|by|from|for|of|and|the|your|our|my|who|an?|former|ex|previous|assistant|recruit\w*|sourcer|talent|supporting|assisting|helping|advising|representing|organi[sz]ing|scheduling|coordinating|arranging|managing|between)\b)[\w&/-]+ ){0,3})?hiring manager\b${NOT_THE_MANAGER}`);
 // Without an article only capitals tell a title: "I am Engineering Hiring Manager", not
 // "I'm NOT Your Hiring Manager".
 const TITLED_HIRING_MANAGER = new RegExp(String.raw`\bI(?: am|['’]m) (?:(?!(?:N(?:OT|ot|O|o|EVER|ever)|Former|Ex|Previous|Assistant|Recruit\w*|Sourcer|Talent)\b)\p{Lu}[\w&/-]* ){1,3}Hiring Manager\b${NOT_THE_MANAGER}`, 'u');
