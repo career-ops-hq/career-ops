@@ -164,6 +164,8 @@ ok('a malformed finished report number does not clear the failed one', () => {
     const ws = workspace();
     try {
       const r = ws.run(state('completed', num), state('failed'));
+      assert.strictEqual(r.status, 0, r.out);
+      assert.match(r.out, /Skipping 007-acme\.tsv: report #7 is marked "failed"/, `completed row numbered ${num}`);
       assert.strictEqual(r.rows.length, 0, `completed row numbered ${num} let the failed row merge:\n${r.out}`);
     } finally { ws.close(); }
   }
