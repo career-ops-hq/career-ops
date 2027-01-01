@@ -121,3 +121,21 @@ test('a sibling after a nested paired heading restores the enclosing section', (
   assert.equal(result.changes.length, 1);
   assert.deepEqual(result.changes[0].categories, ['Responsibilities']);
 });
+
+test('an empty Markdown heading clears the section for following bullets', () => {
+  const result = compareDescriptions(
+    '## Skills\n- Excel\n## \n- Free lunch.\n',
+    '## Skills\n- Excel\n## \n- Free breakfast.\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Other text changes']);
+});
+
+test('an ordinary blank line keeps the inherited section', () => {
+  const result = compareDescriptions(
+    '## Skills\n- Excel\n\n- Free lunch.\n',
+    '## Skills\n- Excel\n\n- Free breakfast.\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
+});
