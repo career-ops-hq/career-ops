@@ -57,30 +57,33 @@ const MAX_BYTES = 3_000_000;
 /**
  * Resolve the board origin and tenant id from an entry, host-allowlisted.
  * Only the hostname is trusted; the origin is rebuilt rather than reused, so
- * a port in the input cannot survive.
+ * a port in the input cannot survive. `api` and `careers_url` are validated in
+ * turn, so an unusable `api` value (malformed, or belonging to another provider
+ * on the same entry) does not hide a valid Refline careers_url.
  *
  * @param {any} entry
  * @returns {{origin: string, tenant: string} | null}
  */
 export function resolveBoard(entry) {
-  const raw = entry?.api || entry?.careers_url;
-  if (typeof raw !== 'string' || !raw.trim()) return null;
-  let url;
-  try {
-    url = new URL(raw.trim());
-  } catch {
-    return null;
-  }
-  if (url.protocol !== 'https:') return null;
-  const hostname = url.hostname.toLowerCase();
-  if (!HOST_RE.test(hostname)) return null;
-
   const fromConfig = entry?.refline?.tenant;
-  const tenant = fromConfig === undefined || fromConfig === null
-    ? TENANT_RE.exec(url.pathname)?.[1]
-    : String(fromConfig).trim();
-  if (!tenant || !/^\d{4,12}$/.test(tenant)) return null;
-  return { origin: `https://${hostname}`, tenant };
+  const configured = fromConfig === undefined || fromConfig === null ? undefined : String(fromConfig).trim();
+  if (configured !== undefined && !/^\d{4,12}$/.test(configured)) return null;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let url;
+    try {
+      url = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (url.protocol !== 'https:') continue;
+    const hostname = url.hostname.toLowerCase();
+    if (!HOST_RE.test(hostname)) continue;
+    const tenant = configured ?? TENANT_RE.exec(url.pathname)?.[1];
+    if (!tenant || !/^\d{4,12}$/.test(tenant)) continue;
+    return { origin: `https://${hostname}`, tenant };
+  }
+  return null;
 }
 
 /** @param {string} origin @param {string} tenant @returns {string} */
