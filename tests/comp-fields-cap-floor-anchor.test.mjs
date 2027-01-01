@@ -110,6 +110,31 @@ test('a local cap or floor next to the pay wins over an English word about somet
   assert.deepEqual(read('bis zu 60.000 €, work from home'), cap(60000));
 });
 
+test('a labeled posting reference cannot start an up-to pay range', () => {
+  for (const text of [
+    'Job ref: 4512 up to $150K per year', 'Req #4512 up to $150K',
+    'Job reference: 4,512 up to $150K', 'Requisition ID: ENG-4512 and up to CAD 150K',
+  ]) assert.deepEqual(read(text), cap(150000), text);
+  assert.deepEqual(read('4000 up to $5000 per month'), [48000, 60000, false, false]);
+  assert.deepEqual(read('Job ID: 4512, salary $120K up to $150K'), [120000, 150000, false, false]);
+  assert.equal(compFromReport('## D) Comp\n\nPosted pay: Job ref: 4512 up to $150K per year').status, 'none');
+});
+
+test('a recognized period after gross or net keeps the bound attached to the pay', () => {
+  for (const [text, expected, period] of [
+    ['$120,000 net yearly minimum', floor(120000), 'year'],
+    ['$150,000 gross a year maximum', cap(150000), 'year'],
+    ['£60,000 net p.a. minimum', floor(60000), 'year'],
+    ['$5,000 gross per month max', cap(60000), 'month'],
+    ['£5,000 gross pm max', cap(60000), 'month'],
+    ['£60,000 yearly net minimum', floor(60000), 'year'],
+    ['£60,000 gross 40 hours per week max', exact(60000), null],
+  ]) {
+    assert.deepEqual(read(text), expected, text);
+    assert.equal(parseCompText(text).statedPeriod, period, text);
+  }
+});
+
 test('a shorter period after a plus is the figure\'s own only when nothing follows it', () => {
   assert.deepEqual(read('$5,000 + a month'), floor(60000));
   assert.deepEqual(read('$5,000 + a month, paid weekly'), floor(60000));
