@@ -203,3 +203,14 @@ test('weekday ranges that wrap past Sunday cover the whole range (#10706)', () =
   assert.equal(wrap.shift_class, 'rotating');
   assert.equal(shiftDealbreaker(['1st shift only'], wrap).state, 'hit');
 });
+
+test('comma-separated day options joined by "or" are a choice, not a rotation (#10706)', () => {
+  for (const text of [
+    'Work hours: 9am-5pm, Monday to Friday, or 10pm-6am',
+    'Shifts: 6am-2pm, weekdays, or 2pm-10pm, weekends',
+  ]) {
+    const r = parseShiftFields(text);
+    assert.equal(r.shift_class, 'not stated', text);
+    assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'not_stated', text);
+  }
+});
