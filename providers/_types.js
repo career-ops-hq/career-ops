@@ -28,7 +28,10 @@
  *                               lowercase: 'remote' | 'hybrid' | 'onsite'
  *                               (`_workplace-type.mjs` has the shared normalizer).
  *                               Never inferred from location text, title, or
- *                               `isRemote`. Omitted when unknown or unspecified.
+ *                               `isRemote`; the one exception is an exact work-model entry a source puts
+ *                               in its locations field (Instahyre's "Work From
+ *                               Home"). Place names and free text still never
+ *                               count. Omitted when unknown or unspecified.
  *                               Consumed by scan.mjs's opt-in `workplace_filter`.
  * @property {string[]} [locations] Places as the source lists them, one per
  *                               entry, before joining, without appended "Remote"
