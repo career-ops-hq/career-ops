@@ -192,3 +192,20 @@ test('a bare Master is a degree, Master Data Management a skill', () => {
   const skill = parseYearsRequirement('5 Jahre Berufserfahrung mit Master Data Management');
   assert.notEqual(classifyYears(skill, { years: 1, stretchYears: 0 }), 'out', JSON.stringify(skill));
 });
+
+test('years the reader does not need are no bar', () => {
+  for (const text of [
+    'Du brauchst keine 8 Jahre Berufserfahrung.',
+    'Sie benötigen keine 8 Jahre Berufserfahrung.',
+    "Vous n'avez pas besoin de 8 ans d'expérience.",
+    "Vous n’avez pas besoin d’avoir 8 ans d’expérience.",
+    'No necesitas 8 años de experiencia.',
+    'No necesitas tener 8 años de experiencia.',
+  ]) assert.equal(parseYearsRequirement(text).status, 'none', text);
+  for (const text of [
+    'Du brauchst 8 Jahre Berufserfahrung.',
+    'Sie benötigen keine Zertifikate, aber 8 Jahre Berufserfahrung.',
+    "Vous avez besoin de 8 ans d'expérience.",
+    'Necesitas 8 años de experiencia.',
+  ]) assert.equal(parseYearsRequirement(text).display, '8+', text);
+});
