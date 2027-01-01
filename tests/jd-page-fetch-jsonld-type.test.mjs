@@ -95,3 +95,32 @@ test('a JobPosting whose hiringOrganization nests 3,000 parentOrganization objec
   assert.doesNotThrow(() => pageClosureEvidence(html, 'https://careers.example.com/job/1'));
   assert.match(pageClosureEvidence(html, 'https://careers.example.com/job/1') ?? '', /validThrough 2026-10-01/);
 });
+
+test('two postings differing only below the canonicalization depth cap are ambiguous, not deduplicated', () => {
+  const deepOrg = (name) => {
+    let org = { name };
+    for (let i = 0; i < 40; i += 1) org = { parentOrganization: org };
+    return org;
+  };
+  const expired = posting({ hiringOrganization: deepOrg('Old Co'), validThrough: '2020-01-01T00:00:00Z' });
+  const live = posting({ hiringOrganization: deepOrg('New Co'), validThrough: '2099-01-01T00:00:00Z' });
+  const html = page(expired, [live]);
+  const res = inspectPage(html, NOW, 'https://careers.example.com/job/1');
+  assert.equal(res.ambiguous, true);
+  assert.equal(res.found, null);
+  assert.equal(jdFromPageHtml(html, NOW), null);
+  assert.equal(pageClosureEvidence(html, 'https://careers.example.com/job/1'), null);
+});
+
+test('a single posting with deeply nested fields keeps its closure evidence', () => {
+  const deepOrg = (name) => {
+    let org = { name };
+    for (let i = 0; i < 40; i += 1) org = { parentOrganization: org };
+    return org;
+  };
+  const html = page(posting({ hiringOrganization: deepOrg('Old Co'), validThrough: '2020-01-01T00:00:00Z' }));
+  const res = inspectPage(html, NOW, 'https://careers.example.com/job/1');
+  assert.equal(res.ambiguous, false);
+  assert.equal(res.found?.closed, true);
+  assert.match(pageClosureEvidence(html, 'https://careers.example.com/job/1') ?? '', /validThrough 2020-01-01/);
+});
