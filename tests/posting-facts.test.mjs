@@ -7,6 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SCAN_HISTORY_COLUMNS } from '../lib/scan-history-columns.mjs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadAggregatorCompanies } from '../detect-reposts.mjs';
 import { postingFactsIndex, postingFactsForUrl, mergeLivenessLog, parseLivenessLog } from '../lib/posting-facts.mjs';
 
 const row = (fields) => SCAN_HISTORY_COLUMNS.map((c) => fields[c] ?? '').join('\t');
@@ -316,4 +320,74 @@ test('a skipped_dup posted_at never becomes the posting date when no eligible ro
   const facts = postingFactsForUrl(postingFactsIndex(text, ''), url);
   assert.equal(facts.postedAt, '');
   assert.equal(facts.repostedAt, '2026-11-20');
+});
+
+// Listed again under a new URL (#10753): detect-reposts.mjs's rules.
+const listing = (url, day, { title = 'Widget Engineer', company = 'Acme', posted = '' } = {}) =>
+  row({ url, first_seen: day, portal: 'x', title, company, status: 'added', posted_at: posted });
+const factsFor = (lines, options) => {
+  const index = postingFactsIndex([HEADER, ...lines].join('\n'), '', options);
+  return (url) => postingFactsForUrl(index, url);
+};
+const FIRST = 'https://jobs.example.com/acme/1111';
+const SECOND = 'https://jobs.example.com/acme/2222';
+
+test('a role listed again under a new URL marks only the later listing', () => {
+  const of = factsFor([listing(FIRST, '2026-10-01'), listing(SECOND, '2026-11-05')]);
+  assert.equal(of(FIRST).repostedAt, '');
+  assert.equal(of(FIRST).relisted, undefined);
+  assert.equal(of(SECOND).repostedAt, '2026-11-05');
+  assert.equal(of(SECOND).relisted, true);
+});
+
+test('a relisting is dated by the board when it gave a day', () => {
+  const of = factsFor([listing(FIRST, '2026-10-01'), listing(SECOND, '2026-11-05', { posted: '2026-11-03' })]);
+  assert.equal(of(SECOND).repostedAt, '2026-11-03');
+  assert.equal(of(SECOND).relisted, true);
+});
+
+test('no relisting mark outside detect-reposts rules', () => {
+  const cases = {
+    'same day': [listing(FIRST, '2026-10-01'), listing(SECOND, '2026-10-01')],
+    'outside the window': [listing(FIRST, '2026-05-01'), listing(SECOND, '2026-11-05')],
+    'another source': [listing(FIRST, '2026-10-01'), listing('https://board.example.org/acme/2222', '2026-11-05')],
+    'another title': [listing(FIRST, '2026-10-01'), listing(SECOND, '2026-11-05', { title: 'Widget Engineer Berlin' })],
+    'tracking-param twin': [listing(FIRST, '2026-10-01'), listing(`${FIRST}?utm_source=x`, '2026-11-05')],
+  };
+  for (const [name, lines] of Object.entries(cases)) {
+    const of = factsFor(lines);
+    for (const line of lines) assert.equal(of(line.split('\t')[0]).relisted, undefined, name);
+  }
+});
+
+test('an aggregator company is never marked as relisting', () => {
+  const lines = [listing(FIRST, '2026-10-01'), listing(SECOND, '2026-11-05')];
+  assert.equal(factsFor(lines, { aggregators: new Set(['acme']) })(SECOND).relisted, undefined);
+});
+
+test('relisting: false leaves new-URL listings unmarked', () => {
+  const lines = [listing(FIRST, '2026-10-01'), listing(SECOND, '2026-11-05')];
+  assert.equal(factsFor(lines, { relisting: false })(SECOND).relisted, undefined);
+});
+
+test('strict aggregator loading throws on a broken portals.yml only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'portals-'));
+  try {
+    const file = join(dir, 'portals.yml');
+    assert.equal(loadAggregatorCompanies(file, { strict: true }).size, 0);
+    for (const fine of ['', '# nothing yet\n']) {
+      writeFileSync(file, fine);
+      assert.equal(loadAggregatorCompanies(file, { strict: true }).size, 0);
+    }
+    for (const broken of ['tracked_companies: [', '- a list\n']) {
+      writeFileSync(file, broken);
+      assert.throws(() => loadAggregatorCompanies(file, { strict: true }));
+      assert.equal(loadAggregatorCompanies(file).size, 0);
+    }
+    // A read failure other than "no such file" is not "no aggregators".
+    assert.throws(() => loadAggregatorCompanies(dir, { strict: true }), { code: 'EISDIR' });
+    assert.equal(loadAggregatorCompanies(dir).size, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
