@@ -684,6 +684,8 @@ export function lookupSponsor(index, company) {
   const leadingIds = new Set([tokens.key, ...trimmedKeys(tokens)]
     .flatMap((key) => index.byLeadingKey.get(key) || []));
   for (const id of leadingIds) candidateIds.add(id);
+  // "JD Sports Consulting" finds that row without its "Consulting", which the row lacks.
+  const fullyLeadingIds = new Set(withFiller([...leadingIds]));
 
   // candidate ⊆ query: look up each proper subset of the query's tokens.
   if (tokens.distinctive.length <= MAX_SUBSET_TOKENS) {
