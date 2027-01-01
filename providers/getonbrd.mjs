@@ -1,6 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { resolvePageBound } from './_page-bound.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // Get on Board provider — board-wide category feeds
 // (https://www.getonbrd.com/api/v0/categories/{category}/jobs). Public,
@@ -113,10 +114,15 @@ function resolveMaxPages(entry, ctx) {
  *               API; a plain string is tolerated for older payloads).
  *   - locations: those `remote_local` countries as an array (omitted when empty).
  *   - postedAt: `attributes.published_at` (epoch SECONDS) → epoch ms (omitted when absent).
+ *   - workplaceType: from `attributes.remote_modality` — `fully_remote`,
+ *               `remote_local` and `remote` → remote, `hybrid` → hybrid,
+ *               `no_remote`/`on_site`/`onsite` → onsite. Falls back to
+ *               `remote === true` → remote when no modality is present;
+ *               otherwise omitted.
  *
  * @param {any} j
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number, workplaceType?: 'remote' | 'hybrid' | 'onsite' } | null}
  */
 export function normalizeGetonbrdJob(j, fallbackCompany) {
   if (!j || typeof j !== 'object' || !j.attributes || typeof j.attributes !== 'object') return null;
@@ -169,8 +175,18 @@ export function normalizeGetonbrdJob(j, fallbackCompany) {
     location = attr.countries.trim();
   }
 
-  /** @type {{ title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number }} */
-  const job = { title, url, company, location };
+  // `remote_modality` is the structured work model (fully_remote, remote_local,
+  // hybrid, no_remote). Fall back to `remote === true` when it is absent;
+  // a missing or unknown modality leaves the field unset.
+  const modality = typeof attr.remote_modality === 'string' ? attr.remote_modality.trim().toLowerCase() : '';
+  const workplace = modality === 'hybrid' ? 'hybrid'
+    : modality === 'no_remote' || modality === 'on_site' || modality === 'onsite' ? 'onsite'
+    : modality === 'fully_remote' || modality === 'remote' || modality === 'remote_local' ? 'remote'
+    : attr.remote === true ? 'remote'
+    : undefined;
+
+  /** @type {{ title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number, workplaceType?: 'remote' | 'hybrid' | 'onsite' }} */
+  const job = { title, url, company, location, ...workplaceField(workplace) };
   if (locations.length) job.locations = locations;
   // `attributes.published_at` is epoch SECONDS → convert to ms (omitted when absent).
   if (Number.isFinite(attr.published_at) && attr.published_at > 0) job.postedAt = attr.published_at * 1000;
