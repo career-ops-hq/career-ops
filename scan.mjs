@@ -1495,12 +1495,13 @@ export function buildContentFilterOrExit(contentFilter) {
 // replaces the global filter for that entry; an entry without usable positive
 // keywords keeps the global positives, with or without its own negatives.
 export function entryTitleFilterConfig(entryFilter, globalTitleFilter) {
-  const hasEntryPositives = Array.isArray(entryFilter.positive)
-    && entryFilter.positive.some(k => typeof k === 'string' && k.trim().length > 0);
+  // Discard ignored words before deciding whether to inherit global positives.
+  const cleaned = cleanScanConfig({ title_filter: entryFilter }).title_filter;
+  const hasEntryPositives = Array.isArray(cleaned.positive) && cleaned.positive.length > 0;
   if (!hasEntryPositives && globalTitleFilter?.positive) {
-    return { ...entryFilter, positive: globalTitleFilter.positive };
+    return { ...cleaned, positive: globalTitleFilter.positive };
   }
-  return entryFilter;
+  return cleaned;
 }
 
 export function buildTitleGate(titleFilterConfig, contentFilter, titleFilter = buildTitleFilter(titleFilterConfig)) {

@@ -48,6 +48,20 @@ test('scanning and refiltering agree without changing portals.yml', async (t) =>
   negative: ["-", "&", "Intern"]
 location_filter:
   block: ["-", "Paris"]
+dayforce_boards:
+  - name: Studio
+    tenant: studio
+    title_filter: &entry
+      positive: ["Designer", "designer"]
+      negative: ["-", "Intern"]
+  - name: Inherit
+    tenant: inherit
+    title_filter:
+      positive: ["-"]
+      negative: ["Temp"]
+tracked_companies:
+  - name: Studio
+    title_filter: *entry
 `;
   writeFileSync(path, yaml);
   // The scanner resolves profile and blacklist paths at import time.
@@ -67,7 +81,7 @@ location_filter:
   const { loadConfig } = await import('../scan-dayforce.mjs');
   const { parsePortals } = await import('../openrouter-runner.mjs');
   const { loadPendingRefilter } = await import('../lib/pipeline-refilter.mjs');
-  const { filters } = loadConfig(path);
+  const { boards, filters, filtersForBoard } = loadConfig(path);
   const title = 'Engineer - Research & Development';
   assert.equal(filters.titleFilter(title), true);
   assert.equal(filters.titleFilter('Engineer Intern'), false);
@@ -79,5 +93,17 @@ location_filter:
   const row = { role: title, company: 'Acme', location: 'London', url: 'https://example.org/1' };
   assert.equal(refilter(row), null);
   assert.equal(refilter({ ...row, role: 'Engineer Intern' }), 'title_filter');
+
+  const studio = filtersForBoard(boards[0]);
+  const role = 'Designer - UX';
+  assert.equal(studio.titleGate(role), 'match');
+  assert.deepEqual(studio.matchedTitleKeywords(role), ['Designer']);
+  assert.equal(studio.titleGate('Designer Intern'), 'reject');
+  assert.equal(refilter({ ...row, company: 'Studio', role }), null);
+  // An entry with no usable positive keywords inherits the global list.
+  const inherited = filtersForBoard(boards[1]);
+  assert.equal(inherited.titleGate('Engineer'), 'match');
+  assert.equal(inherited.titleGate('Designer'), 'reject');
+  assert.equal(inherited.titleGate('Engineer Temp'), 'reject');
   assert.equal(readFileSync(path, 'utf8'), yaml);
 });
