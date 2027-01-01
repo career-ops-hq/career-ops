@@ -312,11 +312,12 @@ function cleanPlace(cell) {
 /**
  * Build the lookup indexes over parsed organisations.
  *
- * Four indexes, each answering a different tier of the lookup below:
+ * Several indexes, each answering a different tier of the lookup below:
  *   - `byExactKey`      normalizeCompany() key -> organisation ids (tracker identity)
  *   - `byTokenKey`      companyTokens().key    -> ids ("GoDaddy" ~ "Go Daddy")
  *   - `byDistinctive`   sorted distinctive set -> ids (matchCompany 'strong')
  *   - `byToken`         one distinctive token  -> ids (containment candidates)
+ *   - `byLeadingKey`    first words, joined    -> ids ("JD Sports" ~ "J D Sports Fashion")
  *
  * @param {object[]} organisations - From parseRegister().
  * @returns {object} Index consumed by lookupSponsor().
@@ -329,6 +330,7 @@ export function buildRegisterIndex(organisations) {
   const byDistinctive = new Map();
   const byJurisdictionFolded = new Map();
   const byToken = new Map();
+  const byLeadingKey = new Map();
   const tokensById = [];
 
   const add = (map, key, id) => {
@@ -347,11 +349,12 @@ export function buildRegisterIndex(organisations) {
     add(byDistinctive, distinctiveKey(tokens.distinctive), id);
     add(byJurisdictionFolded, jurisdictionFoldedKey(tokens.distinctive), id);
     for (const token of new Set(tokens.distinctive)) add(byToken, token, id);
+    for (const leading of leadingKeys(tokens)) add(byLeadingKey, leading, id);
   });
 
   return {
     organisations: orgs, tokensById,
-    byExactKey, byTokenKey, byTrimmedKey, byDistinctive, byJurisdictionFolded, byToken,
+    byExactKey, byTokenKey, byTrimmedKey, byDistinctive, byJurisdictionFolded, byToken, byLeadingKey,
   };
 }
 
@@ -429,6 +432,21 @@ function trimmedKeys(tokens) {
     keys.push(key);
   }
   return keys;
+}
+
+/**
+ * The joined first words of a name, shorter than the whole name: "J D Sports
+ * Fashion" -> 'jdsports' ('jd' is under the three-character floor of the other
+ * joined keys). Each key ends where a word of the name ends, so "JD Sports" finds
+ * that row and "JD Sport" does not.
+ *
+ * @param {{all: string[]}} tokens
+ * @returns {string[]}
+ */
+function leadingKeys(tokens) {
+  return tokens.all.slice(0, -1)
+    .map((_, last) => tokens.all.slice(0, last + 1).join(''))
+    .filter((key) => key.length >= 3);
 }
 
 /** Every non-empty subset of `tokens`, smaller sets last. Used for candidate ⊆ query. */
@@ -661,6 +679,12 @@ export function lookupSponsor(index, company) {
     }
   }
 
+  // The same, whatever the spacing: "JD Sports" opens "J D Sports Fashion PLC" and
+  // "JP Morgan" opens "JPMorgan Chase Bank", though they share no "JD" or "JP".
+  const leadingIds = new Set([tokens.key, ...trimmedKeys(tokens)]
+    .flatMap((key) => index.byLeadingKey.get(key) || []));
+  for (const id of leadingIds) candidateIds.add(id);
+
   // candidate ⊆ query: look up each proper subset of the query's tokens.
   if (tokens.distinctive.length <= MAX_SUBSET_TOKENS) {
     for (const subset of subsets(tokens.distinctive)) {
@@ -715,7 +739,10 @@ export function lookupSponsor(index, company) {
       // one to read first, and sorting by name length alone buried the real
       // match ("... NHS Foundation Trust") under a shorter coincidence
       // ("Groundwork Greater Manchester").
-      sharedWords: index.tokensById[id].distinctive.filter((t) => queryTokens.has(t)).length,
+      // A row that opens with the query, spaced differently, has all of them.
+      sharedWords: leadingIds.has(id)
+        ? queryTokens.size
+        : index.tokensById[id].distinctive.filter((t) => queryTokens.has(t)).length,
       // Which direction the containment runs tells the reader what they are
       // looking at: a longer register name (likely the same employer's legal
       // entity) or a shorter one (likely a different, broader organisation).
@@ -725,7 +752,7 @@ export function lookupSponsor(index, company) {
           ? 'register-name-lacks-a-filler-word'
           : overlapIds.has(id)
             ? 'shares-two-or-more-words'
-            : isSubset(tokens.distinctive, index.tokensById[id].distinctive)
+            : leadingIds.has(id) || isSubset(tokens.distinctive, index.tokensById[id].distinctive)
               ? 'register-name-is-longer'
               : 'register-name-is-shorter',
     }))
