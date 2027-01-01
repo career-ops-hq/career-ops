@@ -149,6 +149,37 @@ async function post(body) {
   return { status: res.status, body: await res.json() };
 }
 
+// The write renames a new file into place, and a rename does not follow a link,
+// so it names the link's file first. Behind a linked folder and a `..` that can
+// be one of two files, and only the filesystem knows which one it opens.
+test("/api/inbox/skip saves to the pipeline that a link through a linked folder opens", async (t) => {
+  const root = tempDir("inbox-skip-bridge-");
+  for (const dir of ["ws/data", "physical/inner", "physical/data", "data"]) fs.mkdirSync(path.join(root, dir), { recursive: true });
+  fs.symlinkSync(path.join(root, "physical", "inner"), path.join(root, "bridge"), "junction");
+  const link = path.join(root, "ws", "data", "pipeline.md");
+  try {
+    fs.symlinkSync("../../bridge/../data/pipeline.md", link);
+  } catch (error) {
+    // A file symlink needs a privilege on Windows that an ordinary account lacks.
+    if (error.code === "EPERM") return t.skip("needs a file symlink, which this account cannot create (EPERM)");
+    throw error;
+  }
+  const files = [path.join(root, "physical", "data", "pipeline.md"), path.join(root, "data", "pipeline.md")];
+  for (const file of files) fs.writeFileSync(file, file);
+  const opened = fs.readFileSync(link, "utf8");
+  const other = files.find((file) => file !== opened);
+  fs.writeFileSync(opened, PENDING);
+  fs.writeFileSync(other, "another file\n");
+
+  await withRoots(ROOT, path.join(root, "ws"), async () => {
+    assert.deepEqual(await post({ url: BETA }), { status: 200, body: { ok: true, done: true, matched: 1, changed: 1 } });
+  });
+  assert.equal(fs.readFileSync(opened, "utf8"), SKIPPED);
+  assert.equal(fs.readFileSync(other, "utf8"), "another file\n", "the file that was not opened was replaced");
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true, "the link stays a link");
+  assert.equal(fs.readdirSync(path.dirname(opened)).join(","), "pipeline.md", "a temp file or lock was left behind");
+});
+
 test("/api/inbox/skip skips, undoes and refuses as before, with the checkout's lock", async () => {
   const data = tempDir("inbox-skip-route-");
   fs.mkdirSync(path.join(data, "data"));
