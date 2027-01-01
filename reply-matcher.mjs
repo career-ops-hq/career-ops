@@ -1196,7 +1196,7 @@ export function classifyReply(cand) {
   };
   // Subject and body apart, so a subject never runs on into the first sentence.
   const checkGerman = (find) => {
-    const hits = [subject, body].flatMap(find);
+    const hits = [subject, body].flatMap((part) => find(part, `${subject}\n${body}`));
     evidence.push(...hits);
     return hits.length > 0;
   };

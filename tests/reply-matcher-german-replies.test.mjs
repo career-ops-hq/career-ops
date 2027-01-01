@@ -39,6 +39,8 @@ const REJECTED = [
   'Die Stelle als Terminplaner ist inzwischen besetzt.',
   'Leider können wir Ihnen derzeit kein Angebot machen.',
   'Die Stelle ist inzwischen besetzt. Ihre Bewerbung können wir nicht weiter prüfen.',
+  'Die Stelle ist inzwischen besetzt. Ihre Bewerbung wird auf keinen Fall weiter geprüft.',
+  'Die Stelle ist inzwischen besetzt. Ihre Bewerbung wird keinesfalls weiter geprüft.',
   'Die Stelle ist inzwischen besetzt. Wir wünschen Ihnen viel Erfolg bei Ihren Vorstellungsgesprächen.',
   'Vielen Dank für Ihre Bewerbung. Auch wenn Ihr Profil überzeugt, haben wir uns für einen anderen Kandidaten entschieden.',
   'Wir haben Ihre Bewerbung vom 5. Januar erhalten. Leider können wir Sie nicht berücksichtigen.',
@@ -95,6 +97,8 @@ const NEITHER = [
   'Die Stelle in Berlin ist besetzt, wir möchten Sie aber gerne für die Stelle in Hamburg zu einem Gespräch einladen.',
   'Es ist noch offen, ob wir uns für einen anderen Kandidaten entschieden haben.',
   'Wir haben Ihre Bewerbung erhalten. Bitte senden Sie uns Ihre Zeugnisse.',
+  'Wir haben Ihre Bewerbung erhalten. Senden Sie uns bitte Ihre Zeugnisse.',
+  'Leider können wir den Eingang Ihrer Bewerbung nicht bestätigen.',
   'Wir können Ihnen noch keine positive Rückmeldung geben.',
   'Wir können Ihnen derzeit keine positive Rückmeldung geben.',
   'Derzeit können wir Ihnen keine positive Rückmeldung geben.',
@@ -133,6 +137,13 @@ test('a German invitation from an unnamed sender is not filed away as a receipt'
   const reply = classifyReply({ from: 'noreply@acme.example', subject: 'Ihre Bewerbung', body_snippet: 'Wir haben Ihre Bewerbung erhalten. Wir laden Sie herzlich zu einem Kennenlerngespräch ein.' });
   assert.equal(reply.type, 'Unknown');
   assert.equal(reply.suggestedTrackerUpdate, 'Needs Review');
+});
+
+test('what the body says counts for a position filled in the subject', () => {
+  const subject = 'Die Stelle in Berlin ist besetzt';
+  assert.equal(classify('Wir möchten Sie für Hamburg zu einem Gespräch einladen.', subject).type, 'Interview');
+  assert.notEqual(classify('Ihre Bewerbung für Hamburg prüfen wir weiter.', subject).type, 'Rejected');
+  assert.equal(classify('Vielen Dank für Ihr Interesse.', subject).type, 'Rejected');
 });
 
 test('a request in the body outranks a receipt in the subject', () => {
