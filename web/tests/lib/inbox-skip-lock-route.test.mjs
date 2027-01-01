@@ -37,11 +37,12 @@ after(() => {
 });
 
 async function withRoots(codeRoot, dataRoot, fn) {
-  const keys = ["CAREER_OPS_CODE_ROOT", "CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR"];
+  const keys = ["CAREER_OPS_CODE_ROOT", "CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   process.env.CAREER_OPS_CODE_ROOT = codeRoot;
   process.env.CAREER_OPS_ROOT = dataRoot;
   process.env.CAREER_OPS_DATA_DIR = "";
+  process.env.CAREER_OPS_TRACKER = "";
   try {
     return await fn();
   } finally {
