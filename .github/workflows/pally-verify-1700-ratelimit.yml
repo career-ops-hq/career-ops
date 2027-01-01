@@ -1,0 +1,59 @@
+name: pally-verify-1700-ratelimit
+on:
+  push:
+    branches: ['fix/rate-limit-retry-config-validation']
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Baseline fails on unpatched main
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/8c6af8888937c221b884c66c9c7ac240ef881252/lib/deferred-board-retry.mjs -o lib/deferred-board-retry.mjs
+          set +e
+          node --test tests/deferred-board-retry-validation.test.mjs > baseline.log 2>&1
+          status=$?
+          cat baseline.log
+          set -e
+          test "$status" -ne 0 || { echo 'UNEXPECTED PASS ON UNPATCHED MAIN'; exit 1; }
+      - name: Apply fix
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const path = 'lib/deferred-board-retry.mjs';
+          const source = fs.readFileSync(path, 'utf8');
+          const from = '    const n = Number(raw[key]);';
+          const to = [
+            '    // Only a number or a non-empty numeric string is a value here: Number()',
+            '    // turns true into 1, [] into 0 and "" into 0, which would silently accept',
+            '    // an empty list as "0 rounds" and turn the retry pass off instead of',
+            '    // warning and keeping the default.',
+            '    const value = raw[key];',
+            '    const numeric = typeof value === "number" || (typeof value === "string" && value.trim() !== "");',
+            '    const n = numeric ? Number(value) : NaN;',
+          ].join('\n');
+          if (source.split(from).length !== 2) throw new Error('anchor not found exactly once');
+          fs.writeFileSync(path, source.replace(from, to));
+          NODE
+      - name: Patched test passes
+        run: node --test tests/deferred-board-retry-validation.test.mjs
+      - name: Existing host-pacing suite passes
+        run: node --test tests/providers/host-pacing.test.mjs
+      - name: Commit fix and test, remove workflow
+        run: |
+          rm -f baseline.log
+          git config user.name "adityajai119"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git rm .github/workflows/pally-verify-1700-ratelimit.yml
+          git add lib/deferred-board-retry.mjs
+          git commit -m "fix(deferred-board-retry): reject non-numeric rate_limit_retry values"
+          git push origin HEAD:fix/rate-limit-retry-config-validation
