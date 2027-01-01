@@ -8,7 +8,7 @@
  * copies — and every writer excludes every other writer through the same lock.
  */
 
-import { readFileSync, writeFileSync, rmSync, statSync, lstatSync, existsSync, realpathSync, readlinkSync, accessSync, constants as fsConstants, chmodSync, appendFileSync, openSync, fstatSync, readSync, closeSync, copyFileSync, truncateSync } from 'fs';
+import { readFileSync, writeFileSync, linkSync, rmSync, statSync, lstatSync, existsSync, realpathSync, readlinkSync, accessSync, constants as fsConstants, chmodSync, fchmodSync, appendFileSync, openSync, fstatSync, readSync, closeSync, copyFileSync, truncateSync, writeSync } from 'fs';
 import { join, dirname, basename, resolve, relative, isAbsolute, sep } from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { tmpdir } from 'os';
@@ -16,6 +16,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 // The lock protocol is lib/dir-lock.mjs, shared with every other core lock.
 // This module only picks the tracker's lock directory, timing and error.
 import { acquireDirLock } from './lib/dir-lock.mjs';
+import { canonicalLockPath, canonicalSavePath } from './lib/lock-path.mjs';
 // The Windows rename retry (#3006) lives in a dependency-free module so
 // plugins/_lock.mjs can use it without loading js-yaml through this file.
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
@@ -804,7 +805,7 @@ export async function openTrackerTransaction(appsFile, options = {}) {
     path: trackerPath,
     read() {
       assertOpen();
-      return readFileSync(trackerPath, 'utf-8');
+      return readUserText(trackerPath);
     },
     replace(content) {
       assertOpen();
@@ -825,6 +826,68 @@ export async function openTrackerTransaction(appsFile, options = {}) {
   };
 }
 
+// State and backups: career-ops writes these itself, so it may replace them in
+// any encoding. Every other file is checked, whatever its name: a link such as
+// follow-ups.md can lead to a file with another ending, or with none.
+const OWN_FILE = /\.(?:json|bak)$/i;
+
+/**
+ * Stop at a file saved as UTF-16: Notepad's "UTF-16" (once "Unicode") and what
+ * `>` writes in Windows PowerShell 5. Read as UTF-8, no line of it matches
+ * anything, so a full file looks empty.
+ *
+ * Without a byte order mark, a plain first letter still has a NUL beside it.
+ *
+ * The advice starts with a copy: UTF-8 rows that an older version added behind
+ * the UTF-16 text turn into other characters when an editor saves the file.
+ *
+ * @param {string} path - Named in the error.
+ * @param {Uint8Array} bytes - The file, or at least its first two bytes.
+ * @returns {void}
+ */
+export function assertNotUtf16(path, bytes) {
+  const [a, b] = bytes;
+  const marked = (a === 0xff && b === 0xfe) || (a === 0xfe && b === 0xff);
+  if (!marked && (b === undefined || (a === 0) === (b === 0))) return;
+  throw Object.assign(new Error(`${path} is saved as UTF-16 ("Unicode"), which cannot be read here. `
+    + 'It was not changed. Make a copy of it first, in case newer rows look garbled in an editor. '
+    + 'Then open it in a text editor, save it with the encoding UTF-8, and run this again.'), { code: 'NOT_UTF8' });
+}
+
+/**
+ * The text of a user file, or an error when it is saved as UTF-16.
+ *
+ * @param {string} path
+ * @param {Buffer} [bytes] - The file, when the caller has read it already.
+ * @returns {string}
+ */
+export function readUserText(path, bytes = readFileSync(path)) {
+  assertNotUtf16(path, bytes);
+  return bytes.toString('utf-8');
+}
+
+/**
+ * Stop at a user file saved as UTF-16, from its first two bytes: before text
+ * made from a reading of it replaces it, or before work that relies on it. A
+ * file that is missing, or that cannot be opened, is left to the caller.
+ *
+ * @param {string} path
+ * @returns {void}
+ */
+export function assertUserFileReadable(path) {
+  if (OWN_FILE.test(path)) return;
+  const first = Buffer.alloc(2);
+  let read = 0;
+  try {
+    if (!statSync(path).isFile()) return;
+    const fd = openSync(path, 'r');
+    try { read = readSync(fd, first, 0, 2, 0); } finally { closeSync(fd); }
+  } catch {
+    return;
+  }
+  assertNotUtf16(path, first.subarray(0, read));
+}
+
 /**
  * Replace a tracker file atomically using a same-directory temporary file.
  *
@@ -839,13 +902,26 @@ export async function openTrackerTransaction(appsFile, options = {}) {
  * temporary file before the rename, so the destination is never observable with
  * wider permissions than it had.
  *
+ * Text never replaces a user file saved as UTF-16 (see assertUserFileReadable).
+ * A Buffer does: its caller kept the file's own bytes or a copy of the file, or
+ * the file is one that career-ops makes itself.
+ *
+ * `noReplace` publishes the completed temporary file with an exclusive hard
+ * link instead: an existing destination, including a symlink, is never replaced.
+ * This protects the final directory entry, not against an adversary changing
+ * ancestor directories; callers still own their workspace containment checks.
+ *
  * @param {string} path - Final file path to replace.
- * @param {string} content - Complete file content to write.
- * @param {{mode?: number}} [options] - `mode`: permission bits for the replacement.
+ * @param {string|Uint8Array} content - Complete file content to write.
+ * @param {{mode?: number, noReplace?: boolean}} [options] - `mode`: permission bits;
+ *   `noReplace`: refuse an existing destination (defaults to false).
  * @returns {void}
  */
-export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
+export function writeFileAtomic(path, content, { mode: requestedMode, noReplace = false } = {}) {
+  // Not with noReplace: that refuses every existing file, with EEXIST.
+  if (typeof content === 'string' && !noReplace) assertUserFileReadable(path);
   const tmpPath = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
+  let ownsTemporary = !noReplace;
   try {
     // The rename replaces the file, so a fresh temp file would come back under
     // the umask and lose a mode the user narrowed (chmod 600 on
@@ -853,6 +929,23 @@ export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
     // numbers). Keep the mode the target already had unless the caller names
     // one (#9726).
     const mode = requestedMode ?? existingFileMode(path);
+    if (noReplace) {
+      // Open exclusively before claiming ownership: a failed open must not
+      // clean up a pre-existing entry, even at this random temporary name.
+      const fd = openSync(tmpPath, 'wx', mode ?? 0o666);
+      ownsTemporary = true;
+      try {
+        writeFileSync(fd, content, { flush: true });
+        if (mode !== undefined) fchmodSync(fd, mode);
+      } finally {
+        closeSync(fd);
+      }
+      // link is atomic and fails with EEXIST if another writer won the name.
+      // Never unlink the destination on failure: it belongs to that writer.
+      linkSync(tmpPath, path);
+      rmSync(tmpPath, { force: true });
+      return;
+    }
     // flush: fsync before the rename, so a write error that surfaces only at
     // sync time (ENOSPC on some filesystems), or a crash, cannot leave the
     // rename durable and the data not.
@@ -866,7 +959,7 @@ export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
     }
     renameSyncWithRetry(tmpPath, path);
   } catch (err) {
-    rmSync(tmpPath, { force: true });
+    if (ownsTemporary) rmSync(tmpPath, { force: true });
     throw err;
   }
 }
@@ -894,18 +987,25 @@ function existingFileMode(path) {
 }
 
 /**
- * Copy `filePath` onto `filePath.bak` without exposing a partial backup.
+ * Copy `filePath` onto `filePath + suffix` without exposing a partial backup.
  *
- * A direct copy onto `.bak` truncates that file first. A failure mid-copy
+ * Each tool passes its own suffix (`.pre-merge.bak`, `.pre-dedup.bak`, ...),
+ * so running a second tool never replaces the copy the first one saved.
+ *
+ * A direct copy onto the backup truncates that file first. A failure mid-copy
  * removes the previous recovery file, and a reader can observe a short one.
- * The copy lands in a sibling temp file. The rename replaces `.bak` only
+ * The copy lands in a sibling temp file. The rename replaces the backup only
  * after that copy finishes, so a failure leaves the previous backup alone.
  *
  * @param {string} filePath - The file to copy.
- * @returns {void}
+ * @param {string} suffix - The tool's backup suffix; must end in `.bak`.
+ * @returns {string} The backup path.
  */
-export function backupFileAtomically(filePath) {
-  const bak = `${filePath}.bak`;
+export function backupFileAtomically(filePath, suffix) {
+  if (typeof suffix !== 'string' || !/^\.[\w-]+\.bak$/.test(suffix)) {
+    throw new TypeError(`backupFileAtomically: suffix must look like ".pre-<tool>.bak", got ${JSON.stringify(suffix)}`);
+  }
+  const bak = `${filePath}${suffix}`;
   const tmpPath = join(dirname(bak), `.${basename(bak)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
   try {
     copyFileSync(filePath, tmpPath);
@@ -914,6 +1014,7 @@ export function backupFileAtomically(filePath) {
     rmSync(tmpPath, { force: true });
     throw err;
   }
+  return bak;
 }
 
 /**
@@ -925,15 +1026,15 @@ export function backupFileAtomically(filePath) {
  * atomic replacement is a new file, which would otherwise turn a symlinked
  * cv.md into a regular file and drop the file's permissions; writing through
  * the real path and carrying the mode over keeps both. A symlink whose target
- * does not exist yet (article-digest.md before its first entry) is followed by
- * hand, since realpathSync cannot resolve it, so the target is created.
+ * does not exist yet (article-digest.md before its first entry) is followed
+ * too, so the target is created.
  *
  * @param {string} path - The file to replace (may be a symlink, or not exist yet).
  * @param {string} content - Complete file content to write.
  * @returns {void}
  */
 export function replaceUserFile(path, content) {
-  const target = userFileWriteTarget(path);
+  const target = canonicalSavePath(path, { create: true });
   const exists = existsSync(target);
   // A rename only needs the directory to be writable, so it would replace a
   // file the user made read-only. The in-place write refused; so does this
@@ -946,21 +1047,15 @@ export function replaceUserFile(path, content) {
 }
 
 /**
- * The file replaceUserFile() should write: the real path, or for a dangling
- * symlink chain the path at its end, which an in-place write would have created.
+ * The file replaceUserFile() writes, for a lock beside it: the real path, or for
+ * a dangling symlink chain the path at its end, which an in-place write would
+ * have created. It has that name before its folder is there, too.
  *
  * @param {string} path
  * @returns {string}
  */
 export function userFileWriteTarget(path) {
-  let current = canonicalizeTrackerPath(path);
-  for (let hops = 0; hops < 40; hops++) {
-    let stat;
-    try { stat = lstatSync(current); } catch { return current; }
-    if (!stat.isSymbolicLink()) return current;
-    current = resolve(dirname(current), readlinkSync(current));
-  }
-  throw new Error(`${path}: too many levels of symbolic links`);
+  return canonicalLockPath(path);
 }
 
 /**
@@ -976,26 +1071,30 @@ export function statusLogPath(trackerPath) {
 
 /**
  * Append whole rows to a line-oriented user file (status-log.tsv, scan-history.tsv,
- * scan-runs.tsv, portal-health.tsv), first closing an unterminated last row.
+ * batch-input.tsv, agent-inbox.md and the like), first closing an unterminated last row.
  *
  * These ledgers are plain text a user may open and save by hand. An editor that
  * drops the final newline leaves the last row unterminated, and a bare
  * appendFileSync then writes the next row straight onto it: the old row's last
  * cell grows by the new row's first, and the new row never exists. Every reader
- * skips a malformed line quietly, so nothing reports the loss. Starting the
- * append on a fresh line is the rule agent-inbox.mjs and assessment-log.mjs
- * already apply to their own files.
+ * skips a malformed line quietly, so nothing reports the loss.
  *
- * Only the last byte is read. A missing or empty file needs no leading newline.
+ * Only the last byte is read, and the first two: rows added to a UTF-16 file
+ * leave a file no program reads whole. A missing or empty file needs no leading newline.
  *
  * @param {string} path - Ledger file.
  * @param {string} text - One or more complete rows, each ending in a newline.
- * @param {{rollback?: boolean}} [options] - `rollback: false` leaves the file as
- *   a failed append left it. For a file whose writers share no lock: cutting it
- *   back could remove a row another writer added meanwhile.
+ * @param {{rollback?: boolean | 'own', eol?: string}} [options] - `rollback: false`
+ *   leaves the file as a failed append left it. For a file whose writers share no
+ *   lock: cutting it back could remove a row another writer added meanwhile.
+ *   `rollback: 'own'` is for a file an agent or a person also adds lines to by
+ *   hand: it cuts back only when the file grew by exactly the bytes this append
+ *   wrote, and otherwise leaves it and says so. If it wrote nothing, there is
+ *   nothing to undo. `eol` is what closes an unterminated last row: '\r\n' for a
+ *   CRLF file.
  * @returns {void}
  */
-export function appendLedgerRows(path, text, { rollback = true } = {}) {
+export function appendLedgerRows(path, text, { rollback = true, eol = '\n' } = {}) {
   let lead = '';
   let before = 0;
   let existed = false;
@@ -1017,7 +1116,10 @@ export function appendLedgerRows(path, text, { rollback = true } = {}) {
       if (size > 0) {
         const last = Buffer.alloc(1);
         readSync(fd, last, 0, 1, size - 1);
-        if (last[0] !== 0x0a) lead = '\n';
+        if (last[0] !== 0x0a) lead = eol;
+        const first = Buffer.alloc(Math.min(size, 2));
+        readSync(fd, first, 0, first.length, 0);
+        assertNotUtf16(path, first);
       }
     } finally {
       closeSync(fd);
@@ -1028,12 +1130,26 @@ export function appendLedgerRows(path, text, { rollback = true } = {}) {
   // which would record the same row again. Put the file back to the size it
   // had before this append. A truncate that itself fails is reported: hiding it
   // would leave the caller believing the ledger was unchanged.
+  let written = 0;
   try {
-    appendFileSync(path, lead + text, 'utf-8');
+    if (rollback === 'own') {
+      // writeSync() says how much it wrote; appendFileSync() does not.
+      const bytes = Buffer.from(lead + text, 'utf-8');
+      const out = openSync(path, 'a');
+      try {
+        while (written < bytes.length) written += writeSync(out, bytes, written);
+      } finally {
+        closeSync(out);
+      }
+    } else {
+      appendFileSync(path, lead + text, 'utf-8');
+    }
   } catch (err) {
-    if (!rollback) throw err;
+    if (!rollback || (rollback === 'own' && written === 0)) throw err;
+    let changed = false;
     try {
-      truncateSync(path, before);
+      changed = rollback === 'own' && statSync(path).size !== before + written;
+      if (!changed) truncateSync(path, before);
     } catch (undoErr) {
       if (undoErr?.code === 'ENOENT' && !existed) throw err;
       const failure = new Error(
@@ -1041,6 +1157,14 @@ export function appendLedgerRows(path, text, { rollback = true } = {}) {
         { cause: err },
       );
       failure.code = undoErr.code;
+      throw failure;
+    }
+    if (changed) {
+      const failure = new Error(
+        `${path}: the append failed (${err.code || err.message}) and the file changed meanwhile, so it was left as it is. Check its last lines before you try again.`,
+        { cause: err },
+      );
+      failure.code = err.code;
       throw failure;
     }
     throw err;

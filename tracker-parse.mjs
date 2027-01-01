@@ -170,7 +170,7 @@ function headerSchemaMap(cells) {
  */
 export function isHeaderRow(line) {
   if (typeof line !== 'string' || !line.startsWith('|')) return false;
-  return headerSchemaMap(line.split('|').map(s => s.trim().toLowerCase())) !== null;
+  return headerSchemaMap(line.split('|').map(s => s.trim().toLowerCase().normalize('NFC'))) !== null;
 }
 
 /**
@@ -249,7 +249,7 @@ export function looksLikeTsvHeaderRow(cells) {
   if (/^\d+$/.test(String(cells[0] ?? '').trim())) return false;
   const recognized = new Set();
   for (const c of cells) {
-    const key = HEADER_ALIASES[String(c ?? '').trim().toLowerCase()];
+    const key = HEADER_ALIASES[String(c ?? '').trim().toLowerCase().normalize('NFC')];
     if (key != null) recognized.add(key);
   }
   return recognized.size >= TSV_HEADER_MIN_LABELS;
@@ -273,7 +273,7 @@ export function resolveTsvColumns(cells) {
   (cells || []).forEach((c, i) => {
     const label = String(c ?? '').trim();
     if (!label) return;
-    const key = HEADER_ALIASES[label.toLowerCase()];
+    const key = HEADER_ALIASES[label.toLowerCase().normalize('NFC')];
     if (key == null) { unknown.push(label); return; }
     // First occurrence wins for the map, but a repeat is still reported: two
     // columns claiming the same field is an emitter bug, and picking one of
@@ -317,7 +317,7 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
   for (const line of lines) {
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
     const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
-    const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase()));
+    const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase().normalize('NFC')));
     if (map) {
       // Real cell count, not the map's highest index: an unmapped trailing
       // column is still a column of the file.
@@ -353,6 +353,142 @@ export function resolveColumns(lines, options) {
   return LEGACY_COLMAP;
 }
 
+// The physical width of the header a column map came from. A row is too wide
+// only against the file's own columns: a layout whose last column is one no
+// field claims (a user's own `| Contact |`) leaves that column out of the map,
+// so the map's highest index is one short of the file's real width, and joining
+// on it would swallow the user's column into Notes. A WeakMap keeps the map's
+// own shape unchanged - every caller does `Math.max(...Object.values(colmap))`
+// on it.
+const COLMAP_WIDTH = new WeakMap();
+
+const isTick = (v) => v === '✅' || v === '❌';
+const isLink = (v) => /^https?:\/\/[^\s/?#]\S*$/i.test(extractCellUrl(v));
+// A web link or a labelled link, unless it names a report.
+const isOtherLink = (v) => (isLink(v) || parseMarkdownLinks(v).length > 0) && !FITS.report(v);
+// A score, also spelled as parseScore reads it: `4.2`, `4,2/5`.
+const isScore = (v) => looksLikeScoreCell(v) && !isUnsetUrlCell(v) || /^\**\d+(?:[.,]\d+)?(?:\s*\/\s*5)?\**$/.test(v);
+// Whether a filled cell looks like a value of its column. A company or a role can
+// be any text, so those say nothing.
+const FITS = {
+  num: (v) => /^\d+$/.test(v),
+  date: (v) => /^\d{4}-\d{2}-\d{2}/.test(v),
+  score: isScore,
+  status: (v) => !isTick(v) && !isScore(v) && !isLink(v),
+  pdf: isTick,
+  report: (v) => extractTrackerReportLinks(v).length > 0,
+  url: isLink,
+};
+// A cell with something in it that would be missed.
+const hasText = (v) => !isUnsetUrlCell(v) && !isTick(String(v).trim());
+
+/**
+ * Work out where the extra cells of a row wider than its table belong.
+ *
+ * A pipe typed into Notes splits it and moves every column to its right one
+ * place: `asked about C|C++` left the URL cell holding `C++`. Those pieces belong
+ * to Notes (#9718), so all of them are joined. But a cell typed after the last
+ * column makes the row just as wide, and there joining would push the posting URL
+ * into Notes. That one stays out only when it is certain.
+ *
+ * A reading is ruled out when two or more of its cells don't fit their columns
+ * and another reading has none that don't. One is not enough: people type `TBD`
+ * for a score or `7.` for a number, and then the right reading has one too. A link
+ * that names no report never rules a reading out: it may be the CV, the report or the
+ * job link, so it doesn't tell which column it is in.
+ *
+ * So `see | https://acme.test/1 | ask Sam` and `see | https://acme.test/1 |  |` are
+ * not certain: a link in a split note, or the job link with a cell typed after it.
+ * Both are read as a split note. Scripts close rows and delete files by the status
+ * and by what a link names, so whatever else is in the row, the last piece of the
+ * note stays in it when it is a link, or when it would be the Status and the cell
+ * behind it can be that too.
+ *
+ * @param {string[]} parts - The row's cells, indexed like `line.split('|')`.
+ * @param {string} line - The row they came from.
+ * @param {Object<string,number>} colmap - From resolveColumns().
+ * @returns {{joined: number, extra: number, last: number, others: number[], odd: number}}
+ *   How many of the `extra` cells are read as pieces of Notes, the index of the table's
+ *   last column, every other count that may be the right one, and how many cells don't
+ *   fit their column.
+ */
+function readExtraCells(parts, line, colmap) {
+  const notesAt = colmap.notes;
+  // The file's own column count when the map came from a header; the map's
+  // highest index only when it did not (the legacy layout, a bare colmap).
+  const last = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
+  const extra = Math.max(0, parts.length - (last + (line.trimEnd().endsWith('|') ? 2 : 1)));
+  if (notesAt == null || extra === 0) return { joined: 0, extra, last, others: [], odd: 0 };
+
+  const counts = Array.from({ length: extra + 1 }, (_, n) => n);
+  // The cells that don't fit their column when `n` pieces are joined.
+  const misfits = counts.map((n) => Object.keys(FITS).filter((k) => colmap[k] > notesAt)
+    .map((k) => [k, String(parts[colmap[k] + n] ?? '').trim()])
+    .filter(([k, v]) => !isUnsetUrlCell(v) && !FITS[k](v)).map(([, v]) => v));
+  const fits = misfits.some((cells) => cells.length === 0);
+  const possible = counts.filter((n) => !fits || misfits[n].filter((v) => !isOtherLink(v)).length < 2);
+  const lastPiece = String(parts[notesAt + extra] ?? '').trim();
+  const keep = isOtherLink(lastPiece) || FITS.report(lastPiece)
+    || (colmap.status === notesAt + 1 && FITS.status(String(parts[colmap.status + extra] ?? '').trim()));
+  const joined = possible.length === 1 && possible[0] === extra - 1 && !keep ? extra - 1 : extra;
+  return { joined, extra, last, others: possible.filter((n) => n !== joined), odd: misfits[joined].length };
+}
+
+function joinNotes(parts, notesAt, joined, joiner) {
+  if (joined === 0) return parts;
+  const end = notesAt + joined + 1;
+  return [...parts.slice(0, notesAt), parts.slice(notesAt, end).join(joiner), ...parts.slice(end)];
+}
+
+/**
+ * Raw cells of a row by column, for a script that writes `columns` of them.
+ *
+ * The same cells parseTrackerRow reads, so a value goes back where it was read
+ * from. Splitting the line again puts it in the wrong column when a pipe in
+ * Notes has moved the cells to its right. Untrimmed, and a joined note keeps the
+ * separator that was typed: joined by the row's separator, the cells are the line.
+ *
+ * Null when the row has a cell too many and one of `columns` may be another
+ * cell than the one parseTrackerRow reads, whatever is in them. Writing it could
+ * replace something the user typed, or go where no reader looks, so the caller
+ * leaves the row as it is and says so (EXTRA_CELL_NOTICE). Notes are only added to,
+ * so they never stop a write: when their end is not certain, they end where every
+ * way to read the row has them, and a new entry can't land in another cell.
+ *
+ * dedup-tracker, which removes rows, passes no `columns`. Then it is null when text
+ * right of Notes would be dropped, because it doesn't fit its column or no field
+ * reads it, when the Status may be another cell, and when the row reads as having no
+ * job link but may have one.
+ *
+ * @param {string} line - One line from applications.md.
+ * @param {Object<string,number>} colmap - The map the row was parsed with.
+ * @param {string[]|null} columns - Fields the caller writes; null for the whole row.
+ * @param {{allowTabs?: boolean}} [options] - As passed to parseTrackerRow.
+ * @returns {string[]|null}
+ */
+export function splitTrackerRow(line, colmap, columns, { allowTabs = false } = {}) {
+  const parts = allowTabs ? splitTrackerCells(line) : line.split('|');
+  const { joined, extra, last, others, odd } = readExtraCells(parts, line, colmap);
+  const joinedBy = (n) => joinNotes(parts, colmap.notes, n, allowTabs ? trackerRowSeparator(line) : '|');
+  if (extra === 0) return joinedBy(0);
+
+  // Right of Notes, every possible reading has the column in another cell.
+  const unsure = (at) => at > colmap.notes && others.length > 0;
+  if (columns !== null) {
+    return columns.some((k) => unsure(colmap[k])) ? null : joinedBy(others.reduce((a, b) => Math.min(a, b), joined));
+  }
+
+  const carried = new Set([...Object.keys(FITS), 'company', 'role'].map((k) => colmap[k]));
+  const dropped = parts.some((v, at) => at > (colmap.notes ?? last) + joined && !carried.has(at - joined) && hasText(v));
+  // A job link that may have gone into Notes tells this posting from another one.
+  const link = (n) => colmap.url > colmap.notes && isLink(String(parts[colmap.url + n] ?? '').trim());
+  const missed = !link(joined) && others.some(link);
+  return odd > 0 || dropped || unsure(colmap.status) || missed ? null : joinedBy(joined);
+}
+
+/** What a script says about a row splitTrackerRow() returned null for. */
+export const EXTRA_CELL_NOTICE = 'has a cell too many, and it is not clear which one. Remove the extra "|" from that row and run this again';
+
 /**
  * Parse one markdown table row into a tracker object using a column map.
  *
@@ -364,15 +500,6 @@ export function resolveColumns(lines, options) {
  * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Opt in only when writes preserve this layout.
  * @returns {object|null} `{num,date,company,role,score,status,pdf,report,notes,url,location?,via?,raw}`.
  */
-// The physical width of the header a column map came from. `parseTrackerRow`
-// needs it to tell a row with a stray pipe from a row that is simply wider than
-// the map: a layout whose last column is one no field claims (a user's own
-// `| Contact |`) leaves that column out of the map, so the map's highest index
-// is one short of the file's real width, and folding on it would swallow the
-// user's column into Notes. A WeakMap keeps the map's own shape unchanged -
-// every caller does `Math.max(...Object.values(colmap))` on it.
-const COLMAP_WIDTH = new WeakMap();
-
 export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
   if (typeof line !== 'string' || !(allowIndentation ? line.trimStart() : line).startsWith('|')) return null;
   const parts = (allowTabs ? splitTrackerCells(line) : line.split('|')).map(s => s.trim());
@@ -385,30 +512,7 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // still complete (tracker-utils rebuildRow supports them).
   const width = Math.max(...Object.values(colmap)) + (line.trimEnd().endsWith('|') ? 2 : 1);
   if (parts.length < width) return null;
-  // A pipe typed into a free-text cell splits it into extra cells, and every
-  // column to its right moves one place: `asked about C|C++` in Notes left the
-  // URL cell holding `C++`, which `extractCellUrl` then reads as no URL at all.
-  // Notes is the column users type prose into, so the extra cells fold back
-  // there and the columns the layout declares to its right keep their own
-  // values. Same repair tracker.mjs's own parser makes (#9704); this is the
-  // shared reader, so every script that goes through it sees the same row.
-  let cells = parts;
-  const notesAt = colmap.notes;
-  // The file's own column count when the map came from a header; the map's
-  // highest index only when it did not (the legacy layout, a bare colmap).
-  const physical = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
-  const expected = physical + (line.trimEnd().endsWith('|') ? 2 : 1);
-  if (notesAt != null && parts.length > expected) {
-    const trailing = physical - notesAt;
-    const tailStart = parts.length - (line.trimEnd().endsWith('|') ? 1 : 0) - trailing;
-    if (trailing >= 0 && tailStart > notesAt) {
-      cells = [
-        ...parts.slice(0, notesAt),
-        parts.slice(notesAt, tailStart).join(' | '),
-        ...parts.slice(tailStart),
-      ];
-    }
-  }
+  const cells = joinNotes(parts, colmap.notes, readExtraCells(parts, line, colmap).joined, ' | ');
   // Read the number from the folded cells: a layout that puts Notes left of
   // the number is legal, and there the fold rewrites the cells the number
   // sits in - a number read from the pre-fold split is the note's tail
@@ -483,6 +587,23 @@ export function trackerRowIdentity(row) {
 //   `Req ID: JR25919` reads 25919, the same as a bare `JR25919`.
 export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|posting|ref(?:erence)?)\s*(?:(?:id|number)(?=[\s:#])|no(?:\.|(?=\s*[:#])))(?![\s:#_-]*(?:req|jr|job|posting|ref|r_))|requisition|req|jr|job|posting|ref(?:erence)?|r_)(?:[\s:#-]+(?:gh_jid|(?:job|req|requisition|posting)_id)(?=[\s:#-]))?[\s:#_-]*([a-z][a-z0-9-]*\d[a-z0-9-]*|\d[a-z0-9-]*)\b/i;
 
+// Every match in turn, so a date or a count behind one label does not hide a
+// real id behind a later one (`Posting 3 days old, req JR-10423`).
+const REQ_NUMBER_RE_ALL = new RegExp(REQ_NUMBER_RE.source, 'gi');
+const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// A hyphen can join the two: "3-days old". A segment with a digit after the word
+// makes it part of an id ("123-DAYS-456").
+const COUNT_NOUN_RE = /^(?:\s+|-)(?:days?|weeks?|months?|years?|hours?|rounds?|interviews?|contacts?)(?!\w|-[a-z0-9-]*\d)|^(?:\s+|-)of\b/i;
+// A label that already says the number is an id: `Job ID`, `Requisition Number`,
+// `Req No.`, `Req #`, a named id parameter (`gh_jid`, `job_id`), or an id with a
+// prefix of its own (`JR`, `R_`). A count noun after such a number is the next
+// word of the note (`R_1494379 interviews scheduled`), not what it counts.
+// "No." can be glued to its label (`ReqNo. 1311`).
+const EXPLICIT_ID_LABEL_RE = /id\b|number\b|no\s*[.:#]|#|^(?:jr|r_)/i;
+// The same label ahead of an id that carries one of its own: the match for
+// "Req ID: REQ-1311" starts at "REQ", so "Req ID:" is left in the text before it.
+const OUTER_ID_LABEL_RE = /\b(?:requisition|req|job|posting|ref(?:erence)?)\s*(?:id|number|no(?=\s*[.:#]))[\s.:#_-]{0,10}$/i;
+
 /**
  * Extract a req/job/posting number from a tracker Notes cell, if present.
  *
@@ -500,8 +621,91 @@ export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|
  */
 export function extractReqNumber(notes) {
   if (!notes) return null;
-  const m = String(notes).match(REQ_NUMBER_RE);
-  return m ? m[1].toUpperCase() : null;
+  const text = String(notes);
+  for (const m of text.matchAll(REQ_NUMBER_RE_ALL)) {
+    const label = m[0].slice(0, m[0].length - m[1].length).trim();
+    const outer = OUTER_ID_LABEL_RE.exec(text.slice(Math.max(0, m.index - 40), m.index))?.[0].trim() ?? '';
+    if (!isDateOrCount(m[1], text.slice(m.index + m[0].length), outer || label)) return m[1].toUpperCase();
+  }
+  return null;
+}
+
+/**
+ * Whether what REQ_NUMBER_RE read as an id is a date (`Posting 2026-11-30`) or
+ * a count (`Posting 3 days old`, `job 2 of 3`). Two notes written on two days
+ * would otherwise carry two "ids" and keep one opening's rows apart.
+ * A count is read only behind a bare label (`Posting`, `Req`, `Ref`): behind
+ * an explicit id label the number stays the id.
+ * @param {string} id - the captured id.
+ * @param {string} after - the text that follows it.
+ * @param {string} label - the matched text ahead of the id.
+ */
+function isDateOrCount(id, after, label) {
+  if (CALENDAR_DATE_RE.test(id)) return true;
+  if (EXPLICIT_ID_LABEL_RE.test(label)) return false;
+  const digits = /^\d+/.exec(id)?.[0];
+  return Boolean(digits) && COUNT_NOUN_RE.test(id.slice(digits.length) + after);
+}
+
+const POSTING_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+// Six digits or more, with an optional short label (`JR-024565`, `R100688`).
+// Shorter runs are usually ZIP codes, years or site numbers.
+const LONG_NUMBER_RE = /(?<![a-z0-9])(?:jr|req|r)?[-_]?(\d{6,})(?![a-z0-9])/gi;
+// Query params that name a posting. Any other value (a feed, a client, a
+// location) can repeat on every posting of one employer.
+const POSTING_PARAM_RE = /^(?:(?:gh|ashby)_jid|jid|id|(?:job|req|requisition|posting|opportunity)_?id)$/i;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The posting IDs a URL carries in its path and its posting params. */
+function urlPostingIds(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return new Set();
+  }
+  const texts = [parsed.pathname];
+  for (const [key, value] of parsed.searchParams) if (POSTING_PARAM_RE.test(key)) texts.push(value);
+  const ids = new Set();
+  for (const text of texts) {
+    for (const [uuid] of text.matchAll(POSTING_UUID_RE)) ids.add(uuid.toLowerCase());
+    for (const [, number] of text.replace(POSTING_UUID_RE, ' ').matchAll(LONG_NUMBER_RE)) ids.add(number);
+  }
+  return ids;
+}
+
+/** The req ID in Notes without its label, or null when it is too weak to compare. */
+function notesReqId(notes) {
+  const id = extractReqNumber(notes)?.replace(/^(?:JR|REQ|R)[-_]?(?=\d)/, '');
+  return id && !ISO_DATE_RE.test(id) && (id.match(/\d/g) ?? []).length >= 4 ? id : null;
+}
+
+/**
+ * The job ID both postings carry, or null.
+ *
+ * One employer opening is often published at two employer-controlled URLs, for
+ * example an ATS board and the company's own careers site. merge-tracker.mjs
+ * reads two different employer URLs as two postings, so such a pair stays on
+ * two rows. The shared ID is a hint for a warning, never proof enough to merge.
+ *
+ * Req IDs in Notes decide when both sides have one. Otherwise the URLs do. Two
+ * URLs that each also carry an ID the other lacks are two postings: what they
+ * share is then a board or tenant ID.
+ *
+ * @param {{url?: string, notes?: string}} a
+ * @param {{url?: string, notes?: string}} b
+ * @returns {string|null}
+ */
+export function sharedPostingId(a, b) {
+  const reqA = notesReqId(a.notes);
+  const reqB = notesReqId(b.notes);
+  if (reqA && reqB) return reqA === reqB ? reqA : null;
+
+  const idsA = urlPostingIds(a.url);
+  const idsB = urlPostingIds(b.url);
+  const shared = [...idsA].filter((id) => idsB.has(id));
+  if (shared.length === 0) return null;
+  return shared.length === idsA.size || shared.length === idsB.size ? shared[0] : null;
 }
 
 /**
@@ -592,9 +796,24 @@ export function soleMarkdownLink(value) {
   return { label: links[0].label, target: links[0].target };
 }
 
+// The matching `)` of every unescaped `(`, by position. One pass for the whole
+// cell: looking for each link's own `)` costs the square of the number of links
+// that are never closed.
+function closingParens(value) {
+  const closes = new Map();
+  const open = [];
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === '\\') i++;
+    else if (value[i] === '(') open.push(i);
+    else if (value[i] === ')' && open.length > 0) closes.set(open.pop(), i);
+  }
+  return closes;
+}
+
 // parseMarkdownLinks plus each link's span in `value` (`end` exclusive).
 function scanMarkdownLinks(value) {
   const links = [];
+  let closes = null;
   let cursor = 0;
   while (cursor < value.length) {
     const labelStart = value.indexOf('[', cursor);
@@ -616,19 +835,9 @@ function scanMarkdownLinks(value) {
       continue;
     }
 
-    let depth = 1;
-    let linkEnd = -1;
-    for (let i = labelEnd + 2; i < value.length; i++) {
-      if (value[i] === '\\') {
-        i++;
-      } else if (value[i] === '(') {
-        depth++;
-      } else if (value[i] === ')' && --depth === 0) {
-        linkEnd = i;
-        break;
-      }
-    }
-    if (linkEnd === -1) {
+    closes ??= closingParens(value);
+    const linkEnd = closes.get(labelEnd + 1);
+    if (linkEnd === undefined) {
       // Retry from after the label so a valid link inside a malformed
       // destination can still be found.
       cursor = labelEnd + 1;
@@ -988,6 +1197,17 @@ export function unwrapReportUrlToken(token) {
 }
 
 /**
+ * True when `name` is the report file numbered `reportNum`. A reservation
+ * (`042-RESERVED.md`) and a scan digest (`2026-11-01.md`) are not reports. Same
+ * rule as findReportNames() in lib/output-names.mjs, spelled out here because
+ * this module imports only Node built-ins.
+ */
+function isReportNumbered(name, reportNum) {
+  if (/^\d+-RESERVED\.md$/i.test(name) || /^\d{4}-\d{2}-\d{2}\.md$/.test(name)) return false;
+  return Number(/^(\d+)-.*\.md$/i.exec(name)?.[1]) === Number(reportNum);
+}
+
+/**
  * The posting URL recorded in the first of `reportNumbers` whose report file in
  * `reportsRoot` has a `**URL:**` line that `accept` takes. Lives here, not in
  * history-ats-seeds.mjs, because liveness-core.mjs needs it and the web app
@@ -999,7 +1219,7 @@ export function reportUrlForNumbers(reportNumbers, reportsRoot, accept) {
   let filenames;
   try { filenames = readdirSync(reportsRoot); } catch { return null; }
   for (const reportNum of reportNumbers) {
-    const reportName = filenames.find((name) => new RegExp(`^0*${reportNum}-.*\\.md$`, 'i').test(name));
+    const reportName = filenames.find((name) => isReportNumbered(name, reportNum));
     if (!reportName) continue;
     let report;
     try { report = readFileSync(join(reportsRoot, reportName), 'utf-8'); } catch { continue; }

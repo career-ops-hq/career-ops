@@ -60,7 +60,7 @@ test('dedup-tracker rejects unexpected positional args (including --help extra) 
   const tracker = join(dir, 'applications.md');
   writeFileSync(tracker, DUP_TRACKER);
 
-  for (const args of [['dry-run'], ['extra'], ['--help', 'extra'], ['--dryrun'], ['--dry-run=1']]) {
+  for (const args of [['dry-run'], ['extra'], ['--help', 'extra'], ['--dryrun'], ['--help', '--dryrun'], ['--dry-run=1']]) {
     const r = spawnSync(process.execPath, [DEDUP, ...args], {
       cwd: dir,
       encoding: 'utf-8',
@@ -69,6 +69,26 @@ test('dedup-tracker rejects unexpected positional args (including --help extra) 
     });
     assert.equal(r.status, 1, `args ${args.join(' ')} must exit 1: ${r.stdout}${r.stderr}`);
     assert.equal(readFileSync(tracker, 'utf-8'), DUP_TRACKER, `args ${args.join(' ')} must not mutate tracker`);
+  }
+});
+
+test('dedup-tracker --help prints usage and leaves the tracker alone', (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-dedup-help-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+  const tracker = join(dir, 'applications.md');
+  writeFileSync(tracker, DUP_TRACKER);
+
+  for (const flag of ['--help', '-h']) {
+    const r = spawnSync(process.execPath, [DEDUP, flag], {
+      cwd: dir,
+      encoding: 'utf-8',
+      timeout: 60_000,
+      env: cleanEnv(tracker),
+    });
+    assert.equal(r.status, 0, `${flag} must exit 0: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /Usage:.*dedup-tracker\.mjs/);
+    assert.equal(readFileSync(tracker, 'utf-8'), DUP_TRACKER, `${flag} must not mutate tracker`);
   }
 });
 
@@ -132,7 +152,7 @@ test('dedup-tracker follows a symlinked tracker, refuses a directory tracker, an
   // Symlink as .bak destination must be refused before mutating tracker or target
   const liveTracker = join(dir, 'applications.md');
   writeFileSync(liveTracker, DUP_TRACKER);
-  const symBak = `${liveTracker}.bak`;
+  const symBak = `${liveTracker}.pre-dedup.bak`;
   if (canSymlink(outsideFile, symBak, 'file')) {
     const rBak = spawnSync(process.execPath, [DEDUP], {
       cwd: dir,

@@ -3,7 +3,7 @@
  * openai-eval.mjs — OpenAI-compatible Job Offer Evaluator for career-ops
  *
  * Evaluate job offers with ANY OpenAI-compatible chat endpoint instead of Claude.
- * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Fluence Inference, Together, Groq, DeepSeek, Zhipu GLM,
+ * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, MartLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Fluence Inference, Together, Groq, DeepSeek, Zhipu GLM,
  * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, Rapid-MLX,
  * llama.cpp, vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
  *
@@ -42,8 +42,9 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { buildCavemanOutputRule, resolveCavemanMode } from './lib/token-optimizer.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
-import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
+import { endpointHeaders, buildTokenLimit, buildSamplingOptions, OPENAI_API_HOST, OPENAI_DEFAULT_MODEL } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { splitReasoning } from './lib/tracker-addition.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
@@ -109,8 +110,8 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
 
   OPTIONS
     --file <path>    Read JD from a file instead of inline text
-    --model <id>     Model id            (env OPENAI_MODEL; MiniMax direct default
-                                         MiniMax-M3.1-Flash, otherwise gpt-4o-mini)
+    --model <id>     Model id            (env OPENAI_MODEL; defaults to ${OPENAI_DEFAULT_MODEL} on OpenAI,
+                                         MiniMax-M3.1-Flash on direct MiniMax, gpt-4o-mini elsewhere)
     --url <base>     OpenAI-compatible base URL, including any /v1
                      (env OPENAI_BASE_URL, default https://api.openai.com/v1)
     --key <key>      API key             (env OPENAI_API_KEY)
@@ -134,7 +135,7 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
     Runcrate:    --url https://api.runcrate.ai/v1  --model deepseek-ai/DeepSeek-V4.1-Flash
     CloudGPU:    --url https://cloudgpu.app/v1  --model deepseek-v4.1-flash
     cheapaimodel: --url https://api.cheapaimodel.ai/v1  --model deepseek-v4-1-flash
-    UberLLM:     --url https://api.uberllm.dev/v1  --model deepseek/deepseek-v4-flash
+    MartLLM:     --url https://api.martllm.com/v1   --model deepseek/deepseek-v4-flash
     Standard Compute: --url https://api.stdcmpt.com/v1  --model StandardCompute
     onomeo:      --url https://onomeo.com/v1  --model deepseek-v4.1-flash
     TrustedRouter: --url https://api.trustedrouter.com/v1  --model deepseek/deepseek-v4-flash
@@ -265,13 +266,20 @@ let endpointHost;
     console.error(`❌  Invalid OPENAI_BASE_URL: "${baseUrl}"`);
     process.exit(1);
   }
+  // Same refusal as openai-tailor.mjs: a URL with embedded userinfo is not an
+  // endpoint config, and a host like https://api.openai.com@evil.example/v1
+  // would otherwise silently route requests (and the key) to evil.example.
+  if (parsed.username || parsed.password) {
+    console.error('❌  Refusing OPENAI_BASE_URL with embedded credentials');
+    process.exit(1);
+  }
   endpointHost = parsed.hostname;
-  // Resolve the default after CLI flags, without replacing saved/custom models.
-  // Limit this to the direct API; subscription and gateway routes are separate.
+  // Resolve the default from the endpoint selected by the CLI flags and environment.
   if (!modelName) {
     const isMiniMax = ['https://api.minimax.io', 'https://api.minimax.cn'].includes(parsed.origin)
       && parsed.pathname === '/v1';
-    modelName = isMiniMax ? 'MiniMax-M3.1-Flash' : 'gpt-4o-mini';
+    const defaultModel = endpointHost === OPENAI_API_HOST ? OPENAI_DEFAULT_MODEL : 'gpt-4o-mini';
+    modelName = isMiniMax ? 'MiniMax-M3.1-Flash' : defaultModel;
   }
   const isLoopback = endpointHost === 'localhost' || endpointHost === '127.0.0.1' || endpointHost === '::1';
 
@@ -356,6 +364,7 @@ if (!(maxTokens > 0)) {
 // ---------------------------------------------------------------------------
 // Build system prompt with token budget management
 // ---------------------------------------------------------------------------
+const cavemanMode = noCompress ? 'off' : resolveCavemanMode();
 const { contextBody, budgetReport } = buildBudgetedPrompt({
   sharedContent: evalContext.sharedContent,
   ofertaContent: evalContext.evaluationContent,
@@ -368,6 +377,9 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   noCompress,
   modelName,
   outputTokens: modelName === 'MiniMax-M4' ? maxTokens : undefined,
+  cavemanMode,
+  pruneGenerationSections: cavemanMode !== 'off',
+  headlessToolless: cavemanMode !== 'off',
 });
 
 // Log token budget info
@@ -390,7 +402,7 @@ Your evaluation methodology is defined below. Follow it exactly.
 
 ${contextBody}
 
-${evaluationRules(evalContext.languageInstruction)}`;
+${[evaluationRules(evalContext.languageInstruction), buildCavemanOutputRule(cavemanMode)].filter(Boolean).join('\n\n')}`;
 
 // ---------------------------------------------------------------------------
 // Prompt caching (#1709) — engine 2 of the four from #1709, same shape as the
@@ -478,7 +490,7 @@ try {
       ],
       stream:      true,
       ...(withUsage && { stream_options: { include_usage: true } }),
-      temperature: 0.4,
+      ...buildSamplingOptions(0.4, endpointHost, modelName),
       ...buildTokenLimit(maxTokens, endpointHost),
     });
     assertLlmRequestAllowed(endpoint, requestBody);
@@ -487,6 +499,9 @@ try {
       headers,
       body: requestBody,
       signal,
+      // Never follow a redirect: Node re-POSTs the body on 307/308, sending the
+      // CV and JD to whatever host the redirect names. openai-tailor does the same.
+      redirect: 'error',
     });
   };
 
@@ -521,6 +536,7 @@ try {
   // Bound each decoded line and joined event to 1 Mi UTF-16 code units, not the
   // transport chunk or total reply: a chunk may contain many small events.
   const recordLimit = 1024 * 1024;
+  let previousChunkEndedWithCR = false;
   let sseBuf = '';
   let streamDone = false;
   let finishReason = null;
@@ -575,7 +591,6 @@ try {
   };
   const consumeLine = line => {
     if (line.length > recordLimit) throw new Error('Stream line exceeds the 1 Mi code-unit limit');
-    line = line.replace(/\r$/, '');
     if (!line) consumeEvent();
     else if (line.startsWith('data:')) {
       const data = line.slice(5).replace(/^ /, '');
@@ -587,7 +602,14 @@ try {
   try {
     while (!streamDone) {
       const { done, value } = await reader.read();
-      sseBuf += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let chunk = done ? decoder.decode() : decoder.decode(value, { stream: true });
+      if (chunk) {
+        // SSE allows LF, CRLF and CR. A CR at a chunk boundary already ends
+        // the line, so swallow the LF if the next decoded chunk starts with it.
+        if (previousChunkEndedWithCR && chunk.startsWith('\n')) chunk = chunk.slice(1);
+        previousChunkEndedWithCR = chunk.endsWith('\r');
+        sseBuf += chunk.replace(/\r\n?/g, '\n');
+      }
       let nl;
       while (!streamDone && (nl = sseBuf.indexOf('\n')) >= 0) {
         consumeLine(sseBuf.slice(0, nl));

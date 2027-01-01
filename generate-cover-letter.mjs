@@ -25,6 +25,7 @@ import {
   readSync,
   realpathSync,
 } from "fs";
+import { createHash } from "crypto";
 import { dirname, resolve, join, relative, isAbsolute, sep } from "path";
 import { fileURLToPath } from "url";
 import { parseArgs } from "util";
@@ -407,6 +408,29 @@ function buildAchievementsBlock(achievements) {
   return `<ul class="achievements">\n${items}\n  </ul>`;
 }
 
+/**
+ * Scheme allowlist for a footnote URL in the generated cover-letter HTML.
+ * Mirrors build-cv-html.mjs normalizeUrl(): only mailto:, tel:, http: and
+ * https: are linked; an explicit but disallowed scheme (javascript:, data:,
+ * vbscript:, …) is dropped, and a bare domain gets https:// like the CV.
+ * The footnote URL comes from the tailoring model, which reads untrusted
+ * posting text, so it must never become a script-bearing href.
+ * Returns '' when the URL must not be linked.
+ */
+function safeFootnoteUrl(value) {
+  if (typeof value !== "string") return "";
+  const url = value.trim();
+  if (!url) return "";
+  if (/[\u0000-\u001f\u007f]/.test(url)) return "";
+  const allowedSchemes = ["mailto:", "tel:", "http:", "https:"];
+  const lower = url.toLowerCase();
+  if (allowedSchemes.some(s => lower.startsWith(s))) return url;
+  // An explicit scheme that is not in the allowlist — reject it.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return "";
+  if (url.includes("@") && !url.includes("/")) return "mailto:" + url;
+  return "https://" + url;
+}
+
 /** Build the optional footnotes block with escaped links. */
 function buildFootnotesBlock(footnotes) {
   if (!footnotes || !footnotes.length) return "";
@@ -414,8 +438,9 @@ function buildFootnotesBlock(footnotes) {
     if (typeof fn === "object" && fn !== null) {
       const marker = escapeHtml(fn.marker || "");
       const text = escapeHtml(fn.text || "");
-      const url = fn.url
-        ? ` <a href="${escapeHtml(fn.url)}">${escapeHtml(fn.url)}</a>`
+      const safeUrl = safeFootnoteUrl(fn.url);
+      const url = safeUrl
+        ? ` <a href="${escapeHtml(safeUrl)}">${escapeHtml(safeUrl)}</a>`
         : "";
       return `    <p>${marker} ${text}${url}</p>`;
     }
@@ -717,7 +742,8 @@ function localDate() {
  * Default output basename when neither --out nor payload.output_path is set.
  * With --report and a report file to read the company slug from, this is the
  * standard artifact name (lib/output-names.mjs, #6667). Otherwise it is the
- * legacy `{company}-{role}-cover.pdf`, so a run without a report is unchanged.
+ * legacy `{company}-{role}-cover.pdf`, where a role over 30 characters is cut
+ * and carries a short hash of the whole role.
  */
 export function defaultCoverName(payload, report) {
   if (report) {
@@ -736,8 +762,15 @@ export function defaultCoverName(payload, report) {
   // A name that folds to nothing (a CJK company) falls back, so two such
   // letters no longer share the path `--{role}-cover.pdf` (#9546).
   const company = kebab(typeof payload.letter?.company === "string" ? payload.letter.company : "") || "company";
-  const role = kebab(typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "").slice(0, 30).replace(/-+$/, "") || "role";
-  return `${company}-${role}-cover.pdf`;
+  const role = kebab(typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "") || "role";
+  if (role.length <= 30) return `${company}-${role}-cover.pdf`;
+  // Two long titles can share their first 30 characters, and the second letter
+  // then replaced the first. The hash keeps them apart, and the same title
+  // still gives the same name. The cut stays: web/src/lib/apply/cover.ts finds
+  // a long role by those 30 characters, and it would take a whole title in the
+  // name for the letter of any role whose words the title contains.
+  const digest = createHash("sha256").update(role).digest("hex").slice(0, 8);
+  return `${company}-${role.slice(0, 30).replace(/-+$/, "")}-${digest}-cover.pdf`;
 }
 
 const USAGE = `
@@ -755,6 +788,7 @@ Usage:
                   {NNN}-{company}-cover-{candidate}-{date}.pdf
   --max-pages     Preferred letter length in pages (default: ${DEFAULT_COVER_MAX_PAGES})
   --strict-pages  Fail instead of warning when the letter is longer than --max-pages
+  --allow-ask     Approve one ask-first entry id for this document (repeatable)
 `;
 
 /**
@@ -782,6 +816,7 @@ export function parseCoverArgs(argv) {
         report:         { type: "string" },
         "max-pages":    { type: "string" },
         "strict-pages": { type: "boolean" },
+        "allow-ask":    { type: "string", multiple: true },
         help:           { type: "boolean", short: "h" },
       },
       strict: true,
@@ -811,6 +846,9 @@ export function parseCoverArgs(argv) {
   if (values.out !== undefined && values.out.trim() === "") {
     return { ok: false, error: 'Invalid --out "". Give a path inside output/, e.g. --out output/acme-cover.pdf.' };
   }
+  if (values["allow-ask"]?.some(id => !id.trim())) {
+    return { ok: false, error: "--allow-ask requires a non-empty entry id." };
+  }
   const maxPagesInput = values["max-pages"];
   const maxPages = maxPagesInput === undefined ? DEFAULT_COVER_MAX_PAGES : Number(maxPagesInput);
   if (!Number.isInteger(maxPages) || maxPages < 1) {
@@ -823,6 +861,7 @@ export function parseCoverArgs(argv) {
       report: values.report,
       maxPages,
       strictPages: Boolean(values["strict-pages"]),
+      allowAsk: values["allow-ask"] ?? [],
     },
   };
 }
@@ -896,6 +935,8 @@ async function main() {
     const factOptions = {
       label: "cover letter",
       planTexts: letterInputTexts(payload),
+      targetIsHtml: true,
+      allowAsk: args.allowAsk,
     };
     const factCheck = assertFacts(html, factOptions);
     // Ahead of the verdict, because it qualifies it: with no config the phrase

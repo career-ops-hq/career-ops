@@ -38,9 +38,10 @@ import { customRulesSection, evaluationRules, loadEvalContext } from './lib/eval
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import {
-  appendToPipeline, appendToScanHistory, atomicWriteFile, BROWSER_PROCESS_ENV,
+  appendToPipeline, appendToScanHistory, saveOrWarn, SCAN_HISTORY_PATH, atomicWriteFile, BROWSER_PROCESS_ENV,
 } from './scan.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
+import { pipelineEntries, setEntryChecked } from './lib/pipeline-md.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
@@ -49,6 +50,11 @@ import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { locateApplyReport } from './apply-scope.mjs';
 import { classifyLiveness, isUnreadableVerdict, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
+import {
+  buildCavemanOutputRule,
+  cavemanCompressMarkdown,
+  resolveCavemanMode,
+} from './lib/token-optimizer.mjs';
 import { HYDRATING_CODES, extractApplyControls, postingIdentity } from './liveness-browser.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
@@ -497,6 +503,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
         },
         body,
         signal: ctrl.signal,
+        // Never follow a redirect: Node re-POSTs the body on 307/308, sending
+        // the CV and JD to whatever host the redirect names.
+        redirect: 'error',
       });
       if (!resp.ok) {
         const t = await resp.text();
@@ -566,6 +575,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
           },
           body,
           signal: controller.signal,
+          // Never follow a redirect: Node re-POSTs the body on 307/308, sending
+          // the CV and JD to whatever host the redirect names.
+          redirect: 'error',
         });
         if (!resp.ok) {
           const t = await resp.text();
@@ -762,13 +774,21 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     '═══════════════════════════════════════════════════════',
   ].join('\n');
 
+  const cavemanMode = resolveCavemanMode();
+  let sharedText = stripToolInstructions(ctx.shared);
+  let modeText = stripToolInstructions(modeContent);
+  if (cavemanMode !== 'off') {
+    sharedText = cavemanCompressMarkdown(sharedText, { mode: cavemanMode, stripArticles: false }).text;
+    modeText = cavemanCompressMarkdown(modeText, { mode: cavemanMode, stripArticles: false }).text;
+  }
+
   return [
     noToolsNote(evaluate),
     executionBoundary,
-    stripToolInstructions(ctx.shared),
+    sharedText,
     ctx.profileMode,
     customRulesSection(ctx.custom),
-    stripToolInstructions(modeContent),
+    modeText,
     '---',
     'CANDIDATE PROFILE (YAML):',
     ctx.profile,
@@ -778,6 +798,9 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     // An evaluation ends with the rules every engine sends: no invented pay,
     // the output language and the SCORE_SUMMARY block cmdEvaluate parses.
     evaluate ? evaluationRules(ctx.languageInstruction) : ctx.languageInstruction,
+    // Only a report is written terse. `apply` writes answers the candidate sends
+    // to an employer, so they keep normal prose.
+    evaluate ? buildCavemanOutputRule(cavemanMode) : '',
   ].filter(Boolean).join('\n\n');
 }
 
@@ -1032,22 +1055,18 @@ export function parsePortals(rawOverride) {
 // ---------------------------------------------------------------------------
 // pipeline.md management
 // ---------------------------------------------------------------------------
+function isOpenRow(entry) {
+  return !entry.finished && !entry.indented && !entry.expired;
+}
+
 function readPipeline(pipelinePath = resolvePipelinePath(DATA_ROOT)) {
   let content = '';
   try { content = fs.readFileSync(pipelinePath, 'utf-8'); } catch { content = ''; }
-  const pending = [];
-  for (const line of content.split('\n')) {
-    const m = line.match(/^- \[ \] (.+)/);
-    if (m) {
-      const parts = m[1].split(' | ');
-      pending.push({
-        url: parts[0]?.trim() ?? '',
-        company: parts[1]?.trim() ?? 'Unknown',
-        role: parts[2]?.trim() ?? 'Unknown',
-      });
-    }
-  }
-  return pending;
+  return pipelineEntries(content).filter(isOpenRow).map(({ cells }) => ({
+    url: cells[0],
+    company: cells[1] || 'Unknown',
+    role: cells[2] || 'Unknown',
+  }));
 }
 
 // Tick the pending row whose URL is exactly `url`. The previous version matched
@@ -1062,10 +1081,11 @@ export async function markPipelineDone(url, { pipelinePath = resolvePipelinePath
   let done = false;
   await withPipelineLock(pipelinePath, async () => {
     if (!fs.existsSync(pipelinePath)) return;
-    const lines = fs.readFileSync(pipelinePath, 'utf-8').split('\n');
-    const i = lines.findIndex(line => /^- \[ \] /.test(line) && line.slice(6).split(' | ')[0].trim() === url);
-    if (i === -1) return;
-    lines[i] = lines[i].replace('- [ ]', '- [x]');
+    const content = fs.readFileSync(pipelinePath, 'utf-8');
+    const row = pipelineEntries(content).find(entry => isOpenRow(entry) && entry.cells[0] === url);
+    if (!row) return;
+    const lines = content.split('\n');
+    lines[row.index] = setEntryChecked(lines[row.index], true);
     atomicWriteFile(pipelinePath, lines.join('\n'));
     done = true;
   });
@@ -1111,9 +1131,9 @@ export async function addToPipeline(entries, config = {}, gate = createAdmission
   if (skipped) console.log(`Skipped: ${skipped}`);
   if (admitted.length === 0) return 0;
 
-  await appendToPipeline(admitted);
-  await appendToScanHistory(admitted, localToday());
-  return admitted.length;
+  const added = await appendToPipeline(admitted);
+  await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(admitted, localToday()));
+  return added;
 }
 
 // ---------------------------------------------------------------------------
@@ -1276,17 +1296,20 @@ Evaluate this job listing:${untrustedInput(jdText)}`);
     const numStr = formatReportNumber(num);
     const relPath = `reports/${numStr}-${slug}-${today}.md`;
 
-    // Extract Legitimacy from LLM output or fall back to placeholder
-    const legitMatch = result.match(/\*\*Legitimacy:\*\*\s*([^\n]+)/);
-    const legitLine = legitMatch ? `**Legitimacy:** ${legitMatch[1].trim()}` : '**Legitimacy:** unconfirmed';
-    writeFile(relPath, `**URL:** ${input || '(pasted)'}\n${legitLine}\n\n${withJdArchiveSection(withIntegrityLine(result, posting.findings), archiveText)}`);
-
     // The score comes from the same SCORE_SUMMARY as company and role. A regex
     // over the whole reply read the first digit after "score", which could be
     // in COMPANY ("3M") when no Score label came before the block. The shared
     // helper refuses a denominator that is not 5 and returns the N/A sentinel
     // for a missing score (#3796, #1799).
     const scoreStr = normalizedTrackerScore(summary.score);
+
+    // Extract Legitimacy from LLM output or fall back to placeholder
+    const legitMatch = result.match(/\*\*Legitimacy:\*\*\s*([^\n]+)/);
+    const legitLine = legitMatch ? `**Legitimacy:** ${legitMatch[1].trim()}` : '**Legitimacy:** unconfirmed';
+    // The score is the first line because cmdApply gates on the first Score line
+    // it finds, and the model's reply below can carry a different one (#9764).
+    writeFile(relPath, `**Score:** ${scoreStr}\n**URL:** ${input || '(pasted)'}\n${legitLine}\n\n${withJdArchiveSection(withIntegrityLine(result, posting.findings), archiveText)}`);
+
     const tsvFile = `batch/tracker-additions/or-${numStr}-${slug}.tsv`;
     writeFile(tsvFile, trackerTsvLine({
       num: numStr,
@@ -1426,7 +1449,7 @@ async function cmdApply(ref, ctx) {
   try {
     resultObj = await callOpenRouter(
       systemPrompt,
-      `Generate application form answers based on this evaluation report:\n\n${reportContent}`
+      `Generate application form answers based on this evaluation report:${untrustedInput(reportContent, 'EVALUATION REPORT')}`
     );
   } catch (e) {
     console.error(`OpenRouter error: ${redactKey(e.message)}`);
@@ -1465,7 +1488,12 @@ if (invokedDirectly && ['evaluate', 'eval', 'pipeline', 'apply', 'models'].inclu
 // a success.
 if (invokedDirectly) switch (command) {
   case 'scan':
-    await cmdScan();
+    try {
+      await cmdScan();
+    } catch (e) {
+      console.error(`ERROR: ${e.message}`);
+      process.exitCode = 1;
+    }
     break;
 
   case 'evaluate':
