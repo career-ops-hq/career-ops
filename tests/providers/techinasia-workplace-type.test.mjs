@@ -22,7 +22,7 @@ test('Tech in Asia is_remote reaches workplaceType independently of the location
 });
 
 test('rows not marked remote leave workplaceType unset', () => {
-  for (const extra of [{}, { is_remote: 0 }, { is_remote: null }, { is_remote: '1' }, { is_remote: false }]) {
+  for (const extra of [{}, { is_remote: 0 }, { is_remote: null }, { is_remote: false }, { is_remote: '' }]) {
     assert.equal(Object.hasOwn(normalizeTechInAsiaJob(row(extra), 'Tech in Asia'), 'workplaceType'), false);
   }
 });
