@@ -65,3 +65,21 @@ test('a parenthetical paid per month with no annual marker is still monthly pay'
   assert.equal(compensationPeriod('$100,000 a year, paid per month'), 'annual');
   assert.equal(mid('$100,000 a year, paid per month'), 100000);
 });
+
+test('a bonus-frequency note before the payout cadence does not turn pay annual', () => {
+  const monthly = [
+    '$4,000 (bonus paid twice a year; paid per month)',
+    '$4,000 (two bonuses a year, paid monthly)',
+  ];
+  for (const raw of monthly) {
+    assert.equal(compensationPeriod(raw), 'monthly', raw);
+    assert.equal(parseAmount(raw), null, raw);
+    assert.equal(parseAnnualCompensation(raw), null, raw);
+  }
+  const hourly = '$25 (bonus paid once a year; paid hourly)';
+  assert.equal(compensationPeriod(hourly), 'hourly');
+  assert.equal(parseAmount(hourly), null);
+  assert.equal(parseAnnualCompensation(hourly), null);
+  assert.equal(compensationPeriod('$100,000 a year, paid monthly'), 'annual');
+  assert.equal(mid('$100,000 a year, paid monthly'), 100000);
+});

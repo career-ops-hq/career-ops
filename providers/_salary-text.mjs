@@ -507,7 +507,11 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
     [/\ba\s+week\b/i, 'weekly'],
     [/\ba\s+month\b/i, 'monthly'],
   ];
-  const weakText = withoutReviewTiming(value);
+  // A bonus-frequency note (twice a year, two bonuses a year) says how often a
+  // bonus is paid, not the salary period, so blank it before the weak a-year
+  // hint can turn monthly or hourly pay into annual pay.
+  const FREQUENCY_YEAR_RE = /\b(?:once|twice|(?:\d+|one|two|three|four|five|six|several|multiple)\s+(?:times?|bonuse?s?))\s+(?:a|per)\s+(?:year|yr)\b/gi;
+  const weakText = withoutReviewTiming(value).replace(FREQUENCY_YEAR_RE, ' ');
   let first = null;
   let annual = null;
   const payouts = [];
