@@ -32,23 +32,25 @@ const MARKER_RE = /ucListAds|verismohr\.com/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
- * `https://<tenant>.verismo.hr`, rebuilt from the host of `api` or
- * `careers_url`; path, query and port are never read.
+ * `https://<tenant>.verismo.hr`, from the first of `api` and `careers_url`
+ * that names a usable tenant host; path, query and port are never read.
  * @param {import('./_types.js').PortalEntry} entry
  * @returns {string | null}
  */
 export function resolveOrigin(entry) {
-  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
-  if (!raw) return null;
-  let parsed;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
-    return null;
+  for (const value of [entry?.api, entry?.careers_url]) {
+    if (typeof value !== 'string' || !value.trim()) continue;
+    let parsed;
+    try {
+      parsed = new URL(value.trim());
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) continue;
+    const label = parsed.hostname.toLowerCase().match(HOST_RE)?.[1];
+    if (label && !VENDOR_LABELS.has(label)) return `https://${label}.verismo.hr`;
   }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  const label = parsed.hostname.toLowerCase().match(HOST_RE)?.[1];
-  return label && !VENDOR_LABELS.has(label) ? `https://${label}.verismo.hr` : null;
+  return null;
 }
 
 /**
