@@ -25,7 +25,7 @@ import {
 } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
-import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
+import { contactsPath, followupsPath, getCareerOpsRoot, rawTrackerPath, resolveTrackerPath, strayLedgers } from './path-resolver.mjs';
 import { relatePostingLanguageKeys, postingLanguageKey, normalizeUrl } from './url-key.mjs';
 import {
   openTrackerTransaction, rebuildRow, normalizeCompany, corporateFormTokensMatch,
@@ -46,6 +46,11 @@ const CAREER_OPS = getCareerOpsRoot();
 // fixture so the real user tracker is never touched.
 const RAW_APPS_FILE = rawTrackerPath(CAREER_OPS);
 const APPS_FILE = resolveTrackerPath(CAREER_OPS);
+// Resolved with the tracker: its symlink may move during the wait for the lock,
+// and these moves name APPS_FILE's rows, not another tracker's.
+const CONTACTS_FILE = contactsPath(CAREER_OPS);
+const FOLLOWUPS_FILE = followupsPath(CAREER_OPS);
+const findStray = (name) => strayLedgers(CAREER_OPS, { contacts: CONTACTS_FILE, followups: FOLLOWUPS_FILE, only: name })[0];
 // Report links resolve against the same root merge-tracker.mjs uses, so the
 // two tools read the same report for the same cell.
 const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
@@ -1063,15 +1068,24 @@ try {
   const movers = {
     contacts: async (moves) => {
       const { rekeyContacts } = await import('./lib/contacts-rekey.mjs');
-      const { moved } = await rekeyContacts(join(dirname(APPS_FILE), 'contacts.tsv'), moves, { live: liveNums });
+      const { moved } = await rekeyContacts(CONTACTS_FILE, moves, { live: liveNums });
       if (moved > 0) console.log(`📇 ${moved} contact${moved === 1 ? '' : 's'} moved to the kept row`);
+      // A stray ledger may hold more of the moved row's contacts (#9088): keep
+      // the move pending until the user merges it, as for follow-ups below.
+      // Moving again is safe: the rows moved above no longer cite the old number.
+      const strayLedger = findStray('contacts.tsv');
+      if (strayLedger) throw new Error(`${strayLedger.stray} is no longer read; if it belongs to this tracker, merge its rows into ${strayLedger.resolved} and delete it, otherwise keep it (this move stays pending while it is there)`);
     },
     followups: async (moves) => {
       const { recordFollowupRedirects } = await import('./followup-seed.mjs');
       const { moved } = await recordFollowupRedirects(moves, {
-        followupsPath: process.env.CAREER_OPS_FOLLOWUPS || join(dirname(APPS_FILE), 'follow-ups.md'),
+        followupsPath: FOLLOWUPS_FILE,
       });
       if (moved > 0) console.log(`📅 ${moved} follow-up redirect${moved === 1 ? '' : 's'} recorded for the kept row`);
+      // A stray log may hold more of the moved row's follow-ups (#9088): keep
+      // the move pending until the user merges it. A redirect is recorded once.
+      const strayLog = findStray('follow-ups.md');
+      if (strayLog) throw new Error(`${strayLog.stray} is no longer read; if it belongs to this tracker, merge its rows into ${strayLog.resolved} and delete it, otherwise set CAREER_OPS_FOLLOWUPS to ${strayLog.resolved}`);
     },
     salary: async (moves) => {
       const { copySalaryObservations, observationsPath } = await import('./salary-gap.mjs');
@@ -1086,6 +1100,7 @@ try {
   };
   const MOVE_LABELS = { contacts: 'contacts', followups: 'follow-ups', salary: 'salary observations', interviews: 'active-interviews references' };
   const fresh = committed ? removedInto : [];
+  let unmovedFollowups = [];
   if (!DRY_RUN && (fresh.length > 0 || Object.values(pending).some(list => list.length > 0))) {
     const left = Object.fromEntries(Object.keys(movers).map(k => [k, []]));
     const failures = [];
@@ -1098,6 +1113,19 @@ try {
       } catch (err) {
         left[kind] = moves;
         failures.push({ kind, message: err.message });
+      }
+    }
+    unmovedFollowups = left.followups;
+    // An earlier run put off scheduling these kept rows until their history
+    // moved. It has now, and may have brought no pin. That is reported, not
+    // seeded: the user may have removed the follow-up on purpose.
+    if (left.followups.length === 0) {
+      const { isFollowupMissing } = await import('./lib/status-hooks.mjs');
+      const seededBelow = new Set(committed ? promotions.map((p) => p.keeper.num) : []);
+      for (const num of new Set(pending.followups.map((m) => m.to))) {
+        if (!seededBelow.has(num) && await isFollowupMissing(num, { trackerPath: APPS_FILE, followupsPath: FOLLOWUPS_FILE })) {
+          console.error(`⚠ #${num} is Applied and has no follow-up. To schedule one: node set-status.mjs --row ${num} Applied --repair-followup`);
+        }
       }
     }
     let saved = true;
@@ -1121,7 +1149,15 @@ try {
     for (const p of promotions) {
       const to = resolveCanonicalState(p.to, CANONICAL_STATES);
       const keeper = { ...p.keeper, status: p.to };
-      if (to === 'Applied') await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE, expectRow: keeper });
+      if (to === 'Applied') {
+        // A new pin would be dated after the removed row's own and outrank it
+        // once that move goes through, so the kept row waits for its history.
+        if (unmovedFollowups.some((m) => m.to === keeper.num)) {
+          console.error(`⚠ no follow-up was scheduled for #${keeper.num}: the removed row's follow-ups are not moved yet. The run that moves them says so if #${keeper.num} still has none`);
+        } else {
+          await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE, followupsPath: FOLLOWUPS_FILE, expectRow: keeper });
+        }
+      }
       if (to === 'Interview') statusHooks.archiveJdOnInterview(keeper, { trackerPath: APPS_FILE });
     }
   }

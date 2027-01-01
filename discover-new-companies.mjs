@@ -34,7 +34,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, scanHistoryPath } from './path-resolver.mjs';
 import { buildCompanyCanonicalizer, findBlacklistEntry, loadBlacklist } from './scan.mjs';
 import { parseScanHistoryLine, scanHistoryLineHasColumn } from './lib/scan-history-columns.mjs';
 import { atsFromUrl } from './coverage-check.mjs';
@@ -45,7 +45,7 @@ import { localToday } from './lib/local-today.mjs';
 import { resolveBlocklistPath } from './lib/blocklist-path.mjs';
 
 const DATA_ROOT = getCareerOpsRoot();
-const HISTORY_PATH = process.env.CAREER_OPS_SCAN_HISTORY || join(DATA_ROOT, 'data', 'scan-history.tsv');
+const HISTORY_PATH = scanHistoryPath(DATA_ROOT);
 const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || join(DATA_ROOT, 'portals.yml');
 // data/blocklist.md when the user has renamed the list, data/blacklist.md
 // otherwise, and CAREER_OPS_BLOCKLIST / CAREER_OPS_BLACKLIST when set (#8638).

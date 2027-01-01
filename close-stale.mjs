@@ -79,7 +79,7 @@ import {
   loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, readUserText, appendLedgerRows, cell,
   companiesMatchIgnoringCorporateForm, stripStatusDecoration, statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { followupsPath as resolveFollowupsPath, getCareerOpsRoot, resolveTrackerPath, strayLedgers } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
 import {
   parseFollowups, parseNextOverrides, resolveNextOverride, parseClearedDirectives, isRetired,
@@ -388,11 +388,10 @@ function readIfExists(path) {
   }
 }
 
-function loadContext({ dataRoot, trackerPath, today, days, states }) {
+function loadContext({ dataRoot, trackerPath, followupsPath, today, days, states }) {
   const interviewsPath = existsSync(join(dataRoot, 'data/active-interviews.md'))
     ? join(dataRoot, 'data/active-interviews.md')
     : join(dataRoot, 'active-interviews.md');
-  const followupsPath = process.env.CAREER_OPS_FOLLOWUPS || join(dataRoot, 'data/follow-ups.md');
   const followupsMd = readIfExists(followupsPath);
   return {
     today,
@@ -479,9 +478,28 @@ if (isMainModule(import.meta.url)) {
   const confirm = hasFlag(args, '--confirm');
   const dataRoot = getCareerOpsRoot();
   const trackerPath = resolveTrackerPath(dataRoot);
+  // Resolved with the tracker: its symlink may move during the wait for the
+  // lock, and another tracker's pins say nothing about these rows.
+  const followupsPath = resolveFollowupsPath(dataRoot);
   const tag = noteTag(today, days);
 
   const warnings = [];
+  // A follow-up log an older layout left unread may hold the pins that protect
+  // a row (#9088), so a write waits until the user merges or relocates it.
+  let strayLog;
+  try {
+    [strayLog] = strayLedgers(dataRoot, { followups: followupsPath, only: 'follow-ups.md' });
+  } catch (err) {
+    const why = `Cannot tell whether an unread follow-up log still protects a row: ${err.message}. Make that path readable, then run this again.`;
+    if (confirm) fail(`--confirm refused: ${why}`, 2);
+    warnings.push(why);
+  }
+  if (strayLog) {
+    const why = `${strayLog.stray} is no longer read, so its follow-up pins do not protect any row; this tracker's log is ${strayLog.resolved}. `
+      + 'Merge its rows there and delete it if they belong to this tracker, or set CAREER_OPS_FOLLOWUPS if it is another tracker\'s log.';
+    if (confirm) fail(`--confirm refused: ${why}`, 2);
+    warnings.push(why);
+  }
   let report;
   if (!existsSync(trackerPath)) {
     warnings.push(`No tracker found at ${trackerPath}; nothing to close.`);
@@ -501,7 +519,7 @@ if (isMainModule(import.meta.url)) {
       content = confirm ? tx.read() : readUserText(trackerPath);
       // Signals are read INSIDE the lock window on --confirm, so a status-log
       // line a concurrent set-status appends cannot be missed.
-      const ctx = loadContext({ dataRoot, trackerPath, today, days, states });
+      const ctx = loadContext({ dataRoot, trackerPath, followupsPath, today, days, states });
       const classified = classifyRows(content, ctx);
       let closed = 0;
       if (classified.candidates.length && classified.colmap?.notes == null) {

@@ -363,7 +363,10 @@ if (isMainModule(import.meta.url)) {
   }
 
   // CAREER_OPS_PIPELINE is an explicit path too: a lane inbox may sit outside the root.
-  const PIPELINE_FILE = resolveInsideRepo(argValue('--pipeline') ?? pipelineOverride(), defaultPipelinePath(CAREER_OPS), '--pipeline');
+  // The default is looked up only when nothing names an inbox, so an unreadable
+  // data/ does not stop a run that never touches it.
+  const namedInbox = argValue('--pipeline') ?? pipelineOverride();
+  const PIPELINE_FILE = resolveInsideRepo(namedInbox, namedInbox ? null : defaultPipelinePath(CAREER_OPS), '--pipeline');
   const inputPath = resolveInsideRepo(argValue('--input'), join(CHECKOUT_ROOT, 'batch', 'batch-input.tsv'), '--input', CHECKOUT_ROOT);
   const INPUT_FILE = canonicalInputPath(inputPath);
   const STATE_FILE = resolveInsideRepo(argValue('--state'), join(CHECKOUT_ROOT, 'batch', 'batch-state.tsv'), '--state', CHECKOUT_ROOT);

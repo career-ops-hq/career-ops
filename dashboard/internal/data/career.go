@@ -575,9 +575,11 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 	return reportToURL
 }
 
-// enrichFromScanHistory fills JobURL from scan-history.tsv by matching company name.
+// enrichFromScanHistory fills JobURL from scan-history.tsv when exactly one URL
+// there has the row's company and title. The history holds every posting the
+// scanner saw, so a looser match opens a different job at the same company.
 func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication) {
-	scanPath := filepath.Join(careerOpsPath, "scan-history.tsv")
+	scanPath := ScanHistoryPath(careerOpsPath)
 	scanData, err := os.ReadFile(scanPath)
 	if err != nil {
 		return
@@ -585,9 +587,8 @@ func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication)
 
 	// Build company -> URL index from scan-history
 	type scanEntry struct {
-		url     string
-		company string
-		title   string
+		url   string
+		title string
 	}
 	byCompany := make(map[string][]scanEntry)
 	for _, line := range strings.Split(string(scanData), "\n") {
@@ -602,38 +603,38 @@ func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication)
 			continue
 		}
 		key := normalizeCompany(company)
-		byCompany[key] = append(byCompany[key], scanEntry{url: url, company: company, title: title})
+		byCompany[key] = append(byCompany[key], scanEntry{url: url, title: title})
 	}
 
 	for i := range apps {
 		if apps[i].JobURL != "" {
 			continue
 		}
-		key := normalizeCompany(apps[i].Company)
-		matches := byCompany[key]
-		if len(matches) == 1 {
-			apps[i].JobURL = matches[0].url
-		} else if len(matches) > 1 {
-			// Multiple entries: pick best role match
-			appRole := strings.ToLower(apps[i].Role)
-			best := matches[0].url
-			bestScore := 0
-			for _, m := range matches {
-				score := 0
-				mTitle := strings.ToLower(m.title)
-				for _, word := range strings.Fields(appRole) {
-					if len(word) > 2 && strings.Contains(mTitle, word) {
-						score++
-					}
-				}
-				if score > bestScore {
-					bestScore = score
-					best = m.url
-				}
+		role := titleKey(apps[i].Role)
+		if role == "" {
+			continue
+		}
+		urls := make(map[string]bool)
+		for _, m := range byCompany[normalizeCompany(apps[i].Company)] {
+			if titleKey(m.title) == role {
+				urls[m.url] = true
 			}
-			apps[i].JobURL = best
+		}
+		if len(urls) != 1 {
+			continue
+		}
+		for url := range urls {
+			apps[i].JobURL = url
 		}
 	}
+}
+
+// titleKey is a job title's words, lowercased, so "Engineer, Remote" and
+// "engineer (remote)" compare equal.
+func titleKey(title string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(norm.NFC.String(title)), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && r != '+' && r != '#'
+	}), " ")
 }
 
 // normalizeCompany strips common suffixes and lowercases a company name.

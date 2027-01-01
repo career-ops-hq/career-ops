@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +57,24 @@ const LOGGED = [
   '|---|---|---|---|---|---|---|---|',
   '| 1 | 7 | 2026-02-04 | Acme | Backend Engineer | email | jane@acme.test | first nudge |',
 ].join('\n');
+
+test('undo looks for the pin in the log the seed was written to when the tracker is at the legacy root', () => {
+  const s = sandbox();
+  try {
+    // A root-level tracker keeps its follow-ups in data/ (#9088), not beside it.
+    renameSync(join(s.dir, 'data', 'applications.md'), join(s.dir, 'applications.md'));
+    const legacy = { CAREER_OPS_TRACKER: '', CAREER_OPS_FOLLOWUPS: '' };
+    const applied = s.run(['--row', '7', 'Applied'], legacy);
+    assert.equal(applied.status, 0, describeSpawn(applied));
+    assert.equal(s.pins(7).length, 1);
+    const undo = s.run(['--row', '7', '--undo', '--json'], legacy);
+    assert.equal(undo.status, 0, describeSpawn(undo));
+    assert.equal(JSON.parse(undo.stdout).followupRetracted.retracted, true);
+    assert.deepEqual(s.pins(7), []);
+  } finally {
+    s.cleanup();
+  }
+});
 
 test('undo of a move into Applied removes the seeded pin, so re-applying seeds a fresh one', () => {
   const s = sandbox();

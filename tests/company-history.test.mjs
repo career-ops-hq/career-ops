@@ -271,7 +271,7 @@ console.log('\n--- 4. real-file loaders ---');
     ].join('\n');
     writeFileSync(join(tmpDir, 'data/follow-ups.md'), followupsContent);
 
-    const followups = loadFollowupRows(tmpDir);
+    const followups = loadFollowupRows(tmpDir, join(tmpDir, 'data/follow-ups.md'));
     ok('loadFollowupRows: real file reports loaded=true', followups.loaded === true);
     eq('loadFollowupRows: parses 1 row', followups.rows.length, 1);
     eq('loadFollowupRows: appNum joins to tracker row 1', followups.rows[0].appNum, 1);

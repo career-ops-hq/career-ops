@@ -15,7 +15,7 @@ elapsed-time cadence case — see `confirmed_time_noshow` in `modes/email.md`
 
 - `data/applications.md` — Application tracker
 - `data/active-interviews.md` — Interview round dates (read by Step 1b)
-- `data/follow-ups.md` — Follow-up history (created on first use)
+- Follow-up log — Follow-up history (created on first use): the file `CAREER_OPS_FOLLOWUPS` names when set, else `follow-ups.md` beside the tracker when `CAREER_OPS_TRACKER` is set, else `data/follow-ups.md`
 - `reports/` — Evaluation reports (for context in drafts)
 - `config/profile.yml` — User profile (name, identity)
 - `cv.md` — CV for proof points in drafts
@@ -178,7 +178,7 @@ For each draft, show:
 
 After the user reviews and says they've sent a follow-up, record it:
 
-1. If `data/follow-ups.md` doesn't exist, create it (this exact header — the
+1. If the follow-up log (see Inputs) doesn't exist, create it (this exact header — the
    same one the web UI writes; `followup-cadence.mjs` parses these columns):
 
    ```markdown
@@ -204,7 +204,7 @@ After the user reviews and says they've sent a follow-up, record it:
 
 ### Pinned next dates & automatic seeding
 
-`data/follow-ups.md` also supports pin lines that override the computed
+The follow-up log also supports pin lines that override the computed
 schedule for a single application:
 
 ```text

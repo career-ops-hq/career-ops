@@ -41,7 +41,7 @@ function makeRoot(prepare) {
 }
 
 /** The handler's answer, from a child with the alias loader registered. */
-function callRoute(root) {
+function callRoute(root, env = {}) {
   const driver = join(root, "driver.mjs");
   writeFileSync(driver, DRIVER);
   const out = execFileSync(
@@ -52,7 +52,7 @@ function callRoute(root) {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 60_000,
-      env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: "", CAREER_OPS_TRACKER: "" },
+      env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: "", CAREER_OPS_TRACKER: "", CAREER_OPS_PIPELINE: "", CAREER_OPS_SCAN_HISTORY: "", ...env },
     },
   );
   // The loader prints deprecation notices to stderr; the payload is the last
@@ -65,6 +65,19 @@ function writeHistory(dir, ...rows) {
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
+
+test("a row processed in the CAREER_OPS_PIPELINE inbox is not 'new'", () => {
+  // The CLI triages into the lane file (#9088), so the route reads it too.
+  const root = makeRoot((dir) => {
+    writeHistory(dir, `https://boards.example.com/jobs/1\t${today()}\tother\tSenior PM\tAcme\tadded\tRemote\n`);
+    writeFileSync(join(dir, "data", "pipeline.md"), "# Pipeline\n\n## Processed\n");
+    writeFileSync(join(dir, "lane.md"), "# Pipeline\n\n## Processed\n\n- [x] https://boards.example.com/jobs/1 | Acme | Senior PM\n");
+  });
+  assert.equal(callRoute(root).body.count, 1, "the default inbox does not hold the row");
+  const lane = callRoute(root, { CAREER_OPS_PIPELINE: join(root, "lane.md") });
+  assert.equal(lane.status, 200);
+  assert.equal(lane.body.count, 0);
+});
 
 test("a posting triaged on a processed row is not 'new'", () => {
   // A triage FAIL writes no tracker row, so evaluatedKeys never saw it. Before

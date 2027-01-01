@@ -129,7 +129,7 @@ import {
   prependNote, hasNoteEntry, normalizeCompany, cell, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
   appendLedgerRows, companiesMatchIgnoringCorporateForm,
 } from './tracker-utils.mjs';
-import { getCareerOpsRoot, resolveTrackerPathForWrite } from './path-resolver.mjs';
+import { followupsPath, getCareerOpsRoot, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import {
   claimStatusActivity, appendStatusTransition, statusLogPath, isFollowupMissing, seedFollowupOnApplied, restoreFollowupPins, retractFollowupOnUndo, archiveJdOnInterview,
 } from './lib/status-hooks.mjs';
@@ -445,6 +445,7 @@ if (selector !== null) {
 // ── tracker access ───────────────────────────────────────────────
 
 const APPS_FILE = resolveTrackerPath(DATA_ROOT);
+const FOLLOWUPS_FILE = followupsPath(DATA_ROOT);
 if (!existsSync(APPS_FILE)) {
   // The read path falls back to <root>/applications.md when nothing exists yet.
   // A first evaluation writes data/applications.md (or CAREER_OPS_TRACKER).
@@ -983,12 +984,12 @@ try {
   // already back leaves pins alone: the run that wrote it has seen to them.
   const takesPin = undone?.to === 'Applied' && statusKey(oldStatus) === 'Applied' && newStatus !== 'Applied';
   const retractPin = (options) => retractFollowupOnUndo(target.num, {
-    trackerPath: APPS_FILE, since: undone.date, authoredNotes, quiet: flags.json, ...options,
+    trackerPath: APPS_FILE, followupsPath: FOLLOWUPS_FILE, since: undone.date, authoredNotes, quiet: flags.json, ...options,
   });
   if (takesPin) followupRetracted = await retractPin({ beforeWrite: true, dryRun: flags.dryRun });
   // For an undo that fails after that and leaves the row Applied.
   const putPinBack = async () => {
-    if (followupRetracted?.retracted) await restoreFollowupPins(target.num, followupRetracted, { trackerPath: APPS_FILE });
+    if (followupRetracted?.retracted) await restoreFollowupPins(target.num, followupRetracted, { followupsPath: FOLLOWUPS_FILE });
   };
 
   if ((statusChanged || noteChanged) && !flags.dryRun) {
@@ -1196,6 +1197,7 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
   if (flags.repairFollowup && !statusChanged) authoredNotes = await notesForRepair(target.num, authoredNotes);
   followupSeeded = await seedFollowupOnApplied(target.num, {
     trackerPath: APPS_FILE,
+    followupsPath: FOLLOWUPS_FILE,
     expectRow: target,
     // --on is the only explicit date. An Applied date in the notes the user
     // wrote, or in --note, still outranks the cell. Text moved out of the old
@@ -1214,7 +1216,7 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
 // the follow-ups lock leaves none. It is reported, not seeded: the user may
 // have removed the follow-up on purpose.
 const followupMissing = retriedApplied && !numberShared && !flags.repairFollowup
-  && await isFollowupMissing(target.num, { trackerPath: APPS_FILE });
+  && await isFollowupMissing(target.num, { trackerPath: APPS_FILE, followupsPath: FOLLOWUPS_FILE });
 
 // ── JD archive trigger on Interview (#4506-direction-2) ─────────────
 //

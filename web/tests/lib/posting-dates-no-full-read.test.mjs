@@ -9,7 +9,7 @@ test("withPostingDates checks the scan history exists without reading it", () =>
   const body = source.slice(start, source.indexOf("\n}\n", start));
   assert.doesNotMatch(body, /read\("data\/scan-history\.tsv"\)/);
   assert.doesNotMatch(body, /existsSync/);
-  assert.match(body, /fs\.statSync\(path\.join\(careerOpsRoot\(\), "data", "scan-history\.tsv"\)\)/);
+  assert.match(body, /fs\.statSync\(scanHistoryPath\(careerOpsRoot\(\)\)\)/);
   assert.match(body, /ENOENT/);
 });
 

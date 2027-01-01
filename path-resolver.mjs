@@ -364,7 +364,20 @@ export function rawTrackerPath(rootDir) {
 export function defaultPipelinePath(rootDir) {
   const current = join(rootDir, 'data', 'pipeline.md');
   const legacy = join(rootDir, 'pipeline.md');
-  return !existsSync(current) && existsSync(legacy) ? legacy : current;
+  return isMissing(current) && existsSync(legacy) ? legacy : current;
+}
+
+// Only a missing current inbox (ENOENT, or ENOTDIR when data is a file) falls
+// back to the legacy one: an unreadable data/ is an error to report, not a
+// reason to read another file.
+function isMissing(file) {
+  try {
+    statSync(file);
+    return false;
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return true;
+    throw err;
+  }
 }
 
 /**
@@ -387,6 +400,84 @@ export function pipelineOverride() {
  */
 export function resolvePipelinePath(rootDir) {
   return resolve(pipelineOverride() ?? defaultPipelinePath(rootDir));
+}
+
+/**
+ * The scan history, the scanner's dedup source: CAREER_OPS_SCAN_HISTORY when
+ * set (a lane's own history; a relative value is relative to the working
+ * directory, as CAREER_OPS_PIPELINE is), else root/data/scan-history.tsv.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string} Absolute path
+ */
+export function scanHistoryPath(rootDir) {
+  return resolve(process.env.CAREER_OPS_SCAN_HISTORY?.trim() || join(rootDir, 'data', 'scan-history.tsv'));
+}
+
+// The folder that holds the tracker's own ledgers (follow-ups, contacts):
+// beside the tracker when CAREER_OPS_TRACKER moves it, else root/data. The
+// status hooks, dedup-tracker.mjs and tracker.mjs wrote beside the tracker
+// while every reader looked in root/data, so with the tracker moved a pin or a
+// contact landed in a file nothing read (#9088).
+function trackerLedgerDir(rootDir) {
+  return process.env.CAREER_OPS_TRACKER?.trim()
+    ? dirname(resolveTrackerPath(rootDir))
+    : resolve(rootDir, 'data');
+}
+
+/**
+ * The follow-up log and next-date pins: CAREER_OPS_FOLLOWUPS when set (a
+ * relative value is relative to the working directory), else follow-ups.md in
+ * the tracker's ledger folder (see trackerLedgerDir).
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string} Absolute path
+ */
+export function followupsPath(rootDir) {
+  const override = process.env.CAREER_OPS_FOLLOWUPS?.trim();
+  return override ? resolve(override) : join(trackerLedgerDir(rootDir), 'follow-ups.md');
+}
+
+/**
+ * The contacts ledger: contacts.tsv in the tracker's ledger folder (see
+ * trackerLedgerDir). Its rows cite tracker numbers, so it moves with the
+ * tracker.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string} Absolute path
+ */
+export function contactsPath(rootDir) {
+  return join(trackerLedgerDir(rootDir), 'contacts.tsv');
+}
+
+/**
+ * Ledgers an older layout wrote that followupsPath and contactsPath no longer
+ * read: root/data/ once CAREER_OPS_TRACKER moves the ledger folder, and root/
+ * beside a legacy root-level applications.md. Nothing merges them, since a
+ * stray file may belong to another tracker; doctor and verify-pipeline name
+ * each one next to the file now read. An explicit CAREER_OPS_FOLLOWUPS is a
+ * lane's own choice, so it reports no stray follow-up log. A folder that cannot
+ * be read throws: "no stray ledger" would be a guess there.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @param {{ignoreOverrides?: boolean, contacts?: string, followups?: string, only?: 'contacts.tsv'|'follow-ups.md'}} [options] ignoreOverrides: rootDir is
+ *   another checkout (doctor --target), which this shell's CAREER_OPS_TRACKER
+ *   and CAREER_OPS_FOLLOWUPS say nothing about
+ *   contacts, followups: the ledgers a run resolved with its tracker, when it
+ *   checks later and the tracker's symlink may have moved since
+ *   only: the one ledger to look for, so the other cannot fail the check
+ * @returns {{name: string, stray: string, resolved: string}[]} Absolute paths
+ */
+export function strayLedgers(rootDir, { ignoreOverrides = false, contacts, followups, only } = {}) {
+  const ownLedger = (name) => resolve(rootDir, 'data', name);
+  const ledgers = [['contacts.tsv', ignoreOverrides ? ownLedger('contacts.tsv') : contacts ?? contactsPath(rootDir)]];
+  if (ignoreOverrides) ledgers.push(['follow-ups.md', ownLedger('follow-ups.md')]);
+  else if (!process.env.CAREER_OPS_FOLLOWUPS?.trim()) ledgers.push(['follow-ups.md', followups ?? followupsPath(rootDir)]);
+  // Compared by real spelling: a symlinked data/ names the resolved file too.
+  return ledgers.filter(([name]) => !only || name === only).flatMap(([name, resolved]) => [join(rootDir, 'data', name), join(rootDir, name)]
+    .map((candidate) => resolve(candidate))
+    .filter((candidate) => !isMissing(candidate) && realSpelling(candidate) !== realSpelling(resolved))
+    .map((stray) => ({ name, stray, resolved })));
 }
 
 /**

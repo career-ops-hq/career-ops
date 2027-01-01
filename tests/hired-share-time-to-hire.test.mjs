@@ -45,7 +45,7 @@ function timeToHire({ log = null, logDir = false, shared = false, evaluated = '2
     cwd: ROOT,
     encoding: 'utf-8',
     timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '' },
+    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '', CAREER_OPS_SCAN_HISTORY: '' },
   });
   assert.equal(result.status, 0, describeSpawn(result));
   return result.stdout.match(/"timeToHire": "([^"]*)"/)?.[1];

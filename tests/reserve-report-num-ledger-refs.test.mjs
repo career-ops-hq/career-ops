@@ -20,7 +20,7 @@ import { pass, fail, NODE, ROOT } from './helpers.mjs';
 // so a developer's own overrides could feed real follow-ups into the count or
 // receive a reservation sentinel. Every reader treats empty as unset. The
 // children get them blanked in their own env; peek() passes explicit paths and
-// blanks the one with no option for the duration of the call only, because
+// sets the ledger variables for the duration of the call only, because
 // test-all imports suites in-process and shares process.env with later ones.
 const PATH_OVERRIDES = ['CAREER_OPS_REPORTS_DIR', 'CAREER_OPS_FOLLOWUPS', 'CAREER_OPS_BATCH_STATE'];
 
@@ -45,15 +45,20 @@ async function peek(dir, { trackerPath = join(dir, 'data/applications.md') } = {
     trackerPath,
     batchStateFile: join(dir, 'batch/batch-state.tsv'),
   };
-  const saved = process.env.CAREER_OPS_FOLLOWUPS;
-  process.env.CAREER_OPS_FOLLOWUPS = '';
+  // The ledgers follow CAREER_OPS_TRACKER (path-resolver.mjs followupsPath and
+  // contactsPath), so the tracker is named there as well as in the options.
+  const env = { CAREER_OPS_FOLLOWUPS: '', CAREER_OPS_TRACKER: trackerPath };
+  const saved = Object.fromEntries(Object.keys(env).map(name => [name, process.env[name]]));
+  Object.assign(process.env, env);
   try {
     const nums = await reserveReportNumbers(1, opts);
     await releaseReportNumbers(nums, opts);
     return nums[0];
   } finally {
-    if (saved === undefined) delete process.env.CAREER_OPS_FOLLOWUPS;
-    else process.env.CAREER_OPS_FOLLOWUPS = saved;
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
 }
 
@@ -215,6 +220,27 @@ async function check(name, dir, expect, peekOpts) {
   writeFileSync(join(elsewhere, 'follow-ups.md'), '- next #6 2026-10-20 (set 2026-10-13)\n');
   try {
     await check('a follow-up seeded beside a relocated tracker is counted', dir, 7,
+      { trackerPath: join(elsewhere, 'applications.md') });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The same relocated tracker, with numbers still cited in data/: older versions
+// wrote follow-ups and contacts there when the tracker lived elsewhere (#9088).
+// The ledgers now resolve beside the tracker, but a number a stray copy cites
+// stays taken.
+{
+  const dir = scratchRoot([], { reports: ['001-acme-2026-10-01.md'] });
+  const elsewhere = join(dir, 'elsewhere');
+  mkdirSync(elsewhere, { recursive: true });
+  writeFileSync(join(elsewhere, 'applications.md'), HEADER
+    + '| 1 | 2026-10-01 | Acme | Backend Engineer | 4.0/5 | Applied | ❌ | [001](reports/001-acme-2026-10-01.md) | |\n');
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  writeFileSync(join(dir, 'data/follow-ups.md'), '- next #6 2026-10-20 (set 2026-10-13)\n');
+  writeFileSync(join(dir, 'data/contacts.tsv'), 'Ada\tAcme\trecruiter\tTA\t\t\t\t8\t\n');
+  try {
+    await check('numbers cited in data/ ledgers stay taken after the tracker moves', dir, 9,
       { trackerPath: join(elsewhere, 'applications.md') });
   } finally {
     rmSync(dir, { recursive: true, force: true });

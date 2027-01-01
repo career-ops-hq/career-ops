@@ -63,7 +63,7 @@ import {
   statusLogAppliedDates,
 } from './followup-cadence.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
+import { followupsPath, getCareerOpsRoot, getProfilePath, scanHistoryPath } from './path-resolver.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -286,7 +286,7 @@ export function loadTrackerRows(rootDir = DATA_ROOT) {
 }
 
 export function loadFollowupRows(rootDir = DATA_ROOT, overridePath) {
-  const path = overridePath || join(rootDir, 'data/follow-ups.md');
+  const path = overridePath || followupsPath(rootDir);
   if (!existsSync(path)) return { rows: [], loaded: false };
   return { rows: parseFollowups(readFileSync(path, 'utf-8')), loaded: true };
 }
@@ -332,7 +332,7 @@ function rowsFromCompanyKeysTouchingCard(rows, companyName) {
 // Without the Set an aggregator would render as `none-detected`, which claims a
 // negative result from a check that never ran.
 export function loadRepostClusters(rootDir = DATA_ROOT, overridePath, portalsPath, companyName) {
-  const path = overridePath || join(rootDir, 'data/scan-history.tsv');
+  const path = overridePath || scanHistoryPath(rootDir);
   // Same override scan.mjs and detect-reposts.mjs honour, so a sandboxed run
   // points all three at one config instead of silently reading the real one.
   const aggregators = loadAggregatorCompanies(
@@ -1201,10 +1201,10 @@ async function runSelfTest() {
     const tracker = loadTrackerRows(bogusRoot);
     check(tracker.loaded === false && tracker.rows.length === 0, 'loadTrackerRows against a nonexistent root degrades gracefully');
 
-    const followups = loadFollowupRows(bogusRoot);
+    const followups = loadFollowupRows(bogusRoot, join(bogusRoot, 'absent.md'));
     check(followups.loaded === false && followups.rows.length === 0, 'loadFollowupRows against a nonexistent root degrades gracefully');
 
-    const scanHistory = loadRepostClusters(bogusRoot);
+    const scanHistory = loadRepostClusters(bogusRoot, join(bogusRoot, 'absent.tsv'));
     check(scanHistory.loaded === false && scanHistory.clusters.length === 0, 'loadRepostClusters against a nonexistent root degrades gracefully');
 
     const result = buildCompanyCards(

@@ -16,6 +16,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { slugify } from "./pdf-paths.mjs";
 import { setInboxSkip } from "./inbox-skip.mjs";
+import { pipelinePath as resolvePipelinePath } from "./core/lane-paths.mjs";
 import { isJdRef } from "./jd-source.mjs";
 import { postingUrlRelation } from "./core/url-key.mjs";
 import { readTrackerFile } from "./core/tracker-files.mjs";
@@ -392,10 +393,12 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   // turn a saved evaluation into a failed one; readInbox also reconciles
   // against the tracker, so an old checkbox cannot resurrect the posting.
   const completeInbox = async (warnings) => {
-    const pipelinePath = path.join(root, "data", "pipeline.md");
     const inboxTarget = postingUrl || jdReference;
-    if (!inboxTarget || !fs.existsSync(pipelinePath)) return;
+    if (!inboxTarget) return;
     try {
+      // Resolved inside the try: an unresolvable inbox is a warning too.
+      const pipelinePath = resolvePipelinePath(root);
+      if (!fs.existsSync(pipelinePath)) return;
       const completed = await setInboxSkip(pipelinePath, inboxTarget, true, {
         lockModule: path.join(coreRoot, "pipeline-lock.mjs"),
       });

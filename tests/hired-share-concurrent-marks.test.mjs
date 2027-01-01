@@ -28,7 +28,7 @@ fs.readFileSync = (path, ...options) => {
   return bytes;
 };
 syncBuiltinESMExports();\n`);
-const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: join(root, 'data', 'applications.md') };
+const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: join(root, 'data', 'applications.md'), CAREER_OPS_SCAN_HISTORY: '' };
 function check(label, fn) { try { fn(); pass(label); } catch (e) { fail(`${label}: ${e.message}`); process.exitCode = 1; } }
 const child = (script, args, extraEnv = {}) => new Promise((resolve, reject) => {
   const p = spawn(process.execPath, ['--import', pathToFileURL(hook).href, join(ROOT, script), ...args], { env: { ...env, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'] });

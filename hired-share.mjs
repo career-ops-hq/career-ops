@@ -33,7 +33,7 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseTrackerRow, resolveColumns, isSeparatorRow, isHeaderRow, parseMarkdownLinks, extractTrackerReportNumbers } from './tracker-parse.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, writeFileAtomic, acquireTrackerLock, loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, scanHistoryPath } from './path-resolver.mjs';
 import { parsedScanHistory } from './lib/scan-history-columns.mjs';
 import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
 import { fileURLToPath } from 'url';
@@ -500,7 +500,7 @@ async function main() {
 
   let weeks = flagValue(args, '--weeks');
   if (!weeks) {
-    const shPath = join(root, 'data', 'scan-history.tsv');
+    const shPath = scanHistoryPath(root);
     const logPath = join(dirname(trackerPath), 'status-log.tsv');
     // The log is optional: one that cannot be read, or a tracker number two
     // rows share, leaves the tracker date.

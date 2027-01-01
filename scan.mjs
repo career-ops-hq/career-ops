@@ -99,7 +99,7 @@ import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, postingLanguageKey, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
-import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath, hasProfileOverride, pipelineOverride, resolvePipelinePath, scanHistoryPath as resolveScanHistoryPath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { isUnreadableVerdict } from './liveness-core.mjs';
 import { isTelegramPostPermalink } from './lib/telegram-url.mjs';
@@ -168,14 +168,14 @@ const PROFILE_PATH = hasProfileOverride() ? getProfilePath() : getProfilePath(DA
 // to carry their own bare-relative copy, so a sibling could check existence and
 // create data/pipeline.md in the cwd, then append the actual results to the
 // anchored one (#3510). One resolution, imported, cannot drift.
-export const SCAN_HISTORY_PATH = process.env.CAREER_OPS_SCAN_HISTORY || path.join(DATA_ROOT, 'data/scan-history.tsv');
+export const SCAN_HISTORY_PATH = resolveScanHistoryPath(DATA_ROOT);
 export const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 
 // The closing hint names the lane's inbox when CAREER_OPS_PIPELINE is set.
 // `/career-ops pipeline` alone reads data/pipeline.md unless the agent's own
 // environment carries the same variable, so a lane run that only says "run
 // pipeline" sends the user to the other lane's inbox (#6379).
-export function pipelineRunHint(lane = process.env.CAREER_OPS_PIPELINE) {
+export function pipelineRunHint(lane = pipelineOverride()) {
   const file = lane?.trim();
   return file
     ? `→ Run /career-ops pipeline ${file} to evaluate new offers (this lane's inbox, not data/pipeline.md).`

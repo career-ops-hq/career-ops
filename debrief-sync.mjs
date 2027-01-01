@@ -13,7 +13,7 @@ import { releaseOrWarn } from './lib/dir-lock.mjs';
 import { acquireReportLock } from './lib/report-lock.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { machineSummaryFence } from './lib/machine-summary-section.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { contactsPath as resolveContactsPath, followupsPath as resolveFollowupsPath, getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseMarkdownLinks, parseTrackerRow, resolveColumns, trackerRowIdentity } from './tracker-parse.mjs';
 import { acquireTrackerLock, resolveWorkspaceRoot, trackerLockDirFor, writeFileAtomic } from './tracker-utils.mjs';
 
@@ -261,6 +261,10 @@ export async function applyDebriefSync(plan) {
   const normalized = normalizePlan(plan);
   const root = getCareerOpsRoot();
   const appsFile = resolveTrackerPath(root);
+  // Resolved with the tracker, before any wait on a lock: a tracker symlink
+  // retargeted meanwhile must not send the contact or the pin to another one.
+  const contactsPath = resolveContactsPath(root);
+  const followupsPath = resolveFollowupsPath(root);
   const lock = await acquireTrackerLock(trackerLockDirFor(appsFile), { tracker: appsFile });
   let prepared;
   let wrote = false;
@@ -338,7 +342,6 @@ export async function applyDebriefSync(plan) {
     }
     if (noteAdded) wrote = true;
   }
-  const contactsPath = join(root, 'data', 'contacts.tsv');
   for (const contact of normalized.contacts) {
     const before = existsSync(contactsPath) ? readFileSync(contactsPath, 'utf8') : null;
     const payload = {
@@ -356,6 +359,7 @@ export async function applyDebriefSync(plan) {
     const pin = await replaceNextPin(normalized.appNum, {
       date: normalized.nextDate,
       why: normalized.nextWhy,
+      followupsPath,
     });
     if (pin.changed) wrote = true;
   }

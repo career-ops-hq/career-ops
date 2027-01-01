@@ -12,6 +12,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectInstanceUrls, findGap, notPublicReason, shareList, boardsIn, loadRegistryIdentities, shareSuggestion } from '../employers-gap.mjs';
 
+// The fixtures are the inbox and scan history under each temp root; a lane
+// override from the developer's shell would point the reads elsewhere.
+delete process.env.CAREER_OPS_PIPELINE;
+delete process.env.CAREER_OPS_SCAN_HISTORY;
+
 const known = new Set(['https://job-boards.greenhouse.io/vercel']);
 const run = (urls, extra = {}) => findGap(urls.map((url) => ({ source: 's', url })), { known, aggregatorDomains: new Set(), ...extra });
 

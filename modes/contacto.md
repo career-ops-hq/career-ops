@@ -22,7 +22,8 @@ short message; otherwise run the LinkedIn power move below.
 
 0. **Check for a warm lead before searching cold (#4691).** Before any
    WebSearch, run `node contact-lookup.mjs --company "{company}" --summary`
-   against `data/contacts.tsv`. This is the saved-contacts phonebook —
+   against `contacts.tsv` (beside the tracker when `CAREER_OPS_TRACKER` is
+   set, else `data/contacts.tsv`). This is the saved-contacts phonebook —
    written by a prior `contacto` run or by `add` from an earlier,
    *different-role* application — and a real prior relationship there beats
    a cold search every time.
@@ -43,7 +44,7 @@ short message; otherwise run the LinkedIn power move below.
        Then go to step 4 using that persona.
      - If the candidate declines, or wants a different/fresh contact →
        continue to step 1 as normal. Nothing here changes step 1's behavior.
-   - **If no match exists** (empty `data/contacts.tsv`, or no row for this
+   - **If no match exists** (empty `contacts.tsv`, or no row for this
      company): say nothing extra, continue straight to step 1. This check is
      silent on a miss -- it is not a reason to pause the flow.
 
@@ -130,7 +131,7 @@ short message; otherwise run the LinkedIn power move below.
    found, never a reason to go searching again
 
 7. **Offer to save the contact** -- once the candidate picks a target, ask whether
-   to save that person to `data/contacts.tsv` (one line:
+   to save that person to the `contacts.tsv` step 0 searched (one line:
    `{name}\t{company}\t{type}\t{title}\t{phone}\t{email}\t{linkedin}\t{tracker#|-}\t{notes}`,
    `-` for tracker# if there is no application yet). Append a new line, or update
    the person's existing line in place if they are already there — match by

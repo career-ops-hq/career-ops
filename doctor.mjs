@@ -13,7 +13,7 @@ import { fileURLToPath } from 'url';
 import { findTitleFilterConflicts } from './lib/title-filter-conflicts.mjs';
 import { sectionState, scanHeadings, SECTIONS } from './lib/personalization.mjs';
 import { discoverPlugins, pluginRoots, pluginStatus, resolveSuccessorIds } from './plugins/_engine.mjs';
-import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolvePipelinePath, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, pipelineOverride, resolvePipelinePath, resolveTrackerPath, resolveTrackerPathForWrite, strayLedgers } from './path-resolver.mjs';
 import { parseConfigByExtension } from './jsonc-parse.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { SKILL_ENTRYPOINTS } from './scaffolder/bin/skill-entrypoints.mjs';
@@ -1580,8 +1580,20 @@ Paste job URLs below as \`- [ ] {url}\` then run \`/career-ops pipeline\`.
 `;
 
 function checkPipelineFile() {
-  const filePath = resolvePipelinePath(projectRoot);
-  const shown = process.env.CAREER_OPS_PIPELINE ? filePath : 'data/pipeline.md';
+  let filePath;
+  try {
+    filePath = resolvePipelinePath(projectRoot);
+  } catch (err) {
+    // The resolver will not guess past a filesystem error. That fails this
+    // check, not the whole run.
+    return {
+      pass: false,
+      label: `data/pipeline.md could not be read: ${err.message}`,
+      fix: 'Make data/pipeline.md a readable file, then run doctor again',
+    };
+  }
+  const lane = pipelineOverride();
+  const shown = lane ? filePath : relative(projectRoot, filePath).split(sep).join('/');
   if (existsSync(filePath)) {
     return { pass: true, label: `${shown} ready` };
   }
@@ -1593,7 +1605,7 @@ function checkPipelineFile() {
     return {
       pass: false,
       label: `${shown} could not be created`,
-      fix: process.env.CAREER_OPS_PIPELINE
+      fix: lane
         ? `Run: mkdir -p "$(dirname "$CAREER_OPS_PIPELINE")" && touch "$CAREER_OPS_PIPELINE"`
         : 'Run: mkdir -p data && touch data/pipeline.md',
     };
@@ -1743,6 +1755,29 @@ function checkUserTemplates(root) {
   };
 }
 
+// A follow-up or contacts ledger left where an older layout wrote it goes
+// unread once the ledgers follow the tracker's folder (#9088). Nothing merges
+// it, since it may belong to another tracker.
+function checkStrayLedgers(root) {
+  let stray;
+  try {
+    stray = strayLedgers(root, { ignoreOverrides: Boolean(explicitTarget) });
+  } catch (err) {
+    return {
+      warn: true,
+      label: `Could not look for unread follow-up or contacts ledgers: ${err.message}`,
+      fix: ['Make that path readable, then run doctor again'],
+    };
+  }
+  if (stray.length === 0) return null;
+  return {
+    warn: true,
+    label: `${stray.length} follow-up/contacts ledger${stray.length === 1 ? ' is' : 's are'} no longer read`,
+    fix: stray.map(({ name, stray: file, resolved }) => `${file}: this tracker's ledger is ${resolved}; if the rows belong to this tracker, merge them there, then delete ${file}; otherwise keep ${file}`
+      + (name === 'follow-ups.md' ? `. If it is another tracker's log, set CAREER_OPS_FOLLOWUPS to ${resolved} (close-stale --confirm refuses until then)` : '')),
+  };
+}
+
 function checkProfileShape(root) {
   const profilePath = profilePathFor(root);
   if (!existsSync(profilePath)) return null;   // the prereq check owns "absent"
@@ -1782,6 +1817,9 @@ async function main() {
   console.log('================\n');
 
   const browserProcessEnv = snapshotBrowserProcessEnv();
+  // Before resolveActiveCli() loads .env: the scripts that read the ledgers never
+  // load it, so a tracker only .env names moves nothing for them.
+  const strayLedgerCheck = checkStrayLedgers(projectRoot);
   const { cli: activeCli, source: cliSource, warning: cliWarning } = resolveActiveCli();
   // A data root inside the plugin copy is deleted on the next plugin update,
   // so the checks that create User Layer folders and files skip it.
@@ -1820,6 +1858,7 @@ async function main() {
     await checkCareerOpsIndex(projectRoot),
     checkCvShape(projectRoot),
     checkUserTemplates(projectRoot),
+    strayLedgerCheck,
     ...(userLayerWritable
       ? [checkAutoDir('data'), checkPipelineFile(), checkAutoDir('output'), checkAutoDir('reports')]
       : []),
@@ -2138,6 +2177,9 @@ async function onboardingState(root) {
     .filter((prereq) => !prereqPresent(root, prereq))
     .map(({ path }) => path);
 
+  // Before resolveActiveCli() loads .env: the scripts that read the ledgers never
+  // load it, so a tracker only .env names moves nothing for them.
+  const strayLedgerCheck = checkStrayLedgers(root);
   const { cli: activeCli, source: cliSource, warning: cliWarning } = resolveActiveCli();
 
   // MCP project configuration belongs to the launch checkout. `root` is the
@@ -2172,6 +2214,7 @@ async function onboardingState(root) {
     ...(cvShape?.warn ? [`${cvShape.label}\n→ ${[].concat(cvShape.fix || []).join('\n  ')}`] : []),
     ...(userTemplates?.warn ? [`${userTemplates.label}\n→ ${[].concat(userTemplates.fix || []).join('\n  ')}`] : []),
     ...(envFileProfile ? [`${envFileProfile.label}\n→ ${envFileProfile.fix.join('\n  ')}`] : []),
+    ...(strayLedgerCheck ? [`${strayLedgerCheck.label}\n→ ${strayLedgerCheck.fix.join('\n  ')}`] : []),
     ...(fakeIpOptIn ? [`${fakeIpOptIn.label}\n→ ${fakeIpOptIn.fix}`] : []),
     ...invalidYaml.map((check) => check.label),
     ...unpersonalized.map((u) => `${u.path} ${u.reason} — ${u.impact}\n→ Personalize it from cv.md before running evaluations.`),

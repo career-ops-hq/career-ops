@@ -31,6 +31,9 @@ try {
   assert.equal(b.isExcluded('data/connections.csv'), true);
   assert.equal(b.isExcluded('Data/CONNECTIONS.CSV'), true);
   assert.equal(b.isExcluded('data/contacts.tsv'), true);
+  // A lane's ledger sits beside its tracker (#9088).
+  assert.equal(b.isExcluded('data/lane/contacts.tsv'), true);
+  assert.equal(b.isExcluded('data/lane/contacts.tsv', { includeContacts: true }), false);
   assert.equal(b.isExcluded('data/reply-candidates.json'), true);
   assert.equal(b.isExcluded('output/contacts.vcf'), true);
   assert.equal(b.isExcluded('output/Contacts.VCF'), true);
