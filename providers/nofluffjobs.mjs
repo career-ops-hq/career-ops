@@ -1,6 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { resolvePageBound } from './_page-bound.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // NoFluffJobs provider — hits the public search posting API.
 // It intentionally returns only the core scanner job fields; richer skill and
@@ -20,9 +21,7 @@ function assertNoFluffUrl(url) {
     throw new Error(`nofluffjobs: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`nofluffjobs: URL must use HTTPS: ${url}`);
-  if (!ALLOWED_HOSTS.has(parsed.hostname)) {
-    throw new Error(`nofluffjobs: untrusted hostname "${parsed.hostname}" — must be nofluffjobs.com`);
-  }
+  if (!ALLOWED_HOSTS.has(parsed.hostname)) throw new Error(`nofluffjobs: untrusted hostname "${parsed.hostname}" — must be nofluffjobs.com`);
   return parsed;
 }
 
@@ -125,7 +124,7 @@ function postingKey(posting, slug) {
  * with the smallest url slug is kept, so a later scan picks the same row.
  *
  * @param {any} json
- * @returns {Array<{ key: string, slug: string, job: { title: string, url: string, company: string, location: string, postedAt?: number } }>}
+ * @returns {Array<{ key: string, slug: string, job: { title: string, url: string, company: string, location: string, workplaceType?: 'remote', postedAt?: number } }>}
  */
 export function groupNoFluffJobsResponse(json) {
   if (!json || !Array.isArray(json.postings)) {
@@ -150,6 +149,7 @@ export function groupNoFluffJobsResponse(json) {
         url: `${JOB_BASE}${slug}`,
         company,
         location: normalizeLocation(posting),
+        ...workplaceField(posting?.fullyRemote || posting?.location?.fullyRemote ? 'remote' : undefined),
         postedAt: postedAtMillis(posting.posted),
       },
     });

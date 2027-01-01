@@ -1,0 +1,28 @@
+name: pally-verify
+on:
+  push:
+    branches: [fix/nofluffjobs-workplace-type]
+    paths: ['.github/workflows/pally-verify.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Baseline (unpatched main provider fails new test)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/c4eccd72433ea44e24f0691ed6a4607638664985/providers/nofluffjobs.mjs -o providers/nofluffjobs.mjs
+          if node --test tests/providers/nofluffjobs-workplace-type.test.mjs; then
+            echo "BASELINE_UNEXPECTED_PASS"; exit 1
+          else
+            echo "BASELINE_FAILED_AS_EXPECTED"
+          fi
+      - name: Patched (new + existing nofluffjobs tests pass)
+        run: |
+          git checkout -- providers/nofluffjobs.mjs
+          node --test tests/providers/nofluffjobs-workplace-type.test.mjs
+          node tests/providers/nofluffjobs.test.mjs
