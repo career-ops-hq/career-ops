@@ -239,3 +239,17 @@ test('beginners accepted right after the bar are another way in', () => {
     "5 ans d'expérience. Anglais courant. Débutants acceptés en anglais.",
   ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
 });
+
+test('the candidate as the subject is no company name', () => {
+  for (const text of [
+    'Der Bewerber hat 5 Jahre Berufserfahrung.',
+    'Die Bewerberin hat 5 Jahre Berufserfahrung.',
+    'Der Kandidat hat 5 Jahre Berufserfahrung.',
+    'Du besitzt 5 Jahre Berufserfahrung.',
+  ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
+  for (const text of [
+    "Acme possède 12 ans d'expérience et vous accompagne.",
+    'Ericsson hat 12 Jahre Erfahrung und begleitet Sie.',
+    'Die Acme hat 12 Jahre Erfahrung und begleitet Sie.',
+  ]) assert.equal(parseYearsRequirement(text).status, 'none', text);
+});
