@@ -60,3 +60,13 @@ test('prefers a graph member date over its untyped graph wrapper', async () => {
   assert.equal(job.postedAt, Date.parse('2026-07-16'));
   assert.equal(job.closesAt, '2026-08-08');
 });
+
+test('does not let a dated graph wrapper hide an undated JobPosting member close date', async () => {
+  const job = { title: 'Role', url: URL, company: 'Acme', location: '' };
+  await provider.enrichDate(job, detail({
+    datePosted: '2026-01-01',
+    '@graph': [{ '@type': 'JobPosting', validThrough: '2027-02-01' }],
+  }));
+  assert.equal(job.postedAt, undefined);
+  assert.equal(job.closesAt, '2027-02-01');
+});

@@ -269,8 +269,8 @@ export default {
       try { data = JSON.parse(raw); } catch { continue; }
       // Flatten every JSON-LD shape a page can emit: a bare JobPosting
       // object, an array of nodes, a graph document ({"@graph":[...]}), or
-      // graphs nested inside either. Graph members precede their wrapper so
-      // untyped dates keep the member precedence iCIMS had before recursion.
+      // graphs nested inside either. Graph wrappers are skipped so their own
+      // fields cannot override or hide those of their @graph members.
       nodes.push(...flattenGraphMembersFirst(data));
     }
     const ts = Date.parse(pickDatePosted(nodes) || '');
@@ -323,7 +323,10 @@ function pickLocation(nodes) {
 function flattenGraphMembersFirst(value) {
   if (Array.isArray(value)) return value.flatMap(flattenGraphMembersFirst);
   if (!value || typeof value !== 'object') return [];
-  return [...flattenGraphMembersFirst(value['@graph']), value];
+  const members = flattenGraphMembersFirst(value['@graph']);
+  // Match the old one-level code: a graph wrapper with an array @graph is
+  // not itself a posting candidate, only its members are.
+  return Array.isArray(value['@graph']) ? members : [...members, value];
 }
 
 function datedPostingNode(nodes) {
