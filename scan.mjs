@@ -59,7 +59,7 @@ import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { parseScanConfig } from './lib/scan-config.mjs';
+import { cleanScanConfig } from './lib/scan-config.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
 import { FAKE_IP_ENV, isFakeIpAllowed } from './providers/_ip-guard.mjs';
@@ -682,8 +682,8 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
   // original-case location instead. Lowercase and mixed-case entries keep the
   // case-insensitive behavior. The lowercased URL hint carries no case, so a
   // code never matches it.
-  // Each entry is judged on its own spelling, so ['IN', 'in'] compiles one
-  // case-sensitive code and one case-insensitive word.
+  // A caller supplying both 'IN' and 'in' gets both rules. When reading
+  // portals.yml, scans keep the first spelling like Explore (#10743).
   const raw = value == null ? [] : (Array.isArray(value) ? value : [value]);
   return raw
     .filter(k => typeof k === 'string' && k.trim())
@@ -5887,12 +5887,12 @@ async function main() {
 
   let rawConfig;
   try {
-    rawConfig = parseScanConfig(readFileSync(PORTALS_PATH, 'utf-8'));
+    rawConfig = parseYaml(readFileSync(PORTALS_PATH, 'utf-8'));
   } catch (err) {
     console.error(`Error: failed to parse ${PORTALS_PATH}: ${err.message}`);
     process.exit(1);
   }
-  const config = rawConfig && typeof rawConfig === 'object' ? rawConfig : {};
+  const config = rawConfig && typeof rawConfig === 'object' ? cleanScanConfig(rawConfig) : {};
   const typos = portalTopLevelTypos(config);
   if (typos.length > 0) {
     for (const typo of typos) {
@@ -6164,7 +6164,7 @@ async function main() {
   // A block written in the wrong shape reads as "not set" and lets every job
   // through. Say so before the --company check below, which cannot tell a
   // company list without dashes from a name that is not there.
-  for (const line of await ignoredFilterValues(config)) console.warn(`⚠️  ${PORTALS_PATH}: ${line}`);
+  for (const line of await ignoredFilterValues(rawConfig)) console.warn(`⚠️  ${PORTALS_PATH}: ${line}`);
 
   // The index runs on a whole scan only, never with --company. With ask and no
   // stored answer, the question comes before any request, and only a yes sends.
