@@ -291,7 +291,7 @@ export function buildGupyLocation(j) {
  *   - company:     `careerPageName`, the label the employer's career page
  *                  publishes under.
  *   - location:    workplaceType + city/state/country (see buildGupyLocation).
- *   - workplaceType: the same field, or remote when only `isRemoteWork` is set.
+ *   - workplaceType: the same field, else remote when `isRemoteWork` is set.
  *   - description: shipped in the list payload for free, so content_filter and
  *                  the cross-listing fingerprint work without a second request.
  *   - postedAt:    `publishedDate` ISO → epoch ms (omitted when unparseable).
@@ -330,7 +330,8 @@ export function normalizeGupyApiJob(j) {
     url: rawUrl,
     company,
     location: buildGupyLocation(j),
-    ...workplaceField(String(j.workplaceType ?? '').trim() || (j.isRemoteWork === true ? 'remote' : '')),
+    ...workplaceField(j.isRemoteWork === true ? 'remote' : ''),
+    ...workplaceField(j.workplaceType),
   };
   if (typeof j.description === 'string' && j.description) job.description = j.description;
   const postedAt = toEpochMs(j.publishedDate);

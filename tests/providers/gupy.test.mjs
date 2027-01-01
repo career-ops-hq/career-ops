@@ -54,9 +54,9 @@ try {
   } else {
     fail(`normalizeGupyApiJob workplaceType = ${JSON.stringify(types)}`);
   }
-  const flagged = [{ isRemoteWork: true }, { isRemoteWork: false }, { isRemoteWork: true, workplaceType: 'hybrid' }, { isRemoteWork: true, workplaceType: '  ' }].map(workplaceTypeOf);
-  if (JSON.stringify(flagged) === JSON.stringify(['remote', 'left out', 'hybrid', 'remote'])) {
-    pass('normalizeGupyApiJob reads isRemoteWork as remote when the row has no workplaceType, as its location does');
+  const flagged = [{ isRemoteWork: true }, { isRemoteWork: false }, { isRemoteWork: true, workplaceType: 'hybrid' }, { isRemoteWork: true, workplaceType: '  ' }, { isRemoteWork: true, workplaceType: 'satellite' }].map(workplaceTypeOf);
+  if (JSON.stringify(flagged) === JSON.stringify(['remote', 'left out', 'hybrid', 'remote', 'remote'])) {
+    pass('normalizeGupyApiJob reads isRemoteWork as remote when the row has no workplaceType it knows');
   } else {
     fail(`normalizeGupyApiJob workplaceType from isRemoteWork = ${JSON.stringify(flagged)}`);
   }
