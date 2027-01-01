@@ -1,6 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { resolvePageBound } from './_page-bound.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // JustJoin.it provider — hits the current candidate offers API.
 // Browser URLs under https://justjoin.it/job-offers/... are accepted for
@@ -93,6 +94,8 @@ export function parseJustJoinResponse(json) {
         url: `${JOB_BASE}${slug}`,
         company: String(offer.companyName || '').trim(),
         location: normalizeLocation(offer),
+        // The board says "office" for an on-site offer.
+        ...workplaceField(offer.workplaceType === 'office' ? 'onsite' : offer.workplaceType),
         // `publishedAt` moves forward every time the employer refreshes the
         // offer (most of the board carries today's date), while
         // `lastPublishedAt` keeps the earlier publication date. Prefer it so

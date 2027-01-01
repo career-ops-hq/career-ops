@@ -41,6 +41,26 @@ try {
     fail(`normalizeGupyApiJob full row = ${JSON.stringify(full)}`);
   }
 
+  // workplace_filter reads job.workplaceType, not the location text.
+  const workplaceTypeOf = (fields) => {
+    const job = normalizeGupyApiJob({
+      name: 'Dev', jobUrl: 'https://acme.gupy.io/job/wt', careerPageName: 'Acme', ...fields,
+    });
+    return 'workplaceType' in job ? job.workplaceType : 'left out';
+  };
+  const types = ['remote', 'hybrid', 'on-site', 'satellite', undefined].map((workplaceType) => workplaceTypeOf({ workplaceType }));
+  if (JSON.stringify(types) === JSON.stringify(['remote', 'hybrid', 'onsite', 'left out', 'left out'])) {
+    pass('normalizeGupyApiJob sets workplaceType for remote, hybrid and on-site, and leaves an unknown one out');
+  } else {
+    fail(`normalizeGupyApiJob workplaceType = ${JSON.stringify(types)}`);
+  }
+  const flagged = [{ isRemoteWork: true }, { isRemoteWork: false }, { isRemoteWork: true, workplaceType: 'hybrid' }, { isRemoteWork: true, workplaceType: '  ' }, { isRemoteWork: true, workplaceType: 'satellite' }].map(workplaceTypeOf);
+  if (JSON.stringify(flagged) === JSON.stringify(['remote', 'left out', 'hybrid', 'remote', 'remote'])) {
+    pass('normalizeGupyApiJob reads isRemoteWork as remote when the row has no workplaceType it knows');
+  } else {
+    fail(`normalizeGupyApiJob workplaceType from isRemoteWork = ${JSON.stringify(flagged)}`);
+  }
+
   // The raw API exposes workplaceType as a SINGULAR string; a plural
   // `workplaceTypes` field does not exist in the payload. Reading the plural
   // silently loses every hybrid posting (44% of the platform in a 2026-08-13

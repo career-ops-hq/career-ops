@@ -1,6 +1,7 @@
 // @ts-check
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 /** @typedef {import('./_types.js').Provider} Provider */
@@ -290,6 +291,7 @@ export function buildGupyLocation(j) {
  *   - company:     `careerPageName`, the label the employer's career page
  *                  publishes under.
  *   - location:    workplaceType + city/state/country (see buildGupyLocation).
+ *   - workplaceType: the same field, else remote when `isRemoteWork` is set.
  *   - description: shipped in the list payload for free, so content_filter and
  *                  the cross-listing fingerprint work without a second request.
  *   - postedAt:    `publishedDate` ISO → epoch ms (omitted when unparseable).
@@ -303,7 +305,7 @@ export function buildGupyLocation(j) {
  * would reach it unattributed.
  *
  * @param {any} j
- * @returns {{ title: string, url: string, company: string, location: string, description?: string, postedAt?: number } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', description?: string, postedAt?: number } | null}
  */
 export function normalizeGupyApiJob(j) {
   if (!j || typeof j !== 'object') return null;
@@ -322,12 +324,14 @@ export function normalizeGupyApiJob(j) {
   // rawUrl passed isSafeGupyUrl above, so this parse cannot throw.
   if (CONFIDENTIAL_TENANT.test(new URL(rawUrl).hostname.split('.')[0])) return null;
 
-  /** @type {{ title: string, url: string, company: string, location: string, description?: string, postedAt?: number }} */
+  /** @type {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', description?: string, postedAt?: number }} */
   const job = {
     title,
     url: rawUrl,
     company,
     location: buildGupyLocation(j),
+    ...workplaceField(j.isRemoteWork === true ? 'remote' : ''),
+    ...workplaceField(j.workplaceType),
   };
   if (typeof j.description === 'string' && j.description) job.description = j.description;
   const postedAt = toEpochMs(j.publishedDate);
