@@ -63,14 +63,17 @@ const FEED_TIMEOUT_MS = 30_000;
  * @returns {string | null}
  */
 function hostOf(entry) {
-  const raw = entry?.api || entry?.careers_url;
-  if (typeof raw !== 'string') return null;
-  try {
-    const url = new URL(raw.trim());
-    return url.protocol === 'https:' ? url.hostname.replace(/\.+$/, '') : null;
-  } catch {
-    return null;
+  const hosts = [];
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string') continue;
+    try {
+      const url = new URL(raw.trim());
+      if (url.protocol === 'https:') hosts.push(url.hostname.replace(/\.+$/, ''));
+    } catch {
+      // malformed candidate: try the next field
+    }
   }
+  return hosts.find((h) => TENANT_HOST_RE.test(h) && !h.startsWith('www.')) ?? hosts.find((h) => isPublicNamedHost(h)) ?? null;
 }
 
 /** @type {Provider} */
