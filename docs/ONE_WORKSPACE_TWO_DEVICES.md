@@ -6,7 +6,7 @@ It builds on existing documents instead of repeating them: the [Data Contract](.
 
 ## What is shared, and what is not
 
-The **workspace** is the user-layer data root (see the [Data Contract](../DATA_CONTRACT.md)): `cv.md`, `config/profile.yml`, `portals.yml`, `data/` (tracker, pipeline, scan history, chat history in `.career-ops-web/chats/`), `reports/`, `output/`, `jds/`, `interview-prep/`, `documents/` and `writing-samples/`. Both devices see the same files when they read the same data root.
+The **workspace** is the user-layer data root (see the [Data Contract](../DATA_CONTRACT.md)): `cv.md`, `config/profile.yml`, `portals.yml`, `data/` (tracker, pipeline and scan history), `.career-ops-web/chats/` (assistant chat history), `reports/`, `output/`, `jds/`, `interview-prep/`, `documents/` and `writing-samples/`. Both devices see the same files when they read the same data root; chat history is shared too because it lives at the data root (`<data root>/.career-ops-web/chats/`), not in browser storage.
 
 These stay **per device or per client** and are never part of the shared workspace:
 
@@ -23,9 +23,11 @@ Keep the **data root separate from the checkout** by setting `CAREER_OPS_DATA_DI
 
 ```bash
 export CAREER_OPS_DATA_DIR=/srv/career-ops-data
+unset CAREER_OPS_ROOT
+node doctor.mjs --json   # confirm data_root is /srv/career-ops-data
 ```
 
-Every script and the dashboard resolve the same data root from this value. If you run the dashboard as a service, `CAREER_OPS_DATA_DIR` is carried into the service when you install it; re-run the install after changing it (see the [web README](../web/README.md)).
+`CAREER_OPS_ROOT` takes precedence over `CAREER_OPS_DATA_DIR` when both are set, so clear it with `unset CAREER_OPS_ROOT` (or set it to the intended directory) in each shell and in the dashboard's environment, and confirm `node doctor.mjs --json` reports `data_root` as the intended directory before continuing. Every script and the dashboard resolve the same data root from this value. If you run the dashboard as a service, `CAREER_OPS_ROOT` or `CAREER_OPS_DATA_DIR` is carried into the service when you install it; re-run the install after changing either and check `data_root` (see the [web README](../web/README.md)).
 
 ## 2. Rehearse with synthetic data
 
@@ -37,12 +39,14 @@ Before moving the authoritative copy to the host, stop anything that writes: clo
 
 ```bash
 mkdir -p ~/Backups
-node backup.mjs --dest ~/Backups/career-ops
+node backup.mjs --dest ~/Backups/career-ops-$(date +%Y%m%d-%H%M%S)
 ```
 
-`backup.mjs` requires the destination's parent folder to exist; create it first when it is missing.
+`backup.mjs` requires the destination's parent folder to exist; create it first when it is missing. Use a new, empty destination for each restore point, as in the command above: `backup.mjs` never deletes anything at the destination, so reusing a folder can copy files you have since deleted into the next restore. It skips unchanged files, so a repeat run into the same folder is cheap, but do not use that folder as a restore point.
 
-`backup.mjs` copies the user layer listed in `USER_PATHS` and never deletes anything at the destination. It skips unchanged files, so a repeat run is cheap. It **never copies** `.env` files, `data/cache/`, lock/temp and editor swap files, `.git/` and `node_modules/` inside nested checkouts, symlinks and anything under a symlinked folder, or anything outside the user layer. Contacts (`data/Connections.csv`, `data/contacts.tsv`, `data/reply-candidates.json` and `.vcf` files) are copied only with `--include-contacts`, and that flag is refused with `--provider` unless you also pass `--allow-synced-contacts`. Recreate credentials by hand on whichever client needs them.
+`backup.mjs` copies the user layer listed in `USER_PATHS`. It **never copies** `.env` files, `data/cache/`, lock/temp and editor swap files, `.git/` and `node_modules/` inside nested checkouts, symlinks and anything under a symlinked folder, or anything outside the user layer. Contact and reference files (`data/Connections.csv`, `data/contacts.tsv`, `data/reply-candidates.json`, `data/references.md` including its consent records, and `.vcf` files) are copied only with `--include-contacts`; pass that flag if you want them restored on the host. `--include-contacts` is refused with `--provider` unless you also pass `--allow-synced-contacts`. Recreate credentials by hand on whichever client needs them.
+
+Copy the backup's contents into the host's data root before starting the dashboard, using a new, empty directory (empty any synthetic rehearsal data first, and never copy over a live data root), for example with `rsync -a ~/Backups/career-ops-<timestamp>/ you@host:/srv/career-ops-data/` (replace `<timestamp>` with the folder created above, or use `scp -r`). Confirm on the host that `node doctor.mjs --json` reports `data_root` as `/srv/career-ops-data`.
 
 ## 4. Keep the dashboard on loopback and tunnel from each device
 
@@ -60,7 +64,7 @@ Then open `http://localhost:3000` on the second device. SSH authenticates the co
 
 Do **not** use `CAREER_OPS_WEB_ALLOWED_HOSTS` as login protection. It widens the bind and the host filter, and the [web README](../web/README.md#exposing-it-beyond-this-machine) says plainly why that is not authentication: once the port is reachable, everything the dashboard serves is reachable by anyone who can reach it and satisfy the host filter, and a client that can reach the port can send its own `Host` header. Keep loopback plus SSH.
 
-If the host runs Docker, note that the image has **no AI coding CLI** ([DOCKER.md](../DOCKER.md)): agent modes still run in the CLI on your host, and batch mode cannot run inside the container. Run scripts through `./cops` so they use the container's Node and Chromium, and publish any port on `127.0.0.1` only.
+If the host runs Docker, note that the image has **no AI coding CLI** ([DOCKER.md](../DOCKER.md)): agent modes still run in the CLI on your host, and batch mode cannot run inside the container. The default `docker-compose.yml` mounts only the checkout at `/app` and does not pass `CAREER_OPS_DATA_DIR`, so scripts started with `./cops` do not see the host's separate data root (they fall back to the checkout, or resolve a `.career-ops-data` marker inside the container to an unmounted path). To use the separate host data root, bind-mount it and set `CAREER_OPS_DATA_DIR` to its container-side path in `docker-compose.yml` (for example, add `- /srv/career-ops-data:/srv/career-ops-data` under `volumes` and `- CAREER_OPS_DATA_DIR=/srv/career-ops-data` under `environment`), recreate the container with `./cops down && ./cops up`, and confirm `./cops node doctor.mjs --json` reports that `data_root` before running other commands. Once that is in place, run scripts through `./cops` so they use the container's Node and Chromium, and publish any port on `127.0.0.1` only.
 
 ## 5. Confirm both clients see the same change
 
@@ -71,10 +75,10 @@ With the host pointed at the data root and the tunnel open, make one synthetic c
 Back up, then restore into a **fresh directory**, never over a live data root:
 
 1. Copy the backup contents into a new empty directory.
-2. Point `CAREER_OPS_DATA_DIR` at that directory in a temporary shell.
-3. Run `node doctor.mjs --check-data` (read-only) and `npm run verify` to confirm the tracker, report links and archived JDs parse.
+2. In a temporary shell, point `CAREER_OPS_DATA_DIR` at that directory and clear `CAREER_OPS_ROOT` (or set it to the restored directory, since it takes precedence).
+3. Run `node doctor.mjs --check-data` (read-only) and `npm run verify` to confirm the tracker, report links and archived JDs parse, and confirm `node doctor.mjs --json` reports `data_root` as the restored directory.
 4. Recreate by hand what the backup never copies: `.env` credentials, symlinked files and any template packs from outside the data root.
-5. Repeat the synthetic-change check from step 5 against the restored copy.
+5. Stop the dashboard started in step 4 (or the installed service), then start a new dashboard process with `CAREER_OPS_DATA_DIR` set to the restored directory and `CAREER_OPS_ROOT` unset, for example `cd career-ops/web && CAREER_OPS_DATA_DIR=<restored-dir> npm start`. A running dashboard keeps the data root it was started with, so exporting the variable only in a temporary shell does not redirect it. Repeat the check from section 5 against this instance.
 
 ## 7. Rolling back after cutover
 
