@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs, { readFileSync, writeFileSync } from "node:fs";
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { register } from "node:module";
 import { after, before, test } from "node:test";
 import { tmpdir } from "node:os";
@@ -1037,6 +1037,27 @@ test("a kit's report stays when the row names it by number", async () => {
     assert.equal(others.length, 0);
     const [, number] = row.match(/Superseded report \[(\d+)\]/);
     assert.ok((await reports()).some((name) => Number.parseInt(name, 10) === Number(number)), row);
+  });
+});
+
+test("a kit's report stays when someone wrote in it during the save", async () => {
+  const kit = { ...initialKit, id: "kit-edited", company: "Retry Co", role: "Customer Success Manager", matchScore: 3.5 };
+  await withInterruptedSave({ ...kit, appliedAt: "2026-12-14" }, async ({ altRoot, additionsDir, trackerPath, reports }) => {
+    await rm(additionsDir, { recursive: true });
+    await rm(join(altRoot, "reports"), { recursive: true });
+    await mkdir(join(altRoot, "reports"));
+    const header = await readFile(trackerPath, "utf8");
+    await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 4.6/5 | Evaluated | ❌ | — | Mine |\n`);
+    let saving = true;
+    const save = syncKitToTracker({ ...kit }).finally(() => { saving = false; });
+    let name;
+    while (saving && !name) {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      name = (await reports()).find((file) => !file.includes("RESERVED"));
+    }
+    await appendFile(join(altRoot, "reports", name), "My own line\n");
+    await save;
+    assert.match(await readFile(join(altRoot, "reports", name), "utf8"), /My own line/);
   });
 });
 

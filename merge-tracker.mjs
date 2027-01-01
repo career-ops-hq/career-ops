@@ -2873,11 +2873,12 @@ export async function mergeTracker(options = {}) {
         // match estimate. On a row that has a score or a report it only adds its
         // note, so the row's evaluation and status stay. The kit route then
         // marks that row Applied. A score has a digit, and a report cell a digit,
-        // a `.md` or a link to a path: `DUP`, `❌` and `TBD` are neither. A kit
-        // with no score on such a row has nothing to fill it with.
+        // a path or a link: `DUP`, `❌` and `TBD` are neither. A kit with no score
+        // on such a row has nothing to fill it with.
+        const reportCell = String(duplicate.report ?? '').replace(/\*\*/g, '');
         if (KIT_NOTES_RE.test(addition.notes)
             && (/\p{Nd}/u.test(duplicate.score)
-              || /\p{Nd}|\.md\b|\]\([^)]*\//iu.test(duplicate.report)
+              || (!isUnsetUrlCell(reportCell) && /\p{Nd}|[/\\.]|\]\(|\[\[/u.test(reportCell))
               || extractReportNum('', duplicate.notes) != null
               || (isUnscoreable(addition.score) && !isUnscoreable(duplicate.score)))) {
           console.log(

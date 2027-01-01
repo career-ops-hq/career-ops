@@ -63,6 +63,8 @@ const evaluated = [
   ['a report only', 'N/A', REPORT],
   ['a report link without a number', 'N/A', '[Deep dive](reports/005-fixture-co-2026-12-01.md)'],
   ['a report path that is not a link', '—', 'reports/fixture-deep.md'],
+  ['a wiki link as report', 'N/A', '[[reports/fixture-deep]]'],
+  ['a web address as report', 'N/A', 'https://docs.example.com/fixture'],
 ];
 for (const [label, rowScore, rowReport] of evaluated) {
   for (const score of ['3.5/5', '—']) {
@@ -74,7 +76,7 @@ for (const [label, rowScore, rowReport] of evaluated) {
   }
 }
 
-for (const [rowScore, rowReport] of [['N/A', '—'], ['', '—'], ['DUP', '—'], ['TBD', '—'], ['—', '❌'], ['N/A', 'TBD']]) {
+for (const [rowScore, rowReport] of [['N/A', '—'], ['', '—'], ['DUP', '—'], ['TBD', '—'], ['—', '❌'], ['N/A', 'TBD'], ['N/A', '**N/A**']]) {
   ok(`a row scored "${rowScore}" with report "${rowReport}" has no evaluation, and the kit fills it`, () => {
     const { after } = merge({ rowScore, rowReport, score: '3.5/5' });
     assert.match(after, /\| 3\.5\/5 \|.*008-fixture-co-2026-12-14\.md/);

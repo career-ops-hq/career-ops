@@ -589,7 +589,8 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     const named = [...mergedRows[0].notes.matchAll(/\[(\d+)\]/g)].some(([, n]) => Number(n) === Number(reportNum));
     if (savedLink !== reportLink && !named && !mergedRows[0].notes.includes(reportLink)) {
       try {
-        fs.rmSync(reportPath, { force: true });
+        // Not when someone wrote in it meanwhile.
+        if (fs.readFileSync(reportPath, "utf8") === reportContent) fs.rmSync(reportPath);
       } catch {
         // A file too many is better than a save that fails here.
       }
