@@ -155,9 +155,12 @@ export function claimDueJob(store, nowMs = Date.now()) {
   return null;
 }
 
-export function claimManualJob(store, jobId, nowMs = Date.now()) {
+export function claimManualJob(store, jobId, nowMs = Date.now(), expectedPipeline) {
   const job = store.jobs.find((candidate) => candidate.id === jobId && candidate.status !== "deleted");
   if (!job) return null;
+  if (expectedPipeline !== undefined && expectedPipeline !== JSON.stringify(job.pipeline ?? null)) {
+    throw new Error("Scheduled pipeline changed. Try running it again.");
+  }
   endAbandonedRuns(store, nowMs);
   let item = store.queue.find((candidate) => candidate.jobId === jobId);
   if (!item) {
@@ -727,7 +730,7 @@ async function main() {
           claim = await withScheduledStore(storePath, (store) => {
             const job = store.jobs.find((item) => item.id === manualJobId && item.status !== "deleted");
             if (!job) throw new Error("Scheduled job not found.");
-            const manualClaim = claimManualJob(store, manualJobId);
+            const manualClaim = claimManualJob(store, manualJobId, Date.now(), process.env.CAREER_OPS_MANUAL_PIPELINE);
             if (!manualClaim) throw new Error("Scheduled job is already running.");
             return manualClaim;
           });

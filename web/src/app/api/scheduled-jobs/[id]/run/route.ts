@@ -19,7 +19,7 @@ const MAX_OUTPUT = 512 * 1024;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-function runJob(runner: string, id: string, attemptTimeoutMs: number, timeoutMs: number) {
+function runJob(runner: string, id: string, attemptTimeoutMs: number, timeoutMs: number, pipeline: string) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -42,7 +42,8 @@ function runJob(runner: string, id: string, attemptTimeoutMs: number, timeoutMs:
     try {
       child = spawn(process.execPath, [runner, "--job", id, "--scan-timeout-minutes", String(attemptTimeoutMs / 60_000)], {
         cwd: resolveCodeRoot(process.cwd(), process.env),
-        env: process.env,
+        env: { ...process.env, CAREER_OPS_MANUAL_PIPELINE: pipeline },
+        detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -55,19 +56,36 @@ function runJob(runner: string, id: string, attemptTimeoutMs: number, timeoutMs:
     child.stdout.on("data", (chunk: Buffer) => { stdout = append(stdout, chunk); });
     child.stderr.on("data", (chunk: Buffer) => { stderr = append(stderr, chunk); });
 
+    const stopWaiting = (code: number | null) => {
+      child.stdout.destroy?.();
+      child.stderr.destroy?.();
+      finish({ code, stdout, stderr, timedOut });
+    };
+    const signalRunner = (signal: NodeJS.Signals) => {
+      try {
+        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
+        else child.kill(signal);
+      } catch { /* the runner may already have exited */ }
+    };
+
     timeoutTimer = setTimeout(() => {
       if (settled) return;
       timedOut = true;
-      try { child.kill("SIGTERM"); } catch { /* close/error settles the promise */ }
+      signalRunner("SIGTERM");
       killTimer = setTimeout(() => {
         if (settled) return;
-        try { child.kill("SIGKILL"); } catch { /* close/error settles the promise */ }
+        signalRunner("SIGKILL");
       }, KILL_GRACE_MS);
-      // "close" waits on the pipes. A step holding stderr open never delivers
-      // it, and the signals above reach only the runner.
-      giveUpTimer = setTimeout(() => finish({ code: null, stdout, stderr, timedOut }), KILL_GRACE_MS + 1_000);
+      // A descendant outside the group can still hold a pipe open.
+      giveUpTimer = setTimeout(() => stopWaiting(null), KILL_GRACE_MS + 1_000);
     }, timeoutMs);
 
+    child.once("exit", (code) => {
+      if (settled || timedOut) return;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      // Allow buffered output to drain without waiting on inherited pipes.
+      giveUpTimer = setTimeout(() => stopWaiting(code), 1_000);
+    });
     child.once("error", (error) => {
       finish({ code: 1, stdout, stderr: error.message, timedOut });
     });
@@ -99,7 +117,7 @@ export async function POST(_req: Request, { params }: RouteContext) {
   const codeRoot = resolveCodeRoot(process.cwd(), process.env);
   // Plus the scan lock wait and the follow-up steps, when there are any.
   const timeoutMs = runNowTimeoutMs(scanBudgetMs, job, codeRoot, careerOpsRoot());
-  const result = await runJob(runner, id, attemptTimeoutMs, timeoutMs);
+  const result = await runJob(runner, id, attemptTimeoutMs, timeoutMs, JSON.stringify(job.pipeline ?? null));
   if (result.timedOut) {
     return NextResponse.json({ error: "Scheduled scan timed out." }, { status: 504 });
   }
@@ -107,7 +125,7 @@ export async function POST(_req: Request, { params }: RouteContext) {
     // The runner's own error is its last stderr line; anything Node printed
     // before it (warnings) is not the cause.
     const message = stderrCause(result.stderr) || "Scan failed.";
-    const status = /lock timeout/i.test(message) ? 409 : 500;
+    const status = /lock timeout|pipeline changed/i.test(message) ? 409 : 500;
     return NextResponse.json({ error: message }, { status });
   }
 
