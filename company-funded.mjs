@@ -388,21 +388,27 @@ function leadInLeft(words, verb) {
 const dropLeadIn = (title) => title.replace(NAME_TO_VERB_RE, (words, offset) => leadInLeft(words, title[offset + words.length]));
 const dropOtherRaise = (title) => title.replace(OTHER_RAISE_RE, (words) => leadInLeft(words, /raise/i.exec(words)[0]));
 
+// Match the same verbs and amounts when excluding a fund as when finding a round.
+const PRICED_RAISE = /(?:raises?|raised|lands|landed|secures?|secured|closes?|closed|nabs?|nabbed|bags?|bagged)\s+(?:an?\s+|over\s+|more\s+than\s+|up\s+to\s+)?[$€£][\d.,]+\s*(?:billion|million|bn|[bkmt])?/.source;
+const RAISE_FOR_STARTUP_RE = new RegExp(String.raw`\b${PRICED_RAISE}\s+for\s+(?:an?\s+)?(?:ai\s+)?startup\s+(.+?)$`, 'i');
+const COMPANY_RAISE_RE = new RegExp(String.raw`^(.+?)\s+${PRICED_RAISE}\b`, 'i');
+const RAISES_FUND_RE = new RegExp(String.raw`\b${PRICED_RAISE}\s+fund\b`, 'i');
+
 export function extractCompanyFromFundingTitle(title) {
   const headline = dropOtherRaise(stripPublisher(xmlText(title)));
   const t = dropLeadIn(headline);
   if (/^(ask hn|tell hn|who is hiring|launch hn)\b/i.test(t)) return '';
 
   const patterns = [
-    /\b(?:raises?|raised|lands|landed|secures?|secured|closes?|closed|nabs?|nabbed|bags?|bagged)\s+(?:an?\s+|over\s+|more\s+than\s+|up\s+to\s+)?\$[\d.,]+\s*(?:billion|million|bn|[bkmt])?\s+for\s+(?:an?\s+)?(?:ai\s+)?startup\s+(.+?)$/i,
+    RAISE_FOR_STARTUP_RE,
     /\bstartup\s+(.+?)\s+(?:reportedly\s+)?(?:raises?|raised|lands|landed|secures?|secured|closes?|closed|nabs?|nabbed|bags?|bagged)\b/i,
     /(?:startup|company|agency|platform)\s+(.+?)\s+hits\s+unicorn\s+status\b.*\braises?\b/i,
-    /^(.+?)\s+(?:raises?|raised|lands|landed|secures?|secured|closes?|closed|nabs?|nabbed|bags?|bagged)\s+(?:an?\s+|over\s+|more\s+than\s+|up\s+to\s+)?\$[\d.,]+\s*(?:billion|million|bn|[bkmt])?\b/i,
+    COMPANY_RAISE_RE,
     /^(.+?)\s+(?:raises?|raised|lands|landed|secures?|secured|closes?|closed|nabs?|nabbed|bags?|bagged)\s+(?:an?\s+)?(?:\w+\s+){0,4}(?:funding|round|series\s+[a-h]|seed|pre-seed|investment|financing|valuation)\b/i,
-    /^(.+?)\s+(?:announces?|announced)\s+(?:\$[\d.,]+\s*(?:billion|million|bn|[bkmt])?\s+)?(?:\w+\s+){0,4}(?:funding|round|series\s+[a-h]|seed|pre-seed|financing)\b/i,
-    /^(.+?)\s+(?:gets|got|receives?|received)\s+(?:\$[\d.,]+\s*(?:billion|million|bn|[bkmt])?\s+)?(?:in\s+)?(?:funding|investment|financing)\b/i,
-    /^(.+?)\s+(?:hits?|hit|reaches?|reached)\s+(?:a\s+)?\$[\d.,]+(?:\.\d+)?\s*(?:billion|million|bn|[bkmt])?\s+valuation\b/i,
-    /^(.+?)\s+valued\s+at\s+\$[\d.,]+(?:\.\d+)?\s*(?:billion|million|bn|[bkmt])?\b/i,
+    /^(.+?)\s+(?:announces?|announced)\s+(?:[$€£][\d.,]+\s*(?:billion|million|bn|[bkmt])?\s+)?(?:\w+\s+){0,4}(?:funding|round|series\s+[a-h]|seed|pre-seed|financing)\b/i,
+    /^(.+?)\s+(?:gets|got|receives?|received)\s+(?:[$€£][\d.,]+\s*(?:billion|million|bn|[bkmt])?\s+)?(?:in\s+)?(?:funding|investment|financing)\b/i,
+    /^(.+?)\s+(?:hits?|hit|reaches?|reached)\s+(?:a\s+)?[$€£][\d.,]+(?:\.\d+)?\s*(?:billion|million|bn|[bkmt])?\s+valuation\b/i,
+    /^(.+?)\s+valued\s+at\s+[$€£][\d.,]+(?:\.\d+)?\s*(?:billion|million|bn|[bkmt])?\b/i,
     /^(.+?)\s+emerges? from stealth\b/i,
   ];
 
@@ -424,7 +430,7 @@ const VALUATION_AFTER_RE = /^\+?(?:(?:\s+|-)(?:(?:pre|post)[\s-]?money|(?:ipo\s+
 // Up to the figure, neither a word that starts a funding clause ("closes Series A at
 // $20M") nor "thanks to" may come in between, and "value-based" is no valuation. Right
 // after "valuation" the same verbs describe it: "valuation was recently raised to $2B".
-const VALUATION_GAP = String.raw`(?:(?!\b(?:rais(?:es|ing)|raised|raise\s+up|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|announc(?:es|ed)|gets|got|receiv(?:es|ed)|wins|won)\b)[^$.,;:!?])`;
+const VALUATION_GAP = String.raw`(?:(?!\b(?:rais(?:es|ing)|raised|raise\s+up|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|announc(?:es|ed)|gets|got|receiv(?:es|ed)|wins|won)\b)[^$€£.,;:!?])`;
 // Revenue is not raised either: "hits $100M ARR", "$50M in annual revenue". Before a
 // hyphen or a product word it is no figure's label: "$20M revenue-based financing".
 const REVENUE = String.raw`\b(?:(?:arr|mrr|run[\s-]rate)\b|revenues?\b(?!-|\s+(?:intelligence|operations|ops|cycle|management|platform|software|share)\b))`;
@@ -435,7 +441,7 @@ const REVENUE = String.raw`\b(?:(?:arr|mrr|run[\s-]rate)\b|revenues?\b(?!-|\s+(?
 // investors double the round"). A word for the funding itself ends the search as well: in "revenue
 // grows since doubling the round to $20M" the figure is the round's. In "revenue from financing grows"
 // it names what the company sells.
-const revenueWords = (stop = '') => String.raw`(?:(?!(?:${stop}and|as|after|amid|because|before|but|due|for|owing|so(?!\s+far)|thanks|until|when|where|while|with|announc(?:es|ed|ing)|rais(?:es|ing)|raised|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|gets|got|receiv(?:es|ed)|wins|won|rounds?|series|funding|financing)\b)(?:\d[\d.,]*[x%]?|[^\s$.,;:!?]+)\s+){0,5}`;
+const revenueWords = (stop = '') => String.raw`(?:(?!(?:${stop}and|as|after|amid|because|before|but|due|for|owing|so(?!\s+far)|thanks|until|when|where|while|with|announc(?:es|ed|ing)|rais(?:es|ing)|raised|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|gets|got|receiv(?:es|ed)|wins|won|rounds?|series|funding|financing)\b)(?:\d[\d.,]*[x%]?|[^\s$€£.,;:!?]+)\s+){0,5}`;
 const REVENUE_GROWS = String.raw`(?:gr(?:ows?|ew|own|owing)|climb(?:s|ed|ing)?|r(?:ises?|ose|isen|ising)|jump(?:s|ed|ing)?|soar(?:s|ed|ing)?|surg(?:es?|ed|ing)|swell(?:s|ed|ing)?|doubl(?:es?|ed|ing)|tripl(?:es?|ed|ing)|quadrupl(?:es?|ed|ing)|increas(?:es?|ed|ing)|expand(?:s|ed|ing)?|scal(?:es?|ed|ing)|up)`;
 const NEXT_CLAUSE = String.raw`(?:then|since)(?!\s+(?:(?:\w+ly|again|almost|also|more\s+than|then|goes|went|gone|going|shot)\s+){0,2}${REVENUE_GROWS}\b)|`;
 const REVENUE_MOVE = String.raw`(?:from\s+(?:funding|financing)\s+)?(?:(?:has|have|had|is|was|now)\s+){0,2}(?:of|at|above|over|to|is|now|(?:hit|reach|pass|cross|top|exceed|surpass)(?:s|es|ed|ing)?|topp(?:ed|ing)|${revenueWords(NEXT_CLAUSE)}${REVENUE_GROWS}\s+${revenueWords('then|since|')}(?:to|past|above|beyond))`;
@@ -443,7 +449,7 @@ const REVENUE_AFTER_RE = new RegExp(String.raw`^\+?\s+(?:(?:in|of)\s+)?(?:(?:ann
 const VALUATION_BEFORE_RE = new RegExp(String.raw`\b(?:valu(?:ed|es?|ing)\b(?!-)${VALUATION_GAP}{0,60}\b(?:at|over|above)|${REVENUE}\s+${REVENUE_MOVE}|valuation\s+(?:of|at|above|over|tops|hits|reaches)|valuation\b(?:\s+(?:is|was|has|had|been|being|gets|got|raised|just|now|since|also|again|\w+ly)\b){0,4}${VALUATION_GAP}{0,40}\b(?<!\b(?:thanks|due|owing)\s+)to)\s+(?:(?:an?|up|to|as|much|more|than|over|about|around|nearly|almost|roughly|approximately|at|least)\s+){0,4}$`, 'i');
 
 function raisedAmount(raw) {
-  for (const match of raw.matchAll(/\$[\d,.]*\d(?:\s*(?:trillion|billion|million|bn|mn|[tbmk])\b)?/gi)) {
+  for (const match of raw.matchAll(/[$€£][\d,.]*\d(?:\s*(?:trillion|billion|million|bn|mn|[tbmk])\b)?/gi)) {
     const end = match.index + match[0].length;
     const after = raw.slice(end, end + 40);
     if (VALUATION_AFTER_RE.test(after) || REVENUE_AFTER_RE.test(after)) continue;
@@ -703,7 +709,7 @@ function isExcludedFundingItem(item) {
     // Plural too: "amid workforce reductions" bypassed the singular-only form.
     /\b(lays?\s+off|laying\s+off|laid\s+off|job\s+cuts|workforce\s+reductions?|headcount\s+reductions?|staff\s+reductions?)\b/i,
     /\b(public offering|registered direct offering|private placement|atm offering|offering of common stock)\b/i,
-    /\braises?\s+\$[\d,.]+(?:\.\d+)?\s*(?:billion|million|bn|m|b|k)?\s+fund\b/i,
+    RAISES_FUND_RE,
     /\b(venture fund|vc fund|investment fund|private equity fund|capital fund|fund ii|fund iii|fund iv|new fund)\b/i,
     /\b(grant|grants|scholarship|scholarships|award|awards|donation|donates?)\b/i,
     /\b(how to raise|ways to raise|guide to fundraising|startup valuations|bubble fears)\b/i,
