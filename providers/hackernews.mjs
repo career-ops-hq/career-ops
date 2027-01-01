@@ -97,7 +97,79 @@ function cleanCompany(field) {
 // (&uuml;, &eacute;) sitting in the title — where an undecoded entity does not
 // just look wrong, it fails the user's title_filter and the posting is dropped.
 import { decodeEntities } from './_html-entities.mjs';
+import { NOT_REMOTE, REMOTE_TITLE, isCountryKeyword, withoutCityCountryCode } from './_country.mjs';
+import { normalizeEmploymentType } from './_employment-type.mjs';
 import { ATS_HOST_PATTERNS } from '../ats-vendor.mjs';
+import { namesRegion, stateCode } from '../lib/location-normalize.mjs';
+
+// The words of a field that states only an employment type: "Full time + Internships",
+// "Full-Time (W-2)". "or" needs a word after it, because "Full-time, OR" names Oregon.
+const EMPLOYMENT_WORD_RE = /\b(?:full|part|time|fulltime|contract(?:or)?|b2b|intern(?:ship)?s?|co-?ops?|w-?2|1099|preferred|to|hire|or(?=[\s-]\w))\b/gi;
+const WORK_MODE_RE = /\b(?:remote|hybrid|on[- ]?site|in[- ]?office)\b/i;
+// "Hybrid Cloud Engineer" and "Remote Sensing Analyst" are roles, not work modes.
+const ROLE_RE = /\b(?:engineer|developer|scientist|architect|analyst|manager)s?\b/i;
+// The code at the end of "Engineering, GTM" or before the "remote" of "QA (Remote)".
+const CODE_RE = /,\s*([a-z]{2,3})$|(?:^|[,;&/]|\b(?:and|or)\b)\s*([a-z]{2,3})\W+remote\W*$/i;
+const AMOUNT_RE = /[$€£]|\dk/i;
+
+/** @param {string} field */
+function isOnlyEmploymentType(field) {
+  return normalizeEmploymentType(field) !== undefined
+    && !/[\p{L}\p{N}]/u.test(field.replace(EMPLOYMENT_WORD_RE, ''));
+}
+
+/** @param {string} text */
+function deniesRemote(text) {
+  return NOT_REMOTE.test(text.toLowerCase()) || /\bremote (?:is )?not\b/i.test(text);
+}
+
+/**
+ * @param {string} field
+ * @param {boolean} modes whether a work mode is enough
+ */
+function isPlace(field, modes) {
+  // The state or country is at the end of a field, and namesRegion() is slow on very long text.
+  const end = field.slice(-100);
+  const [, last, beforeRemote] = CODE_RE.exec(end) ?? [];
+  const code = last ?? beforeRemote ?? '';
+  // location_filter would read GTM as Guatemala and QA as Qatar. Such a code is a country
+  // only behind a city that _country.mjs lists for it: "Zurich, CH". AND (Andorra) is the word.
+  if (code && isCountryKeyword(code) && !stateCode(code.toUpperCase()) && !/^(?:usa?|uk|uae|and)$/i.test(code)) {
+    return withoutCityCountryCode(end, code) !== end;
+  }
+  return (modes && WORK_MODE_RE.test(field)) || namesRegion(end);
+}
+
+/**
+ * The location from a header of three or more fields: the third one, as in
+ * "Company | Role | Location". Many posts put the employment type there
+ * ("Company | Role | Full-time | Remote (US)", "Company | Berkeley, CA |
+ * Full-time"). Then it is every other field that names a work mode, a state or
+ * a country, or else the next one that is no role and no amount, the fields
+ * after the type first. A field that denies remote work is left out, and then
+ * also one that ends in "remote" and names no state or country. '' means that
+ * the header names no place.
+ * @param {string[]} parts
+ */
+function headerLocation(parts) {
+  // Strip any embedded URL (e.g. when the URL is run into the same pipe segment
+  // rather than given its own 4th segment).
+  const [company, before, third, ...after] = parts.map(p => p.replace(/https?:\/\/\S+/g, '').trim());
+  if (!isOnlyEmploymentType(third)) return third;
+  const denied = [company, before, ...after].some(deniesRemote);
+  const fields = [before, ...after].filter(f => f !== '' && !isOnlyEmploymentType(f) && !ROLE_RE.test(f) && !deniesRemote(f)
+    // "SRE (Remote)" next to "No remote"
+    && !(denied && /\bremote\W*$/i.test(f) && !isPlace(f, false)));
+  const places = fields.filter(f => isPlace(f, true));
+  if (places.length > 0) return places.join(' · ');
+  const header = [company, before, ...after].join(' | ');
+  // "Engineer (Remote)": the role or the company field says it.
+  if (!denied && REMOTE_TITLE.test(header.toLowerCase())) return 'Remote';
+  const usable = new Set(fields);
+  const next = [...after, before].find(f => usable.has(f) && !AMOUNT_RE.test(f));
+  // An empty location passes `allow: ["Remote"]`, so a header that denies it keeps the third field.
+  return next ?? (denied ? third : '');
+}
 
 /**
  * `text.replace(/<a\s[^>]*href="([^"]+)"[^>]*>.*?<\/a>/gi, (_, href) => href)`
@@ -246,9 +318,7 @@ export function parseHnComment(text, fallbackUrl = '') {
   if (parts.length >= 3) {
     company = cleanCompany(parts[0]);
     // Role is parts[1] — used in title construction below, not stored separately.
-    // Strip any embedded URL from the location field (e.g. when the URL is run
-    // into the same pipe segment rather than given its own 4th segment).
-    location = parts[2].replace(/https?:\/\/\S+/g, '').trim();
+    location = headerLocation(parts);
   } else if (parts.length === 2) {
     company = cleanCompany(parts[0]);
   }
