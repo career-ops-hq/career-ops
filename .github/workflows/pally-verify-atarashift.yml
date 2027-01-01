@@ -1,0 +1,31 @@
+name: pally-verify-atarashift
+on:
+  push:
+    branches:
+      - fix/atarashift-careers-url-fallback
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Baseline (provider from upstream main, new tests should fail)
+        run: |
+          git fetch --depth 1 origin 19101f8d66965221f73f8ba3e642508778564986
+          git checkout FETCH_HEAD -- providers/atarashift.mjs
+          if node --test tests/atarashift-careers-url-fallback.test.mjs; then
+            echo "UNEXPECTED: new tests passed on the main provider"; exit 1
+          else
+            echo "baseline failed as expected"
+          fi
+      - name: Patched (branch head)
+        run: |
+          git checkout HEAD -- providers/atarashift.mjs
+          node --test tests/atarashift-careers-url-fallback.test.mjs
+          node --test tests/providers/atarashift.test.mjs
