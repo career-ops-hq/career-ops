@@ -635,7 +635,7 @@ test('batch starts retain milliseconds for browser holds in the same second', ()
   const runner = readFileSync(new URL('../../../batch/batch-runner.sh', import.meta.url), 'utf8');
   const assignment = runner.match(/^  started_at=.+$/m)[0];
   assert.match(assignment, /toISOString/);
-  const batch = parseBatchState('url\tstatus\tstarted_at\nu\tcompleted\t2026-11-17T01:10:00.700Z');
+  const batch = parseBatchState([HEADER, row(1, 'u', 'completed', '2026-11-17T01:10:00.700Z')].join('\n'));
   const { byUrl } = inboxScoreStates(['u'], batch);
   const browser = { needsReview: true, startedAt: Date.parse('2026-11-17T01:10:00.400Z') };
   assert.equal(rowScoreState(browser, byUrl.u).state, 'unscored');
