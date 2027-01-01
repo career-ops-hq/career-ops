@@ -95,10 +95,8 @@ const LINK_TAG_RE = /<link\b[^>]*>/gi;
  * Resolve the job list URL from the entry. Only the hostname and the path are
  * kept; the origin is rebuilt as https://{hostname}, so a port, credentials,
  * query string or fragment on the configured URL never reach a request.
- *
- * `api` is tried first and wins when it is a usable public https URL; a
- * malformed, http or non-public `api` value does not hide a valid
- * `careers_url`.
+ * `api` is tried first; when it is not a usable https public host, a valid
+ * `careers_url` is used instead of hiding the portal.
  *
  * @param {import('./_types.js').PortalEntry} entry
  * @returns {{ host: string, listUrl: string } | null}
