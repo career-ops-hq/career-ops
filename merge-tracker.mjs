@@ -3279,7 +3279,13 @@ export async function mergeTracker(options = {}) {
                 // buildRow, on a layout with no Report column, adds
                 // `Report: <link>` for the report this row already links.
                 const reported = f.match(/^Report:\s*(.+)$/i);
-                if (reported) return sameNotesText(reported[1], app.report) || sameNotesText(reported[1], archived?.report);
+                if (reported) {
+                  // The generated link is relative to the tracker (../reports/...); compare
+                  // normalized links so the archived root-relative reports/... spelling matches.
+                  const reportLink = normalizeReportLink(reported[1]);
+                  return sameNotesText(reportLink, normalizeReportLink(app.report))
+                    || sameNotesText(reportLink, normalizeReportLink(archived?.report));
+                }
                 // The older-evaluation marker names an addition still on record.
                 const superseded = f.match(/^Superseded report \[(\d+)\]/i);
                 if (superseded) return archivedAdditions.has('n:' + superseded[1]);

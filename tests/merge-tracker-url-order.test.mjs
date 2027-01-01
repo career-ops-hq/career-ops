@@ -552,3 +552,29 @@ test('a generated Location label confirmed by the archived TSV still folds the k
     rmSync(env.root, { recursive: true, force: true });
   }
 });
+
+const NO_REPORT_HEADER = '| # | Date | Company | Role | Score | Status | PDF | Notes | URL |';
+const NO_REPORT_SEP = '|---|---|---|---|---|---|---|---|---|';
+
+for (const order of ['K1, U2, K3', 'K3, U2, K1']) {
+  test(`a generated Report link on a no-Report-column layout still folds the keyless row (${order})`, async () => {
+    const env = makeRoot(NO_REPORT_HEADER, NO_REPORT_SEP);
+    try {
+      const evals = [
+        null,
+        evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+        evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: '' }),
+        evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+      ];
+      const groups = order === 'K1, U2, K3' ? [[1], [2], [3]] : [[3], [2], [1]];
+      await mergeAll(env, groups.map((g) => g.map((n) => evals[n])));
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+      const c = cellsOf(rows[0]);
+      assert.equal(extractCellUrl(c[9] ?? ''), KEYED_URL, `the keyed URL is on the row: ${rows[0]}`);
+      assert.ok(c[8].includes('003-acme-2026-12-03.md'), `the keyed report is in Notes: ${rows[0]}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
