@@ -3130,6 +3130,12 @@ export async function mergeTracker(options = {}) {
           : /\blocation:[^;]*$/i.test(mergedNotes) ? `${mergedNotes}; ${sightingNote}`
             : `${mergedNotes.replace(/\s*\.\s*$/, '')}. ${sightingNote}`;
         warnNoteUnwritten(file, addition, updatedNotes);
+        // The title the row had before this update: a URL match may rename the
+        // row (the employer edited a live posting's title). The reconciliation
+        // below only folds a keyless row that was kept apart from THIS posting
+        // under the title it already had; a keyless row that shares only the
+        // incoming title was a separate posting all along.
+        const priorRole = duplicate.role;
         const updatedLine = buildRow({
           num: duplicate.num, date: addition.date,
           // A corporate-form match (#3665) pairs the row with a VARIANT spelling of
@@ -3224,6 +3230,10 @@ export async function mergeTracker(options = {}) {
               && resolveCanonicalStateId(app.status, _canonicalStates) === 'evaluated'
               && !conflictsWithSurvivor(app)
               && !userOwnedRow(app)
+              // Kept apart under the survivor's own (pre-update) title, not
+              // just the incoming one: a keyless row matching only the new
+              // title belongs to a different posting.
+              && roleFuzzyMatch(priorRole, app.role)
               && fuzzyTierMatch(app, false));
             for (const app of reconciled) {
               if (!removeTrackerLine(app.raw)) continue;
