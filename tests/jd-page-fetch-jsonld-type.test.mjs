@@ -78,3 +78,20 @@ test('a JobPosting inside 3,000 nested arrays still returns closure evidence wit
   assert.equal(res.found?.closed, true);
   assert.match(pageClosureEvidence(html, 'https://careers.example.com/job/1') ?? '', /validThrough 2026-10-01/);
 });
+
+test('a JobPosting whose hiringOrganization nests 3,000 parentOrganization objects inside an @graph does not throw', () => {
+  const depth = 3000;
+  const nested = `${'{"parentOrganization":'.repeat(depth)}{"name":"Acme"}${'}'.repeat(depth)}`;
+  const node = `{"@context":"https://schema.org","@type":"JobPosting","title":"Staff Engineer","description":${JSON.stringify(`<p>${BODY}</p>`)},`
+    + `"hiringOrganization":${nested},"validThrough":"2026-10-01T00:00:00Z"}`;
+  const html = `<html><head><script type="application/ld+json">{"@graph":${node}}</script></head><body><main>Staff Engineer Remote Apply now</main></body></html>`;
+  let out;
+  assert.doesNotThrow(() => { out = jdFromPageHtml(html, NOW); });
+  assert.equal(out?.closed, true);
+  assert.match(out.evidence, /validThrough 2026-10-01/);
+  const res = inspectPage(html, NOW);
+  assert.equal(res.ambiguous, false);
+  assert.equal(res.found?.closed, true);
+  assert.doesNotThrow(() => pageClosureEvidence(html, 'https://careers.example.com/job/1'));
+  assert.match(pageClosureEvidence(html, 'https://careers.example.com/job/1') ?? '', /validThrough 2026-10-01/);
+});
