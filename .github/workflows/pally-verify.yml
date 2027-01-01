@@ -1,0 +1,87 @@
+name: pally-verify
+on:
+  push:
+    branches:
+      - fix/harri-api-careers-url-fallback
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: verify and push
+        run: |
+          set -e
+          npm install --no-audit --no-fund --silent
+          echo '--- BASELINE (unpatched upstream providers/harri.mjs) ---'
+          set +e
+          node --test tests/harri-api-careers-url-fallback.test.mjs
+          echo "BASELINE_EXIT=$?"
+          set -e
+          cat > /tmp/patch.mjs <<'PATCH'
+          import fs from 'node:fs';
+          const file = 'providers/harri.mjs';
+          let src = fs.readFileSync(file, 'utf8');
+          const marker = '/** @param {any} entry @returns {string | null} the brand slug as configured, or null */';
+          const start = src.indexOf(marker);
+          if (start < 0) throw new Error('marker not found');
+          const fnStart = src.indexOf('function resolveSlug(entry) {', start);
+          if (fnStart < 0) throw new Error('function not found');
+          let i = src.indexOf('{', fnStart), depth = 0, end = -1;
+          for (; i < src.length; i++) {
+            if (src[i] === '{') depth++;
+            else if (src[i] === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+          }
+          if (end < 0) throw new Error('function end not found');
+          const newFn = [
+            '/** @param {unknown} raw @returns {string | null} the brand slug in one candidate URL, or null */',
+            'function slugFromUrl(raw) {',
+            "  if (typeof raw !== 'string' || !raw.trim()) return null;",
+            '  let parsed;',
+            '  try {',
+            '    parsed = new URL(raw.trim());',
+            '  } catch {',
+            '    return null;',
+            '  }',
+            "  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;",
+            "  const host = parsed.hostname.replace(/\\.$/, '').toLowerCase();",
+            "  if (host !== 'harri.com' && host !== 'www.harri.com') return null;",
+            "  const seg = parsed.pathname.split('/')[1];",
+            '  let slug;',
+            '  try {',
+            "    slug = decodeURIComponent(seg || '');",
+            '  } catch {',
+            '    return null;',
+            '  }',
+            '  return SLUG_RE.test(slug) && !RESERVED.test(slug) ? slug : null;',
+            '}',
+            '',
+            'function resolveSlug(entry) {',
+            "  if (!entry || typeof entry !== 'object') return null;",
+            '  for (const raw of [entry.api, entry.careers_url]) {',
+            '    const slug = slugFromUrl(raw);',
+            '    if (slug) return slug;',
+            '  }',
+            '  return null;',
+            '}',
+          ].join('\n');
+          src = src.slice(0, start) + newFn + src.slice(end);
+          fs.writeFileSync(file, src);
+          console.log('patched ' + file);
+          PATCH
+          node /tmp/patch.mjs
+          echo '--- PATCHED ---'
+          node --test tests/harri-api-careers-url-fallback.test.mjs
+          node tests/providers/harri.test.mjs
+          echo "PATCHED_OK"
+          git config user.name "T Mohan Aditya"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add providers/harri.mjs
+          git commit -m "fix(harri): keep reading careers_url when api is not a harri board"
+          git rm -q .github/workflows/pally-verify.yml
+          git commit -m "chore: drop temporary verify workflow"
+          git push origin HEAD:fix/harri-api-careers-url-fallback
