@@ -1,0 +1,33 @@
+name: pally-tmp-10704-v4
+on:
+  push:
+    branches: [fix/skill-extract-common-word-skills]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/skill-extract-common-word-skills
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Run affected test files
+        run: |
+          set +e
+          node --test tests/skill-extract*.test.mjs tests/skill-spelling-variants.test.mjs tests/skill-canonical-jd-and-keyword.test.mjs tests/keyword-match*.test.mjs tests/jd-skill-gap*.test.mjs tests/upskill*.test.mjs > /tmp/tests.log 2>&1
+          status=$?
+          set -e
+          grep -nE "tests |pass |fail |✖" /tmp/tests.log | tail -20 || true
+          if [ "$status" -ne 0 ]; then tail -80 /tmp/tests.log; fi
+          exit $status
