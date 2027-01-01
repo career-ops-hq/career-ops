@@ -1,6 +1,7 @@
 name: pally-commit
 on:
-  workflow_dispatch:
+  push:
+    branches: [fix/report-title-hyphen]
 permissions:
   contents: write
 jobs:
@@ -12,6 +13,7 @@ jobs:
           ref: fix/report-title-hyphen
       - name: Commit fix and test
         run: |
+          if git log -1 --format=%s | grep -q "^fix(web): split a report title"; then exit 0; fi
           python3 - <<'PY'
           from pathlib import Path
           p = Path("web/src/lib/report-persist.mjs")
