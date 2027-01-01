@@ -109,12 +109,22 @@ export function inboxRowTarget(raw) {
   return postingUrl(raw) ?? jdReference(raw);
 }
 
-/** A cell's text without the reader's trailing note. The ASCII `--` form is
- *  only read on blocked and finished rows, where the reader splits it too. */
+/** Split a cell at the EARLIEST eligible trailing-note separator, so
+ *  `url -- Error: login required — paste text` splits at ` -- `, not at the
+ *  later em dash. The ASCII `--` form is read only where the reader reads it:
+ *  on blocked and finished rows, and on a bare URL cell. */
+function splitNote(cell, allowAscii = true) {
+  const text = String(cell ?? "").trim();
+  const em = text.match(TRAILING_NOTE);
+  const ascii = allowAscii ? text.match(ASCII_TRAILING_NOTE) : null;
+  if (em && ascii) return ascii[1].length < em[1].length ? ascii : em;
+  return em ?? ascii;
+}
+
+/** A cell's text without the reader's trailing note. */
 function noteFree(cell, allowAscii = true) {
   const text = String(cell ?? "").trim();
-  const split = text.match(TRAILING_NOTE)
-    ?? (allowAscii ? text.match(ASCII_TRAILING_NOTE) : null);
+  const split = splitNote(text, allowAscii);
   return split ? split[1].trim() : text;
 }
 
@@ -132,7 +142,7 @@ function hasBlockedNote(rest) {
   const last = cells.length - 1;
   const label = cells[last]?.match(LABELED_SEGMENT);
   if (label && (label[1].toLowerCase() === "rank" || label[1].toLowerCase() === "note")) return false;
-  const split = cells[last].match(TRAILING_NOTE) ?? cells[last].match(ASCII_TRAILING_NOTE);
+  const split = splitNote(cells[last]);
   if (!split) return false;
   const note = split[2].trim();
   return Boolean(note) && !SCAN_HOLD_NOTE.test(note);
@@ -140,9 +150,9 @@ function hasBlockedNote(rest) {
 
 /**
  * Job URL on a pipeline checkbox line: the first `|` cell, same rule as the
- * web inbox's reader (a trailing ` — note` is not part of the URL). The whole
- * cell must be an http(s) posting URL; a substring elsewhere on the line is
- * not a match.
+ * web inbox's reader (a trailing ` — note` or ` -- note` is not part of the
+ * URL). The whole cell must be an http(s) posting URL; a substring elsewhere
+ * on the line is not a match.
  *
  * @param {string} rest text after `- [ ]` / `- [x]` / `- [!]`
  * @returns {string | null}
@@ -185,7 +195,8 @@ function candidateLines(lines) {
  * it was), leaving an already-checked row alone; Undo writes `[ ]` back, or
  * `[!]` when the skipped row was a noted `[X]`. A legacy unnoted `[X]` row is
  * an ordinary checked row and undoes to `[ ]`. The URL is the row's first cell
- * without the reader's trailing note (` — note` or ` -- note`).
+ * without the reader's trailing note (` — note`, or ` -- note` on a bare URL
+ * cell or a blocked/finished row).
  * scan.mjs stores `[`, `]` and `\` in a URL with a backslash in front; both
  * the posting's own URL and the cell as stored match.
  *
@@ -213,7 +224,12 @@ export function applyInboxSkip(text, url, done) {
   // or a URL copied out of pipeline.md).
   const rowTarget = (line) => {
     const m = line.match(CHECKBOX_LINE);
-    return m && inboxRowTarget(noteFree(unescapeMarkdownField(m[3].split("|")[0]), m[2] !== " "));
+    if (!m) return null;
+    const cells = m[3].split("|");
+    // The reader splits a note off the URL cell only when that cell is the
+    // row's last (a bare URL row), and reads the ASCII `--` form there whether
+    // the row is open or checked, so Skip and Undo see the same target.
+    return inboxRowTarget(noteFree(unescapeMarkdownField(cells[0]), cells.length === 1));
   };
   const target = lines.some((line, i) => candidate[i] && rowTarget(line) === parsed)
     ? parsed
