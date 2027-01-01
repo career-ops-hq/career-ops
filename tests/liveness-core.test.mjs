@@ -1081,3 +1081,30 @@ const itjobsLive = itjobs(`DevSecOps Engineer\nO certificado do anúncio anterio
 itjobsLive.result !== 'expired'
   ? pass('ITJobs.pt live ad that mentions "expirou" elsewhere is not read as closed')
   : fail(`ITJobs.pt live ad classified ${itjobsLive.result}/${itjobsLive.code}, expected not expired`);
+
+console.log('\nliveness-core — Swedish application controls classify active postings');
+
+// Measured 2026-12-26 on vgregion.varbi.com (jobID 995406): Varbi labels its
+// apply button "Logga in och sök jobbet" even on the posting's /en/ page, and
+// a live posting read no_apply_control because no Swedish pattern existed.
+// Closed Varbi postings answer 404, so the button never outlives the posting.
+const swedishUrl = 'https://vgregion.varbi.com/en/what:job/jobID:995406/';
+const swedishBody = 'Driven Testare inom test och testautomation till komplex IT-miljö\nVi söker dig som har erfarenhet av testautomatisering. '.repeat(30);
+const swedish = (applyControls) => classifyLiveness({ status: 200, requestedUrl: swedishUrl, finalUrl: swedishUrl, bodyText: swedishBody, applyControls });
+
+for (const label of ['Logga in och sök jobbet', 'Sök jobbet', 'Sök jobbet nu', 'Sök tjänsten', 'Ansök', 'Ansök nu', 'Ansök här']) {
+  const r = swedish([label]);
+  r.result === 'active' && r.code === 'apply_control_visible'
+    ? pass(`"${label}" reads as a live Swedish posting's apply control`)
+    : fail(`"${label}" classified ${r.result}/${r.code}, expected active/apply_control_visible`);
+}
+
+// False-positive guards: a bare "Sök" is every Swedish site's search button,
+// "ansökan" is the noun, and a help link is not Apply. None of them may open a
+// posting, the same discipline as the Norwegian "Søk" above.
+for (const label of ['Sök', 'Sök jobb', 'Sök lediga jobb', 'Ansökan', 'Så här ansöker du', 'Läs om ansökan']) {
+  const r = swedish([label]);
+  r.result === 'uncertain' && r.code === 'no_apply_control'
+    ? pass(`"${label}" is not an Apply control`)
+    : fail(`"${label}" classified ${r.result}/${r.code}, expected uncertain/no_apply_control`);
+}

@@ -16,7 +16,7 @@ test('every pipeline tab has a one-sentence meaning', () => {
 test('empty stage tabs fold away, but never the inbox, All, or the open tab', () => {
   const counts = { INBOX: 0, ALL: 0, EVALUATED: 47, DISCARDED: 28, SKIP: 533 };
   const empty = emptyStageTabs(counts, 'APPLIED');
-  assert.deepEqual(empty, ['SPECULATIVE', 'RESPONDED', 'ASSESSMENT', 'INTERVIEW', 'OFFER', 'HIRED', 'REJECTED']);
+  assert.deepEqual(empty, ['SPECULATIVE', 'RESPONDED', 'ASSESSMENT', 'INTERVIEW', 'OFFER', 'HIRED', 'REJECTED', 'TIMEOUT', 'OFFLINE']);
   assert.equal(emptyStageTabs(counts, 'INBOX').includes('APPLIED'), true);
 });
 

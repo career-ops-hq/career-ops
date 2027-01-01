@@ -82,6 +82,23 @@ await check('fetch normalizes adverts, decodes entities, passes redirect:error a
   assert.deepEqual(j.listingIdentity, { ats_provider: 'traffit', board_slug: 'acme', posting_id: '1001' });
 });
 
+await check('the description carries every text field of the advert, not only its intro', () => {
+  const { jobs } = parseTraffitPage(page([
+    advert(1, {
+      requirements: '<ul><li>5 lat z Java</li></ul>',
+      responsibilities: '<ul><li>Utrzymanie usług</li></ul>',
+      benefits: '<p>Praca zdalna</p>',
+    }),
+    advert(2, { requirements: '', responsibilities: null, benefits: 7 }),
+    advert(3, { description: null, requirements: '<p>SQL</p>' }),
+  ]), HOST, 'Acme');
+  for (const text of ['Opis & zakres', '5 lat z Java', 'Utrzymanie usług', 'Praca zdalna']) {
+    assert.ok(jobs[0].description.includes(text), `${text} is missing from: ${jobs[0].description}`);
+  }
+  assert.equal(jobs[1].description, 'Opis & zakres');
+  assert.equal(jobs[2].description, 'SQL');
+});
+
 await check('a place may come from locations[]; an unusable advertId drops the identity only', () => {
   const { jobs } = parseTraffitPage(page([
     advert(1, { job_location: undefined, locations: [{ locality: 'Kraków', country: 'Polska' }, { locality: 'Kraków', country: 'Polska' }] }),

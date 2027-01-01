@@ -136,6 +136,19 @@ const COMMITTED = checkout();
 process.on('exit', () => rmSync(COMMITTED, { recursive: true, force: true }));
 /** The one warning a contribution waiting in the inbox may bring. */
 const ALREADY_LISTED = /^warning: employers\/inbox\/[^:]+:\d+: \d+ boards? (?:is|are) already in the registry and will be skipped when the inbox is folded in \(lines? [^)]*\)$/;
+/**
+ * The one aggregate warning the committed registry legitimately carries:
+ * board slugs shared across ATSes under different employer names (see
+ * seeds/employers-validate.mjs, "Cross-ATS slug collisions"). Assertions
+ * that used to demand a warning-free committed registry now demand exactly
+ * this one — any OTHER warning still fails them, so new findings cannot
+ * hide behind the slug signal.
+ */
+const SLUG_COLLISION_WARNING = /^warning: employers\/boards\/[^:]+:\d+: \d+ board slug\(s\) appear on more than one ATS under different employer names/;
+const onlySlugCollision = (stderrText) => {
+  const lines = stderrText.split('\n').filter(Boolean);
+  return lines.length === 0 || (lines.length === 1 && SLUG_COLLISION_WARNING.test(lines[0]));
+};
 const reg = (dir, ...p) => join(dir, 'employers', ...p);
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
 const writeJson = (p, v) => writeFileSync(p, `${JSON.stringify(v, null, 2)}\n`);
@@ -160,13 +173,17 @@ test('the committed registry passes the validator', () => {
   const r = run(COMMITTED);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /employer registry is valid: \d+ rows/);
-  assert.equal(r.stderr, '', 'no warnings either');
+  assert.ok(onlySlugCollision(r.stderr), `no warnings other than the known slug-collision aggregate, got:\n${r.stderr}`);
 });
 
 test('the tree as it is, inbox included, passes the validator, and warns only of inbox boards the registry already lists', () => {
   const r = run(ROOT);
   assert.equal(r.status, 0, r.stderr);
-  for (const line of r.stderr.split('\n').filter(Boolean)) assert.match(line, ALREADY_LISTED);
+  // Inbox-known warnings, plus the one known slug-collision aggregate —
+  // nothing else may warn on the tree as it is.
+  for (const line of r.stderr.split('\n').filter(Boolean)) {
+    assert.ok(ALREADY_LISTED.test(line) || SLUG_COLLISION_WARNING.test(line), line);
+  }
 });
 
 test('a contribution waiting in the inbox with a board the registry already lists: a warning, and the registry still passes', () => {
@@ -364,7 +381,7 @@ test('sourceProblem: web-index:<name>@<date> needs a lowercase name and a real d
   ]) {
     assert.match(sourceProblem(bad) ?? '', /^source .* (is not one of|does not end in a real calendar date)/, bad);
   }
-  assert.match(sourceProblem('scraped'), /web-index:<name>@<YYYY-MM-DD>, user-submissions@<YYYY-MM-DD>$/);
+  assert.match(sourceProblem('scraped'), /web-index:<name>@<YYYY-MM-DD>, user-submissions@<YYYY-MM-DD>, public-inbox@<YYYY-MM-DD>$/);
 });
 
 test('sourceProblem: user-submissions@<date> needs a real date and nothing else', () => {
@@ -372,6 +389,16 @@ test('sourceProblem: user-submissions@<date> needs a real date and nothing else'
   for (const bad of [
     'user-submissions', 'user-submissions@', 'user-submissions@2026-11', 'user-submissions@2026-02-30', 'user-submissions@2025-02-29',
     'User-submissions@2026-11-23', 'user-submissions:acme@2026-11-23', 'user-submissions@2026-11-23 ', 'user_submissions@2026-11-23',
+  ]) {
+    assert.match(sourceProblem(bad) ?? '', /^source .* (is not one of|does not end in a real calendar date)/, bad);
+  }
+});
+
+test('sourceProblem: public-inbox@<date> needs a real date and nothing else', () => {
+  for (const ok of ['public-inbox@2026-12-21', 'public-inbox@2024-02-29']) assert.equal(sourceProblem(ok), null, ok);
+  for (const bad of [
+    'public-inbox', 'public-inbox@', 'public-inbox@2026-12', 'public-inbox@2026-02-30', 'public-inbox@2025-02-29',
+    'Public-inbox@2026-12-21', 'public-inbox:web@2026-12-21', 'public-inbox@2026-12-21 ', 'public_inbox@2026-12-21',
   ]) {
     assert.match(sourceProblem(bad) ?? '', /^source .* (is not one of|does not end in a real calendar date)/, bad);
   }
@@ -436,7 +463,7 @@ test('--base: a contribution with its own manifest passes on top of the real reg
     assert.equal(readFileSync(reg(head, 'CHANGELOG.md'), 'utf8'), readFileSync(join(REGISTRY, 'CHANGELOG.md'), 'utf8'));
     const r = run(head, ['--base', COMMITTED]);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stderr, '', 'no warnings either');
+    assert.ok(onlySlugCollision(r.stderr), `no warnings other than the known slug-collision aggregate, got:\n${r.stderr}`);
   } finally { rmSync(head, { recursive: true, force: true }); }
 });
 
@@ -633,7 +660,7 @@ test('--base: rows of the new subdomain ATS pass, and one Zoho Recruit tenant on
     { ats: 'zoho-recruit', region: 'au', board: zoho },
   ]));
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stderr, '', 'no warnings either');
+  assert.ok(onlySlugCollision(r.stderr), `no warnings other than the known slug-collision aggregate, got:\n${r.stderr}`);
   for (const [ats, region] of [['teamtailor'], ['personio'], ['personio', 'com'], ['trakstar'], ['hibob']]) {
     const one = pr((head) => addRows(head, [{ ats, region, board: 'fixture-co' }]));
     assert.equal(one.status, 0, `${ats} ${region ?? ''}: ${one.stderr}`);
@@ -722,11 +749,18 @@ test('boards/ has no hard size limit: above 25 MB it is a warning, never an erro
 });
 
 test('boards/ under the warning size is quiet, and the threshold is the only trigger', () => {
+  // "Quiet" now means: nothing but the known slug-collision aggregate. The
+  // size threshold remains the only *size* trigger — lowering it adds
+  // exactly the boards/ size warning on top of that one aggregate.
   const quiet = validateRegistry({ root: COMMITTED });
-  assert.deepEqual(quiet.warnings, []);
+  assert.equal(quiet.warnings.length, 1, JSON.stringify(quiet.warnings, null, 2));
+  assert.match(quiet.warnings[0].message, /board slug\(s\) appear on more than one ATS/);
   const tight = validateRegistry({ root: COMMITTED, boardsWarnBytes: 1024 });
   assert.deepEqual(tight.errors, []);
-  assert.deepEqual(tight.warnings.map((w) => w.file), ['employers/boards']);
+  assert.deepEqual(
+    tight.warnings.map((w) => w.file).sort(),
+    ['employers/boards', quiet.warnings[0].file].sort(),
+  );
 });
 
 test('CHANGELOG.md is generated by --write-changelog and not compared with the manifests', () => {
@@ -805,12 +839,20 @@ test('in GitHub Actions, a valid registry passes with no ::error and a summary o
     writeFileSync(summary, '# an earlier step\n');
     const r = run(COMMITTED, [], { GITHUB_ACTIONS: 'true', GITHUB_STEP_SUMMARY: summary });
     assert.equal(r.status, 0, r.stderr);
-    assert.ok(!r.stdout.includes('::error') && !r.stdout.includes('::warning'), r.stdout);
+    // The known slug-collision aggregate warns (it is a warning, so the run
+    // still passes); every other annotation must stay absent.
+    assert.ok(!r.stdout.includes('::error'), r.stdout);
+    const warningCommands = r.stdout.split('\n').filter((l) => l.startsWith('::warning '));
+    assert.equal(warningCommands.length, 1, r.stdout);
+    assert.match(warningCommands[0], /board slug\(s\) appear on more than one ATS/);
     const md = readFileSync(summary, 'utf8');
     assert.ok(md.startsWith('# an earlier step\n## Employer registry\n'), 'the summary is appended, not overwritten');
     const n = readdirSync(join(REGISTRY, 'contributions')).filter((f) => f.endsWith('.json')).length;
-    assert.match(md, new RegExp(`\\*\\*Valid\\*\\*: \\d+ rows in \\d+ files, ${n} contribution${n === 1 ? '' : 's'}; 0 errors, 0 warnings\\.`));
-    assert.ok(!md.includes('| Level |'), 'no table without findings');
+    assert.match(md, new RegExp(`\\*\\*Valid\\*\\*: \\d+ rows in \\d+ files, ${n} contribution${n === 1 ? '' : 's'}; 0 errors, 1 warning\\.`));
+    // Exactly one findings-table row: the slug-collision aggregate.
+    const tableRows = md.split('\n').filter((l) => /^\| warning \|/.test(l));
+    assert.equal(tableRows.length, 1, md);
+    assert.match(tableRows[0], /board slug/);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 

@@ -28,6 +28,44 @@ const { parallelEach, withTimeout, datasetFingerprint, restorePendingRetries, re
   }
 }
 
+// formatRate: a fractional rate stays visible in the Host pacing summary line.
+{
+  const got = [360, 45, 9.99, 0.5, 0.01, 0.0125].map(mod.formatRate);
+  const want = ['360', '45', '10', '0.5', '0.01', '0.013'];
+  if (JSON.stringify(got) === JSON.stringify(want)) pass('formatRate keeps fractional rates instead of rounding them to 0');
+  else fail(`formatRate gave ${JSON.stringify(got)}`);
+}
+
+// withTimeout: time reported through extraMs moves the deadline out, so a
+// board's host-pacing wait does not use up its budget.
+{
+  let extra = 0;
+  const started = Date.now();
+  const done = new Promise((resolve) => setTimeout(() => resolve('done'), 120));
+  setTimeout(() => { extra = 150; }, 20);
+  try {
+    const v = await withTimeout(done, 60, 'acme/board', null, () => extra);
+    if (v === 'done') pass('withTimeout: extraMs added during the run extends the deadline');
+    else fail(`withTimeout returned ${v}`);
+  } catch (err) {
+    fail(`withTimeout timed out after ${Date.now() - started}ms despite extraMs: ${err.message}`);
+  }
+}
+
+// withTimeout: extraMs still ends in a timeout once the extended deadline passes.
+{
+  let aborted = false;
+  const started = Date.now();
+  try {
+    await withTimeout(new Promise(() => {}), 40, 'acme/board', () => { aborted = true; }, () => 60);
+    fail('withTimeout resolved a never-settling promise');
+  } catch (err) {
+    const took = Date.now() - started;
+    if (/acme\/board: timed out after/.test(err.message) && aborted && took >= 95) pass('withTimeout: the extended deadline still times out and aborts');
+    else fail(`withTimeout: took ${took}ms, aborted=${aborted}, message ${err.message}`);
+  }
+}
+
 // withTimeout: a loser that rejects AFTER the race is over must not surface as
 // an unhandled rejection — Node terminates the process on those, so the
 // watchdog meant to cost one company would take down the whole sweep.

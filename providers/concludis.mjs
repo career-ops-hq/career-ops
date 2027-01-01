@@ -23,18 +23,27 @@
 // select (a board with no pager is one page) and always bounded by the provider's
 // own page ceiling.
 //
+// A board embedded in the employer's own site answers its list page with a redirect
+// to that site. The embed form of the same page (`?v=1&jsinclude=1`, the query the
+// employer's site loads it with) answers directly, with the same postings and pager.
+// So when the first page is a refused redirect, the read repeats it in the embed form
+// and reads every later page in that form too. Posting URLs stay as the board lists
+// them.
+//
 // A page without the `cJobboard` script marker throws; a marked page with no postings
 // is an empty board; postings that cannot be parsed throw (markup change).
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry, isRefusedRedirectError, sleep } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
+import { isPublicNamedHost } from './_public-host.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const DEFAULT_MAX_PAGES = 20;
 const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 250;
 const LIST_PATH_RE = /^\/prj\/lst\/[0-9a-f]{32}\/[\w.-]{1,120}\.htm$/i;
+const EMBED_QUERY = 'v=1&jsinclude=1';
 
 /**
  * Board host and list path of an entry, validated before any request.
@@ -51,11 +60,7 @@ function resolveBoard(entry) {
   }
   if (u.protocol !== 'https:') throw new Error(`concludis: careers_url must use HTTPS: ${raw}`);
   const h = u.hostname.toLowerCase().replace(/\.$/, '');
-  if (
-    u.username || u.password || u.port || !h.includes('.') || h.startsWith('[') ||
-    /^\d+(?:\.\d+){0,3}$/.test(h) || /^0x[0-9a-f]+$/i.test(h) ||
-    /(^|\.)(localhost|local|internal|localdomain|home\.arpa|lan)$/.test(h)
-  ) {
+  if (u.username || u.password || u.port || !isPublicNamedHost(h)) {
     throw new Error(`concludis: careers_url must be a public named https host (no credentials, port, IP address or local name): ${raw}`);
   }
   if (!LIST_PATH_RE.test(u.pathname)) {
@@ -120,10 +125,24 @@ export default {
     const jobs = [];
     const seen = new Set();
     let capped = false;
+    let embed = false;
+    /** @param {number} page */
+    const pageUrl = (page) => {
+      const query = [embed ? EMBED_QUERY : '', page > 1 ? `page=${page}` : ''].filter(Boolean).join('&');
+      return `https://${host}${path}${query ? `?${query}` : ''}`;
+    };
     for (let page = 1; page <= maxPages; page++) {
       if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const url = `https://${host}${path}${page > 1 ? `?page=${page}` : ''}`;
-      const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+      let url = pageUrl(page);
+      let html;
+      try {
+        html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+      } catch (err) {
+        if (page > 1 || !isRefusedRedirectError(err)) throw err;
+        embed = true;
+        url = pageUrl(page);
+        html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+      }
       const { jobs: parsed, rows, pages } = parseListPage(html, host, company);
       if (rows > 0 && parsed.length === 0) {
         throw new Error(`concludis: ${url} has postings but none could be parsed — the listing markup changed`);

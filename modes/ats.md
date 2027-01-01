@@ -102,6 +102,13 @@ Grade: `A` >= 90, `B` >= 80, `C` >= 70, `D` >= 60, else `F`.
 
 A single `display:table` element (as used by the shipped template's certifications block) does **not** reorder content and is intentionally not flagged — only real `<table>` elements and multi-column CSS are.
 
+## Advisory warnings
+
+These content warnings appear in `issues` and carry no points. Neither changes the grade or pass/fail result.
+
+- `date-format-consistency` reports mixed formats across two or more date ranges. Prefer one format such as `Jan 2020 – Mar 2023`. Year-only ranges are fine when used consistently.
+- `contact-glyphs` flags common contact icons such as ☎ and ✉ on lines with a phone number or email address. Use plain text so an ATS can extract the details reliably.
+
 ## Keyword coverage (opt-in, advisory)
 
 When `--keywords` or `--role` is supplied, the checker reports how many target keywords appear in the CV text and which are missing. This is **advisory only**: it never changes the 0-100 structural score, so a run without a role never produces a false failure.

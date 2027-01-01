@@ -568,12 +568,120 @@ try {
   }, { rows: REQ_ROW });
   const unknownReqRows = dataRows(unknownReq.tracker);
   if (unknownReqRows.length === 1 && /3\.9\/5/.test(unknownReqRows[0]) && /JR-10423/.test(unknownReqRows[0])) {
-    pass('a missing req ID remains unknown and does not block an entry-number match');
+    pass('a req ID missing from the addition remains unknown and does not block an entry-number match');
   } else {
     fail(`missing req ID changed entry-number matching: ${unknownReqRows.join(' // ')}`);
   }
 } catch (e) {
   fail(`merge-tracker #4538 tests crashed: ${e.message}`);
+}
+
+// ── The entry-number tier runs the fuzzy tier's whole test ──────────────────
+// A number shared with an existing row at the same company was enough, with a
+// fuzzy title, to update that row, even where the fuzzy tier keeps the
+// addition apart: an addition whose req number the row cannot confirm, and a
+// `?` row reached through a different agency. Under any other number the same
+// addition was a new row; under the row's number it took over an Applied row's
+// report, score and date.
+console.log('\nmerge-tracker.mjs — entry-number match applies the fuzzy tier guards');
+try {
+  const NO_REQ_ROW =
+    '| 5 | 2026-01-01 | Acme | Administrative Assistant | 3.5/5 | Applied | ✅ | ' +
+    '[1](reports/001-acme-2026-01-01.md) | first posting, applied 2026-01-02 |\n';
+  const oneSidedReq = runMergeDetailed({
+    '002-acme.tsv': '5\t2026-01-15\tAcme\tAdministrative Assistant\tEvaluated\t3.9/5\t✅\t[2](reports/002-acme-2026-01-15.md)\treq JR-10424, second posting\n',
+  }, { rows: NO_REQ_ROW });
+  const reqRows = dataRows(oneSidedReq.tracker);
+  const kept = reqRows.find((row) => /001-acme-2026-01-01/.test(row)) || '';
+  const added = reqRows.find((row) => /002-acme-2026-01-15/.test(row)) || '';
+  if (reqRows.length === 2 && /Applied/.test(kept) && /3\.5\/5/.test(kept) && !/JR-10424/.test(kept)
+      && /JR-10424/.test(added) && /3\.9\/5/.test(added)) {
+    pass('an addition with a req number the row lacks does not take over the row by entry number');
+  } else {
+    fail(`one-sided req number merged by entry number: ${reqRows.join(' // ')}`);
+  }
+
+  const VIA_HEADER = '# Applications Tracker\n\n'
+    + '| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |\n'
+    + '|---|------|---------|-----|------|-------|--------|-----|--------|-------|\n';
+  const VIA_ROW =
+    '| 5 | 2026-01-01 | ? | Robert Half | Program Manager | 4.4/5 | Applied | ✅ | ' +
+    '[1](reports/001-conf-2026-01-01.md) | fintech client, applied 2026-01-02 |\n';
+  const VIA_TSV_HEAD = 'num\tdate\tcompany\tvia\trole\tstatus\tscore\tpdf\treport\tnotes\n';
+  const otherAgency = runMergeDetailed({
+    '002-conf.tsv': VIA_TSV_HEAD + '5\t2026-01-15\t?\tHays\tProgram Manager\tEvaluated\t2.5/5\t❌\t[2](reports/002-conf-2026-01-15.md)\thealthcare client\n',
+  }, { header: VIA_HEADER, rows: VIA_ROW });
+  const viaRows = dataRows(otherAgency.tracker);
+  const robertHalf = viaRows.find((row) => /Robert Half/.test(row)) || '';
+  const hays = viaRows.find((row) => /Hays/.test(row)) || '';
+  if (viaRows.length === 2 && /Applied/.test(robertHalf) && /001-conf-2026-01-01/.test(robertHalf)
+      && /4\.4\/5/.test(robertHalf) && /002-conf-2026-01-15/.test(hays)) {
+    pass('a `?` row via another agency does not take over the row by entry number');
+  } else {
+    fail(`cross-agency addition merged by entry number: ${viaRows.join(' // ')}`);
+  }
+
+  const sameAgency = runMergeDetailed({
+    '002-conf.tsv': VIA_TSV_HEAD + '5\t2026-01-15\t?\tRobert Half\tProgram Manager\tEvaluated\t4.1/5\t✅\t[2](reports/002-conf-2026-01-15.md)\tre-scored\n',
+  }, { header: VIA_HEADER, rows: VIA_ROW });
+  const sameRows = dataRows(sameAgency.tracker);
+  if (sameRows.length === 1 && /Robert Half/.test(sameRows[0]) && /4\.1\/5/.test(sameRows[0])) {
+    pass('a re-evaluation through the same agency still matches by entry number');
+  } else {
+    fail(`same-agency re-evaluation did not merge by entry number: ${sameRows.join(' // ')}`);
+  }
+
+  // #3410: on a tracker with a Via column, two blank Vias are no evidence of one
+  // channel, so a `?` addition with no Via stays apart, as in the fuzzy tier.
+  const BLANK_VIA_ROW =
+    '| 5 | 2026-01-01 | ? |  | Program Manager | 4.0/5 | Evaluated | ✅ | ' +
+    '[1](reports/001-conf-2026-01-01.md) | fintech client |\n';
+  const blankVias = runMergeDetailed({
+    '002-conf.tsv': VIA_TSV_HEAD + '5\t2026-01-15\t?\t\tProgram Manager\tEvaluated\t3.0/5\t❌\t[2](reports/002-conf-2026-01-15.md)\thealthcare client\n',
+  }, { header: VIA_HEADER, rows: BLANK_VIA_ROW });
+  const blankRows = dataRows(blankVias.tracker);
+  if (blankRows.length === 2 && blankRows.some((row) => /001-conf-2026-01-01/.test(row) && /4\.0\/5/.test(row))) {
+    pass('two `?` rows with blank Vias do not match by entry number (#3410)');
+  } else {
+    fail(`blank-Via addition merged by entry number: ${blankRows.join(' // ')}`);
+  }
+
+  // A tracker without a Via column has nothing to compare, so a `?` re-evaluation
+  // still matches by entry number there.
+  const LEGACY_ROW =
+    '| 5 | 2026-01-01 | ? | Program Manager | 4.0/5 | Evaluated | ✅ | ' +
+    '[1](reports/001-conf-2026-01-01.md) | fintech client |\n';
+  const legacy = runMergeDetailed({
+    '002-conf.tsv': '5\t2026-01-15\t?\tProgram Manager\tEvaluated\t4.2/5\t✅\t[2](reports/002-conf-2026-01-15.md)\tre-scored\n',
+  }, { rows: LEGACY_ROW });
+  const legacyRows = dataRows(legacy.tracker);
+  if (legacyRows.length === 1 && /4\.2\/5/.test(legacyRows[0])) {
+    pass('a `?` re-evaluation on a tracker without a Via column still matches by entry number');
+  } else {
+    fail(`legacy-layout re-evaluation did not merge by entry number: ${legacyRows.join(' // ')}`);
+  }
+
+  // The number no longer picks the wrong row: a re-evaluation of the posting
+  // whose row records req JR-77 updates that row, not the unkeyed row that
+  // happens to carry the TSV's number.
+  const TWO_ROWS =
+    '| 5 | 2026-01-01 | Acme | Product Manager | 3.5/5 | Evaluated | ✅ | ' +
+    '[1](reports/001-acme-2026-01-01.md) | first posting |\n' +
+    '| 9 | 2026-01-05 | Acme | Product Manager | 3.8/5 | Evaluated | ✅ | ' +
+    '[3](reports/003-acme-2026-01-05.md) | req JR-77 |\n';
+  const rightRow = runMergeDetailed({
+    '004-acme.tsv': '5\t2026-01-15\tAcme\tProduct Manager\tEvaluated\t4.3/5\t✅\t[4](reports/004-acme-2026-01-15.md)\treq JR-77, re-scored\n',
+  }, { rows: TWO_ROWS });
+  const rightRows = dataRows(rightRow.tracker);
+  const row5 = rightRows.find((row) => /^\|\s*5\s*\|/.test(row)) || '';
+  const row9 = rightRows.find((row) => /^\|\s*9\s*\|/.test(row)) || '';
+  if (rightRows.length === 2 && /3\.5\/5/.test(row5) && /001-acme/.test(row5) && /4\.3\/5/.test(row9)) {
+    pass('a req re-evaluation updates the row with that req, not the row with its number');
+  } else {
+    fail(`req re-evaluation claimed the wrong row: ${rightRows.join(' // ')}`);
+  }
+} catch (e) {
+  fail(`merge-tracker entry-number guard tests crashed: ${e.message}`);
 }
 
 // ── #2394: a tracker with no separator row dropped everything, silently ─────

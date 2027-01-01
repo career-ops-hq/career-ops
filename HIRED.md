@@ -15,6 +15,30 @@ nothing leaves your machine until you press Submit yourself).
 
 <!-- ENTRIES -->
 
+<!-- hire n=30 level=count role="SRE" weeks=2 link="https://github.com/career-ops-hq/career-ops/issues/10098" -->
+**Hire #30** — counted, story kept private by choice.
+
+<!-- hire n=29 level=handle handle=trayharrington role="Web Developer" sector="Healthcare / aesthetics (in-house web te" geo="Omaha, NE (on-site)" weeks=12 link="https://github.com/career-ops-hq/career-ops/issues/9973" -->
+### Hire #29
+
+> Landed a Web Developer role through a warm referral from a former coworker, about five weeks from application to offer. career-ops kept my pipeline organized, prepped me for every
+
+<a href="https://github.com/trayharrington"><img src="https://github.com/trayharrington.png?size=64" width="28" height="28" align="top" alt="@trayharrington"> **@trayharrington**</a> · Web Developer · Omaha, NE (on-site) · 12 weeks · [story →](https://github.com/career-ops-hq/career-ops/issues/9973)
+
+<!-- hire n=28 level=role role="Analista de Tecnologia Junior (Engenharia de Software)" link="https://github.com/career-ops-hq/career-ops/issues/9755" -->
+### Hire #28
+
+> Consegui uma vaga de Analista de Tecnologia Junior em Fortaleza-CE, Brasil. O career-ops me ajudou a avaliar a vaga e, principalmente, a me preparar para cada etapa, com simulações
+
+**Analista de Tecnologia Junior (Engenharia de Software)** ·  · [story →](https://github.com/career-ops-hq/career-ops/issues/9755)
+
+<!-- hire n=27 level=role role="Senior Backend Developer - AI Customer Service / Desenvolvedor(a) Backend Sênior" weeks=13 link="https://github.com/career-ops-hq/career-ops/issues/9424" -->
+### Hire #27
+
+> My search took about 13 weeks on career-ops, from the first job in my tracker to being hired for a senior backend role working with AI, 100% remote. For this one I generated a tail
+
+**Senior Backend Developer - AI Customer Service / Desenvolvedor(a) Backend Sênior** · 13 weeks · [story →](https://github.com/career-ops-hq/career-ops/issues/9424)
+
 <!-- hire n=26 level=role role="Mern stack Developer" sector="Startups remote" geo="India remote" weeks=1 link="https://github.com/career-ops-hq/career-ops/issues/7470" -->
 ### Hire #26
 

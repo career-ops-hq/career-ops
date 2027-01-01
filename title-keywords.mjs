@@ -11,6 +11,8 @@
 // exists because web/ carries a copy of the keyword logic and the copy was
 // wrong. A second copy of THIS logic would repeat that, so there is one.
 
+import { foldNonDecomposingLatin } from './lib/ascii-fold.mjs';
+
 // Opt-in whole-word matching for a keyword too long to get it automatically.
 // Chosen over widening the 2-3 char rule to every single-word keyword, because
 // the right-hand boundary is exactly what a NEGATIVE usually wants to keep:
@@ -118,10 +120,13 @@ function compilePrefixedKeyword(kw) {
 // them ("Producción"); with toLowerCase() alone they never match, and every
 // such posting is silently counted as filtered_title. BOTH sides are folded,
 // so the comparison stays symmetric.
-// Not lib/ascii-fold.mjs: that one deletes everything outside [a-z0-9]
-// (spaces, ".NET", "L&D"), and here those characters are part of the keyword.
+// Not asciiFold(): that one deletes everything outside [a-z0-9] (".NET",
+// "L&D"), and here those characters are part of the keyword. Its table of
+// letters that have no combining mark to strip is shared, though: "YAZILIM"
+// lowercases to "yazilim" while "Yazılım" keeps its dotless ı, so without the
+// table one Turkish word is two keywords. Expects lowercased text.
 export function foldAccents(s) {
-  return String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return foldNonDecomposingLatin(String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
 }
 
 // Lowercase, fold accents and collapse whitespace runs. Boards ship titles

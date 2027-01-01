@@ -118,6 +118,11 @@ func TestLookupTracksScrambledTrackerNumbers(t *testing.T) {
 	if _, ok := manifest.Lookup(model.CareerApplication{Number: 42, ReportNumber: "041"}); ok {
 		t.Fatal("expected lookup miss for unknown numbers")
 	}
+	// A row with a report link is looked up by that report only: report 041
+	// has no CV, and the row's tracker # is not tried in its place.
+	if entry, ok := manifest.Lookup(model.CareerApplication{Number: 19, ReportNumber: "041"}); ok {
+		t.Fatalf("row #19 on report 041 was given the CV indexed under 19: %+v", entry)
+	}
 }
 
 func TestResolvePDFsManifestMatchWithMismatchedNumberAndPaddedKey(t *testing.T) {

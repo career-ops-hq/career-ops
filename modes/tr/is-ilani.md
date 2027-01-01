@@ -85,7 +85,7 @@ Kuralların tamamı (bantlar, kanıt kademeleri, kapı, puan tarafsızlığı) `
 
 1. **İlanda belirtilen seviye** ile **adayın bu arketip için doğal seviyesi** karşılaştırması
 2. **"Kıdemliyi dürüstçe sat" planı:** Arketipe göre uyarlanmış somut ifadeler, öne çıkarılacak başarılar, özgün geçmiş deneyimi nasıl avantaja çevireceğin
-3. **"Seviye düşürülürsem" planı:** Teklif adil ise kabul et, 6. ay incelemesi müzakere et, terfi kriterlerini netleştir
+3. **"Seviye düşürülürsem" planı:** Teklif adil ise kabul et, 6. ay incelemesini müzakere et, terfi kriterlerini netleştir
 
 ## Blok D — Maaş ve Piyasa
 
@@ -97,7 +97,7 @@ Araştırma bütçesi içinde WebSearch ile araştır:
 Ardından `modes/oferta.md` → Blok D'yi uygula: şirket türünü sınıflandır, maaş verisinin güvenilirlik kademesini belirt, ilanda bir maaş rakamı varsa İK'ya sorulacak 3-6 doğrulama sorusu yaz. Tablo olarak sun: veriler + kaynaklar. Tablonun ilk satırı her zaman ilandaki rakamdır, kelimesi kelimesine (`| Advertised (JD) | {rakam ya da "not stated"} | JD |`); aynı değer Machine Summary'deki `advertised_comp` alanına gider. Veri bulunamazsa uydurmak yerine açıkça belirt.
 
 **Türkiye'ye özgü kontrol listesi:**
-- İlan net mi brüt mu belirtiyor?
+- İlan net mi brüt mü belirtiyor?
 - Yemek kartı, özel sağlık sigortası, servis var mı?
 - Yıllık TÜFE bazlı zam garantisi sunuluyor mu?
 - Prim/bonus yapısı nedir?
@@ -217,7 +217,7 @@ Blok G'den hemen sonra, `## Risk Summary` bloğundan önce bir `## Karar (lead)`
 
 **Türetilmiş, asla özgün.** `## Machine Summary` içindeki `final_decision` tek doğruluk kaynağıdır. Bu blok aynı kararı tek bir insan cümlesiyle yeniden ifade eder ve başka bir karar ortaya atmaz. Cümle ile alan çelişirse alan doğrudur, kusur cümledir. Kalın yazılan karar o alanın değerindir: Apply, Consider, Research first veya Skip.
 
-**`(lead)` işareti işlevseldir, ve bilinçli olarak dilden bağımsızdır.** Web rapor görünümü, işareti taşıyan bloğu sayfanın giriş vurgusuna yükseltir ve onu başlık sözcüğüne ya da blok harfine göre değil işarete göre tanır. Bu yüzden her çeviri kendi adını ve aynı parantezi korur: `## Karar (lead)`, `## Verdict (lead)`. `(lead)` asla çevrilmez, bu bloğa asla harf verilmez. A–H dizisinin dışındadır.
+**`(lead)` işareti işlevseldir ve bilinçli olarak dilden bağımsızdır.** Web rapor görünümü, işareti taşıyan bloğu sayfanın giriş vurgusuna yükseltir ve onu başlık sözcüğüne ya da blok harfine göre değil işarete göre tanır. Bu yüzden her çeviri kendi adını ve aynı parantezi korur: `## Karar (lead)`, `## Verdict (lead)`. `(lead)` asla çevrilmez, bu bloğa asla harf verilmez. A–H dizisinin dışındadır.
 
 **Yeni yargı yok.** Bu blok yazıldığında tüm girdiler zaten toplanmıştır. Kararı ve raporun daha önce ortaya koyduğu tek bir gerekçeyi yazın. Yeniden puanlamayın, yeni kanıt eklemeyin.
 
@@ -226,7 +226,7 @@ Blok biçimi:
 ```markdown
 ## Karar (lead)
 
-**Apply.** Rolün temel ekseninde güçlü eşleşme, sert engel yok, ve Blok G High Confidence döndürdü.
+**Apply.** Rolün temel ekseninde güçlü eşleşme, sert engel yok ve Blok G High Confidence döndürdü.
 ```
 
 ---

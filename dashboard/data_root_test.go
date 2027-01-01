@@ -140,3 +140,83 @@ func TestDefaultDataRootWithoutHomeOutsidePlugins(t *testing.T) {
 		t.Fatalf("defaultDataRoot() = %q, want the checkout %q", got, root)
 	}
 }
+
+// An environment variable or marker that names a folder inside a plugin
+// install copy is refused, as path-resolver.mjs's UnsafeDataRootError does:
+// the next plugin update deletes that folder.
+func checkoutWithPluginCopy(t *testing.T) (home, checkout, copyDir string) {
+	t.Helper()
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, name := range []string{"CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR"} {
+		t.Setenv(name, "")
+	}
+	checkout = filepath.Join(home, "checkout")
+	copyDir = filepath.Join(home, ".claude", "plugins", "cache", "career-ops", "1.0.0")
+	for _, dir := range []string{checkout, copyDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "path-resolver.mjs"), []byte("// marker\n"), 0o644); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+	chdirForTest(t, checkout)
+	return home, checkout, copyDir
+}
+
+func wantUnsafeDataRootError(t *testing.T, source, root, home string) {
+	t.Helper()
+	got, err := defaultDataRoot()
+	if err == nil {
+		t.Fatalf("defaultDataRoot() = %q, want an error refusing %s", got, root)
+	}
+	for _, want := range []string{source + " points inside a Claude Code plugin install", root, "outside ~/.claude/plugins", filepath.Join(home, "career-ops-data")} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q does not contain %q", err, want)
+		}
+	}
+}
+
+func TestDefaultDataRootRefusesEnvInsidePluginInstallCopy(t *testing.T) {
+	for _, name := range []string{"CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR"} {
+		t.Run(name, func(t *testing.T) {
+			home, _, copyDir := checkoutWithPluginCopy(t)
+			target := filepath.Join(copyDir, "data")
+			t.Setenv(name, target)
+			wantUnsafeDataRootError(t, name, target, home)
+		})
+	}
+}
+
+func TestDefaultDataRootRefusesMarkerInsidePluginInstallCopy(t *testing.T) {
+	home, checkout, copyDir := checkoutWithPluginCopy(t)
+	if err := os.WriteFile(filepath.Join(checkout, ".career-ops-data"), []byte(copyDir+"\n"), 0o644); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+	wantUnsafeDataRootError(t, "The .career-ops-data marker", copyDir, home)
+}
+
+// A folder not created yet is judged by its nearest existing ancestor, so a
+// symlink into the copy cannot hide a new subfolder of it (#7026).
+func TestDefaultDataRootRefusesNewFolderBehindSymlinkToPluginInstallCopy(t *testing.T) {
+	home, _, copyDir := checkoutWithPluginCopy(t)
+	link := filepath.Join(home, "link-to-copy")
+	if err := os.Symlink(copyDir, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	target := filepath.Join(link, "new-data")
+	t.Setenv("CAREER_OPS_DATA_DIR", target)
+	wantUnsafeDataRootError(t, "CAREER_OPS_DATA_DIR", target, home)
+}
+
+func TestDefaultDataRootAcceptsEnvBesidePluginsRoot(t *testing.T) {
+	home, _, _ := checkoutWithPluginCopy(t)
+	// plugins/data is not an install copy, so it may hold the data.
+	target := filepath.Join(home, ".claude", "plugins", "data", "career-ops")
+	t.Setenv("CAREER_OPS_DATA_DIR", target)
+	if got := mustDefaultDataRoot(t); got != target {
+		t.Fatalf("mustDefaultDataRoot(t) = %q, want %q", got, target)
+	}
+}

@@ -538,6 +538,23 @@ try {
     else fail(`self-closing channel: ${closedOut.length} jobs, ${s} requests, truncated=${JSON.stringify(closedOut.truncated)}`);
   }
 
+  {
+    // remoteStatus → workplaceType (#10482). `none` may only mean the employer
+    // left the field unset, so it states no type.
+    const item = (id, status) => `<item><title>Role ${id}</title><link>https://acme.teamtailor.com/jobs/${id}</link>`
+      + `${status === null ? '' : `<remoteStatus>${status}</remoteStatus>`}</item>`;
+    const cases = [['hybrid', 'hybrid'], ['onsite', 'onsite'], ['fully', 'remote'], ['Hybrid', 'hybrid'],
+      ['none', undefined], ['temporary', undefined], ['constructor', undefined], ['', undefined], [null, undefined]];
+    const jobs = parseTeamtailorFeed(`<rss><channel>${cases.map(([status], i) => item(i, status)).join('')}</channel></rss>`, 'Acme');
+    cases.forEach(([status, expected], i) => {
+      const got = jobs[i]?.workplaceType;
+      const ok = jobs.length === cases.length && got === expected && (expected !== undefined || !('workplaceType' in jobs[i]));
+      const label = `parseTeamtailorFeed maps remoteStatus ${JSON.stringify(status)} to workplaceType ${expected ?? '(unset)'}`;
+      if (ok) pass(label);
+      else fail(`${label}: got ${JSON.stringify(got)}`);
+    });
+  }
+
 } catch (e) {
   fail(`teamtailor provider tests crashed: ${e.message}`);
 }

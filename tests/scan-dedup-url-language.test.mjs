@@ -22,6 +22,7 @@ import {
   languageFormsFromUrl,
   normalizeUrlForDedup,
   recordUrlVariant,
+  seenJobKey,
   variantTitleKey,
 } from '../scan.mjs';
 import { SCAN_HISTORY_COLUMNS } from '../lib/scan-history-columns.mjs';
@@ -52,6 +53,24 @@ check('no language param → none', languageFormsFromUrl(URL_BARE), []);
 check('non-string / malformed → none', [languageFormsFromUrl(null), languageFormsFromUrl('not a url')], [[], []]);
 check('all three versions share one URL key',
   [normalizeUrlForDedup(URL_BARE), normalizeUrlForDedup(URL_EN)], [KEY, KEY]);
+
+// A single-page careers site keeps its route in the hash, so the language of a
+// hash-route posting sits inside the fragment. The versions share one posting
+// key, so the language has to read back from the fragment or the second one is
+// dropped as a duplicate (#9850 review).
+check('a language in a hash route reads back, as in the query',
+  [languageFormsFromUrl('https://jobs.example.com/careers#/jobs/123?lang=de'),
+    languageFormsFromUrl('https://jobs.example.com/careers#!/job/123?Locale=en_GB'),
+    languageFormsFromUrl('https://jobs.example.com/careers?lang=fr#/jobs/123?lang=de')],
+  [['de'], ['en'], ['fr']]);
+check('a language in a fragment that is not a posting route → none',
+  languageFormsFromUrl('https://jobs.example.com/careers#section?lang=de'), []);
+check('the other language of a hash-route posting is unseen',
+  isUnseenLanguageVersion(
+    [{ languages: ['en'], title: variantTitleKey('Engineer') }],
+    { languages: languageFormsFromUrl('https://jobs.example.com/careers#/jobs/123?lang=de'), title: 'Ingenieur' },
+    [{ languages: ['de'], title: 'Ingenieur' }],
+  ), true);
 
 // ── isUnseenLanguageVersion ─────────────────────────────────────────
 const siblings = [
@@ -136,7 +155,8 @@ check('unknown-language row and no versions to resolve it against stays a duplic
   const applicationsText = '| 1 | 2026-09-01 | Acme | Role | 4.0/5 | Applied | ❌ | — | https://acme.jobs.personio.de/job/10?language=fr |';
   const { seen, variants } = collectSeenUrls({ scanHistoryText, pipelineText, applicationsText },
     { recheckAfterDays: 365, today: '2026-10-05' });
-  const at = (url) => variants.get(normalizeUrlForDedup(url));
+  // Keyed the way collectSeenUrls and the scan loop key them.
+  const at = (url) => variants.get(seenJobKey(url));
 
   check('scan-history row without a language cell: unknown language, its title',
     at(URL_BARE)?.[0], { languages: [], title: variantTitleKey(TITLE_DE) });
@@ -149,7 +169,7 @@ check('unknown-language row and no versions to resolve it against stays a duplic
   check('applications.md URL: language from the param, no title',
     at('https://acme.jobs.personio.de/job/10'), [{ languages: ['fr'], title: '' }]);
   check('row released by the age policy records no version',
-    [seen.has(normalizeUrlForDedup('https://acme.jobs.personio.de/job/9')), at('https://acme.jobs.personio.de/job/9')],
+    [seen.has(seenJobKey('https://acme.jobs.personio.de/job/9')), at('https://acme.jobs.personio.de/job/9')],
     [false, undefined]);
 
   // End to end over the seeded rows: the scan's German and English versions.

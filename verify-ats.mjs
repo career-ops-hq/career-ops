@@ -747,19 +747,21 @@ function* scanMarkup(html) {
 }
 
 /**
- * The markup with every tag replaced by a space.
+ * Decode text fragments once, keeping only rendered block boundaries as newlines.
  * @param {string} html
  * @returns {string}
  */
-function replaceTagsWithSpace(html) {
+function visibleTextWithBreaks(html) {
   const out = [];
   let cursor = 0;
+  const fragment = end => decodeEntities(html.slice(cursor, end)).replace(/[\r\n]/g, ' ');
   for (const ev of scanMarkup(html)) {
     if (ev.kind === 'comment') continue;
-    out.push(html.slice(cursor, ev.start), ' ');
+    const boundary = /^(?:br|p|div|li|h[1-6]|section|header|footer|tr|address)$/.test(ev.name);
+    out.push(fragment(ev.start), boundary ? '\n' : ' ');
     cursor = ev.end;
   }
-  out.push(html.slice(cursor));
+  out.push(fragment(html.length));
   return out.join('');
 }
 
@@ -774,7 +776,7 @@ function extractVisibleText(html) {
   // decodeEntities is one pass, so "&amp;lt;" stays the text "&lt;". All of them
   // matter here: build-cv-html writes every apostrophe as &#39;, so a keyword
   // like "Master's degree" read as missing from a CV that says it.
-  return collapse(decodeEntities(replaceTagsWithSpace(stripNonContentRegions(html))));
+  return collapse(visibleTextWithBreaks(stripNonContentRegions(html)));
 }
 
 /**
@@ -807,6 +809,44 @@ function hasPhoneNumber(text) {
     if ((candidate.match(/\d/g) || []).length >= PHONE_MIN_DIGITS) return true;
   }
   return false;
+}
+
+// Updates can preserve an older ats-payload.mjs independently. Keep the stricter
+// free-text grammar local and check shared date forms against countDateRanges in tests.
+const OPEN_END = 'present|current|now|ongoing|date';
+const DATE_SEPARATOR = '\\s*(?:[-–—]{1,2}|\\bto\\b|\\buntil\\b|\\bthrough\\b)\\s*';
+const CV_MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?'
+  + '|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const CV_DATE = '(?:' + CV_MONTH + "\\.? *(?:, *)?(?:\\d{4}|['’]\\d{2})"
+  + '|(?:0?[1-9]|1[0-2]) *[/.] *\\d{4}'
+  + '|\\d{4}(?:-(?:0[1-9]|1[0-2]))?)';
+const CV_DATE_RANGE_RE = new RegExp(
+  // A country calling code can precede a subscriber number shaped like two years.
+  '(?<!\\+\\d{1,3} )(?<![\\w./-])(' + CV_DATE + ')' + DATE_SEPARATOR
+    + '(' + CV_DATE + '|' + OPEN_END + ')(?!\\w|[./-]\\d)', 'gi',
+);
+
+function dateRangeFormats(text) {
+  const formats = new Set();
+  let count = 0;
+  for (const [, start, end] of text.matchAll(CV_DATE_RANGE_RE)) {
+    count++;
+    for (const point of [start, end]) {
+      if (!/\d/.test(point)) continue; // Open end, such as Present.
+      if (/^[a-z]/i.test(point)) formats.add(/['’]/.test(point) ? "Mon 'YY" : 'Mon YYYY');
+      else if (point.includes('-')) formats.add('YYYY-MM');
+      else if (/[/.]/.test(point)) formats.add('MM/YYYY');
+      else formats.add('YYYY');
+    }
+  }
+  return count >= 2 ? [...formats] : [];
+}
+
+function hasContactGlyph(line) {
+  // Limit this to pictograms. Script characters and Unicode punctuation are valid CV text.
+  if (!/[☎☏📞📱📲✆✉📧📨📩📬📍🌐🔗]/u.test(line)) return false;
+  // A numeric date range beside a location pin can look like a phone number.
+  return EMAIL_RE.test(line) || hasPhoneNumber(collapse(line).replace(CV_DATE_RANGE_RE, ' '));
 }
 
 /**
@@ -1335,6 +1375,8 @@ const CHECK_SCOPE = {
   'email-in-header-footer': 'content',
   'email-missing': 'content',
   'phone-missing': 'content',
+  'contact-glyphs': 'content',
+  'date-format-consistency': 'content',
   'layout-tables': 'structural',
   'multi-column': 'structural',
   'absolute-positioning': 'structural',
@@ -1354,7 +1396,8 @@ const CHECK_SCOPE = {
 function auditAts(html, opts = {}) {
   const htmlNoCS = stripCommentScriptRegions(html);
   const contentHtml = stripNonContentRegions(htmlNoCS);
-  const text = extractVisibleText(htmlNoCS);
+  const visibleLines = visibleTextWithBreaks(contentHtml);
+  const text = collapse(visibleLines);
   const css = extractStyleText(htmlNoCS);
   // Stylesheet bodies are CSS, not markup: a `style="…"` inside a CSS comment is not a rendered span.
   const inlineStyles = extractInlineStyles(stripStyleBodies(htmlNoCS));
@@ -1533,6 +1576,15 @@ function auditAts(html, opts = {}) {
     score += WEIGHTS.hidden;
   } else {
     add('hidden-text', 'warning', `Possible hidden text / keyword stuffing (${hiddenSignals.join(', ')}). Hidden keywords are penalised by modern ATS and by recruiters who read the extracted text.`);
+  }
+
+  const formats = dateRangeFormats(text.replace(/&(?:ndash|mdash);/gi, '–'));
+  if (formats.length > 1) {
+    add('date-format-consistency', 'warning',
+      `Date ranges mix ${formats.join(', ')}. Use one format throughout, preferably Mon YYYY (Jan 2020 – Mar 2023).`);
+  }
+  if (visibleLines.split(/[\r\n]+/).some(hasContactGlyph)) {
+    add('contact-glyphs', 'warning', 'Decorative contact icons may disappear during ATS extraction. Use plain text for contact details.');
   }
 
   // Optional, advisory keyword coverage — never folded into the structural score.

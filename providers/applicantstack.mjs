@@ -16,9 +16,9 @@
 // delay is honoured as the inter-page delay (`INTER_PAGE_DELAY_MS`). No detail
 // pages are fetched.
 
+import { cellText } from './_cell-text.mjs';
 import { departmentTeamFields } from './_department-team.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { HTML_TAG_RE } from './_html-to-text.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
@@ -54,9 +54,6 @@ function resolveHost(entry) {
   }
   return null;
 }
-
-/** @param {string} html */
-const cellText = (html) => decodeEntities(html.replace(HTML_TAG_RE, ' ')).replace(/\s+/g, ' ').trim();
 
 /**
  * Parse one openings page. Exported for unit tests.

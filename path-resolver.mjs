@@ -1,6 +1,6 @@
 import { resolve, dirname, join, basename, parse, sep, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, readFileSync, realpathSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -207,6 +207,42 @@ export function getProfilePath(rootDir) {
 }
 
 /**
+ * realpathSync() for the tracker, with a `..` in a link's text followed on disk.
+ *
+ * In `bridge/../data/applications.md` the `..` is the parent of the folder that
+ * `bridge` links to. realpathSync() drops `bridge/..` as text first, so it names
+ * another file than the one that gets opened. realpathSync.native() doesn't, but
+ * on macOS it also writes names in their stored case. The lock name is a hash of
+ * this path, and the Go dashboard's EvalSymlinks keeps names as written. This
+ * follows the links the way EvalSymlinks does, so both get the same path.
+ *
+ * Windows drops `..` as text itself when it opens a link, so realpathSync() is
+ * right there.
+ *
+ * @param {string} path - An absolute path without `..`.
+ * @returns {string}
+ * @throws When the file is not there, or a link leads nowhere.
+ */
+function realTrackerPath(path) {
+  if (process.platform === 'win32') return realpathSync(path);
+  let real = sep;
+  const names = path.split(sep);
+  while (names.length) {
+    // `real` has no links left in it, so join() may resolve a `..` as text.
+    const next = join(real, names.shift());
+    if (!lstatSync(next).isSymbolicLink()) {
+      real = next;
+      continue;
+    }
+    statSync(next); // Throws for a link that leads nowhere or in a circle.
+    const target = readlinkSync(next);
+    if (isAbsolute(target)) real = sep;
+    names.unshift(...target.split(sep));
+  }
+  return real;
+}
+
+/**
  * Canonicalize a tracker path: absolute + realpath (macOS's symlinked tmpdir
  * among others). This must be applied by EVERY resolver of the same tracker:
  * two implementations briefly coexisted, the un-canonicalized one derived
@@ -226,7 +262,7 @@ export function canonicalizeTrackerPath(path) {
   const missing = [];
   for (;;) {
     try {
-      return join(realpathSync(existing), ...missing);
+      return join(realTrackerPath(existing), ...missing);
     } catch {
       const parent = dirname(existing);
       if (parent === existing) return absolutePath;
@@ -319,25 +355,38 @@ export function rawTrackerPath(rootDir) {
 }
 
 /**
- * The default pipeline inbox, root/data/pipeline.md, whatever lane is set.
+ * The default pipeline inbox, whatever lane is set: root/data/pipeline.md,
+ * or a legacy root/pipeline.md when only that one exists.
  *
  * @param {string} rootDir The career-ops data root directory
  * @returns {string}
  */
 export function defaultPipelinePath(rootDir) {
-  return join(rootDir, 'data', 'pipeline.md');
+  const current = join(rootDir, 'data', 'pipeline.md');
+  const legacy = join(rootDir, 'pipeline.md');
+  return !existsSync(current) && existsSync(legacy) ? legacy : current;
 }
 
 /**
- * The pipeline inbox: CAREER_OPS_PIPELINE when set (a lane's own inbox, used
- * as given, so a relative value is relative to the working directory), else
- * the default inbox. lib/pipeline-md.mjs parses what this names.
+ * CAREER_OPS_PIPELINE, trimmed, or null when unset or blank. It names a lane's
+ * own inbox, which may sit outside the data root.
+ *
+ * @returns {string|null}
+ */
+export function pipelineOverride() {
+  return process.env.CAREER_OPS_PIPELINE?.trim() || null;
+}
+
+/**
+ * The pipeline inbox as an absolute path: CAREER_OPS_PIPELINE when set (a
+ * relative value is relative to the working directory), else the default
+ * inbox. lib/pipeline-md.mjs parses what this names.
  *
  * @param {string} rootDir The career-ops data root directory
  * @returns {string}
  */
 export function resolvePipelinePath(rootDir) {
-  return process.env.CAREER_OPS_PIPELINE?.trim() || defaultPipelinePath(rootDir);
+  return resolve(pipelineOverride() ?? defaultPipelinePath(rootDir));
 }
 
 /**

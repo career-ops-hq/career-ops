@@ -25,6 +25,10 @@
 // The unreadable file is a DIRECTORY in its place: readFileSync answers EISDIR,
 // which reproduces as a non-root user on every platform the suite runs on,
 // unlike chmod 000. web/tests/lib/whats-new-read-failure.test.mjs does the same.
+//
+// The tests after those cover the opposite mistake: answering "already saved"
+// for a fact that is not. The last ones cover text that quotes a marker, and
+// spaces around one.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -54,7 +58,7 @@ const REAL_PROFILE = [
 
 const DRIVER = `
 const { rememberFact } = await import("@/lib/career-ops.ts");
-console.log(JSON.stringify({ result: rememberFact("a fact worth keeping") }));
+console.log(JSON.stringify({ result: rememberFact(process.argv[2]) }));
 `;
 
 const roots = [];
@@ -67,12 +71,12 @@ function makeRoot(prepare) {
 }
 
 /** rememberFact()'s answer, from a child with the alias loader registered. */
-function callRememberFact(root) {
+function callRememberFact(root, fact = "a fact worth keeping") {
   const driver = join(root, "driver.mjs");
   writeFileSync(driver, DRIVER);
   const out = execFileSync(
     process.execPath,
-    ["--experimental-strip-types", "--import", LOADER, driver],
+    ["--experimental-strip-types", "--import", LOADER, driver, fact],
     {
       cwd: WEB,
       encoding: "utf8",
@@ -121,6 +125,106 @@ test("no profile at all is still a first run, not an error", () => {
 
   const after = readFileSync(join(root, "modes", "_profile.md"), "utf8");
   assert.match(after, /a fact worth keeping/);
+});
+
+const NOTES = (...facts) => [
+  "",
+  "## Notes from the web assistant",
+  "<!-- co-web-notes:start -->",
+  ...facts.map((fact) => `- ${fact}`),
+  "<!-- co-web-notes:end -->",
+  "",
+].join("\n");
+
+/** Save `fact` over a profile holding `profile`; the answer and the file after. */
+function rememberOver(profile, fact) {
+  const root = makeRoot((dir) => writeFileSync(join(dir, "modes", "_profile.md"), profile));
+  const { result } = callRememberFact(root, fact);
+  return { result, after: readFileSync(join(root, "modes", "_profile.md"), "utf8") };
+}
+
+test("a fact that is only part of a saved note is still saved", () => {
+  // The saved note says the opposite, so "already saved" would drop a correction.
+  const { result, after } = rememberOver(REAL_PROFILE + NOTES("I do not prefer remote work"), "prefer remote work");
+  assert.equal(result, "ok");
+  assert.equal(after, REAL_PROFILE + NOTES("I do not prefer remote work", "prefer remote work"));
+});
+
+test("text the user wrote by hand does not count as a saved note", () => {
+  for (const line of ["I do not prefer remote work", "prefer remote work"]) {
+    const { result, after } = rememberOver(`${REAL_PROFILE}- ${line}\n`, "prefer remote work");
+    assert.equal(result, "ok", line);
+    assert.ok(after.startsWith(`${REAL_PROFILE}- ${line}\n`), "the user's own lines are unchanged");
+    assert.ok(after.endsWith(NOTES("prefer remote work")), "and the fact is in the notes");
+  }
+});
+
+test("the same note is not saved twice", () => {
+  // Cut at 300 characters, this fact ends in a space that an editor may strip.
+  const long = `${"x".repeat(299)} and more`;
+  const saved = REAL_PROFILE + NOTES("prefer remote work", "x".repeat(299));
+  for (const profile of [saved, saved.replaceAll("\n", "\r\n")]) {
+    for (const fact of ["prefer remote work", "  prefer   remote work ", long]) {
+      const { result, after } = rememberOver(profile, fact);
+      assert.equal(result, "deduped", fact);
+      assert.equal(after, profile, "and the file is left alone");
+    }
+  }
+});
+
+test("a stray end marker above the notes does not make every save add the note again", () => {
+  const first = rememberOver(`${REAL_PROFILE}<!-- co-web-notes:end -->\n`, "prefer remote work");
+  assert.equal(first.result, "ok");
+  const second = rememberOver(first.after, "prefer remote work");
+  assert.equal(second.result, "deduped");
+  assert.equal(second.after, first.after);
+});
+
+test("a note that quotes a marker stays whole when the next one is saved", () => {
+  for (const marker of ["<!-- co-web-notes:start -->", "<!-- co-web-notes:end -->"]) {
+    for (const quoting of [`use ${marker} here`, marker]) {
+      // Over a profile with no notes yet, so the first save makes the block.
+      let profile = REAL_PROFILE;
+      for (const fact of [quoting, "likes jam"]) {
+        const { result, after } = rememberOver(profile, fact);
+        assert.equal(result, "ok", fact);
+        profile = after;
+      }
+      assert.ok(profile.endsWith(NOTES(quoting, "likes jam")), profile);
+      const again = rememberOver(profile, quoting);
+      assert.equal(again.result, "deduped", quoting);
+      assert.equal(again.after, profile);
+    }
+  }
+});
+
+test("the user's own text that mentions the markers is not taken for the notes", () => {
+  const own = `${REAL_PROFILE}Notes go between <!-- co-web-notes:start --> and <!-- co-web-notes:end --> below.\n`;
+  const { result, after } = rememberOver(own, "prefer remote work");
+  assert.equal(result, "ok");
+  assert.ok(after.startsWith(own), "the user's own lines are unchanged");
+  assert.ok(after.endsWith(NOTES("prefer remote work")), "and the fact is in the notes");
+});
+
+test("the user's own section after a broken notes block does not count as saved notes", () => {
+  // The end marker shares its line, so the first save starts a new block below.
+  const broken = NOTES("likes jam").replace("\n<!-- co-web-notes:end -->", " <!-- co-web-notes:end -->");
+  const own = `${REAL_PROFILE}${broken}\n## Mine\n- prefer remote work\n`;
+  const first = rememberOver(own, "likes tea");
+  const second = rememberOver(first.after, "prefer remote work");
+  assert.equal(second.result, "ok");
+  assert.ok(second.after.startsWith(own), "the user's own lines are unchanged");
+  assert.ok(second.after.endsWith(NOTES("likes tea", "prefer remote work")), second.after);
+});
+
+test("a marker with spaces around it still counts", () => {
+  const spaced = (profile) => profile.replaceAll("<!-- co-web-notes", "  <!-- co-web-notes").replaceAll(" -->", " -->  ");
+  for (const lineEnd of ["\n", "\r\n"]) {
+    const profile = spaced(REAL_PROFILE + NOTES("likes jam")).replaceAll("\n", lineEnd);
+    const { result, after } = rememberOver(profile, "prefer remote work");
+    assert.equal(result, "ok");
+    assert.equal(after.replaceAll("\r\n", "\n"), spaced(REAL_PROFILE + NOTES("likes jam", "prefer remote work")));
+  }
 });
 
 process.on("exit", () => {

@@ -7,7 +7,7 @@
  * covers scenarios the self-test does NOT: a full multi-source 3-company
  * JSON-shape scenario (tracker + follow-ups + repost clusters joined
  * together), the --silence-window boundary (window-1 / window / window+1),
- * dateBasis provenance (notes / evaluation-date / status-log priority),
+ * dateBasis provenance (notes / status-log / evaluation-date priority),
  * loading real files from disk via the exported loaders, and CLI smoke
  * tests.
  *
@@ -209,7 +209,7 @@ console.log('\n--- 2. silence-window boundary ---');
 }
 
 // ============================================================================
-// 3. dateBasis provenance (notes / evaluation-date / status-log priority)
+// 3. dateBasis provenance (notes / status-log / evaluation-date priority)
 // ============================================================================
 console.log('\n--- 3. dateBasis provenance ---');
 
@@ -225,11 +225,13 @@ console.log('\n--- 3. dateBasis provenance ---');
   eq('notes present -> dateBasis notes', notesResult.facts[0].dateBasis, 'notes');
   eq('notes present -> appliedDate uses the notes date, not the column', notesResult.facts[0].appliedDate, '2026-01-01');
 
-  // Direct resolveAppliedDate() checks, including status-log's top priority.
-  const statusLogMap = new Map([[300, '2026-05-05']]);
-  eq('resolveAppliedDate: status-log outranks both notes and the column', resolveAppliedDate(rowEval, statusLogMap), { dateStr: '2026-05-05', dateBasis: 'status-log' });
+  // Direct resolveAppliedDate() checks: notes, then the status log, then the column.
+  const statusLogMap = new Map([[300, '2026-05-05'], [301, '2026-05-05']]);
+  eq('resolveAppliedDate: status-log outranks the column', resolveAppliedDate(rowEval, statusLogMap), { dateStr: '2026-05-05', dateBasis: 'status-log' });
   eq('resolveAppliedDate: falls back to evaluation-date column when nothing else applies', resolveAppliedDate(rowEval, null), { dateStr: '2026-01-01', dateBasis: 'evaluation-date' });
   eq('resolveAppliedDate: notes outrank the date column', resolveAppliedDate(rowNotes, null), { dateStr: '2026-01-01', dateBasis: 'notes' });
+
+  eq('resolveAppliedDate: notes outrank the status log', resolveAppliedDate(rowNotes, statusLogMap), { dateStr: '2026-01-01', dateBasis: 'notes' });
 
   // A truthy but unparsable status-log date must NOT take precedence — it
   // would later fail parseDate() in computeResponsiveness and silently drop a

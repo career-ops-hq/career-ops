@@ -68,6 +68,41 @@ const STREAM_ERROR = `${SSE}
 const answer = () => sse(event({ choices: [{ delta: { content: 'Partial' }, finish_reason: null }] })
   + event({ error: { message: 'model crashed' } }));`;
 
+const MULTILINE_EVENT = [
+  'data: {"choices": [',
+  'data: {"delta": {"content": "Streamed evaluation."}}]}',
+  '',
+  'data: [DONE]',
+  '',
+  '',
+];
+
+for (const [name, chunks] of [
+  ['CR-only line endings', [MULTILINE_EVENT.join('\r')]],
+  ['CRLF split across chunks', MULTILINE_EVENT.join('\r\n').split(/(?<=\r)/)],
+  ['mixed line endings', [
+    MULTILINE_EVENT[0] + '\r',
+    MULTILINE_EVENT[1] + '\r\n',
+    '\n' + MULTILINE_EVENT[3] + '\n\r',
+  ]],
+  ['an empty chunk inside each split CRLF', MULTILINE_EVENT.join('\r\n').split(/(?<=\r)/).flatMap((chunk) => [chunk, ''])],
+  ['a single CR at its end', [MULTILINE_EVENT.slice(0, -1).join('\r')]],
+]) {
+  test(`a stream with ${name} completes the evaluation`, () => {
+    const result = runEval({ preloadBody: `${SSE}
+const answer = () => sse(new ReadableStream({
+  start(controller) {
+    const encoder = new TextEncoder();
+    for (const chunk of ${JSON.stringify(chunks)}) controller.enqueue(encoder.encode(chunk));
+    controller.close();
+  },
+}));` });
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.deepEqual(result.requests, ['POST /v1/chat/completions']);
+    assert.match(result.stdout, /Streamed evaluation\./);
+  });
+}
+
 test('an HTTP error from the chat request exits 1, without calling process.exit', () => {
   const result = runEval({ preloadBody: 'const answer = () => new Response(\'model not found\', { status: 404 });' });
   assert.equal(result.status, 1, describeSpawn(result));

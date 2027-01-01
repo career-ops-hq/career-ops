@@ -47,7 +47,9 @@ test('a --weeks the ledger cannot read back exits 1 and writes nothing', () => {
     const before = readFileSync(join(root, 'HIRED.md'), 'utf8');
     const r = add(root, weeks);
     assert.equal(r.status, 1, `--weeks ${JSON.stringify(weeks)}\n${describeSpawn(r)}`);
-    assert.match(r.stderr, /--weeks must be a positive whole number of weeks/);
+    // An empty value is refused by the shared flag guard, before the ledger's
+    // own check, with its own message (lib/cli-flags.mjs).
+    assert.match(r.stderr, weeks === '' ? /--weeks requires a value/ : /--weeks must be a positive whole number of weeks/);
     assert.equal(readFileSync(join(root, 'HIRED.md'), 'utf8'), before, 'HIRED.md is unchanged');
   }
 });

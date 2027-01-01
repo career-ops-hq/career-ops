@@ -34,8 +34,8 @@ import { htmlToText } from './_html-to-text.mjs';
 // it, including for a nonsense code) and is deliberately NOT exposed here —
 // location eligibility is left entirely to the global location_filter instead.
 //
-// The feed exposes no structured company/location fields (unlike LaraJobs'
-// job: namespace), so both are parsed heuristically:
+// The feed exposes no structured company/location fields, so both are parsed
+// heuristically:
 //   - company: the title's trailing "... at {Company}" segment, split on the
 //     LAST " at " (a company literally named "...at..." would mis-split —
 //     accepted). A title with no usable " at " segment has no identifiable

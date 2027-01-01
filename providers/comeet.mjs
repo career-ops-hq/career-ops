@@ -5,13 +5,92 @@
 //
 // The positions endpoint needs BOTH a company-uid and a per-tenant token:
 //   https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>
-// Neither is derivable from a branded careers URL, so unlike greenhouse/recruitee
-// there is no slug→API shortcut: the full API URL must be supplied via the
-// `api:` field (or pasted into `careers_url`). The API host is a single fixed
-// origin, so the SSRF defence pins hostname to www.comeet.co AND requires the
-// /careers-api/ path prefix (rather than a per-tenant subdomain regex).
+// Two ways to give it:
+//   - `api:` (or `careers_url:`) set to that full careers-api URL; used as is.
+//   - `careers_url:` set to the Comeet-hosted careers page,
+//     https://www.comeet.com/jobs/<slug>/<uid> (or any posting under it). That
+//     public page assigns the tenant record, token included, to
+//     `COMPANY_DATA = {...};` for its own apply widget, so the provider reads
+//     the token there (one page request, kept in ctx.idCache) and builds the
+//     API URL itself. A branded careers page on the company's own domain is
+//     not claimed: it names no uid.
+// The API host is a single fixed origin, so the SSRF defence pins hostname to
+// www.comeet.co AND requires the /careers-api/ path prefix (rather than a
+// per-tenant subdomain regex). The careers page is fetched from the fixed
+// https://www.comeet.com origin, rebuilt from the validated slug and uid.
+
+import { cachedLookup } from './_cached-lookup.mjs';
 
 const COMEET_API_HOST = 'www.comeet.co';
+// Comeet documents its posting links on www.comeet.co/jobs/<slug>/<uid>/...; that
+// host answers a 301 to the same path on www.comeet.com. Only the /jobs/ shape
+// is read here (parseComeetCareersPage checks the path), so the careers-api
+// path on the same host is still not a page, and the page itself is always
+// fetched from the fixed .com origin rebuilt from the slug and uid.
+const COMEET_PAGE_HOSTS = new Set(['www.comeet.com', 'comeet.com', 'www.comeet.co']);
+// Company uids seen on live boards: "30.005", "D1.00C", "5A.002".
+const COMEET_UID = /^[0-9A-F]{1,8}\.[0-9A-F]{1,8}$/i;
+const COMEET_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+// Tokens seen on live boards are 26-36 uppercase hex characters; any
+// alphanumeric run is accepted, nothing that could break out of the query.
+const COMEET_TOKEN = /^[0-9A-Za-z]{8,128}$/;
+
+/**
+ * The tenant a Comeet-hosted careers page (or a posting under it) belongs to.
+ * Exported for unit tests.
+ *
+ * @param {unknown} raw
+ * @returns {{ slug: string, uid: string } | null}
+ */
+export function parseComeetCareersPage(raw) {
+  if (typeof raw !== 'string' || !raw) return null;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+  if (parsed.port && parsed.port !== '443') return null;
+  if (!COMEET_PAGE_HOSTS.has(parsed.hostname.replace(/\.$/, '').toLowerCase())) return null;
+  const [jobs, slug, uid] = parsed.pathname.split('/').filter(Boolean);
+  if (jobs !== 'jobs' || !slug || !uid) return null;
+  if (!COMEET_SLUG.test(slug) || !COMEET_UID.test(uid)) return null;
+  return { slug, uid };
+}
+
+/** @param {{ slug: string, uid: string }} tenant */
+function careersPageUrl({ slug, uid }) {
+  return `https://www.comeet.com/jobs/${slug}/${uid}`;
+}
+
+/**
+ * Read the careers-api token for `uid` from a Comeet careers page. Throws,
+ * without the token in the message, when the page has no record for that
+ * tenant. Exported for unit tests.
+ *
+ * @param {string} html
+ * @param {string} uid
+ * @returns {string}
+ */
+export function extractComeetToken(html, uid) {
+  const match = String(html ?? '').match(/^\s*COMPANY_DATA\s*=\s*(\{.*\})\s*;?\s*$/m);
+  if (!match) throw new Error(`comeet: careers page for ${uid} has no COMPANY_DATA record`);
+  let record;
+  try {
+    record = JSON.parse(match[1]);
+  } catch {
+    throw new Error(`comeet: careers page for ${uid} has a COMPANY_DATA record that is not JSON`);
+  }
+  if (!record || typeof record !== 'object' || String(record.company_uid ?? '').toUpperCase() !== uid.toUpperCase()) {
+    throw new Error(`comeet: careers page for ${uid} describes another company (company_uid ${JSON.stringify(record?.company_uid ?? null)})`);
+  }
+  const token = record.token;
+  if (typeof token !== 'string' || !COMEET_TOKEN.test(token)) {
+    throw new Error(`comeet: careers page for ${uid} carries no usable careers-api token`);
+  }
+  return token;
+}
 
 /** @param {unknown} raw */
 function isComeetApiUrl(raw) {
@@ -70,11 +149,46 @@ function redactToken(url) {
 function resolveApiUrl(entry) {
   if (!entry || typeof entry !== 'object') return null;
   if (isComeetApiUrl(entry.api)) return assertComeetUrl(entry.api);
-  // Fall back to careers_url only when it already IS the full careers-api URL
-  // (the branded www.comeet.com/jobs/... page carries no token, so it can't be
-  // turned into an API call).
+  // careers_url may also be the full careers-api URL itself.
   if (isComeetApiUrl(entry.careers_url)) return assertComeetUrl(entry.careers_url);
   return null;
+}
+
+/**
+ * The careers-api URL for a careers-page entry: the token comes from the page,
+ * or from ctx.idCache (keyed by slug/uid) when it was read there in the last 30 days.
+ *
+ * @param {{ slug: string, uid: string }} tenant
+ * @param {any} ctx
+ */
+async function resolveApiUrlFromPage(tenant, ctx) {
+  const pageUrl = careersPageUrl(tenant);
+  const token = await cachedLookup(ctx?.idCache, `${tenant.slug}/${tenant.uid}`, async () => {
+    let html;
+    try {
+      // Fixed https://www.comeet.com origin. redirect:'manual' only to name the
+      // failure: an unknown slug or uid answers 302 to the Comeet home page,
+      // and that redirect is reported, never followed.
+      html = await ctx.fetchText(pageUrl, { redirect: 'manual' });
+    } catch (err) {
+      if (err?.status >= 300 && err?.status < 400) {
+        const where = typeof err.location === 'string' && err.location ? err.location : 'another page';
+        throw Object.assign(
+          new Error(`comeet: careers page ${pageUrl} redirects to ${where}; check the slug and uid in careers_url, or set api: to the careers-api URL`),
+          { status: err.status },
+        );
+      }
+      throw err;
+    }
+    return extractComeetToken(html, tenant.uid);
+  }, {
+    isValid: (v) => typeof v === 'string' && COMEET_TOKEN.test(v),
+    // The page no longer served for this tenant: drop the cached token.
+    isGone: (err) => err?.status === 404 || err?.status === 410 || (err?.status >= 300 && err?.status < 400),
+  });
+  const url = new URL(`https://${COMEET_API_HOST}/careers-api/2.0/company/${tenant.uid}/positions`);
+  url.searchParams.set('token', token);
+  return assertComeetUrl(url.href);
 }
 
 // NaN-safe Date.parse — `|| undefined` would also coerce a valid epoch 0.
@@ -93,12 +207,20 @@ export default {
     // The DetectHit url is informational (the framework may log it), so strip
     // the secret ?token= before returning it — fetch() re-resolves the real
     // URL from the entry, so redaction here is safe.
-    return apiUrl ? { url: redactToken(apiUrl) } : null;
+    if (apiUrl) return { url: redactToken(apiUrl) };
+    const tenant = parseComeetCareersPage(entry?.careers_url);
+    return tenant ? { url: careersPageUrl(tenant) } : null;
   },
 
   async fetch(entry, ctx) {
-    const apiUrl = resolveApiUrl(entry);
-    if (!apiUrl) throw new Error(`comeet: cannot derive API URL for ${entry.name} (set api: to the full careers-api positions URL)`);
+    let apiUrl = resolveApiUrl(entry);
+    if (!apiUrl) {
+      const tenant = parseComeetCareersPage(entry?.careers_url);
+      if (!tenant) {
+        throw new Error(`comeet: cannot derive API URL for ${entry.name} (set careers_url: to https://www.comeet.com/jobs/<slug>/<uid>, or api: to the full careers-api positions URL)`);
+      }
+      apiUrl = await resolveApiUrlFromPage(tenant, ctx);
+    }
     assertComeetUrl(apiUrl);
     // redirect:'error' prevents SSRF via server-side redirects; combined with
     // assertComeetUrl above it guarantees the final hostname stays www.comeet.co.

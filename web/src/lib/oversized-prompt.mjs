@@ -78,10 +78,17 @@ function measuredGeminiPolicyDir() {
   return path.join(geminiPolicyParentDir(os.tmpdir()), "career-ops-gemini-policy-XXXXXX");
 }
 
+/**
+ * Stands in for the random agent name opencode-fence.mjs picks for each run.
+ * Same length, and the same shape, which fenceOpencodeArgs checks.
+ */
+const MEASURED_OPENCODE_AGENT = "career-ops-0000000000000000";
+
 /** The launch spawnHeadlessCli would make: fenced, then resolved to the real entrypoint. */
 function realLaunch(binPath, args, fencing, platform) {
   const geminiPolicyDir = fencing.cliId === "gemini" ? measuredGeminiPolicyDir() : undefined;
-  const { args: fenced } = fenceArgs({ ...fencing, args, geminiPolicyDir });
+  const opencodeAgent = fencing.cliId === "opencode" ? MEASURED_OPENCODE_AGENT : undefined;
+  const { args: fenced } = fenceArgs({ ...fencing, args, geminiPolicyDir, opencodeAgent });
   try {
     return prepareCliLaunch(binPath, fenced, platform);
   } catch {

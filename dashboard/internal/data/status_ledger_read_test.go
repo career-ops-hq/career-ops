@@ -187,6 +187,28 @@ func TestParseStatusLedgerReached(t *testing.T) {
 			},
 			want: map[int]int{1: 5, 2: 5},
 		},
+		// Ported from the Node fold in funnel-stages.mjs (#9466).
+		{
+			name: "undoing a same-stage rewrite retracts nothing",
+			ledger: []string{
+				"1\t2026-10-01\tInterview\tInterview\tset-status\t",
+				"1\t2026-10-02\t-\t-\tset-status\tundo Interview → Interview",
+				"1\t2026-10-09\tInterview\tRejected\tset-status\t",
+				// Same stage in another letter case.
+				"2\t2026-10-01\tinterview\tInterview\tmanual\t",
+				"2\t2026-10-02\t-\t-\tmanual\t",
+				"2\t2026-10-09\tInterview\tRejected\tset-status\t",
+			},
+			want: map[int]int{1: 4, 2: 4},
+		},
+		{
+			name: "a correction keeps the from of the line it corrects",
+			ledger: []string{
+				"1\t2026-10-05\tInterview\tRejected\tset-status\t",
+				"1\t2026-10-04\t-\tRejected\tcorrection\twrong day",
+			},
+			want: map[int]int{1: 4},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
