@@ -29,7 +29,7 @@ import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPath } from './path-res
 import { normalizeUrl } from './url-key.mjs';
 import {
   openTrackerTransaction, rebuildRow, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
-  stripStatusDecoration, appendLedgerRows, statusLogPath, writeFileAtomic, backupFileAtomically,
+  stripStatusDecoration, appendLedgerRows, statusLogPath, readUserText, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import {
@@ -133,7 +133,7 @@ function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file', { follow
       }
       chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
     }
-    return Buffer.concat(chunks, total).toString('utf-8');
+    return readUserText(filePath, Buffer.concat(chunks, total));
   } finally {
     closeSync(fd);
   }

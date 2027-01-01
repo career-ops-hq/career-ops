@@ -216,16 +216,64 @@ const trackerWith = (notes, { company = 'UBC', role = 'Programmer Analyst I' } =
   }
 }
 
-// ── 4. END-TO-END: two scan runs over the two-requisition board ─────────────
+// ── 4. A tracker note against the postings a board lists ────────────────────
+// The tracker row as the user wrote it, through the seeding and the decision
+// main() makes for each new posting. Section 5 runs the scan itself.
+const VANCOUVER = 'UBC Vancouver Campus - Vancouver, BC, Canada';
+const UBC_POSTINGS = [
+  { id: 'JR25919', url: `${WD}/Programmer-Analyst-I_JR25919`, company: 'UBC', title: 'Programmer Analyst I', location: VANCOUVER },
+  { id: 'JR25853', url: `${WD}/Programmer-Analyst-I_JR25853`, company: 'UBC', title: 'Programmer Analyst I', location: VANCOUVER },
+];
+// On Lever the hyphen suffix is part of the ID, so these are two requisitions.
+const LEVER_POSTINGS = [
+  { id: 'ABC123-1', url: 'https://jobs.lever.co/acme/a1', company: 'Acme', title: 'Engineer - req ABC123-1', location: 'Vancouver, BC' },
+  { id: 'ABC123-2', url: 'https://jobs.lever.co/acme/a2', company: 'Acme', title: 'Engineer - req ABC123-2', location: 'Vancouver, BC' },
+];
+
+function admitted(notes, postings) {
+  const requisitions = new Map();
+  const locatedRequisitions = new Map();
+  const [{ company, title: role }] = postings;
+  const seen = collectSeenCompanyRoles({ applicationsText: trackerWith(notes, { company, role }) }, {}, undefined, {
+    includeLocation: true, requisitionsByBase: requisitions, locatedRequisitionsByBase: locatedRequisitions,
+  });
+  return postings.filter((posting) => !matchesSeenCompanyRole({
+    key: companyRoleDedupKey(posting.company, posting.title, undefined, posting.location),
+    baseKey: companyRoleDedupKey(posting.company, posting.title),
+    seen,
+    requisitions,
+    locatedRequisitions,
+  }, requisitionIdsForDedup({ url: posting.url, text: posting.title }))).map((posting) => posting.id);
+}
+
+for (const [label, notes, postings, want] of [
+  ['a separated label (JR 25919) names the applied requisition', 'JR 25919; applied', UBC_POSTINGS, ['JR25853']],
+  ['a separated label (JR:25919) names the applied requisition', 'JR:25919; applied', UBC_POSTINGS, ['JR25853']],
+  ['a separated label (JR #25919) names the applied requisition', 'JR #25919; applied', UBC_POSTINGS, ['JR25853']],
+  // A bare number is not an ID a posting's own can be compared with, so the
+  // note counts as naming none, and both labelled openings come through.
+  ['a bare number (Req #25919) names no requisition', 'Req #25919; applied', UBC_POSTINGS, ['JR25919', 'JR25853']],
+  ['a bare number (req 25919) names no requisition', 'req 25919; applied', UBC_POSTINGS, ['JR25919', 'JR25853']],
+  // Mixed representations of one requisition: the note carries Workday's -N
+  // repost suffix, the board URL does not. Before the suffix rule was shared,
+  // the note read as a third requisition and the applied JR25919 was re-queued.
+  ['a note with the -N repost suffix names the applied requisition', 'req JR25919-1; applied', UBC_POSTINGS, ['JR25853']],
+  // The other half of the same ambiguity, on a board where the -N suffix is
+  // part of the ID. Guessing the Workday reading for a note with no URL column
+  // made the applied posting look distinct and re-queued it; carrying both
+  // forms recognises it.
+  ['a no-URL note with a short -N suffix names the applied Lever posting', 'req ABC123-1; applied', LEVER_POSTINGS, ['ABC123-2']],
+]) {
+  const got = admitted(notes, postings);
+  if (JSON.stringify(got) === JSON.stringify(want)) pass(`${label}: ${want.join(' and ')} let through`);
+  else fail(`${label}: let through [${got.join(', ')}], want [${want.join(', ')}]`);
+}
+
+// ── 5. END-TO-END: two scan runs over the two-requisition board ─────────────
 const UBC_BOARD = {
   company: 'UBC', role: 'Programmer Analyst I', titleFilter: 'Programmer Analyst',
   careersUrl: 'https://ubc.wd10.myworkdayjobs.com/ubcstaffjobs', script: 'tests/fixtures/two-requisition-board.mjs',
 };
-const LEVER_BOARD = {
-  company: 'Acme', role: 'Engineer - req ABC123-1', titleFilter: 'Engineer',
-  careersUrl: 'https://jobs.lever.co/acme', script: 'tests/fixtures/lever-suffixed-requisitions-board.mjs',
-};
-
 const LOCATION_BOARD = {
   company: 'Acme', role: 'Engineer', titleFilter: 'Engineer',
   careersUrl: 'https://acme.wd1.myworkdayjobs.com/careers',
@@ -293,23 +341,6 @@ tracked_companies:
   }
 }
 
-for (const notes of ['JR 25919; applied', 'JR:25919; applied', 'JR #25919; applied']) {
-  const { afterFirst, afterSecond } = runScanTwice(notes);
-  if (afterFirst.length === 1 && afterFirst[0].includes('_JR25853') && afterSecond.length === 1) {
-    pass(`e2e: separated label ${notes} recognises the applied Workday requisition`);
-  } else fail(`e2e separated label: ${JSON.stringify({notes, afterFirst, afterSecond})}`);
-}
-
-for (const notes of ['Req #25919; applied', 'req 25919; applied']) {
-  const { afterFirst, afterSecond } = runScanTwice(notes);
-  const both = afterFirst.length === 2
-    && afterFirst.some((line) => line.includes('_JR25919'))
-    && afterFirst.some((line) => line.includes('_JR25853'))
-    && afterSecond.length === 2;
-  if (both) pass(`e2e: a note with no requisition id lets both openings through once (${notes})`);
-  else fail(`e2e numeric note: ${JSON.stringify({notes, afterFirst, afterSecond})}`);
-}
-
 {
   try {
     const { afterFirst, afterSecond } = runScanTwice('req JR25919; applied');
@@ -320,40 +351,6 @@ for (const notes of ['Req #25919; applied', 'req 25919; applied']) {
     }
   } catch (err) {
     fail(`e2e scan run (labelled tracker) failed: ${err.message}`);
-  }
-}
-
-{
-  // Mixed representations of one requisition: the note carries Workday's -N
-  // repost suffix, the board URL does not. Before the suffix rule was shared,
-  // the note read as a third requisition and the applied JR25919 was re-queued.
-  try {
-    const { afterFirst, afterSecond } = runScanTwice('req JR25919-1; applied');
-    if (afterFirst.length === 1 && afterFirst[0].includes('_JR25853') && afterSecond.length === 1) {
-      pass('e2e: a note with the -N repost suffix still recognises the applied requisition, only JR25853 queued');
-    } else {
-      fail(`e2e -N suffix note: run 1 ${JSON.stringify(afterFirst)}, run 2 has ${afterSecond.length} (want only JR25853, once)`);
-    }
-  } catch (err) {
-    fail(`e2e scan run (-N suffix note) failed: ${err.message}`);
-  }
-}
-
-{
-  // The other half of the same ambiguity, on a board where the -N suffix is
-  // part of the ID. The tracker note names `req ABC123-1` with no URL column;
-  // the Lever posting's own form is `ABC123-1`. Guessing the Workday reading
-  // (`123`) for the note made the applied posting look distinct and re-queued
-  // it; carrying both forms recognises it, and only ABC123-2 is queued.
-  try {
-    const { afterFirst, afterSecond } = runScanTwice('req ABC123-1; applied', LEVER_BOARD);
-    if (afterFirst.length === 1 && afterFirst[0].includes('/acme/a2') && afterSecond.length === 1) {
-      pass('e2e: a no-URL note with a short -N suffix still recognises the applied Lever posting, only ABC123-2 queued');
-    } else {
-      fail(`e2e no-URL note vs Lever: run 1 ${JSON.stringify(afterFirst)}, run 2 has ${afterSecond.length} (want only /acme/a2, once)`);
-    }
-  } catch (err) {
-    fail(`e2e scan run (no-URL note vs Lever) failed: ${err.message}`);
   }
 }
 
@@ -375,7 +372,7 @@ for (const notes of ['Req #25919; applied', 'req 25919; applied']) {
 }
 
 
-// ── 5. Review regressions (PR #4267, second round) ───────────────────────────
+// ── 6. Review regressions (PR #4267, second round) ───────────────────────────
 // Each block pins one finding from the review of the both-forms parser.
 {
   const eq = (label, actual, expected) => {
@@ -483,7 +480,7 @@ ${workday.replace('London', 'New-York')}_JR200\t2026-09-22\tAcme\tEngineer\tAcme
   }
 }
 
-// ── 6. Only the pipeline write landed (PR #7138 review) ──────────────────────
+// ── 7. Only the pipeline write landed (PR #7138 review) ──────────────────────
 // The scanner writes pipeline.md first and scan-history second, and a
 // provider-only requisition id lives in scan-history alone. When the history
 // write fails, the pipeline row has lost its id, not named none, so a new URL

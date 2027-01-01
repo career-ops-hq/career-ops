@@ -110,11 +110,18 @@ test("role text does not leak into a city and state parsed from notes", () => {
 });
 
 test("a location without a work-mode signal stays unclassified", () => {
-  const enriched = enrichAnalyticsApplication(application("Berlin; Salary USD 140K"));
+  const enriched = enrichAnalyticsApplication(application("Berlin; Salary USD 140K (posted)"));
 
   assert.equal(enriched.location, "Berlin");
   assert.equal(enriched.workMode, "");
   assert.equal(enriched.payMax, 140_000);
+});
+
+test("an unlabelled or estimated note figure is no pay value", () => {
+  assert.equal(enrichAnalyticsApplication(application("Berlin; Salary USD 140K")).payMax, 0);
+  const est = enrichAnalyticsApplication(application("Remote; est. $150-190K market"));
+  assert.equal(est.payMax, 0);
+  assert.equal(est.paySource, "");
 });
 
 test("a dollar amount explicitly qualified as CAD is not treated as USD", () => {
@@ -127,7 +134,8 @@ test("a dollar amount explicitly qualified as CAD is not treated as USD", () => 
 
 test("trailing USD qualifies compensation without accepting other currencies", () => {
   for (const [notes, expected] of [
-    ["Salary: 140K USD", 140_000],
+    ["Salary: 140K USD (posted)", 140_000],
+    ["Salary: 140K USD", 0],
     ["Salary: 140-180K USD (POSTED)", 180_000],
     ["Salary: 140K CAD", 0],
     ["Salary: CAD $140K", 0],
@@ -149,4 +157,17 @@ test("a negated remote in the notes is not charted as Remote", () => {
   assert.equal(mode("On-site; no. Remote ok"), "Remote", "a period ends the negation");
   assert.equal(mode("remote work is not available"), "Full");
   assert.equal(mode("Remote\nwork is not available"), "Remote", "a line break ends the negation");
+});
+
+test("an estimate in its own clause does not exclude the posted range beside it", () => {
+  const enriched = enrichAnalyticsApplication(application("Salary $140-180K (POSTED); est. $100K"));
+  assert.equal(enriched.payMax, 180_000);
+  assert.equal(enriched.paySource, "POSTED");
+});
+
+test("a negated posted marker is no posted pay", () => {
+  for (const note of ["Salary $140-180K (not posted); est. $100K", "Salary $140-180K unposted"]) {
+    const enriched = enrichAnalyticsApplication(application(note));
+    assert.notEqual(enriched.paySource, "POSTED", note);
+  }
 });

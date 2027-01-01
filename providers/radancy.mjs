@@ -273,8 +273,11 @@ function titleElementText(inner) {
  * `new URL(href, origin)` keeps the scheme an ABSOLUTE href carries, so the
  * origin upgrade in resolveListUrl() never reaches a posting link the page hands
  * back as `http:`. A posting link is http(s): anything else (javascript:, data:,
- * mailto:) is not a posting. Returns null for such an href or for one that is not
- * a valid URL, which both parsers treat as a row to skip.
+ * mailto:) is not a posting. An absolute href on another host is not this
+ * board's posting either: radancy.enrichDate() fetches job.url for its JSON-LD
+ * datePosted, so an off-host URL from the board response would make the scan
+ * request an attacker-nominated host. Returns null for such an href or for one
+ * that is not a valid URL, which both parsers treat as a row to skip.
  *
  * @param {string} href @param {string} origin
  * @returns {string|null}
@@ -287,7 +290,16 @@ function resolvePostingUrl(href, origin) {
     return null;
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-  url.protocol = 'https:';
+  let originUrl;
+  try {
+    originUrl = new URL(origin);
+  } catch {
+    return null;
+  }
+  // The board origin is https (resolveListUrl upgrades it), and a posting link
+  // handed back as http: is upgraded above, so compare on the https origin.
+  if (url.protocol === 'http:') url.protocol = 'https:';
+  if (url.origin !== originUrl.origin) return null;
   return url.href;
 }
 

@@ -290,7 +290,6 @@ export function computeStatsMetrics(applications, profileArchetypes) {
   let locationTotal = 0;
   let seniorityTotal = 0;
   let postedCount = 0;
-  let estimatedCount = 0;
   let scoredCount = 0;
 
   for (const app of apps) {
@@ -321,12 +320,12 @@ export function computeStatsMetrics(applications, profileArchetypes) {
       const tier = score >= 4.5 ? "Elite (≥4.5)" : score >= 4 ? "Strong (4.0–4.4)" : score >= 3.5 ? "Viable (3.5–3.9)" : score >= 3 ? "Moderate (3.0–3.4)" : "Below Bar (<3.0)";
       quality.set(tier, quality.get(tier) + 1);
     }
+    // Only posted pay counts; anything else is no pay value.
     const pay = Number(app?.payMax);
-    if (Number.isFinite(pay) && pay > 0) {
+    if (Number.isFinite(pay) && pay > 0 && String(app?.paySource).toUpperCase() === "POSTED") {
       payValues.push(pay);
       payBands.set(payBand(pay), payBands.get(payBand(pay)) + 1);
-      if (String(app?.paySource).toUpperCase() === "POSTED") postedCount += 1;
-      else if (String(app?.paySource).toLowerCase() === "est") estimatedCount += 1;
+      postedCount += 1;
     }
   }
 
@@ -355,7 +354,6 @@ export function computeStatsMetrics(applications, profileArchetypes) {
     pay: {
       count: payValues.length,
       postedCount,
-      estimatedCount,
       avgPayMax: payValues.length ? payValues.reduce((sum, value) => sum + value, 0) / payValues.length : 0,
       medianPayMax: median(payValues),
       maxPayMax: payValues.length ? Math.max(...payValues) : 0,

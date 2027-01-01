@@ -265,6 +265,13 @@ let endpointHost;
     console.error(`❌  Invalid OPENAI_BASE_URL: "${baseUrl}"`);
     process.exit(1);
   }
+  // Same refusal as openai-tailor.mjs: a URL with embedded userinfo is not an
+  // endpoint config, and a host like https://api.openai.com@evil.example/v1
+  // would otherwise silently route requests (and the key) to evil.example.
+  if (parsed.username || parsed.password) {
+    console.error('❌  Refusing OPENAI_BASE_URL with embedded credentials');
+    process.exit(1);
+  }
   endpointHost = parsed.hostname;
   // Resolve the default from the endpoint selected by the CLI flags and environment.
   if (!modelName) {
@@ -489,6 +496,9 @@ try {
       headers,
       body: requestBody,
       signal,
+      // Never follow a redirect: Node re-POSTs the body on 307/308, sending the
+      // CV and JD to whatever host the redirect names. openai-tailor does the same.
+      redirect: 'error',
     });
   };
 
