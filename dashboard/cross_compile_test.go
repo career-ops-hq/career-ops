@@ -9,14 +9,13 @@ import (
 
 // Every platform variant must still compile.
 //
-// internal/data splits three times on build tags — tracker_process_*.go,
-// tracker_replace_*.go — and `go build` only ever compiles the variant for the
-// host. CI runs `go test ./...` on each runner, so the Windows files are
+// The open_*.go files split on build tags (linux, darwin, windows and the
+// rest), and `go build` only ever compiles the variant for the host. CI runs `go test ./...` on each runner, so the Windows files are
 // compiled by exactly one job: the Windows one, which is also the flakiest.
 //
-// The consequence is quiet. Change the processStatus type, or getProcessStatus's
-// signature, on a Mac and everything passes locally and on the ubuntu leg while
-// the Windows build is broken — and `go vet` will not tell you either, because
+// The consequence is quiet. Change a helper that open_windows.go calls on a
+// Mac, and everything passes locally and on the ubuntu leg while the Windows
+// build is broken — and `go vet` will not tell you either, because
 // it type-checks for the host too.
 //
 // All three targets build today, so this is a ratchet.
@@ -120,7 +119,7 @@ func classifyBuildFailure(output string) buildFailureKind {
 }
 
 // Every Go diagnostic carries the file:line:column form
-// ("internal/data/x.go:14:9: undefined: processAlive"), which is both the most
+// ("open_windows.go:14:9: undefined: openCommand"), which is both the most
 // reliable marker and independent of the message wording.
 var goDiagnosticRe = regexp.MustCompile(`\.go:\d+:\d+:`)
 
@@ -157,7 +156,7 @@ func firstLine(s string) string {
 // excusing exactly the failure the guard exists to catch.
 func TestBuildFailureClassification(t *testing.T) {
 	const downloadLine = "go: downloading github.com/charmbracelet/x/ansi v0.11.8\n"
-	const diagnostic = "internal/data/tracker_process_windows.go:14:9: undefined: processAlive\n"
+	const diagnostic = "open_windows.go:14:9: undefined: openCommand\n"
 
 	for _, tc := range []struct {
 		name   string

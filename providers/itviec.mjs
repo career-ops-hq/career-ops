@@ -31,28 +31,26 @@ import { citySlug } from './_city-slug.mjs';
 // broken parser must look like a broken board, not like a market with no jobs.
 // That silent-zero failure is the whole risk of scraping and the reason for
 // `assertParsedSomething` below.
+//
+// RETIRED (#8434): since late November 2026 itviec.com answers every HTML page
+// with a Cloudflare 403, a `cf-mitigated: challenge` from US networks and a
+// firewall block from a network in Vietnam, so the measurement above no longer
+// holds. CONTRIBUTING's zero-auth rule rules out getting past it. fetch() now
+// throws an explanation without making a request. detect() still matches
+// `provider: itviec` so an old entry gets that message, and the parsing
+// helpers below stay as they were in case the site opens up again.
 
-import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
+import { relativeAgeMs } from '../lib/relative-age.mjs';
 
 export { visibleText } from './_html-to-text.mjs';
 
-const TRUSTED_HOST = 'itviec.com';
 const LIST_URL = 'https://itviec.com/it-jobs';
-
-/** Pages are 20 postings; 10 covers the freshest slice of the board. */
-const DEFAULT_MAX_PAGES = 10;
-
-/** Hard ceiling on a configured `max_pages`, so one entry cannot sweep forever. */
-const MAX_PAGES_CAP = 50;
-
-/**
- * Pacing between pages of the SAME board. Unlike senjob.com, throttling here
- * was OBSERVED while probing: three back-to-back full sweeps returned HTTP 429
- * on the second run's later pages, so this is measured politeness, not a guess.
- */
-const INTER_PAGE_DELAY_MS = 750;
+const RETIRED_MESSAGE =
+  'itviec: itviec.com answers every page with a Cloudflare block (HTTP 403, #8434), ' +
+  'so the board cannot be read without getting past it. Remove `provider: itviec` from ' +
+  'portals.yml, or set `enabled: false`. See docs/SUPPORTED_JOB_BOARDS.md.';
 
 /** A card window opens at its slug attribute; everything up to the next one belongs to it. */
 const CARD_SPLIT_RE = /data-search--job-selection-job-slug-value=['"]([^'"]+)['"]/gi;
@@ -69,22 +67,7 @@ const LOCATION_RE = /#map-pin"?><\/use><\/svg>\s*<div[^>]*title=["']([^"']*)["']
 
 /** Relative publication label: English "Posted … ago" or Vietnamese "Đăng … trước". */
 const POSTED_LABEL_RE =
-  /(?:Posted|Đăng)\s*:?\s*(?:<\/\w+>\s*)?([^.<]{0,40}?(?:ago|trước)|today|hôm nay)/i;
-
-/** @param {string} url */
-function assertItviecUrl(url) {
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error(`itviec: invalid URL: ${url}`);
-  }
-  if (parsed.protocol !== 'https:') throw new Error(`itviec: URL must use HTTPS: ${url}`);
-  if (parsed.hostname !== TRUSTED_HOST) {
-    throw new Error(`itviec: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_HOST}`);
-  }
-  return url;
-}
+  /(?:Posted|Đăng)\s*:?\s*(?:<\/\w+>\s*)?([^.<]{0,40}?(?:ago|trước)|today|yesterday|just now|hôm nay|hôm qua|vừa xong)/i;
 
 const CITY_SLUGS = /** @type {const} */ ({
   hcm: 'ho-chi-minh-hcm',
@@ -132,17 +115,8 @@ export function buildListUrl(entry, page) {
  * @returns {number | undefined}
  */
 export function parsePostedAt(text, nowMs = Date.now()) {
-  const t = String(text ?? '').toLowerCase();
-  if (/today|hôm nay/.test(t)) return nowMs;
-  const m = /(\d+)\s*(hour|giờ)/.exec(t);
-  if (m) return nowMs - Number(m[1]) * 3_600_000;
-  const d = /(\d+)\s*(day|ngày)/.exec(t);
-  if (d) return nowMs - Number(d[1]) * 86_400_000;
-  const w = /(\d+)\s*(week|tuần)/.exec(t);
-  if (w) return nowMs - Number(w[1]) * 7 * 86_400_000;
-  const mo = /(\d+)\s*(month|tháng)/.exec(t);
-  if (mo) return nowMs - Number(mo[1]) * 30 * 86_400_000;
-  return undefined;
+  const ageMs = relativeAgeMs(text);
+  return ageMs === undefined ? undefined : nowMs - ageMs;
 }
 
 /**
@@ -237,47 +211,9 @@ export default {
     return entry?.provider === 'itviec' ? { url: buildListUrl(entry, 1) } : null;
   },
 
-  async fetch(entry, ctx) {
-    // `max_pages` on the portals entry is the user's setting; `ctx.maxPages` is a
-    // caller-side bound — verify-portals' health probe passes 1. Same shape as senjob.mjs.
-    const entryMaxPages = Number.isInteger(entry?.max_pages) && entry.max_pages > 0
-      ? Math.min(entry.max_pages, MAX_PAGES_CAP)
-      : DEFAULT_MAX_PAGES;
-    const maxPages = Math.min(
-      entryMaxPages,
-      Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity,
-    );
-
-    /** @type {any[]} */
-    const jobs = [];
-    const seen = new Set();
-
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-
-      const url = assertItviecUrl(buildListUrl(entry, page));
-      const html = await fetchTextWithRetry(ctx, url, {
-        headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
-        redirect: 'error',
-      });
-
-      const parsed = parseListingPage(html);
-      if (parsed.length === 0) {
-        // Page 1 parsing to nothing is a hard failure; a later page running dry
-        // is just the end of the board.
-        if (page === 1) assertParsedSomething(html, url);
-        break;
-      }
-
-      const before = seen.size;
-      for (const job of parsed) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      if (seen.size === before) break;
-    }
-
-    return jobs;
+  async fetch() {
+    // No request on purpose: every page answers a Cloudflare 403, so a call can
+    // only come back as that block.
+    throw new Error(RETIRED_MESSAGE);
   },
 };

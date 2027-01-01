@@ -1,0 +1,23 @@
+{
+  "id": "744000160919709",
+  "name": "Medical Laboratory Scientist, Blood Bank, Full-Time, Days",
+  "active": true,
+  "location": {
+    "city": "Chicago",
+    "region": "IL",
+    "country": "us",
+    "address": "251 E. Huron",
+    "postalCode": "60611",
+    "remote": false,
+    "hybrid": false,
+    "fullLocation": "Chicago, IL, United States"
+  },
+  "jobAd": {
+    "sections": {
+      "companyDescription": { "title": "Company Description", "text": "<p>At Example Health, every patient interaction makes a difference.</p>" },
+      "jobDescription": { "title": "Job Description", "text": "<p>A Medical Laboratory Scientist performs test procedures in a clinical laboratory.</p>" },
+      "qualifications": { "title": "Qualifications", "text": "<p>Bachelor's Degree in Medical Laboratory Science or Biology.</p>" },
+      "additionalInformation": { "title": "Additional Information", "text": "<p>Equal opportunity employer.</p>" }
+    }
+  }
+}

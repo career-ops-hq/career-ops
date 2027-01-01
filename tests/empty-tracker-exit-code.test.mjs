@@ -55,10 +55,14 @@ function emptyButValid() {
   return dir;
 }
 
+// calibrate.mjs has no --summary mode and now refuses a flag it does not know
+// (it used to ignore it), so it is run bare: its default output is its report.
+const NO_SUMMARY_FLAG = new Set(['calibrate.mjs']);
+
 function exitCodes(dir) {
   const out = {};
   for (const script of ANALYSIS_SCRIPTS) {
-    const r = spawnSync(process.execPath, [join(ROOT, script), '--summary'], {
+    const r = spawnSync(process.execPath, [join(ROOT, script), ...(NO_SUMMARY_FLAG.has(script) ? [] : ['--summary'])], {
       cwd: dir, encoding: 'utf-8', timeout: 60_000,
       env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '' },
     });

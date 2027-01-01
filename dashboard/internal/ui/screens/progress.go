@@ -43,6 +43,29 @@ func (m ProgressModel) Init() tea.Cmd {
 func (m *ProgressModel) Resize(width, height int) {
 	m.width = width
 	m.height = height
+	m.clampScrollOffset()
+}
+
+func (m ProgressModel) availHeight() int {
+	h := m.height - 4 // header + help + padding
+	if h < 3 {
+		return 3
+	}
+	return h
+}
+
+func (m *ProgressModel) clampScrollOffset() {
+	bodyLines := strings.Split(m.renderBody(), "\n")
+	maxOffset := len(bodyLines) - m.availHeight()
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if m.scrollOffset > maxOffset {
+		m.scrollOffset = maxOffset
+	}
+	if m.scrollOffset < 0 {
+		m.scrollOffset = 0
+	}
 }
 
 // Update handles input for the progress screen.
@@ -55,49 +78,53 @@ func (m ProgressModel) Update(msg tea.Msg) (ProgressModel, tea.Cmd) {
 		case "down", "j":
 			m.scrollOffset++
 		case "up", "k":
-			if m.scrollOffset > 0 {
-				m.scrollOffset--
-			}
+			m.scrollOffset--
 		case "pgdown", "ctrl+d":
 			m.scrollOffset += m.height / 2
 		case "pgup", "ctrl+u":
 			m.scrollOffset -= m.height / 2
-			if m.scrollOffset < 0 {
-				m.scrollOffset = 0
-			}
+		case "home", "g":
+			m.scrollOffset = 0
+		case "end", "G":
+			m.scrollOffset = len(strings.Split(m.renderBody(), "\n"))
 		}
+		m.clampScrollOffset()
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.clampScrollOffset()
 	}
 	return m, nil
+}
+
+func (m ProgressModel) renderBody() string {
+	return lipgloss.JoinVertical(lipgloss.Left,
+		m.renderFunnel(),
+		"",
+		m.renderScoreDistribution(),
+		"",
+		m.renderRates(),
+		"",
+		m.renderWeeklyActivity(),
+	)
 }
 
 // View renders the progress screen.
 func (m ProgressModel) View() string {
 	header := m.renderHeader()
-	funnel := m.renderFunnel()
-	scores := m.renderScoreDistribution()
-	rates := m.renderRates()
-	weekly := m.renderWeeklyActivity()
+	body := m.renderBody()
 	help := m.renderHelp()
 
-	// Combine panels
-	body := lipgloss.JoinVertical(lipgloss.Left,
-		funnel,
-		"",
-		scores,
-		"",
-		rates,
-		"",
-		weekly,
-	)
-
-	// Apply scroll
+	// Apply scroll bounded to [0, len(bodyLines)-availHeight]
 	bodyLines := strings.Split(body, "\n")
+	availHeight := m.availHeight()
+	maxOffset := len(bodyLines) - availHeight
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
 	offset := m.scrollOffset
-	if offset >= len(bodyLines) {
-		offset = len(bodyLines) - 1
+	if offset > maxOffset {
+		offset = maxOffset
 	}
 	if offset < 0 {
 		offset = 0
@@ -106,11 +133,6 @@ func (m ProgressModel) View() string {
 		bodyLines = bodyLines[offset:]
 	}
 
-	// Clamp to available height
-	availHeight := m.height - 4 // header + help + padding
-	if availHeight < 3 {
-		availHeight = 3
-	}
 	if len(bodyLines) > availHeight {
 		bodyLines = bodyLines[:availHeight]
 	}

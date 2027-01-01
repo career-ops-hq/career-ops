@@ -1,6 +1,7 @@
-// check-liveness records every conclusive verdict (open or closed) with the day
-// it ran in data/liveness-checks.tsv, so the Today page can say "open, checked
-// 2 days ago". A --tracker sweep paces browser visits.
+// check-liveness records every verdict with the day it ran in
+// data/liveness-checks.tsv, so the Today page can say "open, checked 2 days
+// ago", or "uncertain (blocked)" when no check could tell. A --tracker sweep
+// paces browser visits.
 //
 // Run:  node --test tests/liveness-check-log.test.mjs
 
@@ -32,7 +33,8 @@ test('recordLivenessChecks writes active and closed verdicts with today, creatin
   const parsed = parseLivenessLog(readFileSync(log, 'utf-8'));
   assert.deepEqual(parsed.get('https://a.example.com/j/1'), { result: 'active', day: localToday(), at: localToday() });
   assert.equal(parsed.get('https://a.example.com/j/2').result, 'expired');
-  assert.equal(parsed.has('https://a.example.com/j/3'), false);
+  // An uncertain verdict is recorded with its code (#8824), but not counted as an answer.
+  assert.deepEqual(parsed.get('https://a.example.com/j/3'), { result: 'uncertain', day: localToday(), at: localToday(), code: 'blocked' });
 });
 
 test('main() calls recordLivenessChecks inside the record gate', () => {
@@ -52,9 +54,10 @@ test('each verdict carries its local observation time, so a late commit cannot r
   assert.match(body, /verdicts\.push\(\{ url, result, code, checkedAt: localStamp\(\) \}\)/);
 });
 
-test('a tracker sweep paces browser visits by default; --file and a spot check keep the old default', () => {
+test('a tracker or pipeline sweep paces browser visits by default; --file and a spot check keep the old default', () => {
   assert.equal(sweepThrottleBaseMs(['--tracker', '--discard-expired', '--apply']), 5000);
-  assert.equal(sweepThrottleBaseMs(['--pipeline']), 0, '--pipeline is not a check-liveness flag');
+  assert.equal(sweepThrottleBaseMs(['--pipeline', '--discard-expired', '--apply']), 5000);
+  assert.equal(sweepThrottleBaseMs(['--pipeline', '--throttle=1000']), 1000);
   assert.equal(sweepThrottleBaseMs(['--file', 'urls.txt']), 0);
   assert.equal(sweepThrottleBaseMs(['--file', 'urls.txt', '--throttle']), 5000);
   assert.equal(sweepThrottleBaseMs(['--tracker', '--throttle=1000']), 1000);

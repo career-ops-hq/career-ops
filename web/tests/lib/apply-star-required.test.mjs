@@ -1,5 +1,5 @@
 // A trailing star marks the field required. A star inside the question does not.
-// Served only on 127.0.0.1:3167. The unlabeled-radio test uses 3165.
+// Served only on 127.0.0.1, on a free port, so two test runs can overlap.
 //
 // Run from web/: node --experimental-strip-types --test tests/lib/apply-star-required.test.mjs
 
@@ -14,7 +14,6 @@ import { toolRequired } from "../../../tests/required-tools.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, "../fixtures/apply-star-required.html"), "utf8");
-const PORT = 3167;
 const longStar = `${"A".repeat(160)} *`;
 const innerStar = `${"A".repeat(159)}* optional`;
 const longRadio = `${"B".repeat(160)} *`;
@@ -81,8 +80,9 @@ test("a trailing star marks the field required", async (t) => {
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(PORT, "127.0.0.1", resolve);
+    server.listen(0, "127.0.0.1", resolve);
   });
+  const port = server.address().port;
   let browser;
   try {
     try {
@@ -94,7 +94,7 @@ test("a trailing star marks the field required", async (t) => {
       return;
     }
     const page = await browser.newPage();
-    await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "domcontentloaded" });
+    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
     const { extractForm } = await import("../../src/lib/apply/extract.ts");
     const form = await extractForm(page.mainFrame());
     const byLabel = Object.fromEntries(form.fields.map((f) => [f.label, f.required]));

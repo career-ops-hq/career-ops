@@ -2,9 +2,12 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { scoreTone } from "@/lib/format";
+import { useT } from "@/components/i18n-provider";
 import { resolveCliId } from "@/lib/saved-cli";
 import { createWorkerFeedback } from "@/lib/worker-feedback.mjs";
 import { readJobStream } from "@/lib/job-stream.mjs";
+import { recordWorkerStreamFailure } from "@/lib/report/logbuf";
+import { isClearableJob } from "@/lib/job-gate.mjs";
 import { createJobsPersister, restoreStoredJobs, saveJobsAfterOpen } from "@/lib/jobs-persist.mjs";
 import type { EVALUATION_GATE_REASONS } from "@/lib/evaluation-gate.mjs";
 import { createRunSlots, DEFAULT_MAX_PARALLEL_RUNS, MAX_PARALLEL_RUNS_KEY, parseMaxParallelRuns } from "@/lib/run-slots.mjs";
@@ -81,6 +84,7 @@ function parseVerdict(text: string): JobResult {
 }
 
 export function JobsProvider({ children }: { children: React.ReactNode }) {
+  const t = useT();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [ready, setReady] = useState(false);
   const [announcement, setAnnouncement] = useState("");
@@ -185,6 +189,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
           // A stale saved id is replaced silently otherwise — name the switch in
           // the job log so a transient "not installed" can't rewrite the user's
           // choice without a record.
+          let cliError = "";
           const cliId = await resolveCliId((stale, replacement) => {
             const label = replacement
               ? `Saved CLI '${stale}' is not installed — using '${replacement}'`
@@ -192,6 +197,12 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
             const step: JobStep = { kind: "status", label, ts: Date.now() };
             steps.push(step);
             patch(id, (j) => ({ ...j, steps: [...j.steps, step] }));
+          }, (reason) => {
+            cliError = reason === "missing"
+              ? t("No AI CLI found on the server. Open Config for installation links.")
+              : reason === "choose"
+                ? t("Choose an installed CLI in Config, then try again.")
+                : t("Could not check which CLIs are installed. Open Config to try again.");
           });
           if (!cliId) {
             feedback.current?.push({ ...job, status: "error" });
@@ -199,7 +210,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
               ...j,
               status: "error",
               endedAt: Date.now(),
-              steps: [...j.steps, { kind: "status", label: "No CLI configured — open Config and click Save config", ts: Date.now() }],
+              steps: [...j.steps, { kind: "status", label: cliError, ts: Date.now() }],
             }));
             return;
           }
@@ -226,12 +237,18 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
               steps: lastLabel ? [...j.steps, { kind: "status", label: lastLabel, ts: Date.now() }] : j.steps,
             }));
             // persist a readable log file so the CLI/assistant can read past runs
+            // the run stays finished when that fails, but its page says so
             if (status === "done" || status === "gated") {
               fetch("/api/runs/save", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ id, title: opts.title, subtitle: opts.subtitle, page: opts.page, input: opts.input, status, gate, result, cost, steps, output: text }),
-              }).catch(() => {});
+              }).then((res) => {
+                if (!res.ok) throw new Error("run log not saved");
+              }).catch(() => patch(id, (j) => ({
+                ...j,
+                steps: [...j.steps, { kind: "status", label: t("This run's log could not be saved, so the assistant can't read it later."), ts: Date.now() }],
+              })));
               // Tell server-snapshot surfaces (Today, pipeline) to refetch — the
               // worker just wrote a real tracker row / report they don't yet see.
               if (status === "done" && typeof window !== "undefined" && (opts.kind === "evaluate" || opts.kind === "pdf")) {
@@ -265,7 +282,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
                 text = full.slice(-8000);
                 patch(id, (j) => ({ ...j, text }));
               }
-            });
+            }, recordWorkerStreamFailure);
             if (completion.status === "error") {
               finish("error", completion.message);
               return;
@@ -281,6 +298,8 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
               return;
             }
             doneReportN = typeof completion.reportN === "number" ? completion.reportN : null;
+            // The score has to be the saved report's, not this run's own.
+            if (completion.verdict) verdictLine = completion.verdict;
             finish("done", "Done");
           } catch {
             finish("error", "Connection error");
@@ -292,14 +311,14 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
 
       return id;
     },
-    [patch],
+    [patch, t],
   );
 
   const removeJob = useCallback((id: string) => {
     removed.current.add(id);
     setJobs((js) => js.filter((j) => j.id !== id));
   }, []);
-  const clearFinished = useCallback(() => setJobs((js) => js.filter((j) => j.status === "running")), []);
+  const clearFinished = useCallback(() => setJobs((js) => js.filter((j) => !isClearableJob(j))), []);
 
   // A new object only when the list or an action changes, not on every render
   // of this provider (the screen-reader announcement re-renders it too).

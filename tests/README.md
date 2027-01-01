@@ -53,6 +53,7 @@ every PR as a required check.
 node test-all.mjs                            # full suite — run before pushing
 node test-all.mjs --quick                    # full suite, skip dashboard build
 node test-all.mjs --only providers/themuse   # only matching tests/ files
+node test-all.mjs --only set-status,find     # files matching any of these
 node test-all.mjs --quick --jobs 4           # at most 4 suites at a time
 ```
 
@@ -124,6 +125,11 @@ running after 600 others in one:
   as slow; a timeout inside a suite gets no such allowance. A parallel run
   names its ten slowest suites after the timing line, so a suite creeping
   toward its budget shows up before it gets killed.
+  To check how much work a scan does, limit its processor time
+  (`tests/helpers/cpu-time.mjs`): elapsed time also counts waiting for a core.
+  A suite that runs plain `doctor.mjs` for something other than its browser
+  check can set `CAREER_OPS_DOCTOR_SKIP_BROWSER=1`: a launch can take tens of
+  seconds.
 
 **If a parallel run looks wrong**, rerun it with `--jobs 1`. A failure that
 disappears there is one of the cases above, in the suite or section that failed
@@ -150,8 +156,16 @@ and the next run takes it over. Waiting runs are not served strictly in the
 order they arrived, but only one proceeds at a time. A waiter gives up after
 an hour with the same holder, naming it.
 
-`--only` runs do not queue: they are small, and they are what you run while a
-full run is going. `CAREER_OPS_TEST_QUEUE=0` turns the queue off for a run; the
+An `--only` run that matches several files takes turns with other such runs, in
+a lane of its own (the same lock path plus `.subset`), so it never waits behind
+a full run. The cost is that it can run beside one, and each then defaults to a
+job per core: both slow down, and `--jobs N` on the `--only` run eases that. One
+that matches a single file, or runs with `--jobs 1`, uses one core and does not
+queue. A run with `--needs` does not queue either: CI uses it, alone on its
+machine. To run a set of files, name them in one call instead of handing the
+list to `node --test`, which no queue sees:
+`node test-all.mjs --only tracker-delete,merge-tracker`.
+`CAREER_OPS_TEST_QUEUE=0` turns the queue off for a run; the
 run holding the queue sets it for everything it starts, so a suite that starts
 a `test-all.mjs` of its own does not wait for its parent. Fixture runners
 (`tests/test-all-sandbox.mjs`) set it too. `CAREER_OPS_TEST_QUEUE_LOCK=<dir>`
@@ -168,6 +182,15 @@ import { pass, fail, ROOT } from './helpers.mjs';    // tests/*.test.mjs
 import { pass, fail, ROOT } from '../helpers.mjs';   // tests/providers/*.test.mjs
 ```
 
+Some bug classes have a contract suite: one file that states the rule once and
+checks each script against it as a row in a table. A fix in one of these
+classes adds a row there instead of a new file.
+
+| Bug class | Contract suite | Add the row to |
+|-----------|----------------|----------------|
+| Line endings: a CRLF file must be edited or read like its LF version | `crlf-contract.test.mjs` | `WRITERS` or `READERS` |
+| Prompt text: a mode, `AGENTS.md` or the batch prompt must carry a rule, or must not carry a retired one | `prompt-rules-contract.test.mjs` | `RULES` |
+
 See `CONTRIBUTING.md` for the full contribution flow.
 
 ## The suite's data root
@@ -175,7 +198,7 @@ See `CONTRIBUTING.md` for the full contribution flow.
 The suite is run inside real workspaces, so it never reads or writes the
 developer's data. When `helpers.mjs` loads it creates a scratch directory, pins
 `CAREER_OPS_ROOT` to it (clearing `CAREER_OPS_DATA_DIR`, as it clears
-`CAREER_OPS_TRACKER`), and removes it at exit. Every script a test spawns
+`CAREER_OPS_TRACKER` and `CAREER_OPS_PDF_INDEX`), and removes it at exit. Every script a test spawns
 inherits that, so the default for a new test is already safe.
 
 - **A test that needs data** writes it under a `mkdtemp` directory and passes

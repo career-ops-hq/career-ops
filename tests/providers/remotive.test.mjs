@@ -63,11 +63,11 @@ try {
     pass('remotive.fetch() keeps 2 valid jobs (drops empty-title + non-absolute-url rows)');
   else fail(`remotive.fetch() returned ${fetched.length} jobs (expected 2)`);
 
-  // Normalized shape: { title, url, company, location }, plus postedAt when the
+  // Normalized shape: { title, url, company, location, isRemote }, plus postedAt when the
   // row carries a parseable `publication_date` (row 0 does, row 1's is junk).
-  if (fetched[0] && Object.keys(fetched[0]).sort().join(',') === 'company,location,postedAt,title,url'
-      && fetched[1] && Object.keys(fetched[1]).sort().join(',') === 'company,location,title,url')
-    pass('remotive.fetch() returns { title, url, company, location } and postedAt only when dated');
+  if (fetched[0] && Object.keys(fetched[0]).sort().join(',') === 'company,isRemote,location,postedAt,title,url'
+      && fetched[1] && Object.keys(fetched[1]).sort().join(',') === 'company,isRemote,location,title,url')
+    pass('remotive.fetch() returns { title, url, company, location, isRemote } and postedAt only when dated');
   else fail(`remotive.fetch() keys = ${JSON.stringify(fetched.map((j) => Object.keys(j)))}`);
 
   const { toEpochMs } = await import(pathToFileURL(join(ROOT, 'providers/remotive.mjs')).href);

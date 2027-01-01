@@ -48,6 +48,99 @@ test("parseStatusLog skips header and reads Interview→Rejected rows", () => {
   assert.equal(rows[0].to, "Rejected");
 });
 
+test("a retracted Interview does not put a later Rejected on the interview path", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tEvaluated\tApplied\tset-status\t\n" +
+      "5\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
+      "5\t2026-08-21\tInterview\t-\tset-status\tundo\n" +
+      "5\t2026-08-22\tInterview\tRejected\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Rejected" }, log), "rejectedApply");
+});
+
+test("a retracted Applied does not make a later Discarded a submission", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tEvaluated\tApplied\tset-status\t\n" +
+      "5\t2026-08-20\tApplied\t-\tset-status\tundo\n" +
+      "5\t2026-08-21\tApplied\tDiscarded\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Discarded" }, log), "discardedEarly");
+});
+
+test("retractions fold per tracker row, not across rows", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tApplied\tInterview\tset-status\t\n" +
+      "6\t2026-08-20\tApplied\tInterview\tset-status\t\n" +
+      "5\t2026-08-21\tInterview\t-\tset-status\tundo\n" +
+      "5\t2026-08-22\tInterview\tRejected\tset-status\t\n" +
+      "6\t2026-08-22\tInterview\tRejected\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Rejected" }, log), "rejectedApply");
+  assert.equal(classifyLeaf({ n: 6, status: "Rejected" }, log), "rejectedInterview");
+});
+
+test("double undo and re-entering the stage fold in order", () => {
+  const undone = parseStatusLog(
+    "5\t2026-08-20\tEvaluated\tApplied\tset-status\t\n" +
+      "5\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
+      "5\t2026-08-21\tInterview\t-\tset-status\tundo\n" +
+      "5\t2026-08-21\tApplied\t-\tset-status\tundo\n" +
+      "5\t2026-08-22\tApplied\tDiscarded\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Discarded" }, undone), "discardedEarly");
+  const reentered = parseStatusLog(
+    "5\t2026-08-20\tApplied\tInterview\tset-status\t\n" +
+      "5\t2026-08-21\tInterview\t-\tset-status\tundo\n" +
+      "5\t2026-08-22\tApplied\tInterview\tset-status\t\n" +
+      "5\t2026-08-23\tInterview\tRejected\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Rejected" }, reentered), "rejectedInterview");
+});
+
+test("undoing a same-stage rewrite keeps the stage for the next transition", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tApplied\tApplied\tset-status\t\n" +
+      "5\t2026-08-21\tApplied\t-\tset-status\tundo\n" +
+      "5\t2026-08-22\tApplied\tDiscarded\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Discarded" }, log), "discarded");
+});
+
+test("a correction keeps the replaced observation's from", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tInterview\tRejected\tset-status\t\n" +
+      "5\t2026-08-21\t-\tRejected\tcorrection\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Rejected" }, log), "rejectedInterview");
+});
+
+test("parseStatusLog folds the ledger like funnel-stages parseStatusLogStages", async () => {
+  const { parseStatusLogStages } = await import("../../../funnel-stages.mjs");
+  const tsv =
+    "5\t2026-08-20\tEvaluated\tApplied\tset-status\t\n" +
+    "5\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
+    "6\t2026-08-21\tEvaluated\tApplied\tset-status\t\n" +
+    "5\t2026-08-21\tInterview\t-\tset-status\tundo\n" +
+    "5\t2026-08-22\tInterview\tRejected\tcorrection\t\n" +
+    "6\t2026-08-22\tApplied\t-\tset-status\tundo\n" +
+    "6\t2026-08-23\tApplied\tDiscarded\tset-status\t\n" +
+    "7\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
+    "7\t\tInterview\t-\tset-status\t\n" +
+    "7\t2026-08-22\tInterview\tRejected\tset-status\t\n" +
+    "8\t2026-08-20\tEvaluated\tApplied\tset-status\t\n" +
+    "8\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
+    "8\t2026-08-22\t Interview \t - \tset-status\tundo\n" +
+    "8\t2026-08-23\t Interview \tRejected\tset-status\t\n" +
+    "9\t2026-08-20\tEvaluated\tApp\rlied\tset-status\t\n" +
+    "10\t2026-08-20\tApplied\tApplied\tset-status\t\n" +
+    "10\t2026-08-21\tApplied\t-\tset-status\tundo\n" +
+    "10\t2026-08-22\tApplied\tDiscarded\tset-status\t\n" +
+    "11\t2026-08-20\tInterview\tRejected\tset-status\t\n" +
+    "11\t2026-08-21\t-\tRejected\tcorrection\t\n";
+  const shape = (rows) => rows.map(({ num, from, to }) => ({ num, from, to })).sort((a, b) => a.num - b.num);
+  assert.deepEqual(shape(parseStatusLog(tsv)), shape(parseStatusLogStages(tsv)));
+});
+
 test("rejected after interview stays on the interview path", () => {
   const leaf = classifyLeaf({ n: 13, status: "Rejected" }, [{ num: 13, from: "Interview", to: "Rejected" }]);
   assert.equal(leaf, "rejectedInterview");

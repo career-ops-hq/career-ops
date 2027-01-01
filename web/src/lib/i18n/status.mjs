@@ -22,6 +22,10 @@ export function translateStatus(t, status) {
       return t("Hired");
     case "Rejected":
       return t("Rejected");
+    case "Timeout":
+      return t("Timeout");
+    case "Offline":
+      return t("Offline");
     case "Discarded":
       return t("Discarded");
     case "SKIP":

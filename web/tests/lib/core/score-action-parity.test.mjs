@@ -1,4 +1,7 @@
 // The web copy of the score-to-action table must agree with lib/score-action.mjs.
+// The two banner comments differ on purpose, so the copies are compared by
+// behaviour over a table of inputs, not byte for byte: a threshold that moves in
+// one copy and not the other is exactly what this catches.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
@@ -12,7 +15,12 @@ const CORE = path.join(resolveCodeRoot(path.join(HERE, '..', '..', '..'), {}), '
 const mirror = await import(pathToFileURL(MIRROR).href);
 const core = await import(pathToFileURL(CORE).href);
 
-const SCORES = [0, 2.9, 3, 3.4, 3.5, 3.9, 4, 4.4, 4.5, 5, -1, 5.1, Number.NaN, null];
+// Band floors, the triage pass line and the PDF gate, plus inputs no scorer
+// should hand over (a string, and undefined), which both copies must answer the
+// same way.
+const SCORES = [0, 0.0001, 2.9, 3, 3.4, 3.5, 3.9, 4, 4.4, 4.5, 5, -1, 5.1, Number.NaN, null, '4', undefined];
+const FLAGS = [{}, { hardStop: true }, { suspicious: true }, { hardStop: true, suspicious: true }];
+const THRESHOLDS = [0, 3, 3.5, 4, 4.5, 5, 6];
 
 test('band, recommendation, triage, and PDF gate match the root table', () => {
   assert.deepEqual(mirror.SCORE_BANDS, core.SCORE_BANDS);
@@ -25,15 +33,22 @@ test('band, recommendation, triage, and PDF gate match the root table', () => {
   assert.equal(mirror.PDF_GATE_DEFAULT, core.PDF_GATE_DEFAULT);
   for (const score of SCORES) {
     assert.deepEqual(mirror.bandForScore(score), core.bandForScore(score), `band ${score}`);
-    assert.equal(mirror.recommendationFor(score), core.recommendationFor(score), `decision ${score}`);
-    assert.equal(
-      mirror.recommendationFor(score, { hardStop: true, suspicious: true }),
-      core.recommendationFor(score, { hardStop: true, suspicious: true }),
-    );
-    assert.equal(mirror.triageVerdict(score), core.triageVerdict(score), `triage ${score}`);
-    assert.equal(mirror.triageVerdict(score, 4), core.triageVerdict(score, 4));
-    assert.equal(mirror.pdfGateAllows(score), core.pdfGateAllows(score), `pdf ${score}`);
-    assert.equal(mirror.pdfGateAllows(score, 0), core.pdfGateAllows(score, 0));
+    for (const flags of FLAGS) {
+      assert.equal(
+        mirror.recommendationFor(score, flags),
+        core.recommendationFor(score, flags),
+        `decision ${score} ${JSON.stringify(flags)}`,
+      );
+    }
+    // The omitted threshold is the default each copy falls back to, and no
+    // explicit number below proves it: a mirror whose default alone moved to 4
+    // would still agree with every explicit threshold.
+    assert.equal(mirror.triageVerdict(score), core.triageVerdict(score), `triage default ${score}`);
+    assert.equal(mirror.pdfGateAllows(score), core.pdfGateAllows(score), `pdf default ${score}`);
+    for (const threshold of THRESHOLDS) {
+      assert.equal(mirror.triageVerdict(score, threshold), core.triageVerdict(score, threshold), `triage ${score} ${threshold}`);
+      assert.equal(mirror.pdfGateAllows(score, threshold), core.pdfGateAllows(score, threshold), `pdf ${score} ${threshold}`);
+    }
   }
 });
 

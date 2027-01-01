@@ -134,5 +134,21 @@
     "location": "Oslo",
     "posted": "",
     "rank": null
+  },
+  {
+    "url": "https://jobs.example.com/acme/[eng]/117",
+    "company": "Acme",
+    "role": "Brackets in the path",
+    "location": "Remote",
+    "posted": "",
+    "rank": null
+  },
+  {
+    "url": "https://jobs.example.com/acme?team[]=eng&q=a\\b&id=118",
+    "company": "Acme",
+    "role": "Brackets and a backslash in the query",
+    "location": "",
+    "posted": "",
+    "rank": null
   }
 ]

@@ -1021,7 +1021,10 @@ ${sections.join('\n')}</div>
     copyFileSync(join(ROOT, 'lib', 'page-format.mjs'), join(sandbox, 'lib', 'page-format.mjs'));
     // lib/cv-section-aliases.mjs holds the section-title table generate-pdf.mjs imports.
     copyFileSync(join(ROOT, 'lib', 'cv-section-aliases.mjs'), join(sandbox, 'lib', 'cv-section-aliases.mjs'));
+    // lib/cv-markdown.mjs reads cv.md's Pandoc headings for the section checks.
+    copyFileSync(join(ROOT, 'lib', 'cv-markdown.mjs'), join(sandbox, 'lib', 'cv-markdown.mjs'));
     copyFileSync(join(ROOT, 'lib', 'browser-launch.mjs'), join(sandbox, 'lib', 'browser-launch.mjs'));
+    copyFileSync(join(ROOT, 'lib', 'pdf-verify.mjs'), join(sandbox, 'lib', 'pdf-verify.mjs'));
     // pipeline-lock.mjs runs the shared lock protocol from lib/dir-lock.mjs (#5358).
     copyFileSync(join(ROOT, 'lib', 'dir-lock.mjs'), join(sandbox, 'lib', 'dir-lock.mjs'));
     // tracker-utils.mjs imports its rename retry from lib/rename-retry.mjs.
@@ -1032,6 +1035,8 @@ ${sections.join('\n')}</div>
     copyFileSync(join(ROOT, 'lib', 'yaml-document.mjs'), join(sandbox, 'lib', 'yaml-document.mjs'));
     // generate-pdf.mjs dates its PDF index row with lib/local-today.mjs.
     copyFileSync(join(ROOT, 'lib', 'local-today.mjs'), join(sandbox, 'lib', 'local-today.mjs'));
+    // generate-pdf.mjs shares its shipped-font pattern with lib/template-manifest.mjs.
+    copyFileSync(join(ROOT, 'lib', 'template-manifest.mjs'), join(sandbox, 'lib', 'template-manifest.mjs'));
 
     // theme-style.mjs and tracker-utils.mjs both `import * as yaml from
     // 'js-yaml'`, resolved by walking up into the repo's node_modules -- from
@@ -1178,7 +1183,10 @@ export const chromium = {
     copyFileSync(join(ROOT, 'lib', 'page-format.mjs'), join(sandbox, 'lib', 'page-format.mjs'));
     // lib/cv-section-aliases.mjs holds the section-title table generate-pdf.mjs imports.
     copyFileSync(join(ROOT, 'lib', 'cv-section-aliases.mjs'), join(sandbox, 'lib', 'cv-section-aliases.mjs'));
+    // lib/cv-markdown.mjs reads cv.md's Pandoc headings for the section checks.
+    copyFileSync(join(ROOT, 'lib', 'cv-markdown.mjs'), join(sandbox, 'lib', 'cv-markdown.mjs'));
     copyFileSync(join(ROOT, 'lib', 'browser-launch.mjs'), join(sandbox, 'lib', 'browser-launch.mjs'));
+    copyFileSync(join(ROOT, 'lib', 'pdf-verify.mjs'), join(sandbox, 'lib', 'pdf-verify.mjs'));
     // pipeline-lock.mjs runs the shared lock protocol from lib/dir-lock.mjs (#5358).
     copyFileSync(join(ROOT, 'lib', 'dir-lock.mjs'), join(sandbox, 'lib', 'dir-lock.mjs'));
     // tracker-utils.mjs imports its rename retry from lib/rename-retry.mjs.
@@ -1189,6 +1197,8 @@ export const chromium = {
     copyFileSync(join(ROOT, 'lib', 'yaml-document.mjs'), join(sandbox, 'lib', 'yaml-document.mjs'));
     // generate-pdf.mjs dates its PDF index row with lib/local-today.mjs.
     copyFileSync(join(ROOT, 'lib', 'local-today.mjs'), join(sandbox, 'lib', 'local-today.mjs'));
+    // generate-pdf.mjs shares its shipped-font pattern with lib/template-manifest.mjs.
+    copyFileSync(join(ROOT, 'lib', 'template-manifest.mjs'), join(sandbox, 'lib', 'template-manifest.mjs'));
 
     // theme-style.mjs and tracker-utils.mjs both `import * as yaml from
     // 'js-yaml'`, resolved by walking up into the repo's node_modules -- from

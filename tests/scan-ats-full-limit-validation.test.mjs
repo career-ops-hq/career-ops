@@ -13,6 +13,7 @@ import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { captureExit } from './helpers/capture-exit.mjs';
 import { parseArgs } from '../scan-ats-full.mjs';
 
 const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
@@ -25,38 +26,44 @@ console.log('\nscan-ats-full — --limit must be a positive whole number');
 const INFINITE = '9'.repeat(400);
 const UNSAFE = '9007199254740992';
 
-// An empty data root: if validation ever let a value through, the run would
-// stop at the missing portals.yml rather than reach the network.
-const root = mkdtempSync(join(tmpdir(), 'ats-full-limit-'));
-try {
-  for (const args of [['--limit', 'abc'], ['--limit', '0'], ['--limit', '-5'], ['--limit', '1O'], ['--limit', '2.5'], ['--limit=x'], ['--limit'], ['--limit', INFINITE], ['--limit', UNSAFE]]) {
-    ok(`${args.join(' ').slice(0, 40)} is refused`, () => {
-      const r = spawnSync(NODE, [join(ROOT, 'scan-ats-full.mjs'), ...args], {
-        cwd: root, encoding: 'utf-8', timeout: 30000,
-        env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '' },
-      });
-      assert.strictEqual(r.status, 1, `exit ${r.status}: ${r.stderr}`);
-      assert.match(r.stderr, /--limit expects a positive whole number of companies/, r.stderr);
-    });
-  }
-  // Two caps are refused, as two --since windows are: which one applied
-  // depended on how each was spelled, not on the order typed.
-  for (const args of [['--limit=10000', '--limit', '1'], ['--limit', '1', '--limit=10000'], ['--limit', '5', '--limit', '5']]) {
-    ok(`${args.join(' ')} is refused`, () => {
-      const r = spawnSync(NODE, [join(ROOT, 'scan-ats-full.mjs'), ...args], {
-        cwd: root, encoding: 'utf-8', timeout: 30000,
-        env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '' },
-      });
-      assert.strictEqual(r.status, 1, `exit ${r.status}: ${r.stderr}`);
-      assert.match(r.stderr, /--limit given 2 times; pass it once/, r.stderr);
-    });
-  }
-} finally {
-  rmSync(root, { recursive: true, force: true });
+const parse = (...args) => captureExit(() => parseArgs(['node', 'scan-ats-full.mjs', ...args]));
+
+for (const args of [['--limit', 'abc'], ['--limit', '0'], ['--limit', '-5'], ['--limit', '1O'], ['--limit', '2.5'], ['--limit=x'], ['--limit'], ['--limit', INFINITE], ['--limit', UNSAFE]]) {
+  ok(`${args.join(' ').slice(0, 40)} is refused`, () => {
+    const r = parse(...args);
+    assert.strictEqual(r.status, 1, `exit ${r.status}: ${r.stderr}`);
+    assert.match(r.stderr, /--limit expects a positive whole number of companies/, r.stderr);
+  });
+}
+// Two caps are refused, as two --since windows are: which one applied
+// depended on how each was spelled, not on the order typed.
+for (const args of [['--limit=10000', '--limit', '1'], ['--limit', '1', '--limit=10000'], ['--limit', '5', '--limit', '5']]) {
+  ok(`${args.join(' ')} is refused`, () => {
+    const r = parse(...args);
+    assert.strictEqual(r.status, 1, `exit ${r.status}: ${r.stderr}`);
+    assert.match(r.stderr, /--limit given 2 times; pass it once/, r.stderr);
+  });
 }
 
+// The script itself. An empty data root: if validation let the value through,
+// the run would stop at the missing portals.yml rather than reach the network.
+ok('the command exits 1 on a malformed --limit, before it reads portals.yml', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ats-full-limit-'));
+  try {
+    const r = spawnSync(NODE, [join(ROOT, 'scan-ats-full.mjs'), '--limit', 'abc'], {
+      cwd: root, encoding: 'utf-8', timeout: 30000,
+      env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '' },
+    });
+    assert.strictEqual(r.status, 1, `exit ${r.status}: ${r.stderr}`);
+    assert.match(r.stderr, /--limit expects a positive whole number of companies/, r.stderr);
+    assert.doesNotMatch(r.stderr, /portals\.yml not found/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 ok('a valid --limit is read, in both spellings, and an absent one means no cap', () => {
-  assert.strictEqual(parseArgs(['node', 'scan-ats-full.mjs', '--limit', '25']).limit, 25);
-  assert.strictEqual(parseArgs(['node', 'scan-ats-full.mjs', '--limit=7']).limit, 7);
-  assert.strictEqual(parseArgs(['node', 'scan-ats-full.mjs']).limit, Infinity);
+  assert.strictEqual(parse('--limit', '25').value.limit, 25);
+  assert.strictEqual(parse('--limit=7').value.limit, 7);
+  assert.strictEqual(parse().value.limit, Infinity);
 });

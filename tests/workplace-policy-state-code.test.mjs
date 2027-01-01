@@ -306,3 +306,128 @@ test('a workplace suffix after a country keeps it with its place', () => {
   });
   assert.deepEqual(germany('Berlin - Germany (Hybrid)'), { eligible: true, reason: 'onsite_location_allowed' });
 });
+
+// #8986: a US town can share a country's name. The state after the comma puts
+// it in the US, so the country word is the town's and the place is home.
+test('a US town named like a country is read by its state, not as the country', () => {
+  const us = buildWorkplacePolicy({
+    remote_countries: ['United States'],
+    onsite_locations: ['Jersey City', 'New Jersey', 'NJ', 'Lebanon', 'Peru', 'Mexico', 'Poland', 'St Helier', 'Beirut', 'Germany', 'Tbilisi'],
+  });
+  for (const location of [
+    'Jersey City, NJ',
+    'Jersey City, New Jersey',
+    'Jersey City, NJ (Hybrid)',
+    'Lebanon, PA',
+    'Lebanon, Pennsylvania',
+    'Peru, IN',
+    'Mexico, MO',
+    'Poland, OH',
+  ]) {
+    assert.deepEqual(us(location), { eligible: true, reason: 'onsite_location_allowed' }, location);
+  }
+  // The country itself, a city in it, and a country written with its own ISO
+  // code stay foreign. Georgia is a state and a country, so it is not read as US.
+  for (const location of ['St Helier, Jersey', 'Beirut, Lebanon', 'Germany, DE', 'Tbilisi, Georgia']) {
+    assert.equal(us(location).reason, 'onsite_country_restricted', location);
+  }
+
+  // A policy for the country does not claim the US town.
+  const lebanon = buildWorkplacePolicy({
+    remote_countries: ['Lebanon'],
+    onsite_locations: ['Lebanon'],
+  });
+  assert.equal(lebanon('Lebanon, PA').reason, 'onsite_country_restricted');
+});
+
+// A full state name can itself carry a country word ("New Jersey", "New
+// Mexico"). It is read before the town's country words, so the state's own
+// words do not make the place foreign.
+test('a full state name with a country word in it keeps the place in the US', () => {
+  const us = buildWorkplacePolicy({
+    remote_countries: ['United States'],
+    onsite_locations: ['Newark', 'Albuquerque', 'Lebanon', 'St Helier', 'Mexico City'],
+  });
+  for (const location of ['Newark, New Jersey', 'Albuquerque, New Mexico', 'Lebanon, New Jersey']) {
+    assert.deepEqual(us(location), { eligible: true, reason: 'onsite_location_allowed' }, location);
+  }
+  // The bare country word is not a state name: these stay foreign.
+  for (const location of ['St Helier, Jersey', 'Mexico City, Mexico']) {
+    assert.equal(us(location).reason, 'onsite_country_restricted', location);
+  }
+});
+
+// A listed town's own short words are ISO codes too: "de" (Germany), "la"
+// (Laos), "can" (Canada). Read as countries, they rejected the listed town
+// itself when the board gave only its name. #6871 fixed the same misreading for
+// US state codes.
+for (const [location, country, onsite] of [
+  ['Palma de Mallorca', 'Spain', ['Palma de Mallorca']],
+  ['PALMA DE MALLORCA', 'Spain', ['Palma de Mallorca']],
+  ['Hybrid - Palma de Mallorca', 'Spain', ['Palma de Mallorca']],
+  ['La Rochelle', 'France', ['La Rochelle']],
+  ['Centre, La Rochelle', 'France', ['La Rochelle']],
+  ['Can Tho', 'Vietnam', ['Can Tho']],
+  ['La Crosse', 'United States', ['La Crosse']],
+  ['Villeneuve-la-Garenne', 'France', ['Villeneuve-la-Garenne']],
+  // The town and its province share a name.
+  ['Can Tho, Can Tho', 'Vietnam', ['Can Tho']],
+  // Every listed town counts, also when one name holds another.
+  ['La Rochelle', 'France', ['Villeneuve-la-Garenne', 'La Rochelle']],
+  ['La Rochelle de Valmora', 'France', ['La Rochelle', 'La Rochelle de Valmora']],
+  // Fictional: a letter outside a-z, in the word after the code and in the first.
+  ['La Łąka', 'Poland', ['La Łąka']],
+  ['Łąka de Valmora', 'Poland', ['Łąka de Valmora']],
+]) {
+  test(`a short word in a listed town name is not a country: ${location}, listed as ${onsite.join(' + ')}`, () => {
+    const policy = buildWorkplacePolicy({ onsite_locations: onsite, remote_countries: [country] });
+    assert.deepEqual(policy(location), { eligible: true, reason: 'onsite_location_allowed' });
+  });
+}
+
+// Controls: these read the same with and without the rule above.
+const ALLOWED = { eligible: true, reason: 'onsite_location_allowed' };
+const FOREIGN = { eligible: false, reason: 'onsite_country_restricted' };
+for (const [location, country, onsite, verdict] of [
+  ['Valencia VE', 'Spain', ['Valencia'], FOREIGN],
+  ['Valencia VE HQ', 'Spain', ['Valencia'], FOREIGN],
+  ['VE Valencia', 'Spain', ['Valencia'], FOREIGN],
+  ['La Rochelle VE', 'France', ['La Rochelle'], FOREIGN],
+  // A code that ends the entry is the user's own country or state, not the name.
+  ['Lebanon, PA', 'United States', ['Lebanon, PA'], ALLOWED],
+  ['Stuttgart, DE-BW', 'Germany', ['Stuttgart, DE'], ALLOWED],
+  ['Toronto, Ontario, CA', 'United States', ['Ontario, CA'], FOREIGN],
+  ['Toronto, Ontario CA', 'United States', ['Ontario CA'], FOREIGN],
+  // So is a code before a comma or a postcode.
+  ['VE, Valencia', 'Spain', ['VE, Valencia'], FOREIGN],
+  ['DE 10115 Berlin', 'Spain', ['DE 10115 Berlin'], FOREIGN],
+  // An allowed country's code stays, also when another word follows it.
+  ['Stuttgart, DE-BW', 'Germany', ['Stuttgart, DE-BW'], ALLOWED],
+  ['DE Berlin or Paris FR', 'Germany', ['DE Berlin'], ALLOWED],
+  // A country the user wrote into the entry is a whole word, not short words.
+  ['La Rochelle, France or Valencia VE', 'France', ['La Rochelle, France'], ALLOWED],
+  // Only whole words that are codes count: "Finland" holds "and" (Andorra), "new"
+  // is no code, and "La Valmora" is not in "Angola Valmora".
+  ['Finland Valmora', 'Spain', ['Finland Valmora'], FOREIGN],
+  ['Valmora, New Zealand', 'Spain', ['Valmora, New Zealand'], FOREIGN],
+  ['Valencia, Angola Valmora', 'Spain', ['Valencia', 'La Valmora'], FOREIGN],
+  // A one-word entry is the code itself: "CA" listed for California.
+  ['Cedar Grove, ON, CA', 'United States', ['CA'], FOREIGN],
+  // A home code or a US state beside a listed town reads as before.
+  ['Berlin, DE', 'Germany', ['Berlin'], ALLOWED],
+  ['DE-Berlin', 'Germany', ['Berlin'], ALLOWED],
+  ['Stuttgart, DE-BW', 'Germany', ['Stuttgart'], ALLOWED],
+  ['Austin, TX', 'United States', ['Austin'], ALLOWED],
+  ['Wilmington, DE', 'United States', ['Wilmington'], ALLOWED],
+  ['La Crosse, WI', 'United States', ['La Crosse'], ALLOWED],
+  // The state still decides: Wisconsin is not in Germany, and "CA" after a
+  // listed "LA Office" is California, not Canada.
+  ['La Crosse, Wisconsin', 'Germany', ['La Crosse'], FOREIGN],
+  ['LA Office, CA', 'United States', ['LA Office'], ALLOWED],
+  ['Remote - BR São Paulo', 'Brazil', ['São Paulo'], { eligible: true, reason: 'remote_region_allowed' }],
+]) {
+  test(`unchanged by the town-name rule: ${location} is ${verdict.eligible ? 'accepted' : 'rejected'} for ${country}, listed as ${onsite.join(' + ')}`, () => {
+    const policy = buildWorkplacePolicy({ onsite_locations: onsite, remote_countries: [country] });
+    assert.deepEqual(policy(location), verdict);
+  });
+}

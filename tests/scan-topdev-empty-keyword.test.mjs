@@ -6,8 +6,11 @@
 // absent, so the scan ran every configured TopDev search instead of the one
 // keyword asked for.
 //
-// portals.yml here has no topdev_searches, so a run that gets past the flags
-// stops at the configuration check and nothing is fetched.
+// portals.yml here has no topdev_searches. A run without --keyword stops at
+// the configuration check and nothing is fetched; a run with a named
+// --keyword needs no configured block at all (the resolver tests in
+// tests/scan-topdev.test.mjs pin that), so the spawn control below uses the
+// no-keyword form.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -49,8 +52,8 @@ test('--keyword "" fails before --help exits 0', () => {
   }
 });
 
-test('control: a named --keyword gets past the flags to the configuration check', () => {
-  const r = run('--dry-run', '--keyword', 'backend');
+test('control: a run without --keyword stops at the configuration check', () => {
+  const r = run('--dry-run');
   assert.equal(r.status, 1, describeSpawn(r));
   assert.match(r.stderr, /No `topdev_searches` configured/);
 });

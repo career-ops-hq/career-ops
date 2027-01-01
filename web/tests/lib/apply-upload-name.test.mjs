@@ -42,6 +42,19 @@ test("a short all-caps surname is recased in the name, a role acronym is not", (
   assert.equal(fileWords("COBOL Developer"), "COBOL-Developer");
 });
 
+test("C++ and C# do not turn into C", () => {
+  assert.equal(cvUploadName({ fullName: "Jane Doe", role: "Senior C++ Developer" }), "Jane-Doe-Senior-Cpp-Developer-CV.pdf");
+  assert.equal(cvUploadName({ fullName: "Jane Doe", role: "C# / F# Engineer" }), "Jane-Doe-CSharp-FSharp-Engineer-CV.pdf");
+  assert.equal(cvUploadName({ fullName: "Jane Doe", role: "C Developer #2" }), "Jane-Doe-C-Developer-2-CV.pdf");
+  assert.equal(fileWords("SRE ++ DevOps, SOC#2"), "SRE-DevOps-SOC-2");
+  assert.equal(fileWords("Senior_C#_Developer, C/C++"), "Senior-CSharp-Developer-C-Cpp");
+  assert.equal(fileWords("シニアC++エンジニア"), "シニアCppエンジニア");
+  assert.equal(fileWords("高级C#工程师"), "高级CSharp工程师");
+  assert.equal(fileWords("c# / f# / c++ Engineer"), "CSharp-FSharp-Cpp-Engineer");
+  assert.equal(fileWords("SO\u0301C#2"), "SOC-2");
+  assert.equal(fileWords("C++C# Developer"), "CppCSharp-Developer");
+});
+
 test("names in non-Latin scripts keep their letters", () => {
   assert.equal(cvUploadName({ fullName: "Иван ПЕТРОВ", role: "Data Engineer" }), "Иван-Петров-Data-Engineer-CV.pdf");
   assert.equal(cvUploadName({ fullName: "张伟", role: "Data Engineer" }), "张伟-Data-Engineer-CV.pdf");

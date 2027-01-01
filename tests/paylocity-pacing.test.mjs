@@ -125,3 +125,33 @@ test('a zero interval turns pacing off on the real HTTP transport', async () => 
   await off.fetch({ name: 'A', careers_url: `https://recruiting.paylocity.com/Recruiting/Jobs/All/${GUID}` }, http);
   assert.deepEqual(slept, []);
 });
+
+// A blank, whitespace-only, negative or non-numeric interval is a config
+// mistake, not "no pacing": it falls back to the 400 ms default. Zero stays the
+// explicit way to turn pacing off (test above).
+for (const [label, value] of [['blank', ''], ['whitespace-only', '   '], ['negative', '-1'], ['non-numeric', 'abc']]) {
+  test(`a ${label} interval falls back to the 400 ms default`, async () => {
+    const prev = process.env.CAREER_OPS_PAYLOCITY_MIN_INTERVAL_MS;
+    process.env.CAREER_OPS_PAYLOCITY_MIN_INTERVAL_MS = value;
+    let mod;
+    try {
+      // A distinct query string loads a separate module instance that reads the interval afresh.
+      mod = await import(`../providers/paylocity.mjs?interval=${encodeURIComponent(label)}`);
+    } finally {
+      if (prev === undefined) delete process.env.CAREER_OPS_PAYLOCITY_MIN_INTERVAL_MS;
+      else process.env.CAREER_OPS_PAYLOCITY_MIN_INTERVAL_MS = prev;
+    }
+    mod.pacing.nextSlot = 0; mod.pacing.blockedUntil = 0; mod.pacing.lastDispatch = -Infinity;
+    mock.timers.enable({ apis: ['Date'], now: 10_000 });
+    try {
+      const slept = [];
+      const http = { transport: 'http', sleep: async (ms) => { slept.push(ms); mock.timers.tick(ms); }, fetchText: async () => PAGE };
+      const entry = { name: 'A', careers_url: `https://recruiting.paylocity.com/Recruiting/Jobs/All/${GUID}` };
+      await mod.default.fetch(entry, http);
+      await mod.default.fetch(entry, http);
+      assert.deepEqual(slept, [400]);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+}

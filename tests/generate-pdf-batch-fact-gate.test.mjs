@@ -30,12 +30,12 @@ const script = join(sandbox, 'generate-pdf.mjs');
 // imported lazily, so a sandbox without it would pass every entry unchecked
 // only if the gate were never reached. Here it must be reached.
 for (const file of [
-  'generate-pdf.mjs', 'verify-cv-facts.mjs', 'cv-voice.mjs', 'theme-style.mjs', 'cv-experience-order.mjs',
+  'generate-pdf.mjs', 'verify-cv-facts.mjs', 'cv-lexicons.mjs', 'cv-voice.mjs', 'theme-style.mjs', 'cv-experience-order.mjs',
   'tracker-utils.mjs', 'tracker-parse.mjs', 'tracker-aliases.json', 'pipeline-lock.mjs',
   'cv-sections-core.mjs', 'path-resolver.mjs',
 ]) copyFileSync(join(ROOT, file), join(sandbox, file));
 mkdirSync(join(sandbox, 'lib'), { recursive: true });
-for (const file of ['is-main-module.mjs', 'page-format.mjs', 'browser-launch.mjs', 'dir-lock.mjs', 'rename-retry.mjs', 'lock-path.mjs', 'yaml-document.mjs', 'local-today.mjs', 'cv-markdown.mjs', 'cv-section-aliases.mjs']) {
+for (const file of ['is-main-module.mjs', 'page-format.mjs', 'browser-launch.mjs', 'pdf-verify.mjs', 'dir-lock.mjs', 'rename-retry.mjs', 'lock-path.mjs', 'yaml-document.mjs', 'local-today.mjs', 'cv-markdown.mjs', 'cv-section-aliases.mjs', 'template-manifest.mjs']) {
   copyFileSync(join(ROOT, 'lib', file), join(sandbox, 'lib', file));
 }
 mkdirSync(join(sandbox, 'data'), { recursive: true });
@@ -97,6 +97,8 @@ function runBatch(name, flags = []) {
     { input: 'honest.html', output: `${name}/honest.pdf` },
     { input: 'inflated.html', output: `${name}/inflated.pdf` },
     { input: 'honest-too.html', output: `${name}/honest-too.pdf` },
+    { input: 'spanish.html', output: `${name}/spanish.pdf` },
+    { input: 'stock.html', output: `${name}/stock.pdf` },
   ]), 'utf-8');
   const result = run([`--batch=${manifest}`, ...flags]);
   let results = null;
@@ -121,12 +123,12 @@ try {
   const gated = runBatch('gated');
   if (gated.status === 1
       && gated.rendered('honest.pdf') && !gated.rendered('inflated.pdf') && gated.rendered('honest-too.pdf')
-      && Array.isArray(gated.results) && gated.results.length === 3
+      && Array.isArray(gated.results) && gated.results.length === 5
       && gated.results[0].ok === true && gated.results[2].ok === true
       && gated.results[1].ok === false
       && /Fact check failed for inflated\.html/.test(gated.results[1].error || '')
       && /\b40\b/.test(gated.results[1].error || '')
-      && gated.output.includes('2 ok, 1 failed')) {
+      && gated.output.includes('3 ok, 2 failed')) {
     pass('--batch blocks the entry with an unsupported metric, records why, and still renders the rest');
   } else {
     fail(`--batch fact gate: status=${gated.status} results=${JSON.stringify(gated.results)}\n${gated.output.trim()}`);
@@ -140,6 +142,7 @@ try {
   const skipped = runBatch('skipped', ['--skip-fact-check']);
   if (skipped.status === 0
       && skipped.rendered('honest.pdf') && skipped.rendered('inflated.pdf') && skipped.rendered('honest-too.pdf')
+      && skipped.rendered('stock.pdf')
       && Array.isArray(skipped.results) && skipped.results.every(r => r && r.ok === true)
       && !/Fact check/.test(skipped.output)) {
     pass('--batch --skip-fact-check renders every entry without running the gate');
@@ -150,24 +153,22 @@ try {
   // The warning carries its reason (#5348). runFactGate printed the header and
   // the advisory phrases but never the coverage note, so a document the gate
   // could not read showed "CV fact check warning" with nothing under it.
-  const spanish = run(['spanish.html', 'single/spanish.pdf']);
-  if (spanish.status === 0
-      && /CV fact check warning: spanish\.html/.test(spanish.output)
-      && /not checked: 2 count-like claims/.test(spanish.output)
-      && /45 técnicos/.test(spanish.output)) {
+  if (gated.results?.[3]?.ok === true && gated.rendered('spanish.pdf')
+      && /CV fact check warning: spanish\.html/.test(gated.output)
+      && /not checked: 2 count-like claims/.test(gated.output)
+      && /45 técnicos/.test(gated.output)) {
     pass('a warning prints what the gate could not check, not just the header');
   } else {
-    fail(`single-file coverage warning: status=${spanish.status}\n${spanish.output.trim()}`);
+    fail(`coverage warning: results=${JSON.stringify(gated.results)}\n${gated.output.trim()}`);
   }
 
-  const stock = run(['stock.html', 'single/stock.pdf']);
-  if (stock.status !== 0
-      && !existsSync(join(sandbox, 'single', 'stock.pdf'))
-      && /Voice check failed for stock\.html/.test(stock.output)
-      && /spearheaded/.test(stock.output)) {
+  const stock = gated.results?.[4];
+  if (stock?.ok === false && !gated.rendered('stock.pdf')
+      && /Voice check failed for stock\.html/.test(stock.error || '')
+      && /spearheaded/.test(stock.error || '')) {
     pass('a stock verb the CV did not use blocks the PDF before render');
   } else {
-    fail(`stock verb: status=${stock.status}\n${stock.output.trim()}`);
+    fail(`stock verb: result=${JSON.stringify(stock)}\n${gated.output.trim()}`);
   }
 
   const singleSkipped = run(['inflated.html', 'single/inflated-skipped.pdf', '--skip-fact-check']);

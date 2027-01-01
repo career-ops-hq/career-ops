@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
+import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { atomicWriteWithBackup, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
@@ -100,7 +101,7 @@ function wholeCadenceNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-export async function GET() {
+export async function GET(req?: Request) {
   const file = getProfilePath(careerOpsRoot());
   const overrides: Partial<Record<ProfileCadenceKey, number>> = {};
   let enabled = true;
@@ -121,7 +122,7 @@ export async function GET() {
     revision = textRevision(raw);
     let profile: Record<string, unknown> = {};
     try {
-      const parsed = yaml.load(raw);
+      const parsed = loadYaml(raw);
       // A list or a single value is not a profile. Defaults here would look
       // like the saved cadence, and a later save is refused anyway.
       if (!isMapping(parsed)) {
@@ -139,6 +140,10 @@ export async function GET() {
       const n = wholeCadenceNumber(source[key]);
       if (n !== null) overrides[key] = n;
     }
+  }
+  // Ask only needs the switch. Avoid spawning the cadence CLI during navigation.
+  if (req && new URL(req.url).searchParams.get("only") === "enabled") {
+    return Response.json({ enabled });
   }
   const defaults = await readCoreDefaults();
   // `defaultsAvailable: false` tells the form to render its placeholders as
@@ -180,7 +185,7 @@ export async function POST(req: Request) {
     // First create: seed from the example so we never leave a cadence-only profile.
     try {
       source = firstProfileText(fs.readFileSync(path.join(resolveCodeRoot(process.cwd(), process.env), "config", "profile.example.yml"), "utf8"));
-      const seeded = yaml.load(source);
+      const seeded = loadYaml(source);
       base = isObj(seeded) ? seeded : {};
     } catch {
       source = "";
@@ -193,7 +198,7 @@ export async function POST(req: Request) {
     try {
       source = fs.readFileSync(file, "utf8");
       currentRevision = textRevision(source);
-      parsed = yaml.load(source);
+      parsed = loadYaml(source);
     } catch {
       return Response.json({ error: "config/profile.yml exists but could not be read as YAML — refusing to overwrite it." }, { status: 409 });
     }

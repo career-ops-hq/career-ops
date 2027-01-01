@@ -118,3 +118,25 @@ func TestFindRepoRootReturnsEmptyWhenThereIsNoCheckout(t *testing.T) {
 		t.Logf("FindRepoRoot() found %s via the executable path, which is the intended second source", root)
 	}
 }
+
+func TestRelativeTrackerOverrideResolvesAgainstTheCheckoutFromAnyDepth(t *testing.T) {
+	// CAREER_OPS_TRACKER=data/applications.md must name the checkout's
+	// data/applications.md wherever inside the checkout the dashboard starts,
+	// and whatever data root it was handed, the same file path-resolver.mjs
+	// and the web UI resolve it to.
+	t.Setenv("CAREER_OPS_TRACKER", "data/applications.md")
+	dataRoot := t.TempDir()
+	for _, depth := range []int{0, 1, 3} {
+		root, deepest := markedCheckout(t, depth)
+		if err := os.MkdirAll(filepath.Join(root, "data"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		chdirForTest(t, deepest)
+
+		got := resolveTrackerPath(dataRoot)
+		want := filepath.Join(root, "data", "applications.md")
+		if !sameResolvedDir(filepath.Dir(got), filepath.Dir(want)) || filepath.Base(got) != "applications.md" {
+			t.Errorf("from %d level(s) below the checkout: resolveTrackerPath = %s; want %s", depth, got, want)
+		}
+	}
+}
