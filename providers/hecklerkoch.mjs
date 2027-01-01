@@ -31,26 +31,24 @@ function clean(s) {
 /** Resolve the vacancy-list URL from api:/careers_url; default the DE list. */
 export function resolveListUrl(entry) {
   if (!entry || typeof entry !== 'object') return null;
-  const rawApi = typeof entry.api === 'string' ? entry.api.trim() : '';
-  const rawCareers = typeof entry.careers_url === 'string' ? entry.careers_url.trim() : '';
-  const raw = rawApi || rawCareers;
-  if (!raw) return null;
-  let u;
-  try {
-    u = new URL(raw);
-  } catch {
-    return null;
+  for (const candidate of [entry.api, entry.careers_url]) {
+    const raw = typeof candidate === 'string' ? candidate.trim() : '';
+    if (!raw) continue;
+    let u;
+    try {
+      u = new URL(raw);
+    } catch {
+      continue;
+    }
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) continue;
+    const host = u.hostname.replace(/[.]+$/, '').toLowerCase();
+    if (host !== 'heckler-koch.com' && !host.endsWith('.heckler-koch.com')) continue;
+    u.hostname = host === 'heckler-koch.com' ? 'www.heckler-koch.com' : host;
+    u.protocol = 'https:';
+    if (/Stellenangebote/i.test(u.pathname)) return `${u.origin}${u.pathname}`;
+    return `${u.origin}/de/Karriere/Stellenangebote`;
   }
-  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) return null;
-  const host = u.hostname.replace(/\.+$/, '').toLowerCase();
-  if (host !== 'heckler-koch.com' && !host.endsWith('.heckler-koch.com')) return null;
-  // The apex 301s to www and http 301s to https (same registrable domain). Pin
-  // both here so the transport's redirect:'error' never refuses a URL detect() accepts.
-  u.hostname = host === 'heckler-koch.com' ? 'www.heckler-koch.com' : host;
-  u.protocol = 'https:';
-  // A Stellenangebote path passes through; anything else on the host defaults.
-  if (/Stellenangebote/i.test(u.pathname)) return `${u.origin}${u.pathname}`;
-  return `${u.origin}/de/Karriere/Stellenangebote`;
+  return null;
 }
 
 /**
