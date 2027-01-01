@@ -3,6 +3,7 @@
 
 import { fetchTextWithRetry, parseRetryAfterMs, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // Paylocity provider — single-company ATS adapter for `tracked_companies:`.
 // Auto-detects from careers_url `https://recruiting.paylocity.com/Recruiting/Jobs/All/<guid>`
@@ -25,7 +26,8 @@ import { safeEncodeURIComponent } from './_safe-url.mjs';
 //   LocationName is a German or UK site. City/State are a fallback for an
 //   empty LocationName. A posting with `ShouldDisplayLocation: false` gets
 //   no place. "Remote" or "Hybrid" is appended the way the board page labels
-//   the posting (see REMOTE_TYPE_LABELS), also when the place is hidden.
+//   the posting (see REMOTE_TYPE_LABELS), also when the place is hidden; the
+//   same label sets `workplaceType` (remote / hybrid) for workplace_filter.
 // - postedAt: `PublishedDate` (ISO with offset).
 // - description: omitted — the list carries only a truncated ~110-char snippet.
 // - requisitionId / language: omitted — the payload has no such fields.
@@ -222,12 +224,13 @@ export function parsePaylocityBoard(html, companyName) {
       : undefined;
     if (workMode) parts.push(workMode);
 
-    /** @type {{title: string, url: string, company: string, location: string, postedAt?: number}} */
+    /** @type {{title: string, url: string, company: string, location: string, postedAt?: number, workplaceType?: 'remote' | 'hybrid' | 'onsite'}} */
     const job = {
       title,
       url: `${ORIGIN}/Recruiting/Jobs/Details/${encodedId}`,
       company,
       location: parts.join(', '),
+      ...workplaceField(workMode),
     };
     const postedAt = toEpochMs(row.PublishedDate);
     if (postedAt !== undefined) job.postedAt = postedAt;
