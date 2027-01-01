@@ -38,3 +38,32 @@ test('the recorded title and dates under a hyphenated employer name pass with no
     { blocked: [], advisory: [], warnings: [] },
   );
 });
+
+// A company written with a compact middle dot ("Acme·Labs") must reach the
+// verifier with the same spacing as the heading, or the exact employer match
+// misses and the employment-dates check is skipped.
+const compactSource = `## Experience
+### Acme·Labs — Remote
+**Staff Engineer**
+2019 – 2022
+- Ran the data platform.
+`;
+
+function compactJob(role, dates) {
+  return `<div class="job"><span class="job-company">Acme·Labs</span>
+    <span class="job-role">${role}</span><span class="job-period">${dates}</span>
+    <ul><li>Ran the data platform.</li></ul></div>`;
+}
+
+test('invented employment dates under a compact middle-dot employer name are blocked', () => {
+  const result = structuredAssociationClaims(compactJob('Staff Engineer', '2016 – 2018'), [compactSource]);
+  assert.deepEqual(result.blocked.map((claim) => claim.kind), ['employment-dates']);
+  assert.deepEqual(result.warnings, []);
+});
+
+test('the recorded title and dates under a compact middle-dot employer name pass with no warning', () => {
+  assert.deepEqual(
+    structuredAssociationClaims(compactJob('Staff Engineer', '2019 – 2022'), [compactSource]),
+    { blocked: [], advisory: [], warnings: [] },
+  );
+});
