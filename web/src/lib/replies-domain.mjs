@@ -215,7 +215,11 @@ const OFFER_PHRASES = [
   "formal offer",
   "extend an offer",
   "congratulations on your offer",
+  "congratulations on the offer",
   "offer letter",
+  "job offer",
+  "employment agreement",
+  "compensation details",
   "compensation package",
 ];
 
@@ -352,4 +356,39 @@ export function toReplyCandidateDto(entry, apps) {
     ...(classified.suggestedStatus ? { suggestedStatus: classified.suggestedStatus } : {}),
     confidence: classified.confidence,
   };
+}
+
+/**
+ * Prepend a newly saved reply candidate while deduplicating any entry with the
+ * same ID (e.g., if an overlapping initial GET already loaded it from disk).
+ *
+ * @template {{ id: string }} T
+ * @param {T[]} prev
+ * @param {T} incoming
+ * @returns {T[]}
+ */
+export function prependReplyCandidate(prev, incoming) {
+  return [incoming, ...prev.filter((c) => c.id !== incoming.id)];
+}
+
+/**
+ * Update `matchedAppStatus` on every candidate card targeting the same tracker
+ * application after a status sync succeeds so subsequent syncs send the
+ * current `expectStatus`.
+ *
+ * @template {{ matchedAppNumber?: string; matchedAppReport?: string; matchedAppStatus?: string; suggestedStatus?: string }} T
+ * @param {T[]} prev
+ * @param {T} updated
+ * @returns {T[]}
+ */
+export function syncReplyCandidateStatus(prev, updated) {
+  const nextStatus = updated?.suggestedStatus;
+  if (!nextStatus || !updated?.matchedAppNumber) return prev;
+  return prev.map((c) => {
+    const sameApp =
+      updated.matchedAppReport && c.matchedAppReport
+        ? c.matchedAppReport === updated.matchedAppReport
+        : c.matchedAppNumber === updated.matchedAppNumber;
+    return sameApp ? { ...c, matchedAppStatus: nextStatus } : c;
+  });
 }

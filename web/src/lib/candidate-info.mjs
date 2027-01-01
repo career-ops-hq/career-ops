@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { loadYaml } from "./core/yaml-document.mjs";
+import { hasYamlContent, loadYaml } from "./core/yaml-document.mjs";
 
 const DEFAULT_CANDIDATE_INFO = Object.freeze({
   name: "Candidate",
@@ -8,8 +8,9 @@ const DEFAULT_CANDIDATE_INFO = Object.freeze({
 
 /**
  * Safely read candidate name and email from a resolved `config/profile.yml` path.
- * Only a missing file (`ENOENT`) falls back to defaults; unreadable or malformed
- * profile files throw so callers surface the error instead of inventing identity.
+ * Missing (`ENOENT`), empty, or comment-only files fall back to defaults;
+ * unreadable or malformed profile files throw so callers surface the error
+ * instead of inventing identity.
  *
  * @param {string} profileFile
  * @returns {{ name: string; email: string }}
@@ -23,6 +24,10 @@ export function readCandidateInfoFromFile(profileFile) {
       return { ...DEFAULT_CANDIDATE_INFO };
     }
     throw err;
+  }
+
+  if (!hasYamlContent(raw)) {
+    return { ...DEFAULT_CANDIDATE_INFO };
   }
 
   const parsed = loadYaml(raw);

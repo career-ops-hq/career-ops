@@ -10,6 +10,8 @@ import {
   matchReplyApplication,
   matchWholeCompany,
   parseStoredReplyCandidate,
+  prependReplyCandidate,
+  syncReplyCandidateStatus,
   toReplyCandidateDto,
 } from "../../src/lib/replies-domain.mjs";
 import { readCandidateInfoFromFile } from "../../src/lib/candidate-info.mjs";
@@ -87,6 +89,20 @@ test("readCandidateInfoFromFile falls back only on ENOENT and throws on broken Y
     writeFileSync(wrongShape, "- item\n", "utf8");
     assert.throws(() => readCandidateInfoFromFile(wrongShape));
 
+    const empty = path.join(dir, "empty-profile.yml");
+    writeFileSync(empty, "", "utf8");
+    assert.deepEqual(readCandidateInfoFromFile(empty), {
+      name: "Candidate",
+      email: "applicant@example.com",
+    });
+
+    const commentsOnly = path.join(dir, "comments-profile.yml");
+    writeFileSync(commentsOnly, "# comment only\n   # another comment\n", "utf8");
+    assert.deepEqual(readCandidateInfoFromFile(commentsOnly), {
+      name: "Candidate",
+      email: "applicant@example.com",
+    });
+
     const valid = path.join(dir, "valid-profile.yml");
     mkdirSync(dir, { recursive: true });
     writeFileSync(valid, "candidate:\n  full_name: Ada Lovelace\n  email: ada@example.test\n", "utf8");
@@ -157,4 +173,48 @@ test("toReplyCandidateDto preserves stored date and omits synthetic date when ab
   assert.equal(dated.date, "2026-11-01");
   const undated = toReplyCandidateDto({ message_id: "m2", body_snippet: "Hello" }, []);
   assert.equal(undated.date, undefined);
+});
+
+test("classifyReplyMessage matches core Offer verdict for job offer wording while preserving rejection precedence", () => {
+  const offerInput = { subject: "Acme job offer", body_snippet: "Please review the attached document" };
+  const coreOffer = classifyReply(offerInput);
+  assert.equal(coreOffer.type, "Offer");
+  const webOffer = classifyReplyMessage({ message: offerInput.body_snippet, subject: offerInput.subject });
+  assert.equal(webOffer.classification, "offer");
+  assert.equal(webOffer.suggestedStatus, "Offer");
+
+  const rejectedOffer = classifyReplyMessage({
+    message: "Unfortunately, we are unable to offer you the job offer at this time.",
+    subject: "Update",
+  });
+  assert.equal(rejectedOffer.classification, "rejection");
+  assert.equal(rejectedOffer.suggestedStatus, "Rejected");
+});
+
+test("prependReplyCandidate deduplicates by id and syncReplyCandidateStatus updates matching cards", () => {
+  const deduped = prependReplyCandidate(
+    [
+      { id: "c1", matchedAppNumber: "5", matchedAppStatus: "Applied" },
+      { id: "c2", matchedAppNumber: "5", matchedAppStatus: "Applied" },
+    ],
+    { id: "c1", matchedAppNumber: "5", matchedAppStatus: "Applied", suggestedStatus: "Interview" },
+  );
+  assert.deepEqual(
+    deduped.map((c) => c.id),
+    ["c1", "c2"],
+  );
+
+  const synced = syncReplyCandidateStatus(
+    [
+      { id: "c1", matchedAppNumber: "5", matchedAppReport: "[5](reports/005.md)", matchedAppStatus: "Applied", suggestedStatus: "Interview" },
+      { id: "c2", matchedAppNumber: "5", matchedAppReport: "[5](reports/005.md)", matchedAppStatus: "Applied", suggestedStatus: "Rejected" },
+      { id: "c3", matchedAppNumber: "5", matchedAppReport: "[5](reports/999.md)", matchedAppStatus: "Applied", suggestedStatus: "Rejected" },
+      { id: "c4", matchedAppNumber: "8", matchedAppStatus: "Applied", suggestedStatus: "Offer" },
+    ],
+    { id: "c1", matchedAppNumber: "5", matchedAppReport: "[5](reports/005.md)", matchedAppStatus: "Applied", suggestedStatus: "Interview" },
+  );
+  assert.equal(synced[0].matchedAppStatus, "Interview");
+  assert.equal(synced[1].matchedAppStatus, "Interview");
+  assert.equal(synced[2].matchedAppStatus, "Applied");
+  assert.equal(synced[3].matchedAppStatus, "Applied");
 });

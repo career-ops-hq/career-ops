@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { MessageSquareReply, Send, CheckCircle2, AlertTriangle, ArrowRight } from "lucide-react";
+import { prependReplyCandidate, syncReplyCandidateStatus } from "@/lib/replies-domain.mjs";
 
 type Candidate = {
   id: string;
@@ -80,7 +81,7 @@ export default function RepliesPage() {
         return;
       }
       if (data.candidate) {
-        setCandidates((prev) => [data.candidate, ...prev]);
+        setCandidates((prev) => prependReplyCandidate(prev, data.candidate));
         setMessage((curr) => (curr === submittedMessage ? "" : curr));
         setSender((curr) => (curr === submittedSender ? "" : curr));
         setSubject((curr) => (curr === submittedSubject ? "" : curr));
@@ -115,6 +116,7 @@ export default function RepliesPage() {
         });
         return;
       }
+      setCandidates((prev) => syncReplyCandidateStatus(prev, candidate));
       setAppliedApp(candidate.id);
       setTimeout(() => setAppliedApp(null), 3000);
     } catch (err: unknown) {
