@@ -41,11 +41,13 @@ positions; `audit` and `clean` use the same rule, so they never disagree:
 | ZWJ | between two pictographs (an optional VS16 or skin tone may sit before it) |
 | ZWNJ | between two Arabic-script letters (Persian, Urdu, ...) |
 | ZWJ or ZWNJ | between two letters or marks of the same Brahmic script (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam, Sinhala) |
-| VS16 (U+FE0F) | directly after a pictograph |
+| VS16 (U+FE0F) | directly after a pictograph, or after a keycap base (`0`–`9`, `#` or `*`) when U+20E3 follows |
 
 Everything else is still stripped and reported: joiners next to Latin letters or spaces, at the start
 or end of a line, between two different scripts, VS15 and other variation selectors, and any run of two
-or more joiners. Digits never qualify, even Arabic-Indic or Devanagari ones. Each line of output says how many joiners were kept (`kept 3 script joiners`), so the
+or more joiners. For the ZWJ and ZWNJ rules, digits never qualify, even Arabic-Indic or Devanagari
+ones; the VS16 rule is the one exception: a keycap base (`0`–`9`, `#` or `*`) qualifies when it is
+followed by VS16 and U+20E3, as in a keycap emoji like `1️⃣`. Each line of output says how many joiners were kept (`kept 3 script joiners`), so the
 exception stays visible.
 
 One single joiner in a qualifying position can still carry one bit, for example between two Persian

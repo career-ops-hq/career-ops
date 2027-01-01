@@ -31,6 +31,21 @@ test('--keep-script-joiners keeps the VS16 of a keycap emoji', () => {
   }
 });
 
+test('clean removes a marker before a keycap and preserves the keycap VS16', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clean-markers-keycap-clean-'));
+  try {
+    const file = join(dir, 'note.md');
+    const expected = 'Top 1\uFE0F\u20E3 skill: Go\n';
+    writeFileSync(file, '\u200B' + expected);
+
+    const clean = run(['clean', '--keep-script-joiners', file], dir);
+    assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+    assert.equal(readFileSync(file, 'utf8'), expected);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a VS16 after a digit that is not a keycap is still stripped', () => {
   const dir = mkdtempSync(join(tmpdir(), 'clean-markers-vs16-'));
   try {
