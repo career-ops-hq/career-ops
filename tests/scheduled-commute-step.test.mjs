@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { ROOT } from './helpers.mjs';
+import { lockCommute } from '../lib/commute-lock.mjs';
 
 // web/ is absent from some checkouts, so it is loaded only when it is there.
 const skip = fs.existsSync(path.join(ROOT, 'web', 'src')) ? false : 'web/ is not installed';
@@ -94,4 +95,39 @@ test('a lane run needs no symlink privilege', { skip }, (t) => {
     return symlink(target, link, type);
   });
   laneRun(t);
+});
+
+for (const name of ['commute.tsv', '.geocode-cache.json']) {
+  test(`a manual change to ${name} stops commute copy-back`, { skip }, (t) => {
+    let live, first = true;
+    const { calls, result } = run(t, '', 1, (root) => {
+      live = path.join(root, 'data', name);
+      fs.mkdirSync(path.dirname(live));
+      if (name === 'commute.tsv') fs.writeFileSync(live, 'original');
+      return { CAREER_OPS_PIPELINE: path.join(root, 'data', 'lane.md') };
+    }, (cwd) => {
+      if (first) fs.writeFileSync(live, 'manual');
+      first = false;
+      fs.writeFileSync(path.join(cwd, 'data', name), 'scheduled');
+    });
+    assert.equal(fs.readFileSync(live, 'utf8'), 'manual');
+    assert.equal(calls.length, 1);
+    assert.match(result.message, /Follow-up step failed: commute/);
+  });
+}
+
+test('copy-back leaves live files alone while a manual ingest holds the lock', { skip }, (t) => {
+  let liveRoot;
+  const { calls, result } = run(t, '', 1, (root) => {
+    liveRoot = root;
+    fs.mkdirSync(path.join(root, 'data'));
+    return { CAREER_OPS_PIPELINE: path.join(root, 'data', 'lane.md') };
+  }, (cwd) => {
+    const lock = lockCommute(liveRoot);
+    t.after(() => lock.release());
+    fs.writeFileSync(path.join(cwd, 'data', 'commute.tsv'), 'scheduled');
+  });
+  assert.equal(calls.length, 1);
+  assert.match(result.message, /Follow-up step failed: commute/);
+  assert.equal(fs.existsSync(path.join(liveRoot, 'data', 'commute.tsv')), false);
 });

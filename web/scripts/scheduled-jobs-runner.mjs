@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import fs from "node:fs";
+import { lockCommute } from "../../lib/commute-lock.mjs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -567,12 +568,24 @@ function overlayCommuteFiles(dir, root, env) {
   }
   fs.symlinkSync(path.resolve(root, "reports"), path.join(dir, "reports"), "junction");
   return () => {
-    for (const [name, before] of outputs) {
-      const after = read(path.join(data, name));
-      // An untouched copy must not undo a write made in the data root meanwhile.
-      if (after === null || before?.equals(after)) continue;
-      fs.copyFileSync(path.join(data, name), path.join(root, "data", name));
-      outputs.set(name, after);
+    const lock = lockCommute(root);
+    try {
+      // Check both snapshots before publishing either output. A manual ingest
+      // may have finished while the plugin was routing the lane.
+      for (const [name, before] of outputs) {
+        const current = read(path.join(root, "data", name));
+        if (current === null ? before !== null : !before?.equals(current)) {
+          throw new Error(`${name} changed during commute ingest. Retry with fresh data.`);
+        }
+      }
+      for (const [name, before] of outputs) {
+        const after = read(path.join(data, name));
+        if (after === null || before?.equals(after)) continue;
+        fs.copyFileSync(path.join(data, name), path.join(root, "data", name));
+        outputs.set(name, after);
+      }
+    } finally {
+      lock.release();
     }
   };
 }

@@ -17,6 +17,7 @@
  */
 
 import path from 'path';
+import { lockCommute } from './lib/commute-lock.mjs';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync, rmSync, mkdirSync, statSync } from 'fs';
 import { fileURLToPath } from 'url';
@@ -278,10 +279,16 @@ async function cmdRun(args) {
       pipelineUrls: existingPipelineUrls(),
       config: manifest.jobPostings ? loadPortalsConfig() : {},
     };
-    const results = filterResultsForId(await runHook(hook, payload, {
-      root: ROOT, dataRoot: DATA_ROOT, dryRun, pluginId: id,
-      admitJobs: jobs => admitPluginJobs(jobs, admissionOptions).jobs,
-    }), id);
+    const lock = id === 'commute' && hook === 'ingest' ? lockCommute(process.cwd()) : null;
+    let results;
+    try {
+      results = filterResultsForId(await runHook(hook, payload, {
+        root: ROOT, dataRoot: DATA_ROOT, dryRun, pluginId: id,
+        admitJobs: jobs => admitPluginJobs(jobs, admissionOptions).jobs,
+      }), id);
+    } finally {
+      lock?.release();
+    }
     exitIfPluginDidNotRun(results, id, hook);
     const failed = results.filter(r => !r.ok);
     if (failed.length) {
