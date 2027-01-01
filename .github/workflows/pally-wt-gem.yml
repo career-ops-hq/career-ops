@@ -60,12 +60,12 @@ jobs:
           /** @type {Provider} */`],
           [`      description: descriptionByExtId.get(extId) || '',`,
           `      ...workplaceField(workplaceFromGemType(p.job?.locationType)),
-                description: descriptionByExtId.get(extId) || '',`],
+          description: descriptionByExtId.get(extId) || '',`],
           [`        location: formatLocation(j.location),
-                ...(description ? { description } : {}),`,
+                  ...(description ? { description } : {}),`,
           `        location: formatLocation(j.location),
-                ...workplaceField(workplaceFromGemType(j.location_type)),
-                ...(description ? { description } : {}),`]
+                  ...workplaceField(workplaceFromGemType(j.location_type)),
+                  ...(description ? { description } : {}),`]
           ]);
           EOF
           node /tmp/patch.cjs
