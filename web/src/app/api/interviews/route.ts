@@ -3,10 +3,13 @@ import path from "node:path";
 import { careerOpsRoot, readApplications, withAppliedDates } from "@/lib/career-ops";
 import { resolveUserFileWriteTarget, atomicWrite } from "@/lib/core/safe-write";
 import {
+  debriefHeaderLine,
+  debriefHeadingMatches,
   formatDebriefSection,
   nextDebriefRoundNumber,
   parseDebriefConfidence,
   resolveDebriefFileName,
+  resolveDisambiguatedDebriefFileName,
 } from "@/lib/interview-prep.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
@@ -113,7 +116,7 @@ export async function GET() {
 
     const latencyAlerts = interviews
       .map((app) => {
-        const refDate = app.appliedDate || app.date;
+        const refDate = app.lastStatusChange || app.appliedDate || app.date;
         const days = daysSinceIsoDate(refDate);
         return days !== null && days >= 30
           ? { n: app.n, company: app.company, role: app.role, status: app.status, daysSinceUpdate: days, refDate }
@@ -174,18 +177,35 @@ export async function POST(req: Request) {
     }
     const confidence = parsedConfidence.value;
 
-    const fileName = resolveDebriefFileName(company, role);
+    let fileName = resolveDebriefFileName(company, role);
     if (!fileName) {
       return Response.json({ error: "Company name must include letters or digits" }, { status: 400 });
     }
 
     try {
       const root = careerOpsRoot();
-      const targetPath = resolveUserFileWriteTarget(path.join(root, "interview-prep", fileName));
+      let targetPath = resolveUserFileWriteTarget(path.join(root, "interview-prep", fileName));
 
-      let current = `# Interview Prep & Debrief: ${company}${role ? ` — ${role}` : ""}\n`;
+      let current = `${debriefHeaderLine(company, role)}\n`;
       if (fs.existsSync(targetPath)) {
-        current = fs.readFileSync(targetPath, "utf8");
+        const existing = fs.readFileSync(targetPath, "utf8");
+        if (debriefHeadingMatches(existing, company, role)) {
+          current = existing;
+        } else {
+          const disambiguated = resolveDisambiguatedDebriefFileName(company, role);
+          if (!disambiguated) {
+            return Response.json({ error: "Debrief file belongs to a different application" }, { status: 409 });
+          }
+          fileName = disambiguated;
+          targetPath = resolveUserFileWriteTarget(path.join(root, "interview-prep", fileName));
+          if (fs.existsSync(targetPath)) {
+            const altExisting = fs.readFileSync(targetPath, "utf8");
+            if (!debriefHeadingMatches(altExisting, company, role)) {
+              return Response.json({ error: "Debrief file belongs to a different application" }, { status: 409 });
+            }
+            current = altExisting;
+          }
+        }
       }
 
       const roundNumber = nextDebriefRoundNumber(current, round);

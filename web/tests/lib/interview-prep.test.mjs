@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  debriefHeaderLine,
+  debriefHeadingMatches,
   formatDebriefSection,
   nextDebriefRoundNumber,
   parseDebriefConfidence,
   resolveDebriefFileName,
+  resolveDisambiguatedDebriefFileName,
   studyPlanDayTopic,
 } from "../../src/lib/interview-prep.mjs";
 
@@ -57,4 +60,12 @@ test("studyPlanDayTopic preserves final-day prep labels on 1-, 2-, and 3-day pla
   assert.match(studyPlanDayTopic(2, 3), /Final Mock Run/);
   assert.match(studyPlanDayTopic(2, 5), /Live Coding/);
   assert.match(studyPlanDayTopic(4, 5), /Final Mock Run/);
+});
+
+test("debriefHeadingMatches detects slug collisions like Acme/AI Engineer vs Acme AI/Engineer", () => {
+  const firstHeading = debriefHeaderLine("Acme", "AI Engineer");
+  assert.equal(debriefHeadingMatches(firstHeading, "Acme", "AI Engineer"), true);
+  assert.equal(debriefHeadingMatches(firstHeading, "Acme AI", "Engineer"), false);
+  const disambiguated = resolveDisambiguatedDebriefFileName("Acme AI", "Engineer");
+  assert.ok(disambiguated && disambiguated !== resolveDebriefFileName("Acme", "AI Engineer"));
 });

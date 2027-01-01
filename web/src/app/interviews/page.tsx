@@ -75,6 +75,8 @@ export default function InterviewCenterPage() {
     notes: "",
   };
   const debriefDraftsRef = useRef<Record<string, DebriefDraft>>({});
+  const initializedDebriefRef = useRef(false);
+  const initializedPlanRef = useRef(false);
   const [debriefCompany, setDebriefCompany] = useState("");
   const [debriefRole, setDebriefRole] = useState("");
   const [debriefRound, setDebriefRound] = useState(EMPTY_DEBRIEF_DRAFT.round);
@@ -108,6 +110,7 @@ export default function InterviewCenterPage() {
       setDebriefSaved(null);
       setDebriefError(null);
     }
+    initializedDebriefRef.current = true;
     setDebriefCompany(company);
     setDebriefRole(role);
     setActiveTab("debrief");
@@ -134,9 +137,15 @@ export default function InterviewCenterPage() {
       setPrepFiles(Array.isArray(data.prepFiles) ? data.prepFiles : []);
       setLatencyAlerts(Array.isArray(data.latencyAlerts) ? data.latencyAlerts : []);
       if (list[0]?.company) {
-        setDebriefCompany((prev) => prev || list[0].company);
-        setDebriefRole((prev) => prev || list[0].role || "");
-        setPlanCompany((prev) => prev || list[0].company);
+        if (!initializedDebriefRef.current) {
+          initializedDebriefRef.current = true;
+          setDebriefCompany(list[0].company);
+          setDebriefRole(list[0].role || "");
+        }
+        if (!initializedPlanRef.current) {
+          initializedPlanRef.current = true;
+          setPlanCompany(list[0].company);
+        }
       }
     } catch (err: unknown) {
       setLoadError(err instanceof Error ? err.message : "Failed to load interviews");
@@ -357,7 +366,10 @@ export default function InterviewCenterPage() {
                 id="plan-company"
                 type="text"
                 value={planCompany}
-                onChange={(e) => setPlanCompany(e.target.value)}
+                onChange={(e) => {
+                  initializedPlanRef.current = true;
+                  setPlanCompany(e.target.value);
+                }}
                 placeholder="e.g. Stripe, OpenAI"
                 className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
               />
@@ -507,8 +519,13 @@ export default function InterviewCenterPage() {
           <p className="text-xs text-muted">
             Record asked technical/behavioral questions while fresh. Saved to{" "}
             <code className="font-mono bg-surface-hover px-1 py-0.5 rounded text-[11px]">
-              interview-prep/{"{company}"}-debrief.md
-            </code>.
+              interview-prep/{"{company-slug}"}-{"{role-slug}"}.md
+            </code>{" "}
+            (or{" "}
+            <code className="font-mono bg-surface-hover px-1 py-0.5 rounded text-[11px]">
+              {"{company-slug}"}.md
+            </code>{" "}
+            when Role is empty).
           </p>
 
           <form onSubmit={handleDebriefSubmit} className="space-y-3 pt-2">
@@ -522,7 +539,10 @@ export default function InterviewCenterPage() {
                   type="text"
                   required
                   value={debriefCompany}
-                  onChange={(e) => setDebriefCompany(e.target.value)}
+                  onChange={(e) => {
+                    initializedDebriefRef.current = true;
+                    setDebriefCompany(e.target.value);
+                  }}
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
                 />
               </div>
@@ -548,7 +568,10 @@ export default function InterviewCenterPage() {
                 id="debrief-role"
                 type="text"
                 value={debriefRole}
-                onChange={(e) => setDebriefRole(e.target.value)}
+                onChange={(e) => {
+                  initializedDebriefRef.current = true;
+                  setDebriefRole(e.target.value);
+                }}
                 placeholder="e.g. Senior Backend Engineer"
                 className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
               />

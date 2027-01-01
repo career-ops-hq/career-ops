@@ -52,8 +52,14 @@ test("GET /api/interviews filters active rounds, reads prep files, and flags >30
 | 1 | 2025-01-01 | Acme Corp | Web | Staff Engineer | 4.5/5 | Interview | ✅ | [001](../reports/001-acme.md) | Technical round |
 | 2 | 2026-11-30 | Beta Labs | Direct | Platform Lead | 4.2/5 | Evaluated | ✅ | [002](../reports/002-beta.md) | Waiting |
 | 3 | 2026-11-29 | Gamma AI | Web | ML Engineer | 4.6/5 | Assessment | ✅ | [003](../reports/003-gamma.md) | Take-home |
+| 4 | 2025-01-01 | Delta AI | Web | Applied AI | 4.4/5 | Interview | ✅ | [004](../reports/004-delta.md) | Reached round 2 |
 `;
     writeFileSync(path.join(root, "data", "applications.md"), tracker, "utf8");
+    writeFileSync(
+      path.join(root, "data", "status-log.tsv"),
+      "4\t2026-11-28\tApplied\tInterview\tweb\tMoved to interview\n",
+      "utf8",
+    );
     writeFileSync(path.join(root, "interview-prep", "story-bank.md"), "## Story 1\nLed migration\n", "utf8");
     writeFileSync(path.join(root, "interview-prep", "acme-prep.md"), "# Acme Prep\n", "utf8");
 
@@ -61,8 +67,8 @@ test("GET /api/interviews filters active rounds, reads prep files, and flags >30
     assert.equal(res.status, 200);
     const data = await res.json();
 
-    assert.equal(data.interviews.length, 2);
-    assert.deepEqual(data.interviews.map((i) => i.company), ["Acme Corp", "Gamma AI"]);
+    assert.equal(data.interviews.length, 3);
+    assert.deepEqual(data.interviews.map((i) => i.company), ["Acme Corp", "Gamma AI", "Delta AI"]);
     assert.match(data.storyBank, /Led migration/);
     assert.deepEqual(data.prepFiles, ["acme-prep.md"]);
     assert.equal(data.latencyAlerts.length, 1);
@@ -139,6 +145,23 @@ test("POST /api/interviews debrief writes Round N format under {company-slug}-{r
     const osaka = await (await postJson({ action: "debrief", company: "大阪", role: "Engineer", date: "2026-12-04" })).json();
     assert.notEqual(tokyo.file, osaka.file);
     assert.notEqual(tokyo.file, "interview-debrief.md");
+
+    const acmeFirst = await (
+      await postJson({ action: "debrief", company: "Acme", role: "AI Engineer", date: "2026-12-04", notes: "First pair" })
+    ).json();
+    assert.equal(acmeFirst.file, "acme-ai-engineer.md");
+    const acmeSecond = await (
+      await postJson({ action: "debrief", company: "Acme AI", role: "Engineer", date: "2026-12-04", notes: "Second pair" })
+    ).json();
+    assert.notEqual(acmeSecond.file, acmeFirst.file);
+    assert.equal(acmeSecond.roundNumber, 1);
+    const acmeSecondRound2 = await (
+      await postJson({ action: "debrief", company: "Acme AI", role: "Engineer", date: "2026-12-05", notes: "Round 2" })
+    ).json();
+    assert.equal(acmeSecondRound2.file, acmeSecond.file);
+    assert.equal(acmeSecondRound2.roundNumber, 2);
+    assert.match(readFileSync(path.join(root, "interview-prep", acmeFirst.file), "utf8"), /First pair/);
+    assert.doesNotMatch(readFileSync(path.join(root, "interview-prep", acmeFirst.file), "utf8"), /Second pair/);
   });
 });
 

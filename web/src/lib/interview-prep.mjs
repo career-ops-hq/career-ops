@@ -51,6 +51,60 @@ export function resolveDebriefFileName(company, role = "") {
 }
 
 /**
+ * Format the canonical title line written at the top of a new debrief file.
+ *
+ * @param {string} company
+ * @param {string} [role]
+ * @returns {string}
+ */
+export function debriefHeaderLine(company, role = "") {
+  const co = String(company || "").trim();
+  const r = String(role || "").trim();
+  return `# Interview Prep & Debrief: ${co}${r ? ` — ${r}` : ""}`;
+}
+
+function normalizeHeaderBody(value) {
+  return String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/**
+ * Return false only when an existing debrief file has an `# Interview Prep...:`
+ * title heading for a different `(company, role)` pair (e.g. `Acme` + `AI Engineer`
+ * vs `Acme AI` + `Engineer`), preventing silent cross-application appends.
+ *
+ * @param {string} existingMarkdown
+ * @param {string} company
+ * @param {string} [role]
+ * @returns {boolean}
+ */
+export function debriefHeadingMatches(existingMarkdown, company, role = "") {
+  const match = /^#\s+Interview Prep(?:\s*&\s*Debrief)?\s*:\s*(.+)$/im.exec(String(existingMarkdown || ""));
+  if (!match) return true;
+  const co = String(company || "").trim();
+  const r = String(role || "").trim();
+  const expected = normalizeHeaderBody(`${co}${r ? ` — ${r}` : ""}`);
+  return normalizeHeaderBody(match[1]) === expected;
+}
+
+/**
+ * Derive a deterministic collision-free debrief filename when the canonical
+ * `{company-slug}-{role-slug}.md` file already belongs to another pair.
+ *
+ * @param {string} company
+ * @param {string} [role]
+ * @returns {string | null}
+ */
+export function resolveDisambiguatedDebriefFileName(company, role = "") {
+  const canonical = resolveDebriefFileName(company, role);
+  if (!canonical) return null;
+  const digest = createHash("sha256")
+    .update(`${String(company || "").trim()}\0${String(role || "").trim()}`)
+    .digest("hex")
+    .slice(0, 8);
+  return `${canonical.slice(0, -3)}-${digest}.md`;
+}
+
+/**
  * Determine the round number for an appended `## Round [N] Debrief — [YYYY-MM-DD]` section.
  * Honors an explicit leading round number if supplied, otherwise increments past the
  * highest `## Round N` heading already in the file.
