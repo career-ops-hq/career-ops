@@ -362,3 +362,21 @@ test("linux install keeps an absolute CAREER_OPS_PORTALS as given", { skip }, ()
   const [line] = sb.cronLines();
   assert.ok(line.includes(`CAREER_OPS_PORTALS='${portals}'`), line);
 }));
+
+test("linux install trims CAREER_OPS_PORTALS before resolving it", { skip }, () => withSandbox((sb) => {
+  const cwd = path.join(sb.dir, "work");
+  fs.mkdirSync(cwd);
+  const result = sb.run(sb.installScript, { CAREER_OPS_ROOT: sb.dataRoot, CAREER_OPS_PORTALS: "  config/portals.yml  " }, { cwd });
+  assert.equal(result.status, 0, result.out);
+  const [line] = sb.cronLines();
+  assert.ok(line.includes("CAREER_OPS_PORTALS='" + path.join(fs.realpathSync(cwd), "config", "portals.yml") + "'"), line);
+}));
+
+test("linux install treats a whitespace-only CAREER_OPS_PORTALS as unset", { skip }, () => withSandbox((sb) => {
+  const cwd = path.join(sb.dir, "work");
+  fs.mkdirSync(cwd);
+  const result = sb.run(sb.installScript, { CAREER_OPS_ROOT: sb.dataRoot, CAREER_OPS_PORTALS: "   " }, { cwd });
+  assert.equal(result.status, 0, result.out);
+  const [line] = sb.cronLines();
+  assert.ok(!line.includes("CAREER_OPS_PORTALS"), line);
+}));
