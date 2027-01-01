@@ -140,7 +140,8 @@ test("a dealbreaker stop writes the SKIP row, and evaluating it anyway updates t
       assert.equal(rows.length, 1, "one SKIP row is in the tracker");
       assert.match(rows[0], /\| Fabrikam \| Product Designer \| N\/A \| SKIP \|/);
       assert.ok(rows[0].includes('Dealbreaker: "No fully on-site roles" vs "This role is on site five days a week."'), rows[0]);
-      assert.ok(rows[0].includes(URL_ONE), rows[0]);
+      const rowCells = rows[0].split("|").map((cell) => cell.trim());
+      assert.equal(rowCells[rowCells.length - 2], URL_ONE);
       assert.deepEqual(readdirSync(join(dir, "batch", "tracker-additions")).filter((f) => f.endsWith(".tsv")), []);
       assert.ok(readFileSync(join(dir, "data", "pipeline.md"), "utf8").includes(`- [x] ${URL_ONE}`), "the inbox item is marked done");
 
@@ -153,7 +154,7 @@ test("a dealbreaker stop writes the SKIP row, and evaluating it anyway updates t
       rows = trackerRows(dir);
       assert.equal(rows.length, 1, "evaluating anyway updates the SKIP row and adds no second row");
       assert.match(rows[0], /\| 4\.2\/5 \| SKIP \|/);
-      assert.match(rows[0], new RegExp(`\\[${saved.num}\\]\\(\\.\\./reports/${saved.reportFile.replace(/\./g, "\\.")}\\)`));
+      assert.ok(rows[0].includes(`[${saved.num}](../reports/${saved.reportFile})`), rows[0]);
       assert.ok(rows[0].includes("Dealbreaker:"), "the original SKIP reason stays in the notes");
       assert.ok(existsSync(join(dir, "reports", saved.reportFile)), "the report was written");
     });
