@@ -181,6 +181,7 @@ test('after an interview held, an instruction to attend the next one invites', (
     'Ne venez pas le 16 décembre 2026 à 14h, nos bureaux seront fermés.',
     'Rejoignez-nous sur LinkedIn avant le 16 décembre 2026 à 14h.',
     'Veuillez nous rejoindre sur LinkedIn avant le 16 décembre 2026 à 14h.',
+    'Si nous retenons votre candidature, nous vous proposons un entretien le 16 décembre 2026 à 14h.',
   ]) assert.equal(read(notice).invite, false, notice);
 });
 
@@ -188,4 +189,22 @@ test('one endless word stays fast', () => {
   const started = Date.now();
   inviteEvidence({ subject: 'Entretien', text: 'remerci'.repeat(10000), date: new Date('2026-12-01T09:00:00') });
   assert.ok(Date.now() - started < 1000);
+});
+
+test('a reminder is no refusal', () => {
+  for (const text of [
+    "N'oubliez pas que nous vous invitons à un entretien le 16 décembre 2026 à 14h.",
+    'Ne tardez pas à confirmer car nous vous proposons un entretien le 16 décembre 2026 à 14h.',
+    'Ne manquez pas de confirmer, nous vous invitons à un entretien le 16 décembre 2026 à 14h.',
+    "Nous n'avons plus qu'à vous inviter à un entretien le 16 décembre 2026 à 14h.",
+  ]) {
+    const evidence = read('Invitation à un entretien', text);
+    assert.equal(evidence.invite, true, text);
+    assert.equal(evidence.when, '2026-12-16T14:00', text);
+  }
+  for (const text of [
+    'Nous ne pouvons pas vous inviter à un entretien.',
+    'Nous ne pouvons plus vous inviter à un entretien.',
+    "N'oubliez pas que nous ne pouvons pas vous inviter à un entretien.",
+  ]) assert.equal(read('Invitation à un entretien', text).invite, false, text);
 });
