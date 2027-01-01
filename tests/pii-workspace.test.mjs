@@ -937,6 +937,96 @@ test('restore keeps the token map for a listed file outside the data root, not f
   });
 });
 
+// Notepad's "UTF-16" and `>` in Windows PowerShell 5 write FF FE and little-endian text.
+const utf16 = (text) => Buffer.from(`\uFEFF${text}`, 'utf16le');
+const PRIVACY_YML = 'protected:\n  names:\n    - Jane Placeholder\n';
+
+test('restore keeps the token map while a file is saved as UTF-16, and finishes once it is UTF-8 again', () => {
+  withTempDir((dir) => {
+    const mapFile = path.join(dir, '.pii-token-map.json');
+    const cv = path.join(dir, 'cv.md');
+    const profile = path.join(dir, 'config', 'profile.yml');
+    writeFiles(dir, { 'config/privacy.yml': PRIVACY_YML, 'cv.md': '# Jane Placeholder\n', 'config/profile.yml': 'name: Jane Placeholder\n' });
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    const resaved = utf16(fs.readFileSync(cv, 'utf8'));
+    fs.writeFileSync(cv, resaved);
+
+    // The second restore has nothing left to put back, and still keeps the map.
+    for (const run of ['first', 'second']) {
+      const res = runCli(dir, 'restore');
+      assert.equal(res.status, 0, res.stderr);
+      assert.doesNotMatch(res.stdout, /cv\.md: real values restored/, run);
+      assert.match(res.stderr, /cv\.md: not restored\. cv\.md is saved as UTF-16/, run);
+      assert.ok(res.stderr.includes(`1 file(s) could not be read (cv.md); retaining the token map at ${mapFile}`), res.stderr);
+      assert.equal(fs.readFileSync(profile, 'utf8'), 'name: Jane Placeholder\n', run);
+      assert.deepEqual(fs.readFileSync(cv), resaved, run);
+      const map = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
+      assert.equal(map.PRIVACY_VALUE_1, 'Jane Placeholder', run);
+      assert.deepEqual(map.__files__, ['cv.md'], run);
+    }
+
+    fs.writeFileSync(cv, '# PRIVACY_VALUE_1\n');
+    assert.equal(runCli(dir, 'restore').status, 0);
+    assert.equal(fs.readFileSync(cv, 'utf8'), '# Jane Placeholder\n');
+    assert.equal(fs.existsSync(mapFile), false);
+  });
+});
+
+test('restore without a token map names a UTF-16 file and does not claim to keep a map', () => {
+  withTempDir((dir) => {
+    fs.writeFileSync(path.join(dir, 'cv.md'), utf16('# Jane Placeholder\n'));
+    const res = runCli(dir, 'restore');
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /cv\.md: not restored\. cv\.md is saved as UTF-16/);
+    assert.doesNotMatch(res.stderr, /retaining/);
+  });
+});
+
+test('restore still removes the map for UTF-8 files with a byte order mark, an accented first letter or no text', () => {
+  withTempDir((dir) => {
+    const files = { 'cv.md': '\uFEFF# Jane Placeholder\n', 'article-digest.md': '\u00c9cole, Jane Placeholder\n', 'modes/_brief.md': '' };
+    writeFiles(dir, { 'config/privacy.yml': PRIVACY_YML, ...files });
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    const res = runCli(dir, 'restore');
+    assert.equal(res.status, 0, res.stderr);
+    for (const [f, text] of Object.entries(files)) assert.equal(fs.readFileSync(path.join(dir, f), 'utf8'), text, f);
+    assert.equal(fs.existsSync(path.join(dir, '.pii-token-map.json')), false);
+  });
+});
+
+test('scrub names a UTF-16 file as not scrubbed and goes on with the other files', () => {
+  withTempDir((dir) => {
+    const cv = path.join(dir, 'cv.md');
+    writeFiles(dir, { 'config/privacy.yml': PRIVACY_YML, 'config/profile.yml': 'name: Jane Placeholder\n' });
+    fs.writeFileSync(cv, utf16('# Jane Placeholder\n'));
+    const res = runCli(dir, 'scrub');
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /cv\.md: not scrubbed, any private value in it is still readable\. cv\.md is saved as UTF-16/);
+    assert.doesNotMatch(res.stdout, /cv\.md/);
+    assert.deepEqual(fs.readFileSync(cv), utf16('# Jane Placeholder\n'));
+    assert.equal(fs.readFileSync(path.join(dir, 'config', 'profile.yml'), 'utf8'), 'name: PRIVACY_VALUE_1\n');
+  });
+});
+
+test('status lists UTF-16 files as not checked instead of calling the data root clean', () => {
+  withTempDir((dir) => {
+    writeFiles(dir, { 'config/privacy.yml': PRIVACY_YML, 'reports/002-example.md': 'Nothing private.\n' });
+    fs.writeFileSync(path.join(dir, 'cv.md'), utf16('# Jane Placeholder\n'));
+    fs.writeFileSync(path.join(dir, 'reports', '001-example.md'), utf16('Jane Placeholder\n'));
+    const res = runCli(dir, 'status');
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /cv\.md: not checked \(saved as UTF-16\)/);
+    assert.match(res.stdout, /may hold configured values \(2 file\(s\)\):\n  cv\.md\n  reports\/001-example\.md\n/);
+    assert.match(res.stdout, /No configured text value was found in the text files that could be checked/);
+    assert.doesNotMatch(res.stdout, /readable in any text file|no tokens detected/);
+
+    writeFiles(dir, { 'cv.md': 'Nothing private.\n', 'reports/001-example.md': 'Nothing private.\n' });
+    const clean = runCli(dir, 'status').stdout;
+    assert.match(clean, /No configured text value is readable in any text file under the data root/);
+    assert.doesNotMatch(clean, /[Nn]ot checked/);
+  });
+});
+
 test('PII_TOKEN_MAP keeps the token map outside the data root', () => {
   withTempDir((dir) => {
     withTempDir((outside) => {
