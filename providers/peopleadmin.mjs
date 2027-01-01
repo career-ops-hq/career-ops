@@ -16,6 +16,17 @@
 // the same feed but cannot be recognised, so set `provider: peopleadmin`. Only
 // the host is used, and it must be a public named one.
 //
+// URLs are read from `api` then `careers_url`; only https values count, and a
+// malformed or non-https one is skipped. A tenant host (not `www.`) in either
+// field wins, so a tenant `careers_url` beats a custom-domain `api`; detect()
+// needs a tenant host. fetch() falls back to the first public named host, for
+// the custom-domain case above.
+//
+// Remove a stale `api` left over from another ATS (a Greenhouse board URL, say)
+// when a PeopleAdmin tenant is identified by `careers_url`: detect() runs in
+// provider order, so a recognizable ATS `api` can claim the entry before
+// PeopleAdmin and the scan keeps reading that old board.
+//
 // Feed shape (checked live on 2026-12-31: 1,048 postings on four career sites,
 // the same number each site's search page counts):
 //   <feed xmlns="http://www.w3.org/2005/Atom"> ... <entry>
@@ -63,14 +74,17 @@ const FEED_TIMEOUT_MS = 30_000;
  * @returns {string | null}
  */
 function hostOf(entry) {
-  const raw = entry?.api || entry?.careers_url;
-  if (typeof raw !== 'string') return null;
-  try {
-    const url = new URL(raw.trim());
-    return url.protocol === 'https:' ? url.hostname.replace(/\.+$/, '') : null;
-  } catch {
-    return null;
+  const hosts = [];
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string') continue;
+    try {
+      const url = new URL(raw.trim());
+      if (url.protocol === 'https:') hosts.push(url.hostname.replace(/\.+$/, ''));
+    } catch {
+      // malformed candidate: try the next field
+    }
   }
+  return hosts.find((h) => TENANT_HOST_RE.test(h) && !h.startsWith('www.')) ?? hosts.find((h) => isPublicNamedHost(h)) ?? null;
 }
 
 /** @type {Provider} */
