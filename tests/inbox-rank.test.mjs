@@ -73,3 +73,35 @@ test("a decimal point in an amount with no grouping stays a decimal point", () =
   const below = scorePosting({ title: "Data Engineer", location: "Berlin", pay: "1234.567 €" }, euroFloor("60.000 €"));
   assert.equal(below.reason.endsWith("pay above your floor"), false);
 });
+
+test("a trailing k covers the start of a shorthand pay range", () => {
+  const usd = fitTargetsFromProfile({
+    target_roles: { primary: ["Data Engineer"] },
+    compensation: { minimum: "130k USD", currency: "USD" },
+  });
+  assert.equal(usd.payFloor, 130000);
+  const enDash = String.fromCharCode(0x2013);
+  for (const pay of ["$120-150k", "$120 - 150k", "$120" + enDash + "150k", "$120 to 150k"]) {
+    const fit = scorePosting({ title: "Data Engineer", location: "Berlin", pay }, usd);
+    assert.equal(fit.reason.endsWith("pay above your floor"), false, pay);
+  }
+  const above = scorePosting({ title: "Data Engineer", location: "Berlin", pay: "$130-150k" }, usd);
+  assert.equal(above.reason.endsWith("pay above your floor"), true);
+  const euroSign = String.fromCharCode(0x20ac);
+  const euro = fitTargetsFromProfile({
+    target_roles: { primary: ["Data Engineer"] },
+    compensation: { minimum: "70.000 " + euroSign, currency: "EUR" },
+  });
+  assert.equal(euro.payFloor, 70000);
+  const euros = scorePosting({ title: "Data Engineer", location: "Berlin", pay: euroSign + "60-80k" }, euro);
+  assert.equal(euros.reason.endsWith("pay above your floor"), false);
+});
+
+test("a k only scales a number joined to it as a range", () => {
+  const floor = fitTargetsFromProfile({
+    target_roles: { primary: ["Data Engineer"] },
+    compensation: { minimum: "100k USD", currency: "USD" },
+  });
+  const fit = scorePosting({ title: "Data Engineer", location: "Berlin", pay: "2 rounds, $150k" }, floor);
+  assert.equal(fit.reason.endsWith("pay above your floor"), true);
+});
