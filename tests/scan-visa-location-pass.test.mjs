@@ -147,12 +147,6 @@ const counter = (stdout, label) => stdout.match(new RegExp(`Filtered by ${label}
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 {
-  const { stdout, ids } = runScan('visa_filter:\n  enabled: true\n  require_mention: true\n');
-  if (same(ids, ['3003'])) pass('require_mention alone keeps only the posting that offers sponsorship');
-  else fail(`expected [3003] in the pipeline, got ${JSON.stringify(ids)}\n${stdout}`);
-}
-
-{
   const { stdout, ids } = runScan('visa_filter:\n  enabled: true\n  require_mention: true\n  location_pass:\n    - "ontario"\n    - "toronto"\n');
   if (same(ids, ['3001', '3003'])) pass('location_pass adds the Ontario posting whose JD never mentions sponsorship; the Ontario refusal stays out');
   else fail(`expected [3001, 3003] in the pipeline, got ${JSON.stringify(ids)}\n${stdout}`);

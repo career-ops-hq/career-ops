@@ -1424,3 +1424,202 @@ test("a row without a plain number does not make a kit's row ambiguous", async (
     }
   });
 });
+
+for (const existing of [true, false]) {
+  test(`PATCH retries a partial save on a later day: ${existing ? "existing" : "new"} row, failed follow-up`, {
+    skip: process.platform === "win32" || process.getuid?.() === 0 ? "requires POSIX write permissions" : false,
+  }, async (t) => {
+    const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-partial-date-"));
+    const savedEnv = { ...process.env };
+    const trackerPath = join(altRoot, "data", "applications.md");
+    const kitFile = join(altRoot, "data", "application-kits", "kit-partial-date.json");
+    const followupsDir = join(altRoot, "followups");
+    const kit = { ...initialKit, id: "kit-partial-date", company: "Partial Co" };
+    process.env.CAREER_OPS_ROOT = altRoot;
+    process.env.CAREER_OPS_BATCH_STATE = join(altRoot, "batch", "batch-state.tsv");
+    process.env.CAREER_OPS_FOLLOWUPS = join(followupsDir, "follow-ups.md");
+    delete process.env.CAREER_OPS_TRACKER;
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-18T12:00:00").getTime() });
+    try {
+      await mkdir(join(altRoot, "data", "application-kits"), { recursive: true });
+      await writeFile(kitFile, JSON.stringify(kit));
+      if (existing) {
+        await writeFile(trackerPath, "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n| 1 | 2026-11-01 | Partial Co | Engineer | 4/5 | Evaluated | ❌ | reports/001.md | | |\n");
+      }
+      await mkdir(followupsDir, { mode: 0o555 });
+
+      const failed = await patch({ id: kit.id, coverLetter: "Edited letter." });
+      assert.equal(failed.status, 500);
+      assert.match((await failed.json()).error, /Save again to finish/);
+      assert.deepEqual(JSON.parse(await readFile(kitFile, "utf8")), kit);
+      const expectedRowDate = existing ? "2026-11-01" : "2026-11-18";
+      assert.match(await readFile(trackerPath, "utf8"), new RegExp(`\\| 1 \\| ${expectedRowDate} \\| Partial Co \\| Engineer \\|.*\\| Applied \\|`));
+
+      // The page still offers a retry; it must fail again until repair works.
+      t.mock.timers.setTime(new Date("2026-11-20T12:00:00").getTime());
+      assert.equal((await patch({ id: kit.id })).status, 500);
+      assert.deepEqual(JSON.parse(await readFile(kitFile, "utf8")), kit);
+      fs.chmodSync(followupsDir, 0o755);
+      const repaired = await patch({ id: kit.id, coverLetter: "Edited letter." });
+      assert.equal(repaired.status, 200);
+      const stored = JSON.parse(await readFile(kitFile, "utf8"));
+      assert.equal(applicationDate(stored.appliedAt), "2026-11-18");
+      assert.equal(stored.trackerNum, 1);
+      assert.equal(stored.coverLetter, "Edited letter.");
+      const tracker = await readFile(trackerPath, "utf8");
+      assert.match(tracker, new RegExp(`\\| 1 \\| ${expectedRowDate} \\| Partial Co \\|`));
+      assert.equal(tracker.split("\n").filter((line) => line.includes("Partial Co")).length, 1);
+      const ledger = await readFile(join(altRoot, "data", "status-log.tsv"), "utf8");
+      assert.match(ledger, /^1\t2026-11-18\t.*\tApplied\tweb\t/m);
+      assert.doesNotMatch(ledger, /2026-11-20/);
+      assert.match(await readFile(process.env.CAREER_OPS_FOLLOWUPS, "utf8"), /next #1 2026-11-25 /);
+    } finally {
+      t.mock.timers.reset();
+      fs.chmodSync(followupsDir, 0o755);
+      for (const key of ["CAREER_OPS_ROOT", "CAREER_OPS_BATCH_STATE", "CAREER_OPS_FOLLOWUPS", "CAREER_OPS_TRACKER"]) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+      }
+      await rm(altRoot, { recursive: true, force: true });
+    }
+  });
+}
+
+test("date-recovery propagates non-ENOENT read errors from additions directory", {
+  skip: process.platform === "win32" || process.getuid?.() === 0 ? "requires POSIX write permissions" : false,
+}, async () => {
+  const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-read-err-"));
+  const savedEnv = { ...process.env };
+  const additionsDir = join(altRoot, "batch", "tracker-additions");
+  process.env.CAREER_OPS_ROOT = altRoot;
+  delete process.env.CAREER_OPS_TRACKER;
+  try {
+    await mkdir(additionsDir, { recursive: true });
+    fs.chmodSync(additionsDir, 0o000);
+    const kit = { id: "kit-read-err", company: "Err Co", role: "Engineer" };
+    await assert.rejects(syncKitToTracker(kit), (err) => err.code === "EACCES" || err.code === "EPERM");
+  } finally {
+    try { fs.chmodSync(additionsDir, 0o755); } catch {}
+    await rm(altRoot, { recursive: true, force: true });
+    for (const key of ["CAREER_OPS_ROOT", "CAREER_OPS_TRACKER"]) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  }
+});
+
+// An unsaved marked row is a partial save, not a fresh application. Its row
+// date can still be the evaluation date, and pending additions may be older.
+async function markedPartialSave(t, ledger = "") {
+  const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-ledger-"));
+  const keys = ["CAREER_OPS_ROOT", "CAREER_OPS_TRACKER", "CAREER_OPS_BATCH_STATE", "CAREER_OPS_FOLLOWUPS"];
+  const savedEnv = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  process.env.CAREER_OPS_ROOT = altRoot;
+  process.env.CAREER_OPS_BATCH_STATE = join(altRoot, "batch", "batch-state.tsv");
+  process.env.CAREER_OPS_FOLLOWUPS = join(altRoot, "followups", "follow-ups.md");
+  delete process.env.CAREER_OPS_TRACKER;
+  const kit = { ...initialKit, id: "kit-ledger", company: "Ledger Co" };
+  const kitFile = join(altRoot, "data", "application-kits", "kit-ledger.json");
+  await mkdir(join(altRoot, "data", "application-kits"), { recursive: true });
+  await writeFile(kitFile, JSON.stringify(kit));
+  await writeFile(join(altRoot, "data", "applications.md"), "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n| 1 | 2026-11-01 | Ledger Co | Engineer | 4/5 | Applied | | reports/001.md | Application kit: kit-ledger | |\n");
+  await writeFile(join(altRoot, "data", "status-log.tsv"), ledger);
+  t.after(async () => {
+    t.mock.restoreAll();
+    t.mock.timers.reset();
+    for (const key of keys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    await rm(altRoot, { recursive: true, force: true });
+  });
+  return { altRoot, kit, kitFile };
+}
+
+for (const [name, edits] of [
+  ["corrected application date", "1\t2026-11-18\tEvaluated\tApplied\tcorrection\tcorrect date\n"],
+  ["undo and reapplication", "1\t2026-11-11\tApplied\t-\tweb\tundo\n1\t2026-11-18\tEvaluated\tApplied\tweb\t\n"],
+  ["later reapplication", "1\t2026-11-11\tApplied\tEvaluated\tweb\t\n1\t2026-11-18\tEvaluated\tapplied\tweb\t\n"],
+]) {
+  test(`partial-save ledger recovery respects ${name} and keeps failed repair unsaved`, {
+    skip: process.platform === "win32" || process.getuid?.() === 0 ? "requires POSIX write permissions" : false,
+  }, async (t) => {
+    const ledger = `1\t2026-11-10\tEvaluated\tApplied\tweb\t\n${edits}`;
+    const { altRoot, kit, kitFile } = await markedPartialSave(t, ledger);
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-20T12:00:00").getTime() });
+    const followupsDir = join(altRoot, "followups");
+    await mkdir(followupsDir, { mode: 0o555 });
+    try {
+      const failed = await patch({ id: kit.id });
+      assert.equal(failed.status, 500);
+      assert.match((await failed.json()).error, /Save again to finish/);
+      assert.deepEqual(JSON.parse(await readFile(kitFile, "utf8")), kit);
+      fs.chmodSync(followupsDir, 0o755);
+      assert.equal((await patch({ id: kit.id })).status, 200);
+      assert.equal(applicationDate(JSON.parse(await readFile(kitFile, "utf8")).appliedAt), "2026-11-18");
+      assert.match(await readFile(process.env.CAREER_OPS_FOLLOWUPS, "utf8"), /next #1 2026-11-25 /);
+      assert.equal(await readFile(join(altRoot, "data", "status-log.tsv"), "utf8"), ledger);
+    } finally {
+      fs.chmodSync(followupsDir, 0o755);
+    }
+  });
+}
+
+for (const where of ["waiting", "merged"]) {
+  for (const [operation, code] of [["readdirSync", "EACCES"], ["readFileSync", "EACCES"], ["readdirSync", "ENOTDIR"], ["readFileSync", "EISDIR"]]) {
+    test(`partial-save date recovery rejects ${where} ${operation} ${code}`, async (t) => {
+      // The ledger is known, but the unreadable addition may carry an earlier
+      // first-click date. Falling back to the ledger would silently lose it.
+      const { altRoot, kit, kitFile } = await markedPartialSave(t, "1\t2026-11-18\tEvaluated\tApplied\tweb\t\n");
+      const additionsDir = join(altRoot, "batch", "tracker-additions", ...(where === "merged" ? ["merged"] : []));
+      await mkdir(additionsDir, { recursive: true });
+      const addition = join(additionsDir, "pending.tsv");
+      await writeFile(addition, "number\tdate\tcompany\trole\tscore\tstatus\tpdf\treport\tnotes\n1\t2026-11-17\tLedger Co\tEngineer\t4/5\tApplied\t\t[001](reports/001.md)\tApplication kit: kit-ledger\n");
+      const target = operation === "readdirSync" ? additionsDir : addition;
+      const original = fs[operation];
+      t.mock.method(fs, operation, (file, ...args) => {
+        if (String(file) === target) throw Object.assign(new Error(`unreadable addition: ${code}`), { code });
+        return original(file, ...args);
+      });
+      const tracker = await readFile(join(altRoot, "data", "applications.md"), "utf8");
+      await assert.rejects(syncKitToTracker(kit, kitFile), (error) => error.code === code);
+      assert.equal(kit.appliedAt, null);
+      assert.deepEqual(JSON.parse(await readFile(kitFile, "utf8")), kit);
+      assert.equal(await readFile(join(altRoot, "data", "applications.md"), "utf8"), tracker);
+    });
+  }
+}
+
+test("date recovery does not query status-log when additions provide an application date, ignoring ledger read errors", async (t) => {
+  const { altRoot, kit, kitFile } = await markedPartialSave(t, "");
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-20T12:00:00").getTime() });
+  const additionsDir = join(altRoot, "batch", "tracker-additions", "merged");
+  await mkdir(additionsDir, { recursive: true });
+  await writeFile(
+    join(additionsDir, "001-ledger-co-engineer.tsv"),
+    `num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n1\t2026-11-12\tLedger Co\tEngineer\tEvaluated\t4/5\t❌\t[001](reports/001.md)\tApplied via Workspace; Application kit: ${kit.id}\n`
+  );
+  const statusLogPath = join(altRoot, "data", "status-log.tsv");
+  await writeFile(statusLogPath, "INVALID_HEADER_LOG_CORRUPT");
+  const originalRead = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (file, ...args) => {
+    if (String(file) === statusLogPath) throw Object.assign(new Error("status log read error: EACCES"), { code: "EACCES" });
+    return originalRead(file, ...args);
+  });
+
+  const res = await patch({ id: kit.id });
+  assert.equal(res.status, 200);
+  assert.equal(applicationDate(JSON.parse(await readFile(kitFile, "utf8")).appliedAt), "2026-11-12");
+});
+
+test("interrupted retry on pre-existing row without Applied ledger entry uses save day instead of evaluation date", async (t) => {
+  const { altRoot, kit, kitFile } = await markedPartialSave(t, "");
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-20T12:00:00").getTime() });
+  const appPath = join(altRoot, "data", "applications.md");
+  const content = await readFile(appPath, "utf8");
+  await writeFile(appPath, content.replace("2026-11-10", "2026-08-01"));
+
+  const res = await patch({ id: kit.id });
+  assert.equal(res.status, 200);
+  assert.equal(applicationDate(JSON.parse(await readFile(kitFile, "utf8")).appliedAt), "2026-11-20");
+});
