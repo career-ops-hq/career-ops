@@ -12,7 +12,7 @@
 //   unlinked whichever arrives first.
 // Exact identity - the same posting URL or the same report number - still
 // updates the existing row.
-import { test } from 'node:test';
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,6 +26,16 @@ const SEP = '|---|---|---|---|---|---|---|---|---|---|';
 const KEYED_URL = 'https://careers.acme.example/jobs/1001';
 const REPORT = (url) => `# Evaluation: Acme\n\n**Score:** 4.0/5 | **URL:** ${url} | **PDF:** not generated\n\n## A. Summary\nA fictional evaluation.\n\n## Job Description (archived verbatim)\nA fictional posting about enterprise software; no candidate data.\n`;
 const quiet = { log() {}, warn() {}, error() {} };
+
+let inheritedFollowups;
+before(() => {
+  inheritedFollowups = process.env.CAREER_OPS_FOLLOWUPS;
+  delete process.env.CAREER_OPS_FOLLOWUPS;
+});
+after(() => {
+  if (inheritedFollowups === undefined) delete process.env.CAREER_OPS_FOLLOWUPS;
+  else process.env.CAREER_OPS_FOLLOWUPS = inheritedFollowups;
+});
 
 function evaluation({ keyed, older, date, num, score, notes }) {
   const d = date ?? (older ? '2026-12-01' : '2026-12-02');
@@ -45,13 +55,15 @@ function evaluation({ keyed, older, date, num, score, notes }) {
   };
 }
 
-function makeRoot(header = HEADER, sep = SEP) {
+function makeRoot(header = HEADER, sep = SEP, layout = 'data') {
   const root = mkdtempSync(join(tmpdir(), 'merge-url-order-'));
   mkdirSync(join(root, 'data'));
   mkdirSync(join(root, 'reports'));
   mkdirSync(join(root, 'batch', 'tracker-additions'), { recursive: true });
   writeFileSync(join(root, 'batch', 'batch-state.tsv'), '');
-  const tracker = join(root, 'data', 'applications.md');
+  const tracker = layout === 'root'
+    ? join(root, 'applications.md')
+    : join(root, 'data', 'applications.md');
   writeFileSync(tracker, [header, sep, ''].join('\n'));
   return { root, tracker };
 }
@@ -553,43 +565,74 @@ test('a generated Location label confirmed by the archived TSV still folds the k
   }
 });
 
-for (const kind of ['contact', 'follow-up', 'salary observation', 'active-interviews reference']) {
-  test(`a keyless row with a ${kind} of its own is kept when the keyed row is re-evaluated`, async () => {
-    const env = makeRoot();
-    try {
-      const evals = [
-        null,
-        evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
-        evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
-        evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
-      ];
-      await mergeAll(env, [[evals[1]], [evals[2]]]);
-      const keylessRow = rowsOf(env.tracker).find((r) => r.includes(evals[2].file));
-      assert.ok(keylessRow, `the keyless row is on the tracker:\n${readFileSync(env.tracker, 'utf8')}`);
-      const keylessNum = Number(cellsOf(keylessRow)[1]);
-      if (kind === 'contact') {
-        writeFileSync(join(env.root, 'data', 'contacts.tsv'),
-          `# name\tcompany\ttype\ttitle\tphone\temail\tlinkedin\ttracker\tnotes\nJo Lee\tAcme\trecruiter\t\t\t\t\t${keylessNum}\t\n`);
-      } else if (kind === 'follow-up') {
-        writeFileSync(join(env.root, 'data', 'follow-ups.md'),
-          `- next #${keylessNum} 2026-12-09 (set 2026-12-09)\n| 1 | ${keylessNum} | 2026-12-05 | Acme | Solutions Architect | Email | - | Sent |\n`);
-      } else if (kind === 'salary observation') {
-        writeFileSync(join(env.root, 'data', 'salary-observations.tsv'),
-          `${keylessNum}\t2026-12-05\tstated\t100k\tUSD\tuser\n`);
-      } else {
-        writeFileSync(join(env.root, 'data', 'active-interviews.md'),
-          `| Company | Stage | Notes |\n|---|---|---|\n| Acme | Screen | #${keylessNum} in tracker |\n`);
+for (const layout of ['data', 'root']) {
+  for (const kind of ['contact', 'follow-up', 'salary observation', 'active-interviews reference']) {
+    test(`a keyless row with a ${kind} of its own is kept when the keyed row is re-evaluated (${layout} layout)`, async () => {
+      const env = makeRoot(HEADER, SEP, layout);
+      try {
+        const evals = [
+          null,
+          evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+          evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+          evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+        ];
+        await mergeAll(env, [[evals[1]], [evals[2]]]);
+        const keylessRow = rowsOf(env.tracker).find((r) => r.includes(evals[2].file));
+        assert.ok(keylessRow, `the keyless row is on the tracker:\n${readFileSync(env.tracker, 'utf8')}`);
+        const keylessNum = Number(cellsOf(keylessRow)[1]);
+        if (kind === 'contact') {
+          writeFileSync(join(env.root, 'data', 'contacts.tsv'),
+            `# name\tcompany\ttype\ttitle\tphone\temail\tlinkedin\ttracker\tnotes\nJo Lee\tAcme\trecruiter\t\t\t\t\t${keylessNum}\t\n`);
+        } else if (kind === 'follow-up') {
+          writeFileSync(join(env.root, 'data', 'follow-ups.md'),
+            `- next #${keylessNum} 2026-12-09 (set 2026-12-09)\n| 1 | ${keylessNum} | 2026-12-05 | Acme | Solutions Architect | Email | - | Sent |\n`);
+        } else if (kind === 'salary observation') {
+          writeFileSync(join(env.root, 'data', 'salary-observations.tsv'),
+            `${keylessNum}\t2026-12-05\tstated\t100k\tUSD\tuser\n`);
+        } else {
+          writeFileSync(join(env.root, 'data', 'active-interviews.md'),
+            `| Company | Stage | Notes |\n|---|---|---|\n| Acme | Screen | #${keylessNum} in tracker |\n`);
+        }
+        await mergeAll(env, [[evals[3]]]);
+        const rows = rowsOf(env.tracker);
+        assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+        assert.ok(rows.some((r) => r.includes(evals[2].file)), `the keyless row with its ${kind} was removed:\n${rows.join('\n')}`);
+        assert.ok(rows.some((r) => r.includes(evals[3].file)), `the keyed row is missing:\n${rows.join('\n')}`);
+      } finally {
+        rmSync(env.root, { recursive: true, force: true });
       }
-      await mergeAll(env, [[evals[3]]]);
-      const rows = rowsOf(env.tracker);
-      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
-      assert.ok(rows.some((r) => r.includes(evals[2].file)), `the keyless row with its ${kind} was removed:\n${rows.join('\n')}`);
-      assert.ok(rows.some((r) => r.includes(evals[3].file)), `the keyed row is missing:\n${rows.join('\n')}`);
-    } finally {
-      rmSync(env.root, { recursive: true, force: true });
-    }
-  });
+    });
+  }
 }
+
+test('an unreadable ledger warns and skips keyless-row reconciliation', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]]]);
+    assert.ok(rowsOf(env.tracker).some((r) => r.includes(evals[2].file)), 'the keyless row is on the tracker');
+    // A directory at the ledger path forces a non-ENOENT read failure.
+    mkdirSync(join(env.root, 'data', 'active-interviews.md'));
+    stage(env, evals[3]);
+    const warnings = [];
+    assert.equal(await mergeTracker({
+      ...mergeOptions(env),
+      logger: { ...quiet, warn: (line) => warnings.push(line) },
+    }), 0, 'merge succeeds');
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    assert.ok(rows.some((r) => r.includes(evals[2].file)), `the keyless row was removed:\n${rows.join('\n')}`);
+    assert.ok(rows.some((r) => r.includes(evals[3].file)), `the keyed evaluation was not applied:\n${rows.join('\n')}`);
+    assert.ok(warnings.some((line) => line.includes('active-interviews.md')), `expected a warning about active-interviews.md:\n${warnings.join('\n')}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
 
 const NO_REPORT_HEADER = '| # | Date | Company | Role | Score | Status | PDF | Notes | URL |';
 const NO_REPORT_SEP = '|---|---|---|---|---|---|---|---|---|';

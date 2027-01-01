@@ -3338,25 +3338,32 @@ export async function mergeTracker(options = {}) {
               import('./tracker-sync-check.mjs'),
               import('./salary-gap.mjs'),
             ]);
+            let ledgerUnreadable = false;
             const readIfExists = (path) => {
-              try { return existsSync(path) ? readFileSync(path, 'utf-8') : ''; } catch { return ''; }
+              try { return readFileSync(path, 'utf-8'); }
+              catch (err) {
+                if (err?.code === 'ENOENT') return '';
+                ledgerUnreadable = true;
+                console.warn(`⚠️  Could not read ${path} (${err?.code ?? err?.message ?? 'read error'}); skipping keyless-row reconciliation.`);
+                return '';
+              }
             };
-            const contactNums = new Set(readIfExists(join(dirname(APPS_FILE), 'contacts.tsv'))
+            const workspaceRoot = resolveWorkspaceRoot(APPS_FILE);
+            const contactNums = new Set(readIfExists(join(workspaceRoot, 'data', 'contacts.tsv'))
               .split(/\r?\n/).filter(line => line && !line.startsWith('#'))
               .map(line => line.split('\t')).filter(cells => cells.length >= 8)
               .map(cells => cells[7].trim()).filter(key => /^\d+$/.test(key)).map(Number));
-            const followups = readIfExists(process.env.CAREER_OPS_FOLLOWUPS || join(dirname(APPS_FILE), 'follow-ups.md'));
+            const followups = readIfExists(process.env.CAREER_OPS_FOLLOWUPS || join(workspaceRoot, 'data', 'follow-ups.md'));
             const followupNums = new Set([
               ...parseFollowups(followups).map(entry => entry.appNum),
               ...parseNextOverrides(followups).keys(),
               ...parseClearedDirectives(followups).keys(),
             ]);
-            const workspaceRoot = resolveWorkspaceRoot(APPS_FILE);
             const salaryNums = new Set(readIfExists(observationsPath(workspaceRoot))
               .split(/\r?\n/).filter(line => line.trim() && !line.trim().startsWith('#'))
               .map(line => normalizeId(line.split('\t')[0])).filter(key => /^\d+$/.test(key)));
             const interviews = readIfExists(interviewsPath(workspaceRoot));
-            const hasUserRecords = (app) => contactNums.has(app.num) || followupNums.has(app.num)
+            const hasUserRecords = (app) => ledgerUnreadable || contactNums.has(app.num) || followupNums.has(app.num)
               || salaryNums.has(String(app.num)) || countTrackerRefs(interviews, app.num) > 0;
             const reconciled = existingApps.filter(app => app !== duplicate
               && !normalizeUrl(postingUrl(app))
