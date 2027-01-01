@@ -228,6 +228,30 @@ test('a salary given twice keeps its range, its period and its "up to"', () => {
   assert.deepEqual([fields.comp_min, fields.comp_max], [18 * LAKH, 24 * LAKH]);
 });
 
+test('the month label of a salary given twice goes with its figure', () => {
+  for (const text of [
+    'Monthly salary: ₹150000-₹200000 per month (18-24 LPA)', 'Salary (monthly): ₹1.5-2 lakh (18-24 LPA)',
+    'Salary per month: ₹1.5-2 lakh / 18-24 LPA', 'Monthly CTC ₹1.5-2 lakh per month, i.e. ₹18-24 LPA',
+  ]) assert.deepEqual(read(text), [18 * LAKH, 24 * LAKH, 'INR', 'year'], text);
+  assert.deepEqual(read('₹1.5 lakh monthly + ₹1 lakh joining bonus'), [18 * LAKH, 18 * LAKH, 'INR', 'year']);
+});
+
+test('an extra worth as much as the salary is not the salary', () => {
+  for (const text of [
+    'Up to ₹18,00,000 joining bonus; salary ₹18 LPA (₹18,00,000)', 'Up to ₹18 lakh joining bonus; CTC ₹18 lakh (₹18,00,000)',
+    '₹18 LPA (₹18,00,000), ₹18,00,000 health insurance', '18 LPA + ₹2,00,000 variable',
+  ]) assert.deepEqual(read(text), [18 * LAKH, 18 * LAKH, 'INR', 'year'], text);
+});
+
+test('a market figure on the line does not replace the posted range', () => {
+  const of = (line) => compFromReport(`# Acme\n\n## D) Comp\n\n- ${line}\n\n## E) Plan\n`).fields;
+  for (const line of [
+    'Posted range: ₹150000-₹200000 per month; market: ₹18-24 LPA', 'Market ₹1.5-2 lakh per month; posted range ₹18-24 LPA',
+  ]) assert.deepEqual([of(line).comp_min, of(line).comp_max], [18 * LAKH, 24 * LAKH], line);
+  const { comp_min: min, comp_max: max } = of('Posted range ₹10-12 lakh; market ₹18-24 LPA');
+  assert.deepEqual([min, max], [10 * LAKH, 12 * LAKH]);
+});
+
 test('a range that is no extra stays', () => {
   assert.deepEqual(read('Pune: ₹18-24 lakh; Bengaluru salary: ₹30-40 lakh'), [18 * LAKH, 40 * LAKH, 'INR', 'year']);
   assert.deepEqual(read('₹18,00,000 - ₹18 lakh'), [18 * LAKH, 18 * LAKH, 'INR', 'year']);
