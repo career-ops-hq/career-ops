@@ -63,6 +63,7 @@
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const SITE_ORIGIN = 'https://www.techinasia.com';
@@ -230,13 +231,15 @@ export function resolveTechInAsiaUrl(hit, sharedLinks) {
  *   - company:  `company` (a JSON string in the index, an object tolerated) → `name`
  *   - location: `city.name` + `city.country_name`, with "Remote" appended when
  *               `is_remote` is truthy
+ *   - workplaceType: 'remote' when `is_remote` is truthy; unset otherwise (the
+ *               index carries no hybrid/on-site field)
  *   - postedAt: `published_at` (naive stamp, read as UTC)
  *   - description: `description`, flattened from HTML for content_filter
  *
  * @param {any} hit
  * @param {string} [fallbackCompany]
  * @param {Set<string>} [sharedLinks] — external links used by more than one posting
- * @returns {{ title: string, url: string, company: string, location: string, description?: string, postedAt?: number } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote', description?: string, postedAt?: number } | null}
  */
 export function normalizeTechInAsiaJob(hit, fallbackCompany, sharedLinks) {
   if (!hit || typeof hit !== 'object') return null;
@@ -271,10 +274,11 @@ export function normalizeTechInAsiaJob(hit, fallbackCompany, sharedLinks) {
       if (v && !parts.includes(v)) parts.push(v);
     }
   }
-  if (hit.is_remote) parts.push('Remote');
+  const remote = Boolean(hit.is_remote);
+  if (remote) parts.push('Remote');
 
-  /** @type {{ title: string, url: string, company: string, location: string, description?: string, postedAt?: number }} */
-  const out = { title, url, company, location: parts.join(', ') };
+  /** @type {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote', description?: string, postedAt?: number }} */
+  const out = { title, url, company, location: parts.join(', '), ...workplaceField(remote ? 'remote' : undefined) };
 
   const description = htmlToText(hit.description);
   if (description) out.description = description;
