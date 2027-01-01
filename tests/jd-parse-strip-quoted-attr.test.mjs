@@ -19,3 +19,14 @@ test('unquoted attributes and unclosed tags keep their old output', () => {
 test('script elements with a quoted > are still dropped', () => {
   assert.equal(stripMarkup('<script data-x="a>b">var x = 1;</script>ok'), ' ok');
 });
+
+test('an apostrophe in an unquoted attribute does not open a quote', () => {
+  assert.equal(stripMarkup("<img alt=don't><p>Don't stop</p>"), "  Don't stop\n");
+});
+
+test('quotes inside an HTML comment do not swallow the text after it', () => {
+  const out = stripMarkup('<!-- example: x=" -->Keep this "<b>visible</b>');
+  assert.ok(out.includes('Keep this'), JSON.stringify(out));
+  assert.ok(out.includes('visible'), JSON.stringify(out));
+  assert.equal(stripMarkup('<!-- note: x=" -->Keep this'), ' Keep this');
+});
