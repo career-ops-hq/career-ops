@@ -65,7 +65,7 @@ test('sentences ending in need or require are not requirement headings', () => {
   const wrappedGaps = classifySkillGaps(['React'], '# Experience\n' + wrapped);
   for (const [text, gaps] of [[unwrapped, unwrappedGaps], [wrapped, wrappedGaps]]) {
     assert.ok(extractSkills(text).has('React'), text);
-    assert.ok(gaps.existing.includes('React'), text);
+    assert.ok(gaps.supportedByResume.includes('React'), text);
     assert.equal(gaps.gap.includes('React'), false, text);
   }
   assert.deepEqual(wrappedGaps, unwrappedGaps);
