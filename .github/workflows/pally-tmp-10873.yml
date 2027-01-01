@@ -17,4 +17,5 @@ jobs:
         with:
           node-version: '22'
       - run: node --version
+      - run: npm install --no-audit --no-fund --ignore-scripts
       - run: node --test tests/role-change*.test.mjs
