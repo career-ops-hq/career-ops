@@ -279,6 +279,38 @@ test('a time-first clock with seconds keeps its hour and minutes', () => {
   assert.equal(r.when, '2027-01-04T10:05');
 });
 
+test('time-first seconds outside 00-59 reject the match', () => {
+  assert.equal(when('10:05:59 AM on January 4'), '2027-01-04T10:05');
+  assert.equal(when('10:05:60 AM on January 4'), '');
+  assert.equal(when('10:05:99 AM on January 4'), '');
+  const r = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview is confirmed for 10:05:99 AM on January 4.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(r.when, '', 'an out-of-range seconds field is not ignored');
+});
+
+test('a reply-by deadline is not read as the interview time', () => {
+  for (const deadline of ['no later than', 'by', 'before', 'until']) {
+    assert.equal(when(`Please confirm your interview ${deadline} 5pm on January 2.`), '', deadline);
+  }
+  const text = 'Please confirm your interview no later than 5pm on January 2. We will meet January 6 at 11:00.';
+  assert.equal(when(text), '2027-01-06T11:00', 'a later appointment time still reads');
+  const r = inviteEvidence({ subject: 'Interview', text, from: 'hr@acme.example', date: REF });
+  assert.equal(r.when, '', 'the January 2 deadline is not the interview time');
+  assert.equal(r.invite, false);
+  const confirmed = inviteEvidence({
+    subject: 'Interview',
+    text: 'Please confirm your interview no later than 5pm on January 2. Your interview is January 6 at 11:00.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(confirmed.invite, true);
+  assert.equal(confirmed.when, '2027-01-06T11:00', 'the later appointment time still becomes when');
+});
+
 test('a labeled replacement time survives a refusal in the same email', () => {
   const r = inviteEvidence({
     subject: 'Interview',
