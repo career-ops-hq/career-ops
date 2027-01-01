@@ -1,0 +1,78 @@
+name: pally-verify-hireclick
+on:
+  push:
+    branches: ['fix/hireclick-api-careers-url-fallback']
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: verify and push
+        run: |
+          set -e
+          npm install --no-audit --no-fund --silent
+          echo '--- BASELINE (unpatched upstream providers/hireclick.mjs) ---'
+          set +e
+          node --test tests/hireclick-api-careers-url-fallback.test.mjs
+          echo "BASELINE_EXIT=$?"
+          set -e
+          cat > /tmp/patch.mjs <<'PATCH'
+          import fs from 'node:fs';
+          const file = 'providers/hireclick.mjs';
+          let src = fs.readFileSync(file, 'utf8');
+          const marker = '/** @param {any} entry @returns {string | null} the tenant host, or null */';
+          const fnStart = src.indexOf('function resolveHost(entry) {');
+          if (fnStart < 0) throw new Error('function not found');
+          let i = src.indexOf('{', fnStart), depth = 0, end = -1;
+          for (; i < src.length; i++) {
+            if (src[i] === '{') depth++;
+            else if (src[i] === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+          }
+          if (end < 0) throw new Error('function end not found');
+          const start = src.lastIndexOf(marker, fnStart) === -1 ? fnStart : src.lastIndexOf(marker, fnStart);
+          const newFn = [
+            '/** @param {unknown} raw @returns {string | null} the tenant host in a hireclick URL, or null */',
+            'function hostFromUrl(raw) {',
+            "  if (typeof raw !== 'string' || !raw.trim()) return null;",
+            '  let parsed;',
+            '  try {',
+            '    parsed = new URL(raw.trim());',
+            '  } catch {',
+            '    return null;',
+            '  }',
+            "  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;",
+            "  const host = parsed.hostname.replace(/[.]+$/, '').toLowerCase();",
+            '  return HOST_RE.test(host) ? host : null;',
+            '}',
+            '',
+            '/** @param {any} entry @returns {string | null} the tenant host, or null */',
+            'function resolveHost(entry) {',
+            "  if (!entry || typeof entry !== 'object') return null;",
+            '  for (const raw of [entry.api, entry.careers_url]) {',
+            '    const host = hostFromUrl(raw);',
+            '    if (host) return host;',
+            '  }',
+            '  return null;',
+            '}',
+          ].join('\n');
+          src = src.slice(0, start) + newFn + src.slice(end);
+          fs.writeFileSync(file, src);
+          console.log('patched ' + file);
+          PATCH
+          node /tmp/patch.mjs
+          echo '--- PATCHED ---'
+          node --test tests/hireclick-api-careers-url-fallback.test.mjs
+          node tests/providers/hireclick.test.mjs
+          echo "PATCHED_OK"
+          git config user.name "T Mohan Aditya"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add providers/hireclick.mjs
+          git commit -m "fix(hireclick): keep reading careers_url when api is not a hireclick tenant"
+          git rm -q .github/workflows/pally-verify-hireclick.yml
+          git commit -m "chore: drop temporary verify workflow"
+          git push origin HEAD:fix/hireclick-api-careers-url-fallback
