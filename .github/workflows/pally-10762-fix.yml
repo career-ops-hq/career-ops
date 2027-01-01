@@ -17,9 +17,7 @@ jobs:
         with:
           node-version: 24
       - name: Install dependencies
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-        run: npm ci --no-audit --no-fund
+        run: npm install --no-audit --no-fund --ignore-scripts
       - name: Patch, test, push
         shell: bash
         run: |
