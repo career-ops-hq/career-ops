@@ -59,23 +59,26 @@ function text(value) {
 }
 
 /**
- * The company slug of a `nya.yobber.se/<slug>/...` URL in `careers_url` or
- * `api`; the rest of the path, the query and any port are never read.
+ * The company slug of a `nya.yobber.se/<slug>/...` URL in `api` or
+ * `careers_url`, trying each field in turn; the rest of the path, the query and
+ * any port are never read.
  * @param {import('./_types.js').PortalEntry} entry
  * @returns {string | null}
  */
 export function resolveSlug(entry) {
-  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
-  if (!raw) return null;
-  let parsed;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
-    return null;
+  for (const value of [entry?.api, entry?.careers_url]) {
+    if (typeof value !== 'string' || !value.trim()) continue;
+    let parsed;
+    try {
+      parsed = new URL(value.trim());
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hostname.toLowerCase() !== BOARD_HOST) continue;
+    const slug = parsed.pathname.split('/')[1]?.toLowerCase() ?? '';
+    if (SLUG_RE.test(slug) && !RESERVED.has(slug)) return slug;
   }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hostname.toLowerCase() !== BOARD_HOST) return null;
-  const slug = parsed.pathname.split('/')[1]?.toLowerCase() ?? '';
-  return SLUG_RE.test(slug) && !RESERVED.has(slug) ? slug : null;
+  return null;
 }
 
 /** @param {import('./_types.js').PortalEntry} entry */
