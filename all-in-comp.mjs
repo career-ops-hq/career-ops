@@ -20,6 +20,11 @@
  * gave is left out of the sum and listed in `notGiven`; it is never filled
  * with an assumed value.
  *
+ * `delta` is the difference between the two sums as given, so a component one
+ * side lacks counts as if that side paid nothing. `likeForLike` compares only
+ * what both packages state. The verdict is given when the two agree; otherwise
+ * it names the missing figures it depends on.
+ *
  * Run: node all-in-comp.mjs --base 190000 --bonus 15 --match 4 --health 12000 --pto 15 --summary
  *      node all-in-comp.mjs --range '$168,000 - $210,000' --json
  */
@@ -162,6 +167,7 @@ export function currentPackage({ current }) {
     ptoDays: current.ptoDays ?? 0,
     commuteDays: current.commuteDays,
     health: 0, commuteMonthly: 0, equity: 0,
+    given: Object.keys(label).filter((k) => current[k] != null),
     source: 'config/profile.yml compensation.current',
     notGiven: [
       ...Object.keys(label).filter((k) => current[k] == null).map((k) => `${label[k]}: not in profile data, left out`),
@@ -189,10 +195,51 @@ export function matchGap(matchPct, base, baselinePct) {
   return { baselinePct, roleMatchPct: matchPct, annualGap: ((baselinePct - matchPct) / 100) * base };
 }
 
+const COMPONENT_LABELS = {
+  bonusPct: 'bonus', matchPct: '401k match', health: 'health', ptoDays: 'PTO',
+  commuteMonthly: 'commute cost', equity: 'equity',
+};
+
+/**
+ * Both packages on the same basis: a component only one side states is taken
+ * out of both and named in `notCompared`. The profile has no field for health,
+ * equity or commute cost, so counting them for the role alone made the same
+ * job look like a raise.
+ */
+export function compareLikeForLike(role, current) {
+  const keys = Object.keys(COMPONENT_LABELS);
+  const shared = keys.filter((k) => role.given.includes(k) && current.given.includes(k));
+  const onlyShared = (pkg) => computeAllIn({
+    base: pkg.base, ...Object.fromEntries(keys.map((k) => [k, shared.includes(k) ? pkg[k] : 0])),
+  });
+  const roleAllIn = onlyShared(role).allIn;
+  const currentAllIn = onlyShared(current).allIn;
+  const dollars = roleAllIn - currentAllIn;
+  return {
+    role: roleAllIn,
+    current: currentAllIn,
+    dollars,
+    percent: currentAllIn > 0 ? (dollars / currentAllIn) * 100 : null,
+    compared: ['base', ...shared.map((k) => COMPONENT_LABELS[k])],
+    notCompared: keys
+      .filter((k) => role.given.includes(k) !== current.given.includes(k))
+      .map((k) => `${COMPONENT_LABELS[k]}: only given for the ${role.given.includes(k) ? 'role' : 'current package'}`),
+  };
+}
+
 function verdictFor(deltaPct) {
   if (deltaPct >= 5) return 'clear raise once benefits are counted';
   if (deltaPct <= -5) return 'pay cut once benefits are counted';
   return 'roughly flat vs current package once benefits are counted';
+}
+
+/** One verdict only when both readings agree; else the figures it hangs on. */
+function comparisonVerdict(deltaPct, likeForLike) {
+  if (deltaPct == null || likeForLike.percent == null) return null;
+  const verdict = verdictFor(deltaPct);
+  if (verdict === verdictFor(likeForLike.percent)) return verdict;
+  const missing = likeForLike.notCompared.map((c) => c.split(':')[0]).join(', ');
+  return `unclear, it depends on what only one package states: ${missing}`;
 }
 
 function parseRoleArgs(args) {
@@ -224,8 +271,10 @@ function parseRoleArgs(args) {
   const commuteMonthly = read(parseDollarFlag, '--commute-monthly', 'commute cost');
   const equity = read(parseDollarFlag, '--equity', 'equity');
   const commuteDays = parseNumberFlag(args, '--commute-days');
+  const flags = { bonusPct: bonus, matchPct: match, health, ptoDays: pto, commuteMonthly, equity };
 
   return {
+    given: Object.keys(flags).filter((k) => flags[k].provided),
     base, bonusPct: bonus.value ?? 0, matchPct: match.value ?? 0,
     health: health.value ?? 0, ptoDays: pto.value ?? 0,
     commuteMonthly: commuteMonthly.value ?? 0, equity: equity.value ?? 0,
@@ -242,6 +291,7 @@ export function buildResult(args, constants = readPackageConstants()) {
   const currentComp = current && computeAllIn(current);
   const deltaDollars = current ? roleComp.allIn - currentComp.allIn : null;
   const deltaPct = current && currentComp.allIn > 0 ? (deltaDollars / currentComp.allIn) * 100 : null;
+  const likeForLike = current && compareLikeForLike(role, current);
 
   return {
     components: { ...roleComp, commuteDays: role.commuteDays },
@@ -253,7 +303,8 @@ export function buildResult(args, constants = readPackageConstants()) {
       notGiven: current.notGiven,
     },
     delta: current && { dollars: deltaDollars, percent: deltaPct },
-    verdict: deltaPct != null ? verdictFor(deltaPct) : null,
+    likeForLike,
+    verdict: current ? comparisonVerdict(deltaPct, likeForLike) : null,
     match401kGap: matchGap(role.matchGiven ? role.matchPct : null, role.base, constants.matchBaselinePct),
     notGiven: role.notGiven,
     range: role.range,
@@ -297,6 +348,11 @@ function printSummary(result) {
     console.log(`      role all-in          ${fmtUSD(result.allIn)}`);
     console.log(`      current all-in       ${fmtUSD(result.current.allIn)}`);
     console.log(`      delta                ${fmtUSD(result.delta.dollars)} (${result.delta.percent == null ? 'percent unavailable' : fmtPct(result.delta.percent)})`);
+    const same = result.likeForLike;
+    if (same.notCompared.length) {
+      console.log(`      like for like        ${fmtUSD(same.dollars)} (${same.percent == null ? 'percent unavailable' : fmtPct(same.percent)}), on ${same.compared.join(', ')}`);
+      for (const a of same.notCompared) console.log(`      - not compared: ${a}`);
+    }
     if (result.verdict) console.log(`      verdict: ${result.verdict}`);
   }
 
