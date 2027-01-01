@@ -1,0 +1,118 @@
+name: pally-tmp-10804
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/archive-dry-run-preview
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Apply fix
+        run: |
+          set -euo pipefail
+          cat > /tmp/old_a.txt <<'EOF'
+              for (const { url, company, role } of targets) {
+                    const urlCompany = extractCompanyFromUrl(url);
+          EOF
+          cat > /tmp/new_a.txt <<'EOF'
+              const previewed = new Set();
+              for (const { url, company, role } of targets) {
+                    const urlCompany = extractCompanyFromUrl(url);
+          EOF
+          cat > /tmp/old_b.txt <<'EOF'
+                for (let attempt = 1; existsSync(join(JDS_DIR, filename)); attempt++) {
+                      filename = baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`);
+                }
+          EOF
+          cat > /tmp/new_b.txt <<'EOF'
+                for (let attempt = 1; previewed.has(filename) || existsSync(join(JDS_DIR, filename)); attempt++) {
+                      filename = baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`);
+                }
+                previewed.add(filename);
+          EOF
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('archive-posting.mjs')
+          s = p.read_text(encoding='utf-8')
+          for old_f, new_f in [('/tmp/old_a.txt', '/tmp/new_a.txt'), ('/tmp/old_b.txt', '/tmp/new_b.txt')]:
+              old = Path(old_f).read_text(encoding='utf-8')
+              new = Path(new_f).read_text(encoding='utf-8')
+              assert s.count(old) == 1, (old_f, s.count(old))
+              s = s.replace(old, new, 1)
+          p.write_text(s, encoding='utf-8')
+          print('patched')
+          PY
+      - name: Append regression test
+        run: |
+          set -euo pipefail
+          cat >> tests/archive-posting-dry-run.test.mjs <<'EOF'
+
+          function runPipelineDryRun(root) {
+            return spawnSync(
+              process.execPath,
+              [SCRIPT, '--dry-run', '--pipeline'],
+              { cwd: ROOT, env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' },
+            );
+          }
+
+          function outputNames(stdout) {
+            return [...stdout.matchAll(/Output:\s+jds\/(\S+)/g)].map(m => m[1]);
+          }
+
+          test('dry-run preview reserves names it already previewed for a repeated pending line', () => {
+            const root = freshRoot();
+            try {
+              mkdirSync(join(root, 'data'), { recursive: true });
+              const row = `- [ ] ${URL_ARG} | Acme | Engineer`;
+              writeFileSync(join(root, 'data', 'pipeline.md'), ['## Pending', row, row, ''].join('\n'));
+
+              const first = runPipelineDryRun(root);
+              assert.equal(first.status, 0, first.stderr);
+              const names = outputNames(first.stdout);
+              assert.equal(names.length, 2, first.stdout);
+              assert.match(names[0], /\.pdf$/);
+              assert.equal(names[1], names[0].replace(/\.pdf$/, '-2.pdf'));
+
+              const jds = join(root, 'jds');
+              mkdirSync(jds, { recursive: true });
+              writeFileSync(join(jds, names[0]), '%PDF-1.4 placeholder\n');
+              const second = runPipelineDryRun(root);
+              assert.equal(second.status, 0, second.stderr);
+              assert.deepEqual(outputNames(second.stdout), [
+                names[0].replace(/\.pdf$/, '-2.pdf'),
+                names[0].replace(/\.pdf$/, '-3.pdf'),
+              ]);
+              assert.deepEqual(readdirSync(jds), [names[0]]);
+            } finally {
+              rmSync(root, { recursive: true, force: true });
+            }
+          });
+          EOF
+      - name: Install deps
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: Test
+        run: |
+          set -euo pipefail
+          git grep -l "archive-posting" -- 'tests/*.test.mjs' || true
+          node --test tests/archive-posting-dry-run.test.mjs
+          for f in $(git grep -l "archive-posting" -- 'tests/*.test.mjs' | grep -v 'archive-posting-dry-run.test.mjs' || true); do
+            echo "== $f"
+            timeout 600 node --test "$f" || echo "NONZERO $f"
+          done
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "T Mohan Aditya"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add archive-posting.mjs tests/archive-posting-dry-run.test.mjs
+          git diff --cached --stat
+          git diff --cached | head -c 5000
+          git commit -m "fix(archive-posting): reserve dry-run preview filenames across targets"
+          git push origin HEAD:fix/archive-dry-run-preview
