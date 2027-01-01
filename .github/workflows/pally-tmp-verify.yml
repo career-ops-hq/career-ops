@@ -13,5 +13,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run cv-markdown tests
         run: node --test tests/cv-markdown-company-hyphen.test.mjs tests/cv-markdown-linked-company.test.mjs tests/cv-markdown-indented-headings.test.mjs
