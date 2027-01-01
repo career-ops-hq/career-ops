@@ -49,3 +49,14 @@ test('still falls back to an untyped dated node when no JobPosting is present', 
   await provider.enrichDate(job, detail({ datePosted: '2026-07-16' }));
   assert.equal(job.postedAt, Date.parse('2026-07-16'));
 });
+
+test('prefers a graph member date over its untyped graph wrapper', async () => {
+  const job = { title: 'Role', url: URL, company: 'Acme', location: '' };
+  await provider.enrichDate(job, detail({
+    datePosted: '2026-01-01',
+    validThrough: '2026-02-01',
+    '@graph': [{ datePosted: '2026-07-16', validThrough: '2026-08-08' }],
+  }));
+  assert.equal(job.postedAt, Date.parse('2026-07-16'));
+  assert.equal(job.closesAt, '2026-08-08');
+});

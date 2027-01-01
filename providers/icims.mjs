@@ -16,7 +16,7 @@ import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { closesAtIso } from '../lib/posting-close.mjs';
 import { resolvePageBound } from './_page-bound.mjs';
-import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
+import { isJobPosting } from './_json-ld.mjs';
 
 // ~20 postings/page → 30 pages covers 600 postings; tenants bigger than that
 // are rare on iCIMS and a reverse scan only needs the fresh slice anyway.
@@ -269,8 +269,9 @@ export default {
       try { data = JSON.parse(raw); } catch { continue; }
       // Flatten every JSON-LD shape a page can emit: a bare JobPosting
       // object, an array of nodes, a graph document ({"@graph":[...]}), or
-      // graphs nested inside either — the shared helper walks them all.
-      nodes.push(...flattenJsonLd(data));
+      // graphs nested inside either. Graph members precede their wrapper so
+      // untyped dates keep the member precedence iCIMS had before recursion.
+      nodes.push(...flattenGraphMembersFirst(data));
     }
     const ts = Date.parse(pickDatePosted(nodes) || '');
     if (!Number.isNaN(ts)) job.postedAt = ts;
@@ -317,6 +318,12 @@ function pickLocation(nodes) {
     }
   }
   return null;
+}
+
+function flattenGraphMembersFirst(value) {
+  if (Array.isArray(value)) return value.flatMap(flattenGraphMembersFirst);
+  if (!value || typeof value !== 'object') return [];
+  return [...flattenGraphMembersFirst(value['@graph']), value];
 }
 
 function datedPostingNode(nodes) {
