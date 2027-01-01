@@ -107,35 +107,37 @@ const RESERVED_PAGINATION_KEYS = new Set(
 /** @param {import('./_types.js').PortalEntry} entry */
 function resolveConfig(entry) {
   if (!entry || typeof entry !== 'object') return null;
-  const raw = entry.api || entry.careers_url || '';
-  if (typeof raw !== 'string' || !raw.trim()) return null;
-  let u;
-  try {
-    u = new URL(raw);
-  } catch {
-    return null;
+  for (const raw of [entry.api, entry.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let u;
+    try {
+      u = new URL(raw);
+    } catch {
+      continue;
+    }
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) continue;
+    const host = u.hostname.replace(/\.$/, '').toLowerCase();
+    if (!host) continue;
+    const origin = `${u.protocol}//${host}${u.port ? `:${u.port}` : ''}`;
+    // Honour an explicit list path: a SearchJobs path (branded tenants may prefix
+    // a locale, e.g. /en_US/searchjobs/SearchJobs) or a per-country opening page
+    // (/careers/JobOpeningsSpain, the only listing some tenants have). Anything
+    // else defaults to the classic path.
+    const searchPath = /\/(?:SearchJobs\b|JobOpenings[^/]*\/?$)/i.test(u.pathname)
+      ? u.pathname.replace(/\/+$/, '')
+      : '/careers/SearchJobs';
+    // Carry over any facet/filter query params the entry pinned (e.g. Avature's
+    // wizard-generated field-value facets, ?42386=[812132]&... for a country
+    // filter) so a pre-narrowed board (fewer pages to walk) stays narrowed on
+    // every paginated request, not just the first. Our own offset key is
+    // applied per-request in fetch() and always wins over a same-named facet.
+    const extraParams = new URLSearchParams(u.search);
+    for (const key of [...extraParams.keys()]) {
+      if (RESERVED_PAGINATION_KEYS.has(key.toLowerCase())) extraParams.delete(key);
+    }
+    return { searchUrl: `${origin}${searchPath}`, origin, extraParams };
   }
-  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return null;
-  const host = u.hostname.replace(/\.$/, '').toLowerCase();
-  if (!host) return null;
-  const origin = `${u.protocol}//${host}${u.port ? `:${u.port}` : ''}`;
-  // Honour an explicit list path: a SearchJobs path (branded tenants may prefix
-  // a locale, e.g. /en_US/searchjobs/SearchJobs) or a per-country opening page
-  // (/careers/JobOpeningsSpain, the only listing some tenants have). Anything
-  // else defaults to the classic path.
-  const searchPath = /\/(?:SearchJobs\b|JobOpenings[^/]*\/?$)/i.test(u.pathname)
-    ? u.pathname.replace(/\/+$/, '')
-    : '/careers/SearchJobs';
-  // Carry over any facet/filter query params the entry pinned (e.g. Avature's
-  // wizard-generated field-value facets, ?42386=[812132]&... for a country
-  // filter) so a pre-narrowed board (fewer pages to walk) stays narrowed on
-  // every paginated request, not just the first. Our own offset key is
-  // applied per-request in fetch() and always wins over a same-named facet.
-  const extraParams = new URLSearchParams(u.search);
-  for (const key of [...extraParams.keys()]) {
-    if (RESERVED_PAGINATION_KEYS.has(key.toLowerCase())) extraParams.delete(key);
-  }
-  return { searchUrl: `${origin}${searchPath}`, origin, extraParams };
+  return null;
 }
 
 // The result-list toolbar (`<div class="list-controls ...">`, sort and pagination),
@@ -342,15 +344,16 @@ export default {
 
   detect(entry) {
     if (!entry || typeof entry !== 'object') return null;
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
-    try {
-      const parsed = new URL(url);
-      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return null;
-      const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
-      if (host === 'avature.net' || host.endsWith('.avature.net')) return { url };
-    } catch {
-      /* not absolute */
+    for (const raw of [entry.api, entry.careers_url]) {
+      if (typeof raw !== 'string' || !raw) continue;
+      try {
+        const parsed = new URL(raw);
+        if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) continue;
+        const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+        if (host === 'avature.net' || host.endsWith('.avature.net')) return { url: raw };
+      } catch {
+        /* not absolute */
+      }
     }
     return null;
   },
