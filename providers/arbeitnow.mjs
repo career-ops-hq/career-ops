@@ -4,6 +4,7 @@ import { resolvePageBound } from './_page-bound.mjs';
 
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // Arbeitnow provider — board-wide aggregator feed (EU/DACH-heavy, but
 // international): https://www.arbeitnow.com/api/job-board-api
@@ -57,6 +58,9 @@ function resolveMaxPages(entry, ctx) {
  *   - company:  `company_name`, falling back to the portal entry name, then
  *               "Arbeitnow".
  *   - location: `location`, with "Remote" appended when `remote` is true.
+ *   - workplaceType: `'remote'` when `remote` is true. `remote: false` means the
+ *               posting is not remote, not that it is on-site or hybrid, so the
+ *               field stays unset and the posting stays unknown to workplace_filter.
  *   - description: `description`, HTML-stripped and capped. It ships in the
  *               list payload, so it costs no extra request — content_filter,
  *               country_eligibility_filter and visa_filter all read it, and
@@ -66,7 +70,7 @@ function resolveMaxPages(entry, ctx) {
  *
  * @param {any} j
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, description?: string, postedAt?: number, externalId?: string } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote', description?: string, postedAt?: number, externalId?: string } | null}
  */
 export function normalizeArbeitnowJob(j, fallbackCompany) {
   if (!j || typeof j !== 'object') return null;
@@ -96,8 +100,8 @@ export function normalizeArbeitnowJob(j, fallbackCompany) {
   const baseLocation = typeof j.location === 'string' ? j.location.trim() : '';
   const location = [baseLocation, j.remote === true ? 'Remote' : ''].filter(Boolean).join(', ');
 
-  /** @type {{ title: string, url: string, company: string, location: string, description?: string, postedAt?: number, externalId?: string }} */
-  const job = { title, url, company, location };
+  /** @type {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote', description?: string, postedAt?: number, externalId?: string }} */
+  const job = { title, url, company, location, ...workplaceField(j.remote === true ? 'remote' : undefined) };
   // `description` arrives as HTML in the same list payload (no per-job request),
   // so it is free. Empty/garbage → omitted. Each description-reading filter
   // sets its own missing-description policy: `content_filter` (scan.mjs:855)
