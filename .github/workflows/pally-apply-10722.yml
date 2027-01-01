@@ -1,0 +1,36 @@
+name: pally-apply-10722
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: branch to patch and test
+        required: true
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install test deps
+        run: npm install --no-save --ignore-scripts --no-audit --no-fund js-yaml
+      - name: apply patch
+        run: |
+          git fetch --depth 1 origin main
+          git show FETCH_HEAD:.github/pally-patch-10722.mjs > /tmp/patch.mjs
+          node /tmp/patch.mjs
+      - name: run suites
+        run: node --test tests/merge-tracker*.test.mjs tests/dedup*.test.mjs tests/verify-pipeline*.test.mjs 2>&1 | tail -n 80
+      - name: commit and push
+        run: |
+          git config user.name "adityajai119"
+          git config user.email "139571373+adityajai119@users.noreply.github.com"
+          git add merge-tracker.mjs tests/merge-tracker-url-order.test.mjs
+          git commit -m "fix(merge-tracker): keep scored survivor and user notes, apply JD ref on older keyless row"
+          git push origin HEAD:refs/heads/${{ inputs.branch }}
