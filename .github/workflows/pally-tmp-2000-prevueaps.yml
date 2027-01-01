@@ -1,0 +1,149 @@
+name: pally-tmp-2000-prevueaps
+on:
+  push:
+    paths:
+      - '.github/workflows/pally-tmp-2000-prevueaps.yml'
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/prevueaps-api-careers-url-fallback
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Apply fix and add test
+        run: |
+          cat > /tmp/old.txt <<'OLDEOF'
+          function resolveOrigin(entry) {
+            if (!entry || typeof entry !== 'object') return null;
+            const rawApi = typeof entry.api === 'string' ? entry.api : '';
+            const rawCareers = typeof entry.careers_url === 'string' ? entry.careers_url : '';
+            const raw = (rawApi || rawCareers).trim();
+            if (!raw) return null;
+            let parsed;
+            try {
+              parsed = new URL(raw);
+            } catch {
+              return null;
+            }
+            if (parsed.protocol !== 'https:') return null;
+            if (!PREVUEAPS_HOST_RE.test(parsed.hostname)) return null;
+            return `https://${parsed.hostname}`;
+          }
+          OLDEOF
+          cat > /tmp/new.txt <<'NEWEOF'
+          function originFrom(raw) {
+            if (typeof raw !== 'string') return null;
+            const trimmed = raw.trim();
+            if (!trimmed) return null;
+            let parsed;
+            try {
+              parsed = new URL(trimmed);
+            } catch {
+              return null;
+            }
+            if (parsed.protocol !== 'https:') return null;
+            if (!PREVUEAPS_HOST_RE.test(parsed.hostname)) return null;
+            return `https://${parsed.hostname}`;
+          }
+
+          function resolveOrigin(entry) {
+            if (!entry || typeof entry !== 'object') return null;
+            return originFrom(entry.api) ?? originFrom(entry.careers_url);
+          }
+          NEWEOF
+          cat > tests/prevueaps-api-careers-url-fallback.test.mjs <<'TESTEOF'
+          import { test } from 'node:test';
+          import assert from 'node:assert/strict';
+          import prevueaps from '../providers/prevueaps.mjs';
+
+          test('detect() reads careers_url when api is not a prevueaps tenant', () => {
+            for (const api of [
+              'https://boards-api.greenhouse.io/v1/boards/acme/jobs',
+              'not a url',
+              'http://examplecoca.prevueaps.ca/jobs/',
+              'https://example.com/careers',
+            ]) {
+              assert.deepEqual(
+                prevueaps.detect({ name: 'ExampleCo', api, careers_url: 'https://examplecoca.prevueaps.ca/jobs/' }),
+                { url: 'https://examplecoca.prevueaps.ca/jobs/' },
+                api,
+              );
+            }
+          });
+
+          test('a valid tenant api still wins over careers_url', () => {
+            assert.deepEqual(
+              prevueaps.detect({ name: 'ExampleCo', api: 'https://other.prevueaps.ca/jobs/', careers_url: 'https://examplecoca.prevueaps.ca/jobs/' }),
+              { url: 'https://other.prevueaps.ca/jobs/' },
+            );
+          });
+
+          test('detect() returns null when neither candidate is a tenant', () => {
+            assert.equal(prevueaps.detect({ name: 'X', api: 'https://example.com/jobs', careers_url: 'https://examplecoca.prevueaps.ca.evil.example/' }), null);
+            assert.equal(prevueaps.detect({ name: 'X', api: 42, careers_url: '' }), null);
+            assert.equal(prevueaps.detect(null), null);
+          });
+
+          test('fetch() reads the careers_url tenant when api is a foreign URL', async () => {
+            const urls = [];
+            const jobs = await prevueaps.fetch(
+              { name: 'ExampleCo', api: 'https://boards-api.greenhouse.io/v1/boards/acme/jobs', careers_url: 'https://examplecoca.prevueaps.ca/jobs/' },
+              {
+                fetchText: async (url, opts) => {
+                  urls.push(url);
+                  assert.equal(opts.redirect, 'error');
+                  return '<script>fetch("/core/jobs/889?getParams=%7B%7D")</script>';
+                },
+                fetchJson: async (url, opts) => {
+                  urls.push(url);
+                  assert.equal(opts.redirect, 'error');
+                  return { data: { jobs: [{ title: 'Good Job', jobUrl: 'https://examplecoca.prevueaps.ca/jobs/1' }] } };
+                },
+              },
+            );
+            assert.equal(urls[0], 'https://examplecoca.prevueaps.ca/jobs/');
+            assert.match(urls[1], /^https:\/\/examplecoca\.prevueaps\.ca\/core\/jobs\/889\?/);
+            assert.equal(jobs.length, 1);
+          });
+          TESTEOF
+          cat > /tmp/patch.cjs <<'PATCHEOF'
+          const fs = require('fs');
+          const p = 'providers/prevueaps.mjs';
+          let s = fs.readFileSync(p, 'utf8');
+          const old = fs.readFileSync('/tmp/old.txt', 'utf8').replace(/\n$/, '');
+          const neu = fs.readFileSync('/tmp/new.txt', 'utf8').replace(/\n$/, '');
+          if (!s.includes(old)) { console.error('old block not found'); process.exit(1); }
+          s = s.replace(old, neu);
+          fs.writeFileSync(p, s);
+          PATCHEOF
+          node /tmp/patch.cjs
+          git diff --stat
+      - name: Verify baseline fails and patched passes
+        run: |
+          set -euo pipefail
+          git diff providers/prevueaps.mjs > /tmp/fix.patch
+          test -s /tmp/fix.patch
+          git checkout -- providers/prevueaps.mjs
+          set +e
+          node --test tests/prevueaps-api-careers-url-fallback.test.mjs
+          code=$?
+          set -e
+          echo "BASELINE_EXIT=$code"
+          test "$code" -ne 0
+          git apply /tmp/fix.patch
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          node --test tests/prevueaps-api-careers-url-fallback.test.mjs tests/providers/prevueaps.test.mjs
+      - name: Commit fix and test
+        run: |
+          set -euo pipefail
+          git config user.name "T Mohan Aditya"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add providers/prevueaps.mjs tests/prevueaps-api-careers-url-fallback.test.mjs
+          git commit -m "fix(prevueaps): keep reading careers_url when api is not a prevueaps tenant"
+          git push origin HEAD:fix/prevueaps-api-careers-url-fallback
