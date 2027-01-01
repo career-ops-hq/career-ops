@@ -1,0 +1,36 @@
+name: pally-fix-1101
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        required: true
+      script:
+        required: true
+      msg:
+        required: true
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Apply and test
+        env:
+          FIX_SCRIPT: ${{ inputs.script }}
+        run: |
+          printf '%s' "$FIX_SCRIPT" > /tmp/fix.mjs
+          node /tmp/fix.mjs
+      - name: Commit and push
+        run: |
+          git config user.name adityajai119
+          git config user.email tummalamohanaditya119@gmail.com
+          git add -A
+          git commit -m "${{ inputs.msg }}"
+          git push origin HEAD:${{ inputs.branch }}
