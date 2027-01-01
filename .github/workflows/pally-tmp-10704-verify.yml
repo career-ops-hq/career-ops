@@ -34,12 +34,19 @@ jobs:
           node --test tests/skill-extract-common-word-skills.test.mjs > /tmp/baseline.log 2>&1
           status=$?
           set -e
-          tail -40 /tmp/baseline.log
+          grep -E "^(not ok|# (tests|pass|fail))" /tmp/baseline.log | head -20
           if [ "$status" -eq 0 ]; then echo "baseline unexpectedly passed"; exit 1; fi
           echo "baseline failed as expected (exit $status)"
           cp /tmp/skill-extract.patched.mjs skill-extract.mjs
       - name: Run affected test files
-        run: node --test tests/skill-extract-common-word-skills.test.mjs tests/skill-extract.test.mjs tests/skill-extract-blank-lines.test.mjs tests/skill-extract-pyspark.test.mjs tests/skill-extract-spelled-out-aliases.test.mjs tests/skill-spelling-variants.test.mjs tests/keyword-match*.test.mjs tests/jd-skill-gap.test.mjs tests/skill-canonical-jd-and-keyword.test.mjs tests/upskill-known-skills.test.mjs
+        run: |
+          set +e
+          node --test tests/skill-extract-common-word-skills.test.mjs tests/skill-extract.test.mjs tests/skill-extract-blank-lines.test.mjs tests/skill-extract-pyspark.test.mjs tests/skill-extract-spelled-out-aliases.test.mjs tests/skill-spelling-variants.test.mjs tests/keyword-match*.test.mjs tests/jd-skill-gap.test.mjs tests/skill-canonical-jd-and-keyword.test.mjs tests/upskill-known-skills.test.mjs > /tmp/tests.log 2>&1
+          status=$?
+          set -e
+          grep -nE "^(not ok|# (tests|pass|fail))|AssertionError|error:" /tmp/tests.log | head -60 || true
+          if [ "$status" -ne 0 ]; then tail -60 /tmp/tests.log; fi
+          exit $status
       - name: Commit and push to the PR branch
         run: |
           git config user.name "T Mohan Aditya"
