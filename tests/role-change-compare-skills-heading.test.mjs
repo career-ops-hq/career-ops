@@ -15,3 +15,21 @@ test('a change under "Skills and Qualifications" is categorized as a skills chan
   assert.equal(result.changes.length, 1);
   assert.deepEqual(result.changes[0].categories, ['Skills and qualifications']);
 });
+
+test('a change under "Experience and Skills" is categorized like the reversed pairing', () => {
+  const result = compareDescriptions(
+    '## Experience and Skills\nExcel, Tableau\n',
+    '## Experience and Skills\nExcel, Tableau, Power BI\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Required experience', 'Skills and qualifications']);
+});
+
+test('a paired heading in a list item does not replace the inherited section', () => {
+  const result = compareDescriptions(
+    '## Responsibilities\n- Skills and Qualifications\n- Prepare reports\n',
+    '## Responsibilities\n- Skills and Qualifications\n- Prepare weekly reports\n',
+  );
+  assert.equal(result.changes.length, 1);
+  assert.deepEqual(result.changes[0].categories, ['Responsibilities']);
+});
