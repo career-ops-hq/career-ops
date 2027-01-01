@@ -13,6 +13,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -654,6 +655,26 @@ test("extractPdf: a reader that runs out of memory is a refusal, not a server cr
   const script = childScript("hog", "const hold = []; for (;;) hold.push(new Array(1e6).fill(Math.random()));");
   const result = await extractPdf(pdf(), { script, timeoutMs: 15_000 });
   assert.deepEqual(result, { ok: false, error: "That PDF could not be read. Paste the posting text instead." });
+});
+
+test("extractPdf: the reader runs with core dumps off, even where the server has them on", { skip: process.platform === "win32" && "Windows has no core dump limit" }, (t) => {
+  // Out of heap, Node aborts. With core dumps on, each refusal of such a PDF
+  // left a file of hundreds of MB in web/ with the upload's text and the
+  // server's environment in it. Many machines default to a limit of 0, which
+  // would hide that, so this server is started with the limit raised. The
+  // reader has to stay the server's own child: with a shell left in between,
+  // the time limit would kill the shell and leave the reader running (#10955).
+  const reader = childScript("limit", `import { execFileSync } from "node:child_process";
+process.stdout.write(JSON.stringify({ ok: true, text: execFileSync("/bin/sh", ["-c", "ulimit -c"], { encoding: "utf8" }).trim() + " parent " + process.ppid }));`);
+  const server = childScript("server", `import { execFileSync } from "node:child_process";
+import { extractPdf } from ${JSON.stringify(new URL("../../src/lib/jd-extract.mjs", import.meta.url).href)};
+const own = execFileSync("/bin/sh", ["-c", "ulimit -c"], { encoding: "utf8" }).trim();
+process.stdout.write(JSON.stringify({ own, pid: process.pid, read: await extractPdf(new Uint8Array(1), { script: ${JSON.stringify(reader)}, timeoutMs: 15_000 }) }));`);
+  const { status, stdout, stderr } = spawnSync("/bin/sh", ["-c", 'ulimit -S -c "$(ulimit -H -c)"; exec "$0" "$@"', process.execPath, server], { encoding: "utf8" });
+  assert.equal(status, 0, stderr);
+  const { own, pid, read } = JSON.parse(stdout);
+  if (own === "0") return t.skip("core dumps cannot be turned on here");
+  assert.deepEqual(read, { ok: true, text: `0 parent ${pid}` }, `the server's own limit is ${own}`);
 });
 
 test("extractPdf: the child's answer is checked again, never passed on as it came", async () => {

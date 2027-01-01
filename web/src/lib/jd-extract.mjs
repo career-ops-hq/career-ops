@@ -488,6 +488,25 @@ function pdfScript() {
 }
 
 /**
+ * The command and arguments that run Node with core dumps off. Past its heap
+ * cap Node aborts, and where core dumps are on the system then writes the
+ * reader's memory to disk: hundreds of MB holding the upload's text and the
+ * server's environment, API keys included. Node cannot lower that limit
+ * itself, so sh does, then becomes Node under the same pid, which is the one
+ * the time limit kills. A worker thread's resourceLimits is no substitute:
+ * some allocations past it still abort the whole process. Linux leaves the
+ * limit to the crash handler where core_pattern names one. Windows has no such
+ * limit to lower (#10955).
+ *
+ * @param {string[]} args
+ * @returns {[string, string[]]}
+ */
+function nodeWithoutCoreDumps(args) {
+  if (process.platform === "win32") return [process.execPath, args];
+  return ["/bin/sh", ["-c", 'ulimit -c 0; exec "$0" "$@"', process.execPath, ...args]];
+}
+
+/**
  * A PDF's text, read in a child Node process that is killed past `timeoutMs`
  * and whose heap is capped at PDF_HEAP_MB. The bytes go in on stdin and one
  * JSON answer comes back on stdout. That answer is checked again here: only a
@@ -504,10 +523,11 @@ export function extractPdf(bytes, { timeoutMs = PDF_TIMEOUT_MS, script = pdfScri
   // The server's own NODE_OPTIONS (an inspector, a larger heap) is not the reader's.
   const env = { ...process.env };
   delete env.NODE_OPTIONS;
+  const [command, args] = nodeWithoutCoreDumps([`--max-old-space-size=${PDF_HEAP_MB}`, script]);
   return new Promise((resolve) => {
     const child = execFile(
-      process.execPath,
-      [`--max-old-space-size=${PDF_HEAP_MB}`, script],
+      /* turbopackIgnore: true */ command,
+      args,
       { env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_JD_CHARS * 6 + 4096, windowsHide: true, encoding: "utf8" },
       (error, stdout) => {
         if (error) {
