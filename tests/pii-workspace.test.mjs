@@ -972,6 +972,21 @@ test('restore keeps the token map while a file is saved as UTF-16, and finishes 
   });
 });
 
+test('restore keeps the token map for a UTF-16 file the map does not list', () => {
+  withTempDir((dir) => {
+    const mapFile = path.join(dir, '.pii-token-map.json');
+    writeFiles(dir, {
+      '.pii-token-map.json': JSON.stringify({ __files__: ['article-digest.md'], PRIVACY_VALUE_1: 'Jane Placeholder' }),
+      'article-digest.md': 'PRIVACY_VALUE_1\n',
+    });
+    fs.writeFileSync(path.join(dir, 'cv.md'), utf16('# PRIVACY_VALUE_1\n'));
+    const res = runCli(dir, 'restore');
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(fs.readFileSync(path.join(dir, 'article-digest.md'), 'utf8'), 'Jane Placeholder\n');
+    assert.equal(JSON.parse(fs.readFileSync(mapFile, 'utf8')).PRIVACY_VALUE_1, 'Jane Placeholder');
+  });
+});
+
 test('restore without a token map names a UTF-16 file and does not claim to keep a map', () => {
   withTempDir((dir) => {
     fs.writeFileSync(path.join(dir, 'cv.md'), utf16('# Jane Placeholder\n'));

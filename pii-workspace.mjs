@@ -567,7 +567,7 @@ async function main() {
         if (unread.size > 0) {
           console.log(`[privacy] Not checked, because they are saved as UTF-16 ("Unicode") and may hold configured values (${unread.size} file(s)):`);
           for (const file of [...unread].sort()) console.log(`  ${file}`);
-          console.log('[privacy] Save them with the encoding UTF-8 and run status again.');
+          console.log('[privacy] Make a copy of each first, then save it with the encoding UTF-8 and run status again.');
         }
         if (configPath && isInside(root, configPath)) {
           console.log(`[privacy] Not listed: ${path.relative(root, configPath).split(path.sep).join('/')} holds the configured values by design; scrub never changes it.`);
