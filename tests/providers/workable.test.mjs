@@ -692,6 +692,9 @@ try {
       [{ name: 'Acme', careers_url: 'https://apply.workable.com/old-slug', api: 'https://apply.workable.com/api/v1/widget/accounts/new-slug' }, 'new-slug'],
       [{ name: 'Acme', careers_url: 'https://apply.workable.com/acme-widgets', api: '   ' }, 'acme-widgets'],
       [{ name: 'Acme', careers_url: 'https://apply.workable.com/acme-widgets', api: null }, 'acme-widgets'],
+      [{ name: 'Acme', careers_url: 'https://apply.workable.com/acme-widgets', api: 'https://boards-api.greenhouse.io/v1/boards/acme/jobs' }, 'acme-widgets'],
+      [{ name: 'Acme', careers_url: 'https://apply.workable.com/acme-widgets', api: 'not a url' }, 'acme-widgets'],
+      [{ name: 'Acme', careers_url: 'https://apply.workable.com/acme-widgets', api: 'https://apply.workable.com/j/801183DB79' }, 'acme-widgets'],
     ];
     const apiFailures = apiCases
       .map(([entry, want]) => [entry.api || entry.careers_url, want, resolveWorkableSlug(entry)])
@@ -710,13 +713,12 @@ try {
       { name: 'Acme', careers_url: 'https://apply.workable.com/api/v3/accounts//jobs' },
       { name: 'Acme', careers_url: 'https://apply.workable.com/api/v1/widget/accounts//jobs' },
       { name: 'Acme', careers_url: 'https://apply.workable.com/api/v1/widget/accounts/bad.slug' },
-      { name: 'Acme', careers_url: 'https://apply.workable.com/acme-widgets', api: 'https://boards-api.greenhouse.io/v1/boards/acme/jobs' },
     ];
     const badApiHits = badApiCases
       .map(entry => [entry.api || entry.careers_url, resolveWorkableSlug(entry)])
       .filter(([, got]) => got !== null);
     if (badApiHits.length === 0) {
-      pass('resolveWorkableSlug() rejects truncated/invalid Workable API paths and respects non-Workable entry.api pins');
+      pass('resolveWorkableSlug() rejects truncated/invalid Workable API paths and falls back from an unusable entry.api pin');
     } else {
       fail(`invalid API URLs were accepted: ${JSON.stringify(badApiHits)}`);
     }
