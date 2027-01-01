@@ -58,3 +58,10 @@ test('a bonus paid later in the year does not beat an explicit paid monthly', ()
   assert.equal(compensationPeriod('$4,000 paid monthly, bonus paid twice a year'), 'monthly');
   assert.equal(parseAmount('$4,000 paid monthly, bonus paid twice a year'), null);
 });
+test('a parenthetical paid per month with no annual marker is still monthly pay', () => {
+  assert.equal(compensationPeriod('$4,000 (paid per month)'), 'monthly');
+  assert.equal(parseAmount('$4,000 (paid per month)'), null);
+  assert.equal(parseAnnualCompensation('$4,000 (paid per month)'), null);
+  assert.equal(compensationPeriod('$100,000 a year, paid per month'), 'annual');
+  assert.equal(mid('$100,000 a year, paid per month'), 100000);
+});

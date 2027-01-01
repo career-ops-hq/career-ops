@@ -497,7 +497,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   // wins.
   const weak = [
     [/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])/i, 'annual', 'annual'],
-    [/\bpaid\s+(?:semi[-\s]?)?monthly\b/i, 'monthly', 'payout'],
+    [/\bpaid\s+(?:(?:semi[-\s]?)?monthly|per\s+month)\b/i, 'monthly', 'payout'],
     [/\bpaid\s+(?:(?:bi[-\s]?)?weekly|fortnightly)\b/i, 'weekly', 'payout'],
     [/\bpaid\s+daily\b/i, 'daily', 'payout'],
     [/\bpaid\s+hourly\b/i, 'hourly', 'payout'],
