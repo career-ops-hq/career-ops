@@ -41,3 +41,16 @@ test('a choice between listed shifts leaves the class unset (#10706)', () => {
     assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'not_stated', text);
   }
 });
+
+
+test('the open-position sentence keeps its shift and "is open" needs a place (#10706)', () => {
+  const r = parseShiftFields('This position is open for the 3pm-11pm shift.');
+  assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['evening', '15:00', '23:00']);
+  assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'hit');
+});
+
+test('a choice in a later schedule does not erase the work schedule (#10706)', () => {
+  const r = parseShiftFields('Work hours: 6am-2pm, 10pm-6am. Training schedule: 7am-3pm or 8am-4pm.');
+  assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['rotating', '06:00', '14:00']);
+  assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'hit');
+});
