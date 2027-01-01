@@ -162,6 +162,7 @@ try {
       url: 'https://www.prace.cz/nabidka/b2180f86-f899-4b62-85c0-bc5155591152/',
       company: 'Thales DIS Czech Republic s.r.o.',
       location: 'Praha-Michle',
+      workplaceType: 'hybrid',
       postedAt: Date.parse('2026-10-20T15:36:43+02:00'),
       language: 'en',
       salary: { min: 1200000, max: 1380000, currency: 'CZK' },

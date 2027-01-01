@@ -37,6 +37,7 @@ import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const SEARCH_URL = 'https://www.prace.cz/nabidky/';
 const POSTING_URL_BASE = 'https://www.prace.cz/nabidka/';
@@ -164,6 +165,7 @@ export function normalizeItem(item) {
     url: careerPageUrl(item.extended?.careerPage?.url) ?? `${POSTING_URL_BASE}${seg}/`,
     company: typeof item.company?.publicName === 'string' ? item.company.publicName.trim() : '',
     location: places.join(', '),
+    ...workplaceField(work.type === 'FULL_REMOTE' ? 'remote' : work.type === 'PARTIALLY_REMOTE' ? 'hybrid' : undefined),
     ...(Number.isNaN(postedAt) ? {} : { postedAt }),
     ...(typeof advert.language === 'string' && advert.language ? { language: advert.language } : {}),
     ...(salary ? { salary } : {}),
