@@ -346,9 +346,13 @@ export function parseAmount(raw) {
 
 // An annual marker that describes a review ("révision annuelle", "annual
 // review") is timing prose, not the pay period of the figure.
-const ANNUAL_WORD = String.raw`(?:annual(?:ly)?|yearly|a\s+(?:year|yr)|annuel(?:le|lement)?|anual(?:mente)?|j[äa]hrlich(?:e|en)?|annuo|annuale|jaarlijks(?:e)?|rocznie)`;
+const ANNUAL_WORD = String.raw`(?:annual(?:ly)?|yearly|(?:a|per)\s+(?:year|yr)|annuel(?:le|lement)?|anual(?:mente)?|j[äa]hrlich(?:e|en)?|annuo|annuale|jaarlijks(?:e)?|rocznie)`;
 const REVIEW_WORD = String.raw`(?:r[ée]vision|revisi[óo]n|revisione|review(?:ed|s)?|raise|increase|adjustment|erh[öo]hung|anpassung|aumento|herziening)`;
-const REVIEW_THEN_ANNUAL_RE = new RegExp(String.raw`\b${REVIEW_WORD}\s+(?:\w+\s+)?${ANNUAL_WORD}\b`, 'giu');
+// A review cadence can be one word ("twice a year") or a frequency phrase
+// ("two times a year", "several times a year"), so allow both before the
+// annual word.
+const REVIEW_FREQUENCY_WORD = String.raw`(?:(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|several|multiple|a\s+couple(?:\s+of)?|couple(?:\s+of)?)\s+times?\s+)?`;
+const REVIEW_THEN_ANNUAL_RE = new RegExp(String.raw`\b${REVIEW_WORD}\s+${REVIEW_FREQUENCY_WORD}(?:\w+\s+)?${ANNUAL_WORD}\b`, 'giu');
 const ANNUAL_THEN_REVIEW_RE = new RegExp(String.raw`\b${ANNUAL_WORD}\s+(?:salary\s+)?${REVIEW_WORD}\b`, 'giu');
 
 /**

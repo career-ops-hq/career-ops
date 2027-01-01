@@ -30,6 +30,18 @@ test('a review-timing phrase does not beat paid monthly', () => {
   assert.equal(parseAmount('$4,000 (reviewed twice a year; paid monthly)'), null);
   assert.equal(parseAnnualCompensation('$4,000 (reviewed twice a year; paid monthly)'), null);
 });
+test('a multiword review frequency does not beat paid monthly', () => {
+  for (const phrase of ['reviewed two times a year', 'reviewed several times a year', 'reviewed three times a year', 'reviewed two times per year']) {
+    const raw = `$4,000 (${phrase}; paid monthly)`;
+    assert.equal(compensationPeriod(raw), 'monthly', raw);
+    assert.equal(parseAmount(raw), null, raw);
+    assert.equal(parseAnnualCompensation(raw), null, raw);
+  }
+  const hourly = '$25 (reviewed several times a year; paid hourly)';
+  assert.equal(compensationPeriod(hourly), 'hourly');
+  assert.equal(parseAmount(hourly), null);
+  assert.equal(parseAnnualCompensation(hourly), null);
+});
 test('an annual label before the amount keeps a trailing paid cadence from erasing it', () => {
   assert.equal(compensationPeriod('Annual salary: $100,000, paid monthly'), 'annual');
   assert.equal(mid('Annual salary: $100,000, paid monthly'), 100000);
