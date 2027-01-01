@@ -49,6 +49,7 @@ import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const DEFAULT_API = 'https://www.kalibrr.com/kjs/job_board/search';
 const SITE_ORIGIN = 'https://www.kalibrr.com';
@@ -139,13 +140,14 @@ function buildJobUrl(job) {
  *   - company:  `company.name` → `company_name` → the portal entry's name
  *   - location: `google_location.address_components` city/region/country, with
  *               "Remote" appended when `is_work_from_home` is set
+ *   - `remote` when `is_work_from_home` is true
  *   - postedAt: `activation_date` (when the posting went live), else `created_at`
  *   - description: `description` + `qualifications`, flattened from HTML so
  *               scan.mjs's content_filter can match against plain text
  *
  * @param {any} job — raw row from /kjs/job_board/search
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, description?: string, postedAt?: number } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote'|'hybrid'|'onsite', description?: string, postedAt?: number } | null}
  */
 export function normalizeKalibrrJob(job, fallbackCompany) {
   if (!job || typeof job !== 'object') return null;
@@ -170,8 +172,8 @@ export function normalizeKalibrrJob(job, fallbackCompany) {
   }
   if (job.is_work_from_home === true) parts.push('Remote');
 
-  /** @type {{ title: string, url: string, company: string, location: string, description?: string, postedAt?: number }} */
-  const out = { title, url, company, location: parts.join(', ') };
+  /** @type {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote'|'hybrid'|'onsite', description?: string, postedAt?: number }} */
+  const out = { title, url, company, location: parts.join(', '), ...workplaceField(job.is_work_from_home === true ? 'remote' : undefined) };
 
   const description = htmlToText([job.description, job.qualifications].filter(Boolean).join(' '));
   if (description) out.description = description;
