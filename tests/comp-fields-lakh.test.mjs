@@ -222,6 +222,7 @@ test('a salary given twice keeps its range, its period and its "up to"', () => {
   for (const text of ['18 LPA+ (₹18,00,000 per annum)', '₹18,00,000 per annum (18 LPA+)']) {
     assert.deepEqual(read(text), [18 * LAKH, null, 'INR', 'year'], text);
   }
+  assert.deepEqual(read('18 LPA, ₹6 lakh variable pay (up to ₹6 lakh)'), [18 * LAKH, 18 * LAKH, 'INR', 'year']);
   const report = '# Acme\n\n## D) Comp\n\n- Posted range: ₹18-24 LPA (minimum ₹18,00,000, maximum ₹24,00,000)\n\n## E) Plan\n';
   const { fields } = compFromReport(report);
   assert.deepEqual([fields.comp_min, fields.comp_max], [18 * LAKH, 24 * LAKH]);
