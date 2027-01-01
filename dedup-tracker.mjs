@@ -670,14 +670,19 @@ function sameCompany(a, b) {
 // skip record deleted. merge-tracker refuses to merge `?` rows whose Via is
 // empty when the tracker has a Via column (#3410): with no channel to tell two
 // anonymous postings apart, a title match is not identity. Dedup applies the
-// same rule to these rows and leaves them out of every group. Gated on the Via
-// column existing, like merge-tracker: without it every row parses with via=''
-// and there is nothing to compare.
+// same rule to these rows and leaves them out of every group.
+//
+// Without a Via column every row parses with via='', so the exception keys on
+// the note the rule writes (the same whole-entry match verify-pipeline.mjs
+// uses). Only those note-marked SKIP rows are kept; every other `?` row keeps
+// the legacy empty-Via grouping.
+const UNCONFIRMED_AGENCY_NOTE = 'agency was not confirmed';
 const isUnconfirmedAgencySkipRow = (entry) =>
-  COLMAP.via != null
-  && String(entry.company ?? '').trim() === '?'
-  && normalizeVia(entry.via || '') === ''
-  && resolveCanonicalStateId(entry.status, CANONICAL_STATES) === 'skip';
+  String(entry.company ?? '').trim() === '?'
+  && resolveCanonicalStateId(entry.status, CANONICAL_STATES) === 'skip'
+  && (COLMAP.via != null
+    ? normalizeVia(entry.via || '') === ''
+    : hasNoteEntry(entry.notes, UNCONFIRMED_AGENCY_NOTE));
 
 const groups = new Map();
 for (const entry of entries) {

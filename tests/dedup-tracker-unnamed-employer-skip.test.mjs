@@ -18,12 +18,17 @@ const HEADER = [
   '| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |',
   '|---|------|---------|-----|------|-------|--------|-----|--------|-------|',
 ];
+const HEADER_NO_VIA = [
+  '# Applications Tracker', '',
+  '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+  '|---|------|---------|------|-------|--------|-----|--------|-------|',
+];
 
-function dedup(t, rows) {
+function dedup(t, rows, header = HEADER) {
   const root = mkdtempSync(join(tmpdir(), 'co-dedup-unnamed-skip-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const tracker = join(root, 'applications.md');
-  writeFileSync(tracker, [...HEADER, ...rows, ''].join('\n'), 'utf8');
+  writeFileSync(tracker, [...header, ...rows, ''].join('\n'), 'utf8');
   const r = spawnSync(NODE, [SCRIPT], {
     cwd: root, encoding: 'utf8', timeout: 60_000,
     env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: '' },
@@ -40,6 +45,27 @@ test('two unnamed-employer SKIP rows with no Via are both kept', (t) => {
   assert.match(tracker, /\| 1 \| 2026-12-20 \| \? \| — \| Staff Engineer \| N\/A \| SKIP \|/);
   assert.match(tracker, /\| 2 \| 2026-12-28 \| \? \| — \| Staff Engineer \| N\/A \| SKIP \|/);
   assert.doesNotMatch(out, /Remove #/);
+});
+
+test('two unnamed-employer SKIP rows with no Via column are both kept', (t) => {
+  const { r, out, tracker } = dedup(t, [
+    '| 1 | 2026-12-20 | ? | Staff Engineer | N/A | SKIP | ❌ | - | agency was not confirmed |',
+    '| 2 | 2026-12-28 | ? | Staff Engineer | N/A | SKIP | ❌ | - | agency was not confirmed |',
+  ], HEADER_NO_VIA);
+  assert.equal(r.status, 0, out);
+  assert.match(tracker, /\| 1 \| 2026-12-20 \| \? \| Staff Engineer \| N\/A \| SKIP \|/);
+  assert.match(tracker, /\| 2 \| 2026-12-28 \| \? \| Staff Engineer \| N\/A \| SKIP \|/);
+  assert.doesNotMatch(out, /Remove #/);
+});
+
+test('control: no-Via tracker keeps the legacy dedup for other SKIP rows', (t) => {
+  const { r, out, tracker } = dedup(t, [
+    '| 1 | 2026-12-20 | ? | Staff Engineer | N/A | SKIP | ❌ | - | no longer open |',
+    '| 2 | 2026-12-28 | ? | Staff Engineer | N/A | SKIP | ❌ | - | no longer open |',
+  ], HEADER_NO_VIA);
+  assert.equal(r.status, 0, out);
+  const rows = tracker.split('\n').filter((line) => /^\| [12] \|/.test(line));
+  assert.equal(rows.length, 1, tracker);
 });
 
 test('control: unnamed-employer SKIP rows naming the same agency still deduplicate', (t) => {
