@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm ci
+      - run: npm install --no-save --no-audit --no-fund js-yaml
       - name: baseline against unpatched main provider
         run: |
           curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/8c6af8888937c221b884c66c9c7ac240ef881252/providers/techinasia.mjs -o providers/techinasia.mjs
