@@ -176,3 +176,8 @@ test("an explicit state request still wins over the fresh read", async () => {
   });
   assert.equal(planned.payload.state, "submitted");
 });
+
+test("a section that outgrew the panel while a draft ran is not replaced", async () => {
+  const readCurrent = () => ({ state: "filled", readable: true, present: true, pastLimit: "45 questions, and the limit is 40", rest: { selections: [], fieldValues: [], files: [] } });
+  assert.deepEqual(await buildSaveFromCurrent({ readCurrent, questions: [{ question: "Q", answer: "A" }] }), { conflict: true, payload: null });
+});

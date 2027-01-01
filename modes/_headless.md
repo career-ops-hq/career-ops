@@ -8,7 +8,7 @@ Headless worker command per CLI:
 |-----|---------|
 | Antigravity CLI | `agy -p "prompt"` |
 | Claude Code | `claude -p "prompt"` |
-| Codex | `codex exec "prompt"` |
+| Codex | `codex exec -c sandbox_mode=read-only "prompt"` (explicit, so a `sandbox_mode` in your Codex `config.toml` cannot widen it; a worker that writes or fetches needs `--sandbox workspace-write` instead, and one that fetches also needs `-c sandbox_workspace_write.network_access=true`, which has no effect without it; no `pdf`, auto-pipeline, pipeline or batch worker, since each renders a CV PDF and the web runs `pdf` read-only; `docs/CODEX.md` has each mode) |
 | Copilot CLI | `copilot -p "prompt"` |
 | Gemini CLI | `gemini -p "prompt"` |
 | Grok Build CLI | `grok -p "prompt"` |
@@ -18,6 +18,8 @@ Headless worker command per CLI:
 | **OpenCode** | `opencode run "prompt"` (falls back to `ollama launch opencode -y -- run "prompt"` if `opencode` binary is not in PATH) |
 | Pi | `pi -p --no-approve --no-skills --skill .agents/skills/career-ops "/skill:career-ops <request>"` (Pi 0.79.1+; no `evaluate`, `research`, `cover` or `pdf` worker: see **Pi workers** below) |
 | Qwen | `qwen -p "prompt"` |
+
+This table is for one-shot workers. `batch/batch-runner.sh --cli` accepts fewer CLIs: `modes/batch.md` lists them.
 
 **Pi workers.**
 - **Headless:** `pi -p --no-approve --no-skills --skill .agents/skills/career-ops "/skill:career-ops <request>"` for one-shot workers, on Pi 0.79.1 or later; add `--mode json` when the caller parses events. Start the prompt with `/skill:career-ops`: Pi then puts the whole router in the prompt, while a plain prompt shows the model only the skill's name and description. `--no-skills` keeps a global skill named `career-ops` from taking the name. `--no-approve` runs the worker with the folder untrusted, even if you trusted it before, so the checkout's extensions and `.pi/` resources stay out; `--skill` still loads the router, and Pi 0.79.1 and later load `AGENTS.md` in an untrusted folder. Never give a worker `-a`: it trusts the checkout for the run and executes its project extensions without asking.

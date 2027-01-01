@@ -9,12 +9,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as yaml from 'js-yaml';
-import { loadYaml } from '../lib/yaml-document.mjs';
+import { hasYamlContent, loadYaml } from '../lib/yaml-document.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -27,7 +27,7 @@ function sandbox(t) {
 }
 
 test('loadYaml returns null for text with no YAML content', () => {
-  for (const text of ['', '\n\n', '   \t\n', COMMENT_ONLY, '\uFEFF# only a comment\n', '# one\r\n# two\r\n']) {
+  for (const text of ['', '\n\n', '   \t\n', COMMENT_ONLY, '\uFEFF# only a comment\n', '# one\r\n# two\r\n', '# one\r# two\r']) {
     assert.equal(loadYaml(text), null, JSON.stringify(text));
   }
 });
@@ -37,6 +37,7 @@ test('loadYaml parses a document and forwards options', () => {
     title_filter: { positive: ['platform'] },
   });
   assert.deepEqual(loadYaml('applied: 2026-09-01\n', { schema: yaml.JSON_SCHEMA }), { applied: '2026-09-01' });
+  assert.deepEqual(loadYaml('# note\rspend_tier: economy\r'), { spend_tier: 'economy' }, 'CR-only line endings');
 });
 
 test('loadYaml still rejects malformed YAML', () => {
@@ -85,16 +86,35 @@ const DIRECT_LOAD = [
   /\{[^}]*\bload\b[^}]*\}\s*(?:from\s*|=\s*await\s+import\(\s*)['"]js-yaml['"]/,
 ];
 
+// The core helper and the web's copy of it (Turbopack cannot import outside
+// web/) are the only callers of js-yaml's load. An install may ship no web/ at
+// all; a web/ without the copy fails both tests below.
+const HAS_WEB = existsSync(join(ROOT, 'web', 'src'));
+const WEB_HELPER = 'web/src/lib/core/yaml-document.mjs';
+const LOAD_YAML_HELPERS = HAS_WEB ? ['lib/yaml-document.mjs', WEB_HELPER] : ['lib/yaml-document.mjs'];
+
 test('no shipped script calls js-yaml load directly', () => {
-  const tracked = execFileSync('git', ['-C', ROOT, 'ls-files', '-z', '--', '*.mjs', '*.js'], { encoding: 'utf8' })
+  const tracked = execFileSync('git', ['-C', ROOT, 'ls-files', '-z', '--', '*.mjs', '*.js', '*.ts', '*.tsx'], { encoding: 'utf8' })
     .split('\0')
-    .filter((p) => p && !p.startsWith('tests/') && !p.startsWith('web/') && p !== 'test-all.mjs' && p !== 'lib/yaml-document.mjs');
-  assert.ok(tracked.length > 50, `only ${tracked.length} tracked scripts found`);
-  const offenders = tracked.filter((p) => {
+    .filter((p) => p && !p.startsWith('tests/') && !p.startsWith('web/tests/') && p !== 'test-all.mjs');
+  if (HAS_WEB) assert.ok(tracked.filter((p) => p.startsWith('web/src/')).length > 100, 'web/src is not in the scan');
+  const callers = tracked.filter((p) => {
     const text = readFileSync(join(ROOT, p), 'utf8');
     return DIRECT_LOAD.some((re) => re.test(text));
   });
-  assert.deepEqual(offenders, []);
+  assert.deepEqual(callers.sort(), [...LOAD_YAML_HELPERS].sort());
+});
+
+test("the web's loadYaml matches the core helper", { skip: !HAS_WEB && 'no web/ in this checkout' }, async () => {
+  assert.ok(existsSync(join(ROOT, WEB_HELPER)), `${WEB_HELPER} is missing`);
+  const web = await import(pathToFileURL(join(ROOT, WEB_HELPER)).href);
+  for (const text of ['', '\n\n', COMMENT_ONLY, '﻿# only a comment\n', '# one\r\n# two\r\n', '# one\r# two\r', '# note\rspend_tier: economy\r', 'spend_tier: economy\n', '- a\n- b\n', 'applied: 2026-09-01\n']) {
+    assert.equal(web.hasYamlContent(text), hasYamlContent(text), JSON.stringify(text));
+    assert.deepEqual(web.loadYaml(text), loadYaml(text), JSON.stringify(text));
+  }
+  assert.deepEqual(web.loadYaml('applied: 2026-09-01\n', { schema: yaml.JSON_SCHEMA }), { applied: '2026-09-01' });
+  // web/ may resolve its own js-yaml copy, whose YAMLException is a different class.
+  assert.throws(() => web.loadYaml('title_filter: [unclosed\n'), { name: 'YAMLException' });
 });
 
 test('the direct-load detector matches every import form in use', () => {

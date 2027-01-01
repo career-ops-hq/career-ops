@@ -158,6 +158,21 @@ describe('set-status rejects a list of tracker numbers', () => {
     }
   });
 
+  test('--keep-status names the required note argument for each row', () => {
+    const sb = sandbox();
+    try {
+      const result = spawn(sb, ['14,78', '--keep-status', '--note', 'screen complete']);
+      assert.equal(result.status, 1, describeSpawn(result));
+      assert.match(result.stderr, /replace <your note>/);
+      for (const row of [14, 78]) {
+        assert.ok(result.stderr.includes(`node set-status.mjs --row ${row} --keep-status --note "<your note>"`));
+      }
+      assert.equal(readFileSync(sb.tracker, 'utf8'), TRACKER);
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true });
+    }
+  });
+
   test('the suggested command still selects a row whose report id differs', () => {
     const linked = TRACKER
       .replace('| 14 | 2026-10-01 | Fernhollow Labs | Data Analyst | 4.2/5 | Evaluated | ❌ | — | fixture |',

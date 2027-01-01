@@ -41,13 +41,16 @@
  *      node assessment-log.mjs --self-test
  */
 
-import { readFileSync, existsSync, appendFileSync, mkdirSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { withPipelineLock } from './pipeline-lock.mjs';
+import { appendLedgerRows } from './tracker-utils.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 const LOG_PATH = join(CAREER_OPS, 'data/assessments.tsv');
@@ -290,24 +293,29 @@ export function foldTakeHomes(rows) {
   return [...byKey.values()];
 }
 
-// Open (unsubmitted) take-homes, soonest deadline first (no deadline last).
+// Open (unsubmitted) take-homes, soonest deadline first. Rows without a
+// readable deadline follow the dated rows in their original order.
 // warn = due within WARN_HOURS and not submitted; overdue = deadline passed.
 export function openTakeHomes(rows, { tz, now = new Date() }) {
-  const open = foldTakeHomes(rows).filter(r => !r.submittedAt).map(r => {
-    const t = r.deadline ? Date.parse(r.deadline) : NaN;
-    const hoursLeft = Number.isNaN(t) ? null : (t - now.getTime()) / 3600000;
+  const open = foldTakeHomes(rows).filter(r => !r.submittedAt).map(row => {
+    const time = row.deadline ? Date.parse(row.deadline) : NaN;
+    return { row, deadlineAt: Number.isNaN(time) ? Infinity : time };
+  });
+  open.sort((a, b) => a.deadlineAt === b.deadlineAt ? 0 : a.deadlineAt - b.deadlineAt);
+
+  return open.map(({ row: r, deadlineAt }) => {
+    const hasDeadline = Number.isFinite(deadlineAt);
+    const hoursLeft = hasDeadline ? (deadlineAt - now.getTime()) / 3600000 : null;
     return {
       company: r.company, reportNum: r.reportNum, subject: r.subject, platform: r.platform,
       deliverable: r.deliverable, requirementsUrl: r.requirementsUrl,
       deadline: r.deadline,
-      deadlineLocal: Number.isNaN(t) ? null : formatInZone(r.deadline, tz),
+      deadlineLocal: hasDeadline ? formatInZone(deadlineAt, tz) : null,
       hoursLeft: hoursLeft === null ? null : Math.round(hoursLeft * 10) / 10,
       overdue: hoursLeft !== null && hoursLeft < 0,
       warn: hoursLeft !== null && hoursLeft >= 0 && hoursLeft <= WARN_HOURS,
     };
   });
-  open.sort((a, b) => (a.deadline ? Date.parse(a.deadline) : Infinity) - (b.deadline ? Date.parse(b.deadline) : Infinity));
-  return open;
 }
 
 function printOpen(open, tz, source) {
@@ -323,19 +331,33 @@ function printOpen(open, tz, source) {
   console.log('');
 }
 
-function addEntry(args, mode = 'add') {
+async function addEntry(args, mode = 'add') {
   const fields = {};
   for (let i = 0; i < args.length; i++) {
-    const m = args[i].match(/^--(company|report|platform|subject|threshold|score|stale|kind|deadline|deliverable|requirements-url|submitted-at|proof)$/);
-    if (m) { fields[m[1]] = args[i + 1] ?? ''; i++; }
+    // Both spellings: `--company Acme` and `--company=Acme`. The `=` form is
+    // self-contained, so it must not consume the next argument.
+    const m = args[i].match(/^--(company|report|platform|subject|threshold|score|stale|kind|deadline|deliverable|requirements-url|submitted-at|proof)(?:=([\s\S]*))?$/);
+    if (m) {
+      if (m[2] !== undefined) fields[m[1]] = m[2];
+      else {
+        // A value flag followed by another flag has no operand. Taking that flag
+        // as the value wrote it into the append-only log and dropped its own
+        // value (`--stale --threshold 70` stored "--threshold" as the stale note).
+        if (args[i + 1] === undefined || args[i + 1].startsWith('--')) {
+          console.error(`assessment-log: --${m[1]} requires a value.`);
+          console.error(USAGE);
+          process.exit(1);
+        }
+        fields[m[1]] = args[++i];
+      }
+    }
   }
   // LOCAL day: this is the date written into the appended assessments.tsv row,
   // and the UTC day stamped a user record with a day that had not happened yet
   // for anyone west of Greenwich (#3070).
   const today = localToday();
-  let row;
-  let existingDeadline;
-  try {
+  const build = () => {
+    let existingDeadline;
     if (mode === 'submit') {
       // Append-only: record a submission as a NEW row for an existing take-home,
       // never by rewriting the original. Platform/deadline/etc. come from the
@@ -352,22 +374,34 @@ function addEntry(args, mode = 'add') {
       fields.deliverable = prior.deliverable ?? '';
       fields['requirements-url'] = prior.requirementsUrl ?? '';
     }
-    row = buildRow(fields, today, { existingDeadline });
-  } catch (e) {
+    return buildRow(fields, today, { existingDeadline });
+  };
+  const refuse = (e) => {
     console.error(`assessment-log: ${e.message}`);
     console.error(USAGE);
     process.exit(1);
-  }
+  };
+  let row;
+  try { row = build(); } catch (e) { refuse(e); }
   // Append-only: existing rows are never rewritten. Create with header comment on first use.
   mkdirSync(dirname(LOG_PATH), { recursive: true });
-  let prefix;
-  if (existsSync(LOG_PATH)) {
-    const existing = readFileSync(LOG_PATH, 'utf-8');
-    prefix = existing.endsWith('\n') || existing === '' ? '' : '\n';
-  } else {
-    prefix = HEADER_COMMENT + '\n';
-  }
-  appendFileSync(LOG_PATH, prefix + row + '\n');
+  // Under the lock, because a failed append is cut back to the size the file had.
+  // A submission copies the earlier rows, so it is built again from what the log
+  // holds now: another command may have changed or undone them during the wait.
+  // Refuse only after the lock is released, since process.exit() would strand it.
+  const refusal = await withPipelineLock(LOG_PATH, () => {
+    if (mode === 'submit') {
+      try { row = build(); } catch (e) { return e; }
+    }
+    const existing = existsSync(LOG_PATH) ? readFileSync(LOG_PATH, 'utf-8') : '';
+    // A CRLF log gets CRLF rows, so an added row does not leave a bare LF among them.
+    const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+    // An empty file is what a failed first write leaves, so it gets the header too.
+    const header = existing === '' ? HEADER_COMMENT + '\n' : '';
+    appendLedgerRows(LOG_PATH, header + row + eol, { rollback: 'own', eol });
+    return null;
+  }, { maxWaitMs: 8_000 });
+  if (refusal) refuse(refusal);
   console.log(JSON.stringify({ added: true, row: row.split('\t') }, null, 2));
 }
 
@@ -488,13 +522,15 @@ function printSummary(result) {
 }
 
 function openCommand(args) {
-  const tzIdx = args.indexOf('--tz');
   let zone;
   try {
-    if (tzIdx >= 0 && (args[tzIdx + 1] === undefined || args[tzIdx + 1].startsWith('--'))) {
+    // flagValue/hasFlag read `--tz=Zone` as well as `--tz Zone`; indexOf()
+    // cannot see the `=` form at all.
+    const tz = flagValue(args, '--tz');
+    if (hasFlag(args, '--tz') && (tz === undefined || tz === '' || tz.startsWith('--'))) {
       throw new Error('--tz requires an IANA timezone (e.g. America/Toronto)');
     }
-    zone = resolveTimeZone(tzIdx >= 0 ? args[tzIdx + 1] : undefined);
+    zone = resolveTimeZone(tz);
   } catch (e) {
     console.error(`assessment-log: ${e.message}`);
     process.exit(1);
@@ -505,7 +541,7 @@ function openCommand(args) {
   else printOpen(open, zone.tz, zone.source);
 }
 
-function main() {
+async function main() {
   const args = process.argv.slice(2);
 
   if (args.includes('--help') || args.includes('-h')) {
@@ -527,8 +563,15 @@ function main() {
   }
 
   const validFlags = [...KNOWN_FLAGS, ...valueFlags, ...(args[0] === 'open' ? OPEN_FLAGS : [])];
-  const unknownFlags = args.filter((arg, index) =>
-    arg.startsWith('-') && !consumedValueIndices.has(index) && !validFlags.includes(arg));
+  // A `--flag=value` token names the part before '='; it is valid only for a
+  // value-taking flag (a boolean like --json with '=...' stays unknown), and it
+  // is self-contained so nothing marks the next index consumed. Same reading
+  // lib/cli-flags.mjs's validateFlags() gives.
+  const unknownFlags = args.filter((arg, index) => {
+    if (!arg.startsWith('-') || consumedValueIndices.has(index)) return false;
+    const flag = arg.split('=')[0];
+    return !validFlags.includes(flag) || (arg.includes('=') && !valueFlags.includes(flag));
+  });
   if (unknownFlags.length) {
     console.error(`assessment-log: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${validFlags.join(', ')}`);
     console.error(USAGE);
@@ -536,7 +579,7 @@ function main() {
   }
 
   if (args.includes('--self-test')) { selfTest(); return; }
-  if (args[0] === 'add' || args[0] === 'submit') { addEntry(args.slice(1), args[0]); return; }
+  if (args[0] === 'add' || args[0] === 'submit') { await addEntry(args.slice(1), args[0]); return; }
   if (args[0] === 'open') { openCommand(args.slice(1)); return; }
 
   const content = existsSync(LOG_PATH) ? readFileSync(LOG_PATH, 'utf-8') : '';
@@ -551,5 +594,5 @@ function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main();
+  await main();
 }

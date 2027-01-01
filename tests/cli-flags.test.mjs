@@ -221,6 +221,31 @@ try {
     }
   }
 
+  for (const args of [['--since', ''], ['--since', '', '--help'], ['--since=', '--help']]) {
+    // An empty operand is a missing one in both spellings: `--since ""` used to
+    // pass while `--since=` was refused, so a script fell back to its default
+    // at exit 0, or --help won over the malformed flag.
+    const opts = { valueFlags: ['--since'], requireOperand: true };
+    const r = runValidate(args, ['--since', '--help', '-h'], 'USAGE-TEXT', opts);
+    if (r.status === 1 && /--since requires a value/.test(r.stderr || '') && !/USAGE-TEXT|REACHED-END/.test(r.stdout || '')) {
+      pass(`requireOperand: an empty operand is missing (${JSON.stringify(args)})`);
+    } else {
+      fail(`empty operand case ${JSON.stringify(args)} => status=${r.status} stdout=${r.stdout} stderr=${r.stderr}`);
+    }
+  }
+
+  {
+    // Only the empty string: a value of spaces is still an operand here, and
+    // stays the caller's to judge.
+    const opts = { valueFlags: ['--since'], requireOperand: true };
+    const r = runValidate(['--since', ' '], ['--since', '--help', '-h'], 'USAGE-TEXT', opts);
+    if (r.status === 0 && /REACHED-END/.test(r.stdout || '')) {
+      pass('requireOperand: a non-empty operand of spaces still reaches the caller');
+    } else {
+      fail(`spaces operand case => status=${r.status} stdout=${r.stdout} stderr=${r.stderr}`);
+    }
+  }
+
   {
     // The guard that keeps this OPT-IN: without requireOperand the behaviour is
     // unchanged, so callers with richer validation of their own (scan.mjs tells

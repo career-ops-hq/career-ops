@@ -1,4 +1,4 @@
-import { NextRequest } from "next/server";
+import type { NextRequest } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
 import { employerRequest, CHINA_PRESET } from "@/lib/employer-preset.mjs";
@@ -35,12 +35,16 @@ export async function POST(req: NextRequest) {
   }
 
   const abort = new AbortController();
-  req.signal.addEventListener("abort", () => abort.abort(), { once: true });
+  const onAbort = () => abort.abort();
+  req.signal.addEventListener("abort", onAbort, { once: true });
   if (req.signal.aborted) abort.abort();
   const encoder = new TextEncoder();
+  let cancelled = false;
   const stream = new ReadableStream({
-    async start(controller) {
+    start(controller) {
+      void (async () => {
       const send = (obj: unknown) => {
+        if (cancelled || abort.signal.aborted) return;
         try {
           controller.enqueue(encoder.encode(JSON.stringify(obj) + "\n"));
         } catch {
@@ -52,14 +56,20 @@ export async function POST(req: NextRequest) {
       try {
         offers = employer
           ? await runEmployerDiscovery(body, { codeRoot: path.dirname(rootScript("scan")), signal: abort.signal, onEvent: (e: ScanEvent) => send(e) })
-          : await runDiscovery(filters, (e: ScanEvent) => send(e));
+          : await runDiscovery(filters, (e: ScanEvent) => send(e), abort.signal);
       } catch (err) {
         send({ kind: "error", message: err instanceof Error ? err.message : "discovery failed" } satisfies ScanEvent);
       }
       send({ kind: "done", count: offers.length, offers, cost: { tokens: 0, usd: 0 } } satisfies ScanEvent);
-      controller.close();
+      req.signal.removeEventListener("abort", onAbort);
+      if (!cancelled) controller.close();
+      })();
     },
-    cancel() { abort.abort(); },
+    cancel() {
+      cancelled = true;
+      req.signal.removeEventListener("abort", onAbort);
+      abort.abort();
+    },
   });
 
   return new Response(stream, {

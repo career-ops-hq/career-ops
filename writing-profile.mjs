@@ -31,7 +31,9 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { stripMarkup } from './verify-cv-facts.mjs';
 
-export const PROFILE_VERSION = 1;
+// 3: sentence, word and first-person counts changed (abbreviations, decimal-comma
+// figures, "I"), so a profile measured by an older version is ignored and rebuilt.
+export const PROFILE_VERSION = 3;
 /** Fewer words than this across all samples is too little to call a habit. */
 export const MIN_SAMPLE_WORDS = 300;
 /** A letter shorter than this says too little to be measured. */
@@ -44,8 +46,15 @@ const LONGEST_SENTENCE_MARGIN = 1.25;
 const MEAN_SENTENCE_MARGIN = 1.15;
 const CONTRACTION_FLOOR = 0.5;
 
-const WORD = /[\p{L}\p{N}]+(?:['\u2019][\p{L}]+)*/gu;
+// Grouped thousands ("1,250,000", "100,000.50", "1.250,50"), a decimal-comma
+// figure ("2,50 EUR") or a dotted figure ("3.5", "1.2.3") is one word. A comma
+// that is neither the thousands grouping nor a two-digit decimal ends the
+// figure, so "3.5,4.5" and "1,2" stay separate words.
+const WORD = /\p{N}{1,3}(?:\.\p{N}{3})+,\p{N}+|\p{N}{1,3}(?:,\p{N}{3})+(?:\.\p{N}+)?(?!\p{N})|(?<![\p{N},])\p{N}+,\p{N}{2}(?![\p{N},])|\p{N}+(?:\.\p{N}+)+|[\p{L}\p{N}]+(?:['\u2019][\p{L}]+)*/gu;
 const CONTRACTION = /\b(?:[\p{L}]+n['\u2019]t|[\p{L}]+['\u2019](?:ll|re|ve|d|m)|(?:i|it|that|there|here|he|she|what|let|who|where)['\u2019]s)\b/giu;
+
+// The pronoun "I", not the letter inside "I/O", "I.T.", "I-9" or "A/I".
+const FIRST_PERSON = /(?<![\p{L}\p{N}./-])I(?:['\u2019](?:ll|m|ve|d))?(?![\p{L}\p{N}/-]|\.\p{L})/gu;
 
 function round(n, places = 1) {
   const f = 10 ** places;
@@ -70,10 +79,38 @@ export function toParagraphs(text) {
     .filter(Boolean);
 }
 
+// A period after these does not end a sentence: titles and "vs", "e.g.", "i.e."
+// before a name, dotted initials ("U.S. Army"), and month names before a year.
+const TITLE_ABBREVIATION = /(?:^|[\s("'\u201C])(?:Mr|Mrs|Ms|Dr|Prof|vs|cf|approx|e\.g|i\.e)\.["'\u201D\u2019)]*$/;
+// These can also end a sentence ("I moved to the U.S. He stayed."), so they join
+// only when the next piece does not open like a fresh sentence.
+const AMBIGUOUS_ABBREVIATION = /(?:^|[\s("'\u201C])(?:(?:\p{Lu}\.){2,}|St\.|Mt\.|Jr\.|Sr\.|Fig\.)["'\u201D\u2019)]*$/u;
+const MONTH_ABBREVIATION = /(?:^|[\s("'\u201C])(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.$/;
+const SENTENCE_OPENER = /^["'\u201C(]*(?:I|I['\u2019](?:ll|m|ve|d)|He|She|It|We|They|You|The|This|That|These|Those|There|Then|Now|But|And|So|My|Our|His|Her|Their|After|Before|When|While|Since|Today|Later|Soon|Here|As|If|In|On|At|We['\u2019]re|It['\u2019]s)\b/;
+
+/** Put back the pieces that a split cut after an abbreviation. */
+function joinAbbreviations(pieces) {
+  const out = [];
+  for (const piece of pieces) {
+    const prev = out.at(-1);
+    if (
+      prev !== undefined &&
+      (TITLE_ABBREVIATION.test(prev) ||
+        (AMBIGUOUS_ABBREVIATION.test(prev) && !SENTENCE_OPENER.test(piece)) ||
+        (MONTH_ABBREVIATION.test(prev) && /^\d/.test(piece)))
+    ) {
+      out[out.length - 1] = `${prev} ${piece}`;
+    } else {
+      out.push(piece);
+    }
+  }
+  return out;
+}
+
 function sentencesOf(paragraphs) {
   const out = [];
   for (const paragraph of paragraphs) {
-    const pieces = paragraph.split(/(?<=[.!?]["'\u201D\u2019)]*)\s+(?=[\p{Lu}"'\u201C(\d])/u).map((s) => s.trim()).filter(Boolean);
+    const pieces = joinAbbreviations(paragraph.split(/(?<=[.!?]["'\u201D\u2019)]*)\s+(?=[\p{Lu}"'\u201C(\d])/u).map((s) => s.trim()).filter(Boolean));
     // A greeting or a signature line is not a sentence of the writer's.
     if (pieces.length === 1 && !/[.!?]["'\u201D)]*$/.test(pieces[0]) && (pieces[0].match(WORD) ?? []).length < 5) continue;
     out.push(...pieces);
@@ -94,7 +131,7 @@ export function measure(text) {
   const words = lengths.reduce((a, b) => a + b, 0);
   const all = paragraphs.join(' ');
   const contractions = (all.match(CONTRACTION) ?? []).length;
-  const firstPerson = (all.match(/\bI(?:['\u2019](?:ll|m|ve|d))?\b/g) ?? []).length;
+  const firstPerson = (all.match(FIRST_PERSON) ?? []).length;
   const per100 = (n) => (words ? round((n / words) * 100) : 0);
   return {
     words,
@@ -195,6 +232,28 @@ export function loadProfile(root = getCareerOpsRoot()) {
   } catch {
     return null;
   }
+}
+
+function profileState(root) {
+  const path = profilePath(root);
+  if (!existsSync(path)) return 'none';
+  try {
+    const data = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+    if (!data || typeof data !== 'object' || data.version === PROFILE_VERSION) return 'current';
+    return typeof data.version === 'number' && data.version > PROFILE_VERSION ? 'newer' : 'older';
+  } catch {
+    return 'none';
+  }
+}
+
+/** True when a profile file exists but an older version measured it, so the caller can ask for a rebuild. */
+export function staleProfile(root = getCareerOpsRoot()) {
+  return profileState(root) === 'older';
+}
+
+/** True when a newer career-ops wrote the profile: rebuilding here would only downgrade it. */
+export function newerProfile(root = getCareerOpsRoot()) {
+  return profileState(root) === 'newer';
 }
 
 /** Samples under writing-samples/, text and Markdown only, never its README. */

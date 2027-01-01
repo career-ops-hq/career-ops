@@ -7,26 +7,17 @@
 import fs from 'node:fs/promises';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { stripMarkup } from './lib/jd-parse.mjs';
+import { resolveHimalayasPosting } from './lib/himalayas-url.mjs';
+
+// The URL parser lives in a module without I/O so url-key.mjs can use it (#8906).
+export { resolveHimalayasPosting };
 
 const MAX_BODY = 1024 * 1024;
 const TIMEOUT_MS = 15_000;
-const TRACKING = /^utm_[a-z_]+$/;
 const CHALLENGE = /cf-chl-|\/cdn-cgi\/challenge-platform|enable javascript and cookies|<title>\s*just a moment/i;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
 const epoch = value => Number.isSafeInteger(value) && value > 0;
-
-export function resolveHimalayasPosting(originalUrl) {
-  if (typeof originalUrl !== 'string' || originalUrl.length > 8192 || originalUrl.trim() !== originalUrl
-      || /[\\\u0000-\u0020]/.test(originalUrl) || /\/\.{1,2}(?:\/|[?#]|$)/.test(originalUrl)) return null;
-  let url;
-  try { url = new URL(originalUrl); } catch { return null; }
-  if (url.protocol !== 'https:' || url.hostname !== 'himalayas.app' || url.port || url.username || url.password) return null;
-  const match = url.pathname.match(/^\/companies\/([a-z0-9][a-z0-9-]{0,255})\/jobs\/([a-z0-9][a-z0-9-]{0,255})\/?$/);
-  if (!match || [...url.searchParams.keys()].some(key => !TRACKING.test(key))) return null;
-  const guid = `https://himalayas.app/companies/${match[1]}/jobs/${match[2]}`;
-  return { originalUrl, companySlug: match[1], jobSlug: match[2], guid, apiUrl: guid.replace('https://himalayas.app/', 'https://himalayas.app/jobs/api/') };
-}
 
 function evidence(identity, status, metadata) {
   return { ...identity, httpStatus: status, retrievedAt: metadata.retrievedAt,

@@ -17,6 +17,12 @@ export type Shape = {
   capabilities?: { scanJson?: boolean; trackerDelete?: boolean };
 };
 
+/** Each diagnostic fetch is best-effort and already sits in a try with a fallback.
+ *  A timeout keeps a stalled request from holding collect() — and the disabled
+ *  Report a bug pill that awaits it — open until the browser gives up on it. */
+const DIAG_FETCH_TIMEOUT_MS = 4000;
+const diagFetch = (url: string) => fetch(url, { signal: AbortSignal.timeout(DIAG_FETCH_TIMEOUT_MS) });
+
 export type Diag = {
   version: string;
   coreVersion: string;
@@ -40,7 +46,7 @@ export async function collect(): Promise<Diag> {
   let channel = "stable";
   let sha = "";
   try {
-    const d = await (await fetch("/api/version")).json();
+    const d = await (await diagFetch("/api/version")).json();
     version = d.version || "";
     coreVersion = d.coreVersion || "";
     channel = d.channel || "stable";
@@ -50,13 +56,13 @@ export async function collect(): Promise<Diag> {
   }
   let shape: Shape | null = null;
   try {
-    shape = (await (await fetch("/api/report/shape")).json()) as Shape;
+    shape = (await (await diagFetch("/api/report/shape")).json()) as Shape;
   } catch {
     /* structural snapshot is best-effort */
   }
   let followupsAvailable: boolean | null = null;
   try {
-    followupsAvailable = Boolean((await (await fetch("/api/followups")).json()).available);
+    followupsAvailable = Boolean((await (await diagFetch("/api/followups")).json()).available);
   } catch {
     /* best-effort */
   }
@@ -97,7 +103,7 @@ function errorClass(log: string): string {
 /** Deterministic short fingerprint (djb2 → base36) of route + newest error
  *  class + structural degradation flags. Same bug → same fingerprint, across
  *  sessions and users — the dedupe key for issue search, the glow, and the
- *  maintainer's triage Action. Contract: web/src/lib/report/FORMAT.md (v1). */
+ *  maintainer's triage Action. Contract: web/src/lib/report/FORMAT.md (v2). */
 export function fingerprint(d: Diag): string {
   const route = d.route.split("?")[0];
   const err = errorClass(d.logs[d.logs.length - 1] || "");
@@ -146,7 +152,7 @@ export function issueBody(d: Diag, description: string): string {
     d.logs.length ? "```\n" + d.logs.join("\n") + "\n```" : "_(none captured)_",
     "",
     "---",
-    "_Filed from the in-app bug reporter (report-format: v1). Contains NO CV, profile, application answers, or job URLs._",
+    "_Filed from the in-app bug reporter (report-format: v2). Contains NO CV, profile, application answers, or job URLs._",
   ]
     .join("\n")
     .slice(0, 6000);

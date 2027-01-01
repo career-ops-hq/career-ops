@@ -166,13 +166,16 @@ const OWN_GUARD = new Map([
     '--throttle takes an OPTIONAL operand: bare `--throttle` is the 5000ms default, so requireOperand would reject a call the usage documents. ' +
     '--status keeps its own message ("--status needs a value"), locked by tests/check-liveness-status-flag.test.mjs. ' +
     '--file is rejected beside those, before any token is checked as a URL.'],
+  ['negotiation-roi.mjs',
+    'main() rejects a missing operand for --wage, --occurrences and --frequency with its own per-flag messages ' +
+    '("Error: --wage requires a value."), the #2950 guard its tests assert on; the generic line would name no flag.'],
 ]);
 
 // The ratchet. Raising this is a review conversation, not a formality: it means
 // a caller runs a validator better than the shared one, and the entry above has
 // to say what that validator is. Lowering it is free — it follows a caller
 // opting in.
-const MAX_OWN_GUARD = 7;
+const MAX_OWN_GUARD = 8;
 
 // The sweep must never go green by finding nothing. A floor set below today's
 // count (7 own-guard + the opted-in requireOperand callers, and the opted-in half

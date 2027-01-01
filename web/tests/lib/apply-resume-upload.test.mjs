@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { toolRequired } from "../../../tests/required-tools.mjs";
 
 // Node strips types, but the session's imports use Next aliases and omit .ts.
 const src = join(dirname(fileURLToPath(import.meta.url)), "../../src");
@@ -29,6 +30,9 @@ const { fillSession } = await import("../../src/lib/apply/session.ts");
 const resume = { id: "resume", type: "file", label: "Resume", required: true };
 const cover = { id: "cover", type: "file", label: "Cover letter", required: false };
 
+/** What the stand-in form holds: every box the page reader tagged, and no password box. */
+const onForm = (selector) => (selector.startsWith("[data-co-field=") ? 1 : 0);
+
 async function withSession(frame, page, fn) {
   const id = `fixture-${crypto.randomUUID()}`;
   globalThis.__coApplySessions.set(id, { id, frame, page });
@@ -45,7 +49,7 @@ for (const exactFails of [false, true]) {
     const frame = {
       url: () => "about:blank",
       locator: (selector) => ({
-        count: async () => 0,
+        count: async () => onForm(selector),
         first: () => ({ setInputFiles: async (file) => {
           if (exactFails && selector === '[data-co-field="resume"]') throw new Error("tagged input replaced");
           uploads.push({ selector, file });
@@ -53,7 +57,7 @@ for (const exactFails of [false, true]) {
       }),
       evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
     };
-    const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+    const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
     const result = await withSession(frame, page, (id) => fillSession(id, {}, [cover, resume], "/fixture/cv.pdf"));
     assert.deepEqual(uploads, exactFails ? [] : [{ selector: '[data-co-field="resume"]', file: "/fixture/cv.pdf" }]);
     assert.equal(result.steps.length, 1);
@@ -61,6 +65,20 @@ for (const exactFails of [false, true]) {
     assert.equal(result.steps[0].ok, !exactFails);
   });
 }
+
+test("a resume box that is gone is reported at once, without trying the upload", async () => {
+  let tried = 0;
+  const frame = {
+    url: () => "about:blank",
+    // Playwright waits for a missing box until its timeout: 8 s in the app.
+    locator: () => ({ count: async () => 0, first: () => ({ setInputFiles: async () => { tried++; throw new Error("Timeout 8000ms exceeded."); } }) }),
+    evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
+  };
+  const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+  const { steps } = await withSession(frame, page, (id) => fillSession(id, {}, [resume], "/fixture/cv.pdf"));
+  assert.equal(tried, 0);
+  assert.deepEqual(steps.map((step) => [step.fieldId, step.ok]), [["resume", false]]);
+});
 
 // #6399: the employer sees the uploaded file's name, so the CV goes up as
 // First-Last-Role-CV.pdf while the file on disk keeps the name the manifest
@@ -75,12 +93,12 @@ test("CV upload carries the display name and leaves the file on disk as it was",
   const frame = {
     url: () => "about:blank",
     locator: (selector) => ({
-      count: async () => 0,
+      count: async () => onForm(selector),
       first: () => ({ setInputFiles: async (file) => { uploads.push({ selector, file }); } }),
     }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
-  const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+  const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
   const result = await withSession(frame, page, (id) => fillSession(id, {}, [resume], onDisk, "Jane-Doe-Data-Engineer-CV.pdf"));
   assert.equal(result.steps[0].ok, true);
   assert.equal(uploads.length, 1);
@@ -97,24 +115,30 @@ test("CV upload without a display name still sends the path", async () => {
   const frame = {
     url: () => "about:blank",
     locator: (selector) => ({
-      count: async () => 0,
+      count: async () => onForm(selector),
       first: () => ({ setInputFiles: async (file) => { uploads.push(file); } }),
     }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
-  const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+  const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
   await withSession(frame, page, (id) => fillSession(id, {}, [resume], "/fixture/cv.pdf"));
   assert.deepEqual(uploads, ["/fixture/cv.pdf"]);
 });
 
-// Opt-in browser proof: only local DOM and disposable documents; no ATS or CLI.
-test("a re-rendered resume field never receives its CV through the cover input", { skip: !process.env.APPLY_UPLOAD_BROWSER_TEST }, async (t) => {
+// Browser proof: only local DOM and disposable documents; no ATS or CLI.
+test("a re-rendered resume field never receives its CV through the cover input", async (t) => {
   const { chromium } = await import("playwright-core");
   const { extractForm } = await import("../../src/lib/apply/extract.ts");
-  const browser = await chromium.launch({ headless: true });
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: "chrome", headless: true });
+  } catch (err) {
+    if (toolRequired("browser")) throw err;
+    t.skip(`system Chrome did not launch (${err instanceof Error ? err.message : err})`);
+    return;
+  }
   t.after(() => browser.close());
   const page = await browser.newPage();
-  page.setDefaultTimeout(200);
   await page.setContent('<label for="cover">Cover letter</label><input id="cover" type="file"><label for="resume">Resume</label><input id="resume" type="file">');
   const form = await extractForm(page.mainFrame());
   assert.equal(form.fields.length, 2);

@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { loadRegistry, loadRegistryFiles, validateRegistryEntry } from './plugins/_registry.mjs';
 import { HOOK_KINDS, RESERVED_ENV } from './plugins/_engine.mjs';
+import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -20,17 +21,36 @@ export function validateRegistry(root) {
   const reg = loadRegistry(root);
   const problems = [];
   if (reg.registryVersion !== 1) problems.push(`unsupported registryVersion ${JSON.stringify(reg.registryVersion)}`);
-  // Per-plugin-file invariants: every file parses, and the filename equals the
-  // entry's id — the filename IS the conflict-free uniqueness guarantee (two
-  // plugins can't claim one id without touching the same file).
-  for (const { file, entry } of loadRegistryFiles(root)) {
-    if (!entry || typeof entry !== 'object') { problems.push(`${file}: not a JSON object`); continue; }
+  // Per-plugin-file invariants: every file parses to an object, and the
+  // filename equals the entry's id — the filename IS the conflict-free
+  // uniqueness guarantee (two plugins can't claim one id without touching the
+  // same file).
+  const files = loadRegistryFiles(root);
+  const badFiles = new Set();
+  for (const { file, entry } of files) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      problems.push(`${file}: not a JSON object`);
+      badFiles.add(file);
+      continue;
+    }
     if (entry.id && `${entry.id}.json` !== file) problems.push(`${file}: filename must equal "<id>.json" (id is "${entry.id}")`);
   }
   const names = new Set(), ids = new Set();
   for (const e of reg.plugins) {
-    for (const er of validateRegistryEntry(e, { idRe: ID_RE, hookKinds: HOOK_KINDS, reservedEnv: RESERVED_ENV })) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) {
+      if (files.length === 0 && badFiles.size === 0) problems.push('registry entry: not a JSON object');
+      continue;
+    }
+    const errs = validateRegistryEntry(e, { idRe: ID_RE, hookKinds: HOOK_KINDS, reservedEnv: RESERVED_ENV });
+    for (const er of errs) {
       problems.push(`${e.name || e.id || '?'}: ${er}`);
+    }
+    if (e.repo && !errs.some(er => er.startsWith('repo must be'))) {
+      try {
+        repoSlug(e.repo);
+      } catch {
+        problems.push(`${e.name || e.id || '?'}: repo must be a valid https://github.com/<owner>/<repo> URL`);
+      }
     }
     if (e.name && names.has(e.name)) problems.push(`duplicate name: ${e.name}`);
     if (e.id && ids.has(e.id)) problems.push(`duplicate id: ${e.id}`);
@@ -45,12 +65,18 @@ export function validateRegistry(root) {
 }
 
 const GITHUB_API = 'https://api.github.com';
+const GH_TIMEOUT_MS = 15_000;
+const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
 /** `https://github.com/owner/name` → `owner/name` (the API path segment). */
 function repoSlug(repoUrl) {
-  const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?$/.exec(String(repoUrl || ''));
+  const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/.exec(String(repoUrl || ''));
   if (!m) throw new Error(`unparseable repo URL: ${JSON.stringify(repoUrl)}`);
-  return m[1];
+  const [, owner, repo] = m;
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..' || repo.toLowerCase() === '.git') {
+    throw new Error(`unparseable repo URL: ${JSON.stringify(repoUrl)}`);
+  }
+  return `${owner}/${repo}`;
 }
 
 /** GET a GitHub API URL. null on 404 (the caller decides what an absence means), throws otherwise. */
@@ -59,10 +85,24 @@ async function ghJson(url, fetchImpl = fetch) {
   // A token only raises the rate limit; the check works unauthenticated, which
   // is what a local run gets. The scheduled workflow passes github.token.
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const res = await fetchImpl(url, { headers });
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
-  return res.json();
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error(`timeout after ${GH_TIMEOUT_MS}ms for ${url}`)), GH_TIMEOUT_MS);
+  timer.unref?.();
+  try {
+    const res = await fetchImpl(url, { headers, signal: ac.signal });
+    if (res.url && !String(res.url).startsWith(`${GITHUB_API}/`)) {
+      throw new Error(`unexpected redirect off api.github.com for ${url}: ${res.url}`);
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
+    const data = await res.json();
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error(`malformed JSON response for ${url}`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -101,9 +141,25 @@ export async function fetchLatestRelease(repoUrl, { fetchImpl = fetch } = {}) {
     }
     return null;
   }
-  if (!rel.tag_name) throw new Error(`malformed release response for ${slug}: no tag_name`);
-  const commit = await ghJson(`${GITHUB_API}/repos/${slug}/commits/${encodeURIComponent(rel.tag_name)}`, fetchImpl);
-  if (!commit || !commit.sha) throw new Error(`release ${rel.tag_name} resolves to no commit`);
+  if (typeof rel.tag_name !== 'string' || !rel.tag_name.trim()) {
+    throw new Error(`malformed release response for ${slug}: no tag_name`);
+  }
+  let encodedTag;
+  try {
+    encodedTag = encodeURIComponent(rel.tag_name);
+  } catch {
+    throw new Error(`malformed release response for ${slug}: invalid tag_name`);
+  }
+  if (rel.tag_name === '.' || rel.tag_name === '..' || encodedTag === '.' || encodedTag === '..') {
+    throw new Error(`malformed release response for ${slug}: unsafe tag_name`);
+  }
+  const commit = await ghJson(`${GITHUB_API}/repos/${slug}/commits/${encodedTag}`, fetchImpl);
+  if (!commit || typeof commit.sha !== 'string' || !commit.sha.trim()) {
+    throw new Error(`release ${rel.tag_name} resolves to no commit`);
+  }
+  if (!SHA_RE.test(commit.sha)) {
+    throw new Error(`release ${rel.tag_name} resolves to invalid commit SHA: ${JSON.stringify(commit.sha)}`);
+  }
   return { tag: rel.tag_name, sha: commit.sha };
 }
 
@@ -128,14 +184,25 @@ const PIN_POSITIONS = new Set(['ahead', 'behind', 'diverged', 'identical']);
  */
 export async function fetchPinPosition(repoUrl, releaseSha, pinSha, { fetchImpl = fetch } = {}) {
   const slug = repoSlug(repoUrl);
+  if (typeof releaseSha !== 'string' || !SHA_RE.test(releaseSha)) {
+    throw new Error(`invalid release SHA: ${JSON.stringify(releaseSha)}`);
+  }
+  if (typeof pinSha !== 'string' || !SHA_RE.test(pinSha)) {
+    throw new Error(`invalid pin SHA: ${JSON.stringify(pinSha)}`);
+  }
   const cmp = await ghJson(`${GITHUB_API}/repos/${slug}/compare/${releaseSha}...${pinSha}`, fetchImpl);
   if (!cmp) throw new Error(`pinned commit ${String(pinSha).slice(0, 10)} not found in ${slug}`);
   if (!cmp.status) throw new Error(`malformed compare response for ${slug}: no status`);
   if (!PIN_POSITIONS.has(cmp.status)) {
     throw new Error(`malformed compare response for ${slug}: unknown status ${JSON.stringify(cmp.status)}`);
   }
-  if (cmp.status === 'ahead' && !Number.isInteger(cmp.ahead_by)) {
-    throw new Error(`malformed compare response for ${slug}: ahead with no ahead_by count`);
+  if (cmp.status === 'ahead') {
+    if (!Number.isInteger(cmp.ahead_by)) {
+      throw new Error(`malformed compare response for ${slug}: ahead with no ahead_by count`);
+    }
+    if (cmp.ahead_by < 1) {
+      throw new Error(`malformed compare response for ${slug}: ahead with non-positive ahead_by count (${cmp.ahead_by})`);
+    }
   }
   return { status: cmp.status, aheadBy: cmp.ahead_by };
 }
@@ -206,19 +273,23 @@ without network access. Exits 1 when it finds a problem.
   --check-stale  also compare each pin with the plugin's latest release (network)`;
 
 if (isMainModule(import.meta.url)) {
-  // Before any check: --help used to run the full validation and print its verdict.
-  if (process.argv.includes('--help') || process.argv.includes('-h')) {
-    process.stdout.write(`${USAGE}\n`);
-    process.exit(0);
+  const args = process.argv.slice(2);
+  // Reject unexpected positionals before validateFlags can exit 0 on --help,
+  // and let validateFlags catch typos like `--depp` or `--check-stlae`.
+  const positionals = args.filter(a => typeof a === 'string' && !a.startsWith('-'));
+  if (positionals.length > 0) {
+    console.error(`Error: unexpected argument(s): ${positionals.join(', ')}. Run with --help for usage.`);
+    process.exit(1);
   }
+  validateFlags(args, ['--deep', '--check-stale', '--help', '-h'], USAGE);
   const root = process.cwd();
-  const deep = process.argv.includes('--deep');
+  const deep = hasFlag(args, '--deep');
+  const checkStale = hasFlag(args, '--check-stale');
   const problems = validateRegistry(root);
   // --deep: clone each entry at its pinned SHA + statically validate it (no
   // plugin code is executed). Used by the registry-validate CI in a sandbox.
   if (deep && problems.length === 0) {
     const { auditRegistryEntry } = await import('./plugin-install.mjs');
-    const { loadRegistry } = await import('./plugins/_registry.mjs');
     for (const e of loadRegistry(root).plugins) {
       const warn = (w) => console.log(`⚠ ${e.name}: ${w}`);
       for (const p of auditRegistryEntry(e.repo, e.sha, e.id, warn)) problems.push(`${e.name}: ${p}`);
@@ -228,7 +299,7 @@ if (isMainModule(import.meta.url)) {
   // release. Runs on a SCHEDULE, not on pull_request — the event that makes a
   // pin stale (a plugin cutting a release) touches nothing in this repo, so a
   // PR-triggered check would never once fire.
-  if (process.argv.includes('--check-stale') && problems.length === 0) {
+  if (checkStale && problems.length === 0) {
     const rows = await checkRegistryFreshness(root);
     const mark = { fresh: '✓', ahead: '↑', stale: '✗', 'no-release': '–', error: '!' };
     for (const r of rows) {

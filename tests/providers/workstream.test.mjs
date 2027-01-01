@@ -1,0 +1,150 @@
+// tests/providers/workstream.test.mjs — provider-contract tests for providers/workstream.mjs.
+// The fixture reproduces the list markup of a Workstream career site (checked live 2026-12-09)
+// with fictional names.
+import { pass, fail, ROOT } from '../helpers.mjs';
+import { join } from 'path';
+import { pathToFileURL } from 'url';
+
+console.log('\nProvider — workstream');
+
+const check = (cond, msg) => (cond ? pass(msg) : fail(msg));
+const HEX = 'abcd1234';
+const BASE = `https://www.workstream.us/j/${HEX}/acme-cafe`;
+const card = (n, title, place = 'springfield-1') => `<div class="position-card mb16px pointer" onclick="location.href='${BASE}/${place}/role-${n}-0000000${n % 10}?locale=en'"><div class="flex"><span><a class="no-underline b" href="${BASE}/${place}/role-${n}-0000000${n % 10}?locale=en">${title}</a></span></div><div class="position-address mute fz13px">1 Main St, Springfield, IL</div><div class="position-short-desc">teaser</div></div>`;
+const page = (cards, total = 1) => `<html><head><title>Acme Cafe Careers and Jobs</title></head><body><script>var totalPages = ${total};</script>${cards.join('')}<a href="${BASE}/locations?locale=en">Locations</a></body></html>`;
+const ENTRY = { name: 'ExampleCo', careers_url: BASE };
+const quiet = async (fn) => {
+  const warn = console.warn;
+  const warnings = [];
+  console.warn = (m) => warnings.push(String(m));
+  try { return { value: await fn(), warnings }; } finally { console.warn = warn; }
+};
+
+try {
+  const mod = await import(pathToFileURL(join(ROOT, 'providers/workstream.mjs')).href);
+  const p = mod.default;
+  const { parseWorkstreamPage } = mod;
+
+  check(p.id === 'workstream', 'workstream.id is "workstream"');
+
+  check(p.detect({ careers_url: BASE })?.url === BASE, 'detect() claims /j/<hex>/<slug>');
+  check(p.detect({ careers_url: `https://www.workstream.us/j/${HEX}` })?.url === `https://www.workstream.us/j/${HEX}`, 'detect() claims the bare /j/<hex> URL');
+  check(p.detect({ api: `${BASE}/positions?page=2`, careers_url: 'https://example.com' })?.url === BASE, 'detect() honours api: and strips /positions');
+  for (const [label, e] of [
+    ['other host', { careers_url: `https://example.com/j/${HEX}/acme` }],
+    ['suffix-spoofed host', { careers_url: `https://www.workstream.us.evil.example/j/${HEX}/acme` }],
+    ['path-spoofed host', { careers_url: `https://evil.example/www.workstream.us/j/${HEX}/acme` }],
+    ['marketing page', { careers_url: 'https://www.workstream.us/pricing' }],
+    ['short id', { careers_url: 'https://www.workstream.us/j/abc/acme' }],
+    ['non-hex id', { careers_url: 'https://www.workstream.us/j/zzzzzzzz/acme' }],
+    ['non-https', { careers_url: `http://www.workstream.us/j/${HEX}/acme` }],
+    ['malformed url', { careers_url: '::' }],
+    ['null url', { careers_url: null }],
+    ['number url', { careers_url: 7 }],
+    ['missing entry', undefined],
+  ]) check(p.detect(e) === null, `detect() returns null for ${label}`);
+
+  // normalization, redirect:'error', entity decoding
+  const calls = [];
+  const jobs = await p.fetch(ENTRY, {
+    sleep: async () => {},
+    fetchText: async (url, opts) => { calls.push({ url, opts }); return page([card(1, 'Barista &amp; Cashier'), card(2, 'Cook', 'shelbyville-2'), card(1, 'Barista &amp; Cashier'), card(3, '')]); },
+  });
+  check(jobs.length === 2, `fetch keeps one row per posting with a title (got ${jobs.length})`);
+  check(jobs[0].title === 'Barista & Cashier' && jobs[0].location === '1 Main St, Springfield, IL' && jobs[0].company === 'ExampleCo', 'row is normalized and the title entity decoded');
+  check(jobs[0].url === `${BASE}/springfield-1/role-1-00000001` && !jobs[0].url.includes('?'), 'the posting url drops the locale query');
+  check(calls.length === 1 && calls[0].opts?.redirect === 'error' && calls[0].url === `${BASE}/positions`, 'one request to /positions with redirect: "error"');
+  check(jobs.every((j) => j.listingIdentity === undefined && j.description === undefined), 'no listingIdentity (the id is only in the url) and no teaser description');
+
+  // a bare /j/<hex> entry reads the slug from the 301 without following it
+  {
+    const asked = [];
+    const redirecting = {
+      sleep: async () => {},
+      fetchText: async (url, opts) => {
+        asked.push({ url, opts });
+        if (url.endsWith(`/j/${HEX}/positions`)) {
+          const e = new Error('HTTP 301');
+          e.status = 301;
+          e.location = `https://www.workstream.us/j/${HEX}/acme-cafe`;
+          throw e;
+        }
+        return page([card(1, 'Cook')]);
+      },
+    };
+    const r = await p.fetch({ name: 'X', careers_url: `https://www.workstream.us/j/${HEX}` }, redirecting);
+    check(r.length === 1 && asked[0].opts.redirect === 'manual' && asked[1].opts.redirect === 'error' && asked[1].url === `${BASE}/positions`, 'the slug is read with redirect: "manual", the list with redirect: "error"');
+
+    for (const [label, location] of [['an off-host Location', `https://evil.example/j/${HEX}/acme-cafe`], ['an off-board Location', 'https://www.workstream.us/elsewhere']]) {
+      let n = 0;
+      const evil = { sleep: async () => {}, fetchText: async (u) => { n++; const e = new Error('HTTP 301'); e.status = 301; e.location = location; throw e; } };
+      let err = null;
+      try { await p.fetch({ name: 'X', careers_url: `https://www.workstream.us/j/${HEX}` }, evil); } catch (e) { err = e; }
+      check(err && n === 1, `${label} is rejected and never requested`);
+    }
+  }
+
+  // the slug discovery is retried on a transient 503
+  {
+    let n = 0;
+    const asked = [];
+    const flaky = { sleep: async () => {}, fetchText: async (u, opts) => {
+      asked.push(u);
+      if (u.endsWith('/positions') && n++ === 0) { const e = new Error('HTTP 503'); e.status = 503; throw e; }
+      if (u.endsWith('/positions') && opts?.redirect === 'manual') { const e = new Error('HTTP 301'); e.status = 301; e.location = `https://www.workstream.us/j/${HEX}/acme-cafe`; throw e; }
+      return page([card(1, 'Barista')]);
+    } };
+    const r = await p.fetch({ name: 'X', careers_url: `https://www.workstream.us/j/${HEX}` }, flaky);
+    check(r.length === 1 && asked.filter((u) => u === `https://www.workstream.us/j/${HEX}/positions`).length === 2, 'a transient 503 on the slug discovery is retried');
+  }
+
+  // guard: no request for a bad entry
+  {
+    let n = 0;
+    let err = null;
+    try { await p.fetch({ name: 'X', careers_url: 'https://evil.example/j/abcd1234/x' }, { fetchText: async () => { n++; return ''; } }); } catch (e) { err = e; }
+    check(err && n === 0, 'a foreign host throws before any request');
+  }
+
+  // empty vs broken
+  check((await p.fetch(ENTRY, { sleep: async () => {}, fetchText: async () => page([]) })).length === 0, 'a well-formed page with no cards is an empty board');
+  for (const [label, html] of [['an empty body', ''], ['an unrelated page', '<html><body>Hello</body></html>'], ['posting links but no cards', `<html><script>var totalPages = 1;</script><a href="${BASE}/x-1/cook-0000000a">Cook</a></html>`]]) {
+    let err = null;
+    try { await p.fetch(ENTRY, { sleep: async () => {}, fetchText: async () => html }); } catch (e) { err = e; }
+    check(err && /^workstream: /.test(err.message), `${label} throws a descriptive error`);
+  }
+  let bad = null;
+  try { parseWorkstreamPage('<html></html>', HEX, 'acme-cafe', 'X'); } catch (e) { bad = e; }
+  check(bad && /no position cards and no totalPages/.test(bad.message), 'the parser error says what is missing');
+
+  // pagination
+  {
+    let n = 0;
+    const urls = [];
+    const many = { sleep: async () => {}, fetchText: async (u) => { n++; urls.push(u); return page([card(n * 10, `Role ${n}`)], 9999); } };
+    const { value, warnings } = await quiet(() => p.fetch({ ...ENTRY, max_pages: 3 }, many));
+    check(n === 3 && value.length === 3 && urls[1].endsWith('/positions?page=2'), 'max_pages stops the walk although the page reports more');
+    check(value.truncated?.reason === 'page-cap' && warnings.some((w) => w.includes('raise max_pages')), 'the cap marks the board truncated and warns');
+
+    n = 0;
+    const probe = await quiet(() => p.fetch(ENTRY, { ...many, maxPages: 1 }));
+    check(n === 1 && !probe.value.truncated && probe.warnings.length === 0, 'ctx.maxPages: 1 makes exactly one list request, with no truncation warning');
+
+    n = 0;
+    const two = await p.fetch(ENTRY, { sleep: async () => {}, fetchText: async () => { n++; return page([card(n * 10, `Role ${n}`)], 2); } });
+    check(n === 2 && two.length === 2 && !two.truncated, 'the walk ends at the page count the page names');
+
+    n = 0;
+    const flaky = { sleep: async () => {}, fetchText: async () => { n++; if (n === 1) return page([card(1, 'Cook')], 5); const e = new Error('HTTP 500'); e.status = 500; throw e; } };
+    const f = await quiet(() => p.fetch(ENTRY, flaky));
+    check(f.value.length === 1 && f.value.truncated?.reason === 'fetch-error' && !f.warnings.some((w) => w.includes('raise max_pages')), 'a failing page 2 keeps page 1 and does not warn "raise max_pages"');
+
+    const boom = new Error('HTTP 503');
+    boom.status = 503;
+    let seenErr = null;
+    try { await p.fetch(ENTRY, { sleep: async () => {}, maxPages: 1, fetchText: async () => { throw boom; } }); } catch (e) { seenErr = e; }
+    check(seenErr === boom, 'a ctx.fetchText rejection propagates unwrapped while ctx.maxPages is set');
+  }
+} catch (e) {
+  fail(`workstream provider tests crashed: ${e.message}`);
+}

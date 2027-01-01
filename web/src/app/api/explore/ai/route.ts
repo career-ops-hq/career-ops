@@ -4,16 +4,20 @@ import os from "node:os";
 import path from "node:path";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot, readMemory } from "@/lib/career-ops";
-import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { assembleDedupContext } from "@/lib/core/discover";
 import { makeKnownOfferFilter } from "@/lib/explore-ai";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { grantWithSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { readJsonObject } from "@/lib/json-body";
+import { hasYamlContent, loadYaml } from "@/lib/core/yaml-document.mjs";
+import { getProfilePath, profileRef, profileNote } from "@/lib/core/profile-path.mjs";
+import { exploreFilterFromProfile, exploreLocationClause } from "@/lib/explore-location-filter.mjs";
 
 // Deny list DERIVED, never hand-written: every one of the six advisor argvs
 // that spelled its own omitted MultiEdit, which --permission-mode acceptEdits
@@ -51,7 +55,7 @@ Follow modes/discover.md exactly. You are running headless for the web:
 export async function POST(req: Request) {
   const body = await readJsonObject<{ query?: string; cliId?: string }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
-  const query = (body.query || "").trim();
+  const query = typeof body.query === "string" ? body.query.trim() : "";
   const requestedCliId = body.cliId;
   if (!query || !requestedCliId) return Response.json({ error: "query and cliId required" }, { status: 400 });
 
@@ -76,7 +80,28 @@ export async function POST(req: Request) {
   const memory = readMemory();
   const memoryLine = memory.trim() ? `\n\nWHAT YOU KNOW ABOUT THE USER (persistent memory):\n${memory.trim()}` : "";
   const knownBlock = lines.length ? `\n\n--- ALREADY KNOWN (dedup — do NOT propose these) ---\n${lines.join("\n")}` : "";
-  const prompt = `${mode}${OUTPUT_CONTRACT}${memoryLine}${knownBlock}\n\n--- USER INTENT ---\n${query}\n`;
+  const profilePath = getProfilePath(careerOpsRoot());
+  let profile: unknown = null;
+  try {
+    const text = fs.readFileSync(profilePath, "utf8");
+    profile = loadYaml(text);
+    // loadYaml skips a comment-only file without parsing it, so a bad character
+    // there (a NUL byte) would pass. Let js-yaml read it behind a null document.
+    // A file with content was parsed already; a valid null document is not reread.
+    if (text && !hasYamlContent(text)) loadYaml(`${text}\nnull\n`);
+  } catch (err) {
+    // A missing profile keeps the generous default; any other failure is reported.
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      const reason = err instanceof Error ? err.message.split("\n")[0] : String(err);
+      return Response.json({ code: "PROFILE_INVALID", error: `Cannot read ${profilePath}: ${reason}` }, { status: 400 });
+    }
+  }
+  const locationClause = exploreLocationClause(
+    exploreFilterFromProfile(profile),
+    profilePath,
+    profile as Parameters<typeof exploreLocationClause>[2],
+  );
+  const prompt = `${profileNote(profileRef(careerOpsRoot()))}${mode}${OUTPUT_CONTRACT}${locationClause}${memoryLine}${knownBlock}\n\n--- USER INTENT ---\n${query}\n`;
 
   const isClaude = cliId === "claude";
   const isCodex = cliId === "codex";
@@ -120,6 +145,13 @@ export async function POST(req: Request) {
     ? path.join(childCwd, "final-response.txt")
     : undefined;
 
+  // Claude runs in the data root (childCwd above); a split-root install also
+  // grants it the code root (#8433), with its .env files denied. Codex keeps its
+  // empty temporary cwd.
+  const scope = grantWithSecretDeny(
+    ADVISOR_SCOPE,
+    isClaude ? codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), childCwd) : undefined,
+  );
   const buildArgs = (p: string) => isClaude
     ? [
         "-p",
@@ -136,9 +168,10 @@ export async function POST(req: Request) {
         // the capability record forbids, and cli-fencing refuses to certify that (#2507).
         "--strict-mcp-config",
         "--allowedTools",
-        ADVISOR_SCOPE.allowed,
+        scope.allowed,
         "--disallowedTools",
-        ADVISOR_SCOPE.disallowed,
+        scope.disallowed,
+        ...addDirArgs(scope.addDir),
       ]
     : isCodex
       ? [
@@ -243,16 +276,11 @@ export async function POST(req: Request) {
     }
   };
 
+  // On POSIX the launcher's own kill reaches the whole process group. A direct
+  // signal to the group would hide the stop from the launcher, which would then
+  // close the output of this run while a descendant is still writing the answer
+  // (spawn-cli.mjs).
   const signalChild = (signal: NodeJS.Signals): boolean => {
-    if (useCodexProcessGroup && child.pid) {
-      try {
-        process.kill(-child.pid, signal);
-        return true;
-      } catch {
-        /* group may already be gone; fall back to the direct child */
-      }
-    }
-
     try {
       return child.kill(signal);
     } catch {

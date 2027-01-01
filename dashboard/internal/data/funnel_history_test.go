@@ -51,6 +51,33 @@ func TestFunnelHistoryTrackerOverride(t *testing.T) {
 	}
 }
 
+func TestFunnelHistorySymlinkedTracker(t *testing.T) {
+	root := t.TempDir()
+	real := t.TempDir()
+	t.Setenv("CAREER_OPS_TRACKER", "")
+	realTracker := filepath.Join(real, "applications.md")
+	if err := os.WriteFile(realTracker, []byte(""), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "status-log.tsv"), []byte("1\t2026-09-01\tApplied\tInterview\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTracker, filepath.Join(root, "data", "applications.md")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	ledger, err := ReadStatusLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := ComputeProgressMetrics([]model.CareerApplication{{Number: 1, Status: "Rejected"}}, ledger.Reached)
+	if stageCount(pm, "Interview") != 1 {
+		t.Fatal("ledger beside the symlinked tracker's real file was not read")
+	}
+}
+
 func TestFunnelHistoryMissingLedger(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("CAREER_OPS_TRACKER", filepath.Join(root, "applications.md"))

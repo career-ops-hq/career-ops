@@ -53,7 +53,7 @@ globalThis.fetch = async (url) => {
     PATH: process.env.PATH, HOME: dir, USERPROFILE: dir,
     SystemRoot: process.env.SystemRoot, TEMP: dir, TMP: dir,
     CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: dir,
-    OPENAI_API_KEY: 'fixture-key', OLLAMA_NUM_CTX: '32768',
+    OPENAI_API_KEY: 'fixture-key', OLLAMA_NUM_CTX: '65536',
   };
   const args = ['--import', pathToFileURL(hook).href, join(ROOT, `${engine}-eval.mjs`),
     '--url', engine === 'openai' ? 'http://127.0.0.1:11434/v1' : 'http://127.0.0.1:11434',

@@ -3,6 +3,7 @@
 {"ats":"pinpoint","board":"namecheap","careers_url":"https://namecheap.pinpointhq.com","name":"Namecheap","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
 {"ats":"pinpoint","board":"naomihouse","careers_url":"https://naomihouse.pinpointhq.com","name":"Naomi and Jack's","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.8","added":"2026-11-18"}
 {"ats":"pinpoint","board":"napier","careers_url":"https://napier.pinpointhq.com","name":"Napier AI","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
+{"ats":"pinpoint","board":"naproperties","careers_url":"https://naproperties.pinpointhq.com","name":"North American Properties","source":"web-index:commoncrawl@2026-12-23","contribution":"2026-12-27-santifer.6","added":"2026-12-27"}
 {"ats":"pinpoint","board":"nasstar","careers_url":"https://nasstar.pinpointhq.com","name":"Nasstar","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.8","added":"2026-11-18"}
 {"ats":"pinpoint","board":"nasuni","careers_url":"https://nasuni.pinpointhq.com","name":"Nasuni","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
 {"ats":"pinpoint","board":"natcen","careers_url":"https://natcen.pinpointhq.com","name":"the National Centre for Social Research","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.8","added":"2026-11-18"}
@@ -19,12 +20,15 @@
 {"ats":"pinpoint","board":"newsilver","careers_url":"https://newsilver.pinpointhq.com","name":"New Silver Lending LLC","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
 {"ats":"pinpoint","board":"nextgenskills","careers_url":"https://nextgenskills.pinpointhq.com","name":"NextGen Skills Academy","source":"ats-directory","contribution":"2026-11-20-santifer.3","added":"2026-11-20"}
 {"ats":"pinpoint","board":"nfamilyclub","careers_url":"https://nfamilyclub.pinpointhq.com","name":"N Family Club","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.8","added":"2026-11-18"}
+{"ats":"pinpoint","board":"nfamilyschool","careers_url":"https://nfamilyschool.pinpointhq.com","name":"N Family School","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
+{"ats":"pinpoint","board":"nhl","careers_url":"https://nhl.pinpointhq.com","name":"NHL","source":"prior-mit:kalil0321/ats-scrapers@3124192e4edf2f823d4c01a7c21639ff8944533d","contribution":"2026-12-27-santifer.2","added":"2026-12-27"}
 {"ats":"pinpoint","board":"nivoda","careers_url":"https://nivoda.pinpointhq.com","name":"Nivoda","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
 {"ats":"pinpoint","board":"nmc","careers_url":"https://nmc.pinpointhq.com","name":"The Nursing and Midwifery Council","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.8","added":"2026-11-18"}
 {"ats":"pinpoint","board":"nodalexchange","careers_url":"https://nodalexchange.pinpointhq.com","name":"Nodal Exchange","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
 {"ats":"pinpoint","board":"norit","careers_url":"https://norit.pinpointhq.com","name":"Norit","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
 {"ats":"pinpoint","board":"northhighland","careers_url":"https://northhighland.pinpointhq.com","name":"North Highland","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
 {"ats":"pinpoint","board":"nothing","careers_url":"https://nothing.pinpointhq.com","name":"Nothing","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
+{"ats":"pinpoint","board":"novafimortgage","careers_url":"https://novafimortgage.pinpointhq.com","name":"NovaFi Mortgage, Inc.","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"pinpoint","board":"novascotia","careers_url":"https://novascotia.pinpointhq.com","name":"Government of Nova Scotia","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
 {"ats":"pinpoint","board":"novonordisk","careers_url":"https://novonordisk.pinpointhq.com","name":"Novo Nordisk","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
 {"ats":"pinpoint","board":"nttdata","careers_url":"https://nttdata.pinpointhq.com","name":"NTT DATA","source":"ats-directory","contribution":"2026-11-20-santifer.2","added":"2026-11-20"}
@@ -34,3 +38,4 @@
 {"ats":"pinpoint","board":"nuvitek","careers_url":"https://nuvitek.pinpointhq.com","name":"Nüvitek","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.8","added":"2026-11-18"}
 {"ats":"pinpoint","board":"nxcus","careers_url":"https://nxcus.pinpointhq.com","name":"NexCore","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.8","added":"2026-11-18"}
 {"ats":"pinpoint","board":"nypl","careers_url":"https://nypl.pinpointhq.com","name":"The New York Public Library","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.8","added":"2026-11-18"}
+{"ats":"pinpoint","board":"nyx","careers_url":"https://nyx.pinpointhq.com","name":"NYX LLC","source":"prior-mit:kalil0321/ats-scrapers@3124192e4edf2f823d4c01a7c21639ff8944533d","contribution":"2026-12-27-santifer.2","added":"2026-12-27"}

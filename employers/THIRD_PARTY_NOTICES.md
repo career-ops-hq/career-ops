@@ -22,7 +22,7 @@ and `CHANGELOG.md`). Every other row was contributed under CC BY 4.0.
 
 ## ats-scrapers company lists
 
-- **Source:** https://github.com/kalil0321/ats-scrapers, folder `ats-companies/`, at commit `3124192e4edf2f823d4c01a7c21639ff8944533d`
+- **Source:** https://github.com/kalil0321/ats-scrapers, folder `ats-companies/`, at commits `3124192e4edf2f823d4c01a7c21639ff8944533d` and `c41ae285e3641f887e3d0c3df0316ecf73282fad`
 - **License:** MIT. Its notice, as the license requires:
 
 ```

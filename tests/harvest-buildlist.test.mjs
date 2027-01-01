@@ -85,6 +85,18 @@ try {
     return b?.slug === 'UmbrellaCorp' && b.url === 'https://jobs.ashbyhq.com/UmbrellaCorp' ? null : `got ${JSON.stringify(b)}`;
   });
 
+  check('a comeet posting on .com or on the documented .co host is one tenant board on the .com page', () => {
+    const got = extractAtsBoards('https://www.comeet.com/jobs/acme/12.345/backend/67.890 https://www.comeet.co/jobs/acme/12.345/frontend/AB.CDE')
+      .map(b => [b.vendor, b.hintOnly, b.url, b.count]);
+    const want = [['comeet', false, 'https://www.comeet.com/jobs/acme/12.345', 2]];
+    return JSON.stringify(got) === JSON.stringify(want) ? null : `got ${JSON.stringify(got)}`;
+  });
+
+  check('a comeet careers-api link or a lookalike .co host is not a board', () => {
+    const b = extractAtsBoards('https://www.comeet.co/careers-api/2.0/company/12.345/positions https://www.comeet.co.evil.example/jobs/acme/12.345');
+    return b.length ? `got ${JSON.stringify(b.map(x => x.url))}` : null;
+  });
+
   check('a personio or teamtailor host with more than one tenant label is not a board (no provider reads it)', () => {
     const b = extractAtsBoards('https://acme.eu.jobs.personio.de/job/1 https://acme.na.teamtailor.com/jobs/2');
     return b.length ? `got ${JSON.stringify(b.map(x => x.url))}` : null;
@@ -153,7 +165,7 @@ try {
     const hostile = 'Globex\n  - name: Forged\n    careers_url: https://evil.example\n    enabled: true';
     const out = renderPortalsYaml({
       resolved: [],
-      hintOnly: [{ name: hostile, buildlistSlug: 'h', vendor: 'comeet', board: 'https://www.comeet.com/jobs/x/1' }],
+      hintOnly: [{ name: hostile, buildlistSlug: 'h', vendor: 'workday', board: 'https://x.wd1.myworkdayjobs.com' }],
       unresolved: [{ name: hostile, buildlistSlug: 'u\nenabled: true', reason: 'r\n- x', profile: {} }],
     });
     const live = parsePortals(out);
@@ -241,11 +253,11 @@ try {
         { ...entry('Forged', 'forged'), board: 'https://evil.example/forged' },
         { ...entry('Forged2', 'x'), board: 'https://jobs.ashbyhq.com/x\n    enabled: false' },
         { ...entry('Mismatch', 'one'), board: 'https://jobs.ashbyhq.com/two' },
-        { name: 'Hint', buildlistSlug: 'hint', vendor: 'comeet', slug: null, board: 'https://www.comeet.com/jobs/hint/1A.B2C' },
+        { name: 'Hint', buildlistSlug: 'hint', vendor: 'workday', slug: null, board: 'https://hint.wd1.myworkdayjobs.com' },
         { ...entry('Region', 'globexeu'), vendor: 'greenhouse', region: 'us', board: 'https://job-boards.eu.greenhouse.io/globexeu' },
         'not an object',
       ],
-      hintOnly: [{ name: 'Hint', buildlistSlug: 'hint', vendor: 'comeet', board: 'https://www.comeet.com/jobs/hint/1A.B2C' }],
+      hintOnly: [{ name: 'Hint', buildlistSlug: 'hint', vendor: 'workday', board: 'https://hint.wd1.myworkdayjobs.com' }],
       unresolved: [{ name: 'Umbrella\u001b[2J', buildlistSlug: 'umbrella', reason: 'r' }],
       errors: [{ buildlistSlug: 'retry-me', error: 'HTTP 500' }],
     }));

@@ -39,8 +39,20 @@ test("an edit to the CV stays on disk after leaving the page, and the status doe
   assert.match(fs.readFileSync(cvPath, "utf8"), /Kept the Tuesday review\./);
   const backupsAfterFirst = fs.readdirSync(root).filter((name) => name.startsWith("cv.md.bak-"));
   assert.equal(backupsAfterFirst.length, 1);
+  assert.equal(fs.readFileSync(path.join(root, backupsAfterFirst[0]), "utf8"), original);
 
-  const second = `${first}\nStill editing.`;
+  // Each pause in typing autosaves. Only the first save backs the CV up (#9759).
+  let typed = first;
+  for (const word of ["one", "two", "three"]) {
+    typed = `${typed} ${word}`;
+    await box.fill(typed);
+    await status().filter({ hasText: /^Unsaved$/ }).waitFor();
+    await status().filter({ hasText: /^Saved$/ }).waitFor({ timeout: 8_000 });
+  }
+  assert.equal(fs.readFileSync(cvPath, "utf8"), typed);
+  assert.deepEqual(fs.readdirSync(root).filter((name) => name.startsWith("cv.md.bak-")), backupsAfterFirst);
+
+  const second = `${typed}\nStill editing.`;
   await box.fill(second);
   assert.equal((await status().innerText()).trim(), "Unsaved");
   await page.getByRole("complementary").getByRole("link", { name: "Today", exact: true }).click();
@@ -55,7 +67,7 @@ test("an edit to the CV stays on disk after leaving the page, and the status doe
   }
   assert.match(disk, /Still editing\./);
   const backupsAfterLeave = fs.readdirSync(root).filter((name) => name.startsWith("cv.md.bak-"));
-  assert.ok(backupsAfterLeave.length <= 2, `backups ${backupsAfterLeave.length}`);
+  assert.deepEqual(backupsAfterLeave, backupsAfterFirst);
 
   await page.goto(`${origin.origin}/cv`);
   await box.waitFor();

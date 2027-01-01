@@ -28,6 +28,18 @@ try {
     fail('teamtailor.detect() should return null for non-teamtailor URLs');
   }
 
+  // Vendor login shells (app. / tt. / www.) are not tenants: app.teamtailor.com/jobs.rss answers 200 with
+  // an HTML page, so a careers page's "employee login" link must not become a board. A real tenant
+  // named "career" (a live RSS feed) is still claimed.
+  {
+    const shells = ['app', 'tt', 'www', 'login', 'sso'].filter((h) => teamtailor.detect({ name: 'X', careers_url: `https://${h}.teamtailor.com/login` }) !== null);
+    if (shells.length === 0 && teamtailor.detect({ name: 'X', careers_url: 'https://career.teamtailor.com/jobs' })?.url === 'https://career.teamtailor.com/jobs.rss') {
+      pass('teamtailor.detect() skips vendor login-shell hosts and still claims a tenant named "career"');
+    } else {
+      fail(`teamtailor.detect() claimed vendor shell hosts: ${shells.join(', ') || '(none; tenant "career" lost)'}`);
+    }
+  }
+
   // non-string careers_url → detect() returns null without crashing
   if (teamtailor.detect({ name: 'X', careers_url: null }) === null && teamtailor.detect({ name: 'X', careers_url: 7 }) === null) {
     pass('teamtailor.detect() returns null for non-string careers_url (null and 7)');
@@ -524,6 +536,23 @@ try {
     const closedOut = await teamtailor.fetch(acme, mkCtx(async () => closed[s++]));
     if (closedOut.length === 100 && !closedOut.truncated && s === 2) pass('teamtailor.fetch() ends the walk on a self-closing empty <channel/>');
     else fail(`self-closing channel: ${closedOut.length} jobs, ${s} requests, truncated=${JSON.stringify(closedOut.truncated)}`);
+  }
+
+  {
+    // remoteStatus → workplaceType (#10482). `none` may only mean the employer
+    // left the field unset, so it states no type.
+    const item = (id, status) => `<item><title>Role ${id}</title><link>https://acme.teamtailor.com/jobs/${id}</link>`
+      + `${status === null ? '' : `<remoteStatus>${status}</remoteStatus>`}</item>`;
+    const cases = [['hybrid', 'hybrid'], ['onsite', 'onsite'], ['fully', 'remote'], ['Hybrid', 'hybrid'],
+      ['none', undefined], ['temporary', undefined], ['constructor', undefined], ['', undefined], [null, undefined]];
+    const jobs = parseTeamtailorFeed(`<rss><channel>${cases.map(([status], i) => item(i, status)).join('')}</channel></rss>`, 'Acme');
+    cases.forEach(([status, expected], i) => {
+      const got = jobs[i]?.workplaceType;
+      const ok = jobs.length === cases.length && got === expected && (expected !== undefined || !('workplaceType' in jobs[i]));
+      const label = `parseTeamtailorFeed maps remoteStatus ${JSON.stringify(status)} to workplaceType ${expected ?? '(unset)'}`;
+      if (ok) pass(label);
+      else fail(`${label}: got ${JSON.stringify(got)}`);
+    });
   }
 
 } catch (e) {
