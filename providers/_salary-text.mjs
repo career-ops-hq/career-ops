@@ -475,6 +475,14 @@ const YEAR_RE = new RegExp(String.raw`(?<![\d.,]|${PLURAL_CURRENCY}\s?)(?:19|20)
 // "Entreprise de 1 000 salariés" counts people, not pay.
 const HEADCOUNT_RE = new RegExp(String.raw`(?<![\d.,]|\p{Sc}\s?)(?:${PLURAL_NUMBER}\s?(?:[-\u2012-\u2015]|(?:a|à|até)\s)\s?)?${PLURAL_NUMBER}\+?\s?(?:salari[ée]s|employ[ée]s|collabora(?:teurs|trices|tori)|personnes|dipendenti|addetti|persone|colaborador[ea]s|funcion[áa]rios|empregados|pessoas)(?!\p{L})`, 'giu');
 
+// "20100 Milano" and "8000-123 Faro" are postcodes, "RAL 30000 Milano" and "30000 Euro" are not.
+const POSTCODE_RE = new RegExp(String.raw`(?<![\d.,]|${PLURAL_CURRENCY}\s?|(?<!\p{L})(?:ral|stipendio|sal[áa]rio|salaire)\s?:?\s?)(?:\d{5}|\d{4}-\d{3})\s(?!${PLURAL_CURRENCY}|lord|annu|brut|net)(\p{L}\p{L})`, 'giu');
+
+/** @param {string} text */
+function withoutPostcodes(text) {
+  return text.replace(POSTCODE_RE, (match, place) => (/^\p{Lu}\p{Ll}/u.test(place) ? place : match));
+}
+
 /** @param {string} text */
 function largestNumber(text) {
   let largest = 0;
@@ -498,7 +506,7 @@ function hasMonthlyPluralPay(text) {
     monthly = Math.max(monthly, largestNumber(figure));
     return ';';
   });
-  return monthly > 0 && largestNumber(rest.replace(HEADCOUNT_RE, '').replace(YEAR_RE, '')) <= monthly * 5;
+  return monthly > 0 && largestNumber(withoutPostcodes(rest).replace(HEADCOUNT_RE, '').replace(YEAR_RE, '')) <= monthly * 5;
 }
 
 /**
