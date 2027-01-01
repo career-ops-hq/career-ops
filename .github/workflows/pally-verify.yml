@@ -1,0 +1,69 @@
+name: pally-verify
+on:
+  push:
+    branches:
+      - fix/hirehive-api-careers-url-fallback
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: verify and push
+        run: |
+          set -e
+          npm install --no-audit --no-fund --silent
+          echo '--- BASELINE (unpatched upstream providers/hirehive.mjs) ---'
+          set +e
+          node --test tests/hirehive-api-careers-url-fallback.test.mjs
+          echo "BASELINE_EXIT=$?"
+          set -e
+          cat > /tmp/patch.mjs <<'PATCH'
+          import fs from 'node:fs';
+          const file = 'providers/hirehive.mjs';
+          let src = fs.readFileSync(file, 'utf8');
+          const fnStart = src.indexOf('export function resolveOrigin(entry) {');
+          if (fnStart < 0) throw new Error('function not found');
+          let i = src.indexOf('{', fnStart), depth = 0, end = -1;
+          for (; i < src.length; i++) {
+            if (src[i] === '{') depth++;
+            else if (src[i] === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+          }
+          if (end < 0) throw new Error('function end not found');
+          const newFn = [
+            'export function resolveOrigin(entry) {',
+            '  for (const raw of [entry?.api, entry?.careers_url]) {',
+            "    if (typeof raw !== 'string' || !raw.trim()) continue;",
+            '    let parsed;',
+            '    try {',
+            '      parsed = new URL(raw.trim());',
+            '    } catch {',
+            '      continue;',
+            '    }',
+            "    if (parsed.protocol !== 'https:') continue;",
+            '    const tenant = hireHiveTenantOf(parsed.hostname);',
+            '    if (tenant) return `https://${tenant}.hirehive.com`;',
+            '  }',
+            '  return null;',
+            '}',
+          ].join('\n');
+          src = src.slice(0, fnStart) + newFn + src.slice(end);
+          fs.writeFileSync(file, src);
+          console.log('patched ' + file);
+          PATCH
+          node /tmp/patch.mjs
+          echo '--- PATCHED ---'
+          node --test tests/hirehive-api-careers-url-fallback.test.mjs
+          node tests/providers/hirehive.test.mjs
+          echo "PATCHED_OK"
+          git config user.name "T Mohan Aditya"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add providers/hirehive.mjs
+          git commit -m "fix(hirehive): keep reading careers_url when api is not a hirehive tenant"
+          git rm -q .github/workflows/pally-verify.yml
+          git commit -m "chore: drop temporary verify workflow"
+          git push origin HEAD:fix/hirehive-api-careers-url-fallback
