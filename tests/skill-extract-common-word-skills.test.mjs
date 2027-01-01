@@ -419,3 +419,20 @@ test('extraction time stays linear on repeated wrapped line starts', () => {
   const elapsed = performance.now() - started;
   assert.ok(elapsed < 1500, `110k repeated wrapped line starts took ${elapsed.toFixed(0)}ms`);
 });
+
+
+test('requirement headings ending in need or require stay sentence boundaries', () => {
+  for (const text of [
+    'Skills you need\nReact to incidents quickly',
+    'Skills we need\nReact to incidents quickly',
+    'Skills we require\nSwift and friendly communication',
+    'Skills you need:\nSwift and friendly communication',
+    'Requirements and skills you need\nSwift and friendly communication',
+  ]) {
+    assert.deepEqual([...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill)), [], text);
+  }
+  assert.deepEqual(keywordsFromJdText('Skills you need\nReact to incidents quickly'), []);
+  // True wrapped continuations after a verb still count.
+  assert.ok(extractSkills('We use\nReact daily.').has('React'));
+  assert.ok(extractSkills('We require\nReact daily.').has('React'));
+});
