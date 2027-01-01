@@ -330,7 +330,7 @@ export function normalizeGupyApiJob(j) {
     url: rawUrl,
     company,
     location: buildGupyLocation(j),
-    ...workplaceField(j.workplaceType || (j.isRemoteWork === true ? 'remote' : '')),
+    ...workplaceField(String(j.workplaceType ?? '').trim() || (j.isRemoteWork === true ? 'remote' : '')),
   };
   if (typeof j.description === 'string' && j.description) job.description = j.description;
   const postedAt = toEpochMs(j.publishedDate);
