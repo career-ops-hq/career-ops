@@ -11,7 +11,7 @@
 {"ats":"zoho-recruit","board":"bizfirst","name":"BizFirst"}
 {"ats":"bamboohr","board":"bravebison","name":"Brave Bison"}
 {"ats":"workday","board":"brooksauto/wd1/Brooks_Conversion_Site","workday_host":"jobs","name":"Brooks Automation"}
-{"ats":"workday","board":"cae/wd3/career","workday_host":"jobs","name":"56 CAE North East Training Inc"}
+{"ats":"workday","board":"cae/wd3/career","workday_host":"jobs","name":"CAE"}
 {"ats":"personio","board":"caralegal-gmbh","name":"caralegal"}
 {"ats":"pageup","board":"1045/cw/en-us","name":"State of Arizona"}
 {"ats":"pageup","board":"1125/cw/en-us","name":"Commonwealth of Virginia"}
@@ -48,7 +48,7 @@
 {"ats":"oraclecloud","board":"fa-expf-saasfaeuraprod1.fa.ocs.oraclecloud.com/CX_1001","name":"Falck"}
 {"ats":"oraclecloud","board":"fa-extu-saasfaprod1.fa.ocs.oraclecloud.com/jobsearch","name":"Akamai"}
 {"ats":"oraclecloud","board":"fa-eyem-saasfaprod1.fa.ocs.oraclecloud.com/CX","name":"Nabors"}
-{"ats":"workday","board":"fedex/wd1/FXE-EU_External","workday_host":"jobs","name":"FRF FedEx Express FR"}
+{"ats":"workday","board":"fedex/wd1/FXE-EU_External","workday_host":"jobs","name":"FedEx Express"}
 {"ats":"workday","board":"firstam/wd1/fctcareers","workday_host":"jobs","name":"First Canadian Title Company Limited"}
 {"ats":"zoho-recruit","board":"fixedmea","name":"Fixed Solutions"}
 {"ats":"bamboohr","board":"fsp","name":"FSP Consulting Services Limited"}
@@ -123,7 +123,7 @@
 {"ats":"workday","board":"umusic/wd5/UMGUS","workday_host":"jobs","name":"UMG Recordings Inc"}
 {"ats":"workday","board":"utaustin/wd1/utstudent","workday_host":"jobs","name":"The University of Texas at Austin"}
 {"ats":"workday","board":"valeris/wd108/Valeris","workday_host":"jobs","name":"Valeris, Inc."}
-{"ats":"workday","board":"veralto/wd1/VeraltoCorporateJobs","workday_host":"jobs","name":"PT Hach Water Quality Monitoring Solutions"}
+{"ats":"workday","board":"veralto/wd1/VeraltoCorporateJobs","workday_host":"jobs","name":"Veralto"}
 {"ats":"workday","board":"vhr-otsuka/wd1/external","workday_host":"jobs","name":"Otsuka"}
 {"ats":"bamboohr","board":"vidizmo","name":"VIDIZMO LLC"}
 {"ats":"zoho-recruit","board":"virtual-pay","name":"Virtual Pay"}
