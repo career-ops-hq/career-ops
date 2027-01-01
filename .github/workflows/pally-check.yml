@@ -25,7 +25,7 @@ jobs:
           npm ci --no-audit --no-fund >/dev/null 2>&1
           FILES=$(ls tests/lib | grep -E '(filter|explore|i18n-nb-integrity|i18n-core)' | grep '\.test\.mjs$' | grep -v '\.browser\.test\.mjs$' | sed 's#^#tests/lib/#')
           echo "FILES: $FILES"
-          node --experimental-strip-types --test $FILES > /tmp/out.log 2>&1
-          RC=$?
-          tail -n 120 /tmp/out.log
+          RC=0
+          node --experimental-strip-types --test $FILES > /tmp/out.log 2>&1 || RC=$?
+          tail -n 160 /tmp/out.log
           exit $RC
