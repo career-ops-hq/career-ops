@@ -29,15 +29,21 @@ function assertJustJoinUrl(url) {
   return parsed;
 }
 
-function detectUrl(entry) {
-  const url = entry.api || entry.careers_url || '';
-  if (typeof url !== 'string' || !url.trim()) return null;
+// Parse one candidate value (api or careers_url) and return the URL when it is
+// a trusted justjoin.it URL, else null. Each field is validated on its own so a
+// malformed or foreign api does not hide a valid careers_url.
+function trustedUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
-    const parsed = assertJustJoinUrl(url);
-    return { url: parsed.href };
+    return assertJustJoinUrl(raw);
   } catch {
     return null;
   }
+}
+
+function detectUrl(entry) {
+  const parsed = trustedUrl(entry?.api) || trustedUrl(entry?.careers_url);
+  return parsed ? { url: parsed.href } : null;
 }
 
 function normalizeLocation(offer) {
@@ -61,8 +67,7 @@ function postedAtMillis(value) {
 }
 
 function buildApiUrl(entry, from) {
-  const apiUrl = entry.api || API_BASE;
-  const parsed = assertJustJoinUrl(apiUrl);
+  const parsed = trustedUrl(entry?.api) || trustedUrl(entry?.careers_url) || assertJustJoinUrl(API_BASE);
   if (parsed.pathname !== '/api/candidate-api/offers') {
     parsed.pathname = '/api/candidate-api/offers';
     parsed.search = '';
