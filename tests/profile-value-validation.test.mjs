@@ -111,7 +111,7 @@ function doctorProfileWarning(t, profile) {
     cwd: dir,
     encoding: 'utf8',
     timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '' },
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '', CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' },
   });
   const line = r.stdout.split('\n').find((l) => l.includes('config/profile.yml: '));
   assert.ok(line, r.stdout + r.stderr);
@@ -142,7 +142,7 @@ test('doctor --target names the target profile even with CAREER_OPS_PROFILE set'
     cwd: dir,
     encoding: 'utf8',
     timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: elsewhere },
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: elsewhere, CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' },
   });
   const out = r.stdout + r.stderr;
   assert.match(out, /config\/profile\.yml: spend_tier/, out);
@@ -164,7 +164,7 @@ test('doctor names a CAREER_OPS_PROFILE outside the root in the warning summary'
     cwd: dir,
     encoding: 'utf8',
     timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: elsewhere },
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: elsewhere, CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' },
   });
   const out = r.stdout + r.stderr;
   const summary = out.split('\n').find((l) => l.includes('1 issue —'));

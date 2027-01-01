@@ -169,6 +169,27 @@ try {
   if (/keywordLanguageSelectedValues:reference:c0-e\d+/.test(upd) && /string:en_US/.test(upd) && /string:es_ES/.test(upd) && /customFilter_filter2/.test(upd) && !/country/i.test(upd)) pass('fetch() asks for every keyword language and no filter: the whole inventory');
   else fail(`criteria body: ${upd}`);
 
+  // A tenant that lists no keyword language (an empty `keywordLanguages`, as a live board answers):
+  // the board is still read, with an empty language list in the criteria.
+  {
+    const noLanguages = DWR_HEAD
+      + 'var s0={};var s1={};var s2=[];var s3={};var s4={};var s6=[];\n'
+      + 's0.searchScope="1";\n'
+      + 's1.disableKeywordLanguages=false;s1.keywordLanguages=s6;s1.postingCount="1";\n'
+      + 's2[0]=s3;s2[1]=s4;\n'
+      + 's3.fieldName="keyword";s3.fieldType="text";s3.label="Keywords";\n'
+      + 's4.fieldName="location_obj";s4.fieldType="object";s4.label="Location";\n'
+      + 'dwr.engine._remoteHandleCallback(\'0\',\'0\',s1);\n';
+    const ctx = makeCtx({ replies: { getInitialJobSearchData: () => noLanguages, search: () => searchReply([posting(2877, 'Business Support Analyst')]) } });
+    let out = null;
+    let msg = '';
+    try { out = await sfc.fetch(entry, ctx); } catch (e) { msg = e.message; }
+    const body = ctx.calls.find((c) => c.kind === 'updateUserSelectedValues')?.opts.body ?? '';
+    const ref = /keywordLanguageSelectedValues:reference:(c0-e\d+)/.exec(body)?.[1];
+    if (out?.length === 1 && out[0].title === 'Business Support Analyst' && ref && body.includes(`${ref}=Array:[]`)) pass('a tenant with no keyword languages is read, with an empty language list in the criteria');
+    else fail(`no keyword languages: ${msg || JSON.stringify(out)} | ${body}`);
+  }
+
   // Host guard: nothing is requested for an untrusted URL.
   {
     const ctx = makeCtx();

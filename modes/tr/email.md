@@ -329,9 +329,7 @@ Best,
 
 ## Dil (Language)
 
-- JD/rapor diliyle eşleştir.
-- JD Çince ise Basitleştirilmiş Çince kullan.
-- Şirketin/işe alımcının dili bilinmiyorsa varsayılan olarak kullanıcının dilini kullan.
+- Konu satırını ve gövdeyi `config/profile.yml` içindeki `language.output` dilinde (ayarlı değilse EN) yaz; JD veya raporun dili ne olursa olsun.
 - Kullanıcı aksini istemedikçe konu satırını gövdeyle aynı dilde tut.
 
 ---
@@ -342,7 +340,7 @@ Varsayılan davranış:
 - Doğrudan başvuru e-postalarına iletişim bloğunu ekle.
 - Kısa sosyal erişimlerde telefonu çıkar; ama bu mod kısa sosyal erişim modu değildir.
 
-Şunu kullan:
+Başlığı, etiketleri ve tercih satırını `language.output` diline çevir. İletişim bilgilerini değiştirme. Türkçe örnek:
 
 ```text
 İletişim:
@@ -373,7 +371,7 @@ Contact:
 
 `application_email.include_contact_block` değeri `false` ise yalnızca normal bir imza kullan.
 
-**İletişim kanalı tercihi:** `application_email.include_contact_block` değeri `true` ise (veya yoksa/varsayılansa), `config/profile.yml` içindeki `contact_preferences.preferred_channel` değerini kontrol et. Yoksa veya `"either"` ise iletişim bloğu yukarıdakiyle aynı kalır, değişiklik yok. `"email"` veya `"phone"` ise iletişim bloğunun hemen altına o tercihi belirten kısa bir satır ekle, örn.:
+**İletişim kanalı tercihi:** `application_email.include_contact_block` değeri `true` ise (veya yoksa/varsayılansa), `config/profile.yml` içindeki `contact_preferences.preferred_channel` değerini kontrol et. Yoksa veya `"either"` ise yerelleştirilmiş bloğa tercih satırı ekleme. `"email"` veya `"phone"` ise iletişim bloğunun hemen altına o tercihi belirten kısa bir satır ekle, örn.:
 
 ```text
 İletişim:

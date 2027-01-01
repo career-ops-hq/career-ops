@@ -12,6 +12,7 @@
  *
  * Usage:
  *   node mark-pdf-ready.mjs <report#> [--dry-run] [--json]
+ *   node mark-pdf-ready.mjs --help
  *
  * Row resolution is by REPORT NUMBER (the NNN in reports/NNN-{slug}-{date}.md),
  * not the tracker `#` column — those two numbers differ by design (see
@@ -31,13 +32,13 @@
  * Exit codes: 0 success (including no-op re-runs) · 1 usage error, no PDF
  * column, or non-retryable lock/write failure · 2 row not found, missing
  * tracker, or unreadable tracker · 3 ambiguous match (2+ rows link the same
- * report number) · 4 tracker lock timeout (busy — retry later).
+ * report number), or a row whose PDF cell cannot be told apart · 4 tracker lock timeout (busy — retry later).
  */
 
 import { readFileSync, existsSync } from 'fs';
-import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow, splitTrackerRow, EXTRA_CELL_NOTICE } from './tracker-parse.mjs';
 import {
-  rebuildRow, resolveTrackerPath, writeFileAtomic, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
+  rebuildRow, resolveTrackerPath, readUserText, writeFileAtomic, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
@@ -53,11 +54,23 @@ const USAGE = `Usage: node mark-pdf-ready.mjs <report#> [--dry-run] [--json]
 
   <report#>    The NNN from reports/NNN-{slug}-{date}.md (NOT the tracker # column)
   --dry-run    Resolve and validate, but write nothing
-  --json       Machine-readable output on stdout (errors included)`;
+  --json       Machine-readable output on stdout (errors included)
+  --help, -h   Show this message`;
 
 // ── argument parsing ─────────────────────────────────────────────
 
 const rawArgs = process.argv.slice(2);
+
+// --help and -h print the usage and exit 0, as in set-status.mjs (#4066), so
+// `node mark-pdf-ready.mjs --help` answers instead of failing. The script has
+// no value flags, so neither can be another flag's value. Checked before the
+// loop, which reported --help as an unknown flag and -h as a report number,
+// both at exit 1.
+if (rawArgs.includes('--help') || rawArgs.includes('-h')) {
+  console.log(USAGE);
+  process.exit(EXIT_OK);
+}
+
 const positional = [];
 const flags = { dryRun: false, json: false };
 
@@ -105,7 +118,7 @@ const lock = await acquireTrackerLockForCli(APPS_FILE, { dryRun: flags.dryRun, f
 
 let content;
 try {
-  content = readFileSync(APPS_FILE, 'utf-8');
+  content = readUserText(APPS_FILE, readFileSync(APPS_FILE));
 } catch (err) {
   failWith(EXIT_NOT_FOUND, 'read-failure', `Cannot read tracker at ${APPS_FILE}: ${err.message}`);
 }
@@ -149,8 +162,12 @@ const alreadyReady = target.pdf.trim() === '✅';
 // mark" apart from "already ✅" without actually writing.
 const changed = !alreadyReady;
 
+const parts = splitTrackerRow(lines[target.lineIdx], colmap, ['pdf'])?.map(s => s.trim());
+if (changed && !parts) {
+  failWith(EXIT_AMBIGUOUS, 'malformed-row', `Tracker #${target.num} ${EXTRA_CELL_NOTICE}`);
+}
+
 if (changed && !flags.dryRun) {
-  const parts = lines[target.lineIdx].split('|').map(s => s.trim());
   while (parts.length <= colmap.pdf) parts.push('');
   parts[colmap.pdf] = '✅';
   // Keep the CR of a CRLF tracker; the trimmed cells dropped it.

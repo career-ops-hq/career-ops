@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import * as yaml from 'js-yaml';
+import { loadYaml } from './yaml-document.mjs';
 import { resolveCodeRoot } from './code-root.mjs';
 import { isMapping, portalsConfigPath } from '../portals-config.mjs';
 
@@ -22,7 +22,7 @@ export function workplacePolicyConfig(config) {
  */
 export async function loadWorkplacePolicy(root, codeRoot = resolveCodeRoot(process.cwd(), process.env)) {
   let config;
-  try { config = yaml.load(fs.readFileSync(portalsConfigPath(root), 'utf8')); }
+  try { config = loadYaml(fs.readFileSync(portalsConfigPath(root), 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return () => ({ eligible: true, reason: 'policy_absent' }); throw error; }
   const policy = workplacePolicyConfig(config);
   if (policy === undefined) return () => ({ eligible: true, reason: 'policy_absent' });

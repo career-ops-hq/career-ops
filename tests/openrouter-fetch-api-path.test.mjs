@@ -51,9 +51,8 @@ test('the API fetcher is asked for the runner cap, and the result stays within i
   assert.ok(content.startsWith('Senior Platform Engineer\n\n'));
 });
 
-// A closed posting keeps its closure: the ATS text carries "Applications
-// closed", and the runner stops on that verdict instead of reading the page,
-// which would lose it. fetch is stubbed to fail, and the URLs are .invalid hosts,
+// A closed posting keeps its closure: the ATS result says `closed`, and the
+// runner stops on it instead of reading the page, which would lose it. fetch is stubbed to fail, and the URLs are .invalid hosts,
 // so with the fix missing the page read fails fast and no real site is reached.
 const CLOSED_JD = (TEXT + ' ').repeat(12);
 
@@ -63,7 +62,7 @@ async function rejectsClosed(url, apiResult) {
   try {
     await assert.rejects(
       fetchJobPage(url, { fetchApi: async () => apiResult }),
-      /No job description to evaluate at .*expired/,
+      /No job description to evaluate at .*posting closed/,
     );
   } finally {
     globalThis.fetch = realFetch;

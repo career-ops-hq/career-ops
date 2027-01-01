@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
+import { NODE_SUPPORT_RANGE } from "../../src/lib/diagnostics-domain.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const { GET: getDiagnostics } = await import("../../src/app/api/diagnostics/route.ts");
@@ -56,6 +57,6 @@ test("diagnostics GET reports runtime, CAREER_OPS_PROFILE, and CAREER_OPS_TRACKE
     const trackerCheck = data.checks.find((c) => c.name.includes("Applications Tracker"));
     assert.equal(trackerCheck.details, "Active");
     const nodeCheck = data.checks.find((c) => c.name === "Node.js Runtime");
-    assert.match(nodeCheck.details, /\^22\.13\.0 \|\| >=23\.4\.0/);
+    assert.ok(nodeCheck.details.includes(NODE_SUPPORT_RANGE), `expected ${nodeCheck.details} to include ${NODE_SUPPORT_RANGE}`);
   });
 });

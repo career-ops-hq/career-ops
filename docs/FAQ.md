@@ -46,7 +46,7 @@ it means the job description text of two listings from **different companies** i
 
 ## 6. Can I use my own CV template?
 
-Yes. Set `cv.template` (and/or `cover_letter.template`) in `config/profile.yml` to the kebab-case name of a template file in `templates/` — a value of `modern` resolves to `templates/cv-template.modern.html` (cover letters use `templates/cover-letter-template.<name>.html`). Leave the field unset and career-ops falls back to the built-in default template (`templates/cv-template.html`). You can also pick a template per generation just by asking (e.g. "use the modern template"). See the commented `cv.template` / `cover_letter.template` fields in `config/profile.example.yml` for the full reference.
+Yes. Save your template under your data root as `data/templates/cv-template.<name>.html` (cover letters: `data/templates/cover-letter-template.<name>.html`), then set `cv.template` (and/or `cover_letter.template`) in `config/profile.yml` to that kebab-case `<name>`. Start from a copy of a shipped template in `templates/`, but keep the copy in `data/templates/`: `templates/` is system layer and belongs to updates (see `DATA_CONTRACT.md`). A name in `data/templates/` wins over a shipped template of the same name; the shipped ones (`modern`, `compact` and the rest) resolve from `templates/`. Leave the field unset and career-ops falls back to the built-in default template (`templates/cv-template.html`). You can also pick a template per generation just by asking (e.g. "use the modern template"). See the commented `cv.template` / `cover_letter.template` fields in `config/profile.example.yml` for the full reference.
 
 ## Can every CV be one page?
 
@@ -71,7 +71,7 @@ The checker classifies each numeric claim as `existing`, `supportedByResume`, `d
 
 ## How do I stop a company from showing up in scans?
 
-Copy `templates/blacklist.example.md` to `data/blacklist.md`, delete its example rows, and add one table row per company:
+Copy `templates/blacklist.example.md` to `data/blacklist.md` (or `data/blocklist.md`, which is read first when both exist), delete its example rows, and add one table row per company:
 
 ```markdown
 | Company | Since | Scope | Reason |
@@ -81,7 +81,7 @@ Copy `templates/blacklist.example.md` to `data/blacklist.md`, delete its example
 
 The scanner reads only table rows, so a plain list of names, one per line, filters nothing. `Scope` is `company` (match the company name, ignoring case and punctuation) or `domain` (put a hostname such as `ibm.com` in the Company column to match postings on `jobs.ibm.com`).
 
-If a listed company is encountered, the scan reports that it was skipped (never silently). You can bypass the filter with `--include-blacklisted` if you want to audit matching postings.
+If a listed company is encountered, the scan reports that it was skipped (never silently). You can bypass the filter with `--include-blacklisted` (or `--include-blocklisted`) if you want to audit matching postings.
 
 See the Company blacklist section in `docs/SCRIPTS.md` for the full behavior and supported workflow.
 
@@ -99,7 +99,7 @@ Chromium only launches with `--verify`. A normal scan reads public ATS APIs and 
 
 ## Why does every company in a scan fail with `fetch failed`, or every posting come back `uncertain`?
 
-Usually a DNS filter. Sandboxed agent environments, and some corporate or home DNS filters, answer `0.0.0.0` or `::` for any host outside their allowlist. career-ops refuses to connect to a non-public address, so a scan lists each filtered company under `Network errors` as `fetch failed`, and with `--verify` a posting whose own host is filtered reads `uncertain` (`dns_sinkhole`) and is kept (see [liveness](SCRIPTS.md#liveness)). To check, resolve a board host: if `node -e "require('dns').lookup('boards-api.greenhouse.io', console.log)"` prints `0.0.0.0` or `::`, the lookup is being filtered. Run the scan from a normal shell, or allow the board hosts in your sandbox or filter.
+Usually a DNS filter. Sandboxed agent environments, and some corporate or home DNS filters, answer `0.0.0.0` or `::` for any host outside their allowlist (NordVPN's Threat Protection answers from `192.0.0.0/24` instead). career-ops refuses to connect to a non-public address, so a scan lists each filtered company under `Network errors` as `fetch failed`, and with `--verify` a posting whose own host is filtered reads `uncertain` (`dns_sinkhole`) and is kept (see [liveness](SCRIPTS.md#liveness)). To check, resolve a board host: if `node -e "require('dns').lookup('boards-api.greenhouse.io', console.log)"` prints `0.0.0.0` or `::`, the lookup is being filtered. Run the scan from a normal shell, or allow the board hosts in your sandbox or filter.
 
 ## Can I run career-ops in Docker / self-hosted?
 

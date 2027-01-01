@@ -11,7 +11,7 @@
  * edited the field, so a planner draft never reaches the form through it.
  */
 import fs from "node:fs";
-import * as yaml from "js-yaml";
+import { loadYaml } from "../core/yaml-document.mjs";
 import { getProfilePath } from "../core/profile-path.mjs";
 import { isAiDirectedField } from "./ai-directed-field.mjs";
 
@@ -22,7 +22,7 @@ import { isAiDirectedField } from "./ai-directed-field.mjs";
 export function readApplyProfile(root) {
   const file = getProfilePath(root);
   try {
-    const doc = yaml.load(fs.readFileSync(file, "utf8"));
+    const doc = loadYaml(fs.readFileSync(file, "utf8"));
     return doc && typeof doc === "object" ? /** @type {Record<string, unknown>} */ (doc) : {};
   } catch (err) {
     // A missing profile states nothing. A broken or unreadable one must not

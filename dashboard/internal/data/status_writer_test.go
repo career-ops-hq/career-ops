@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -228,16 +229,65 @@ func TestDashboardStatusReportsBusyTracker(t *testing.T) {
 	t.Setenv("CAREER_OPS_TRACKER_LOCK_RETRY_MS", "5")
 	before := statusTargetHeader + statusTargetRow
 	root, tracker := writeTracker(t, before)
-	lock, err := acquireTrackerLock(tracker, defaultTrackerLockOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
+	lock := holdNodeTrackerLock(t, tracker)
 	defer lock.release()
-	err = UpdateApplicationStatus(root, model.CareerApplication{ReportNumber: "7"}, "Interview")
+	err := UpdateApplicationStatus(root, model.CareerApplication{ReportNumber: "7"}, "Interview")
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "lock") {
 		t.Fatalf("missing lock failure: %v", err)
 	}
 	assertStatusTargetBytes(t, tracker, before)
+}
+
+// The tracker is a link whose text goes through a linked folder and up again.
+// A command that starts from the link and the dashboard, which starts from the
+// resolved file, must take one lock. The lock name is a hash of the path, so
+// path-resolver.mjs has to resolve the link to the path EvalSymlinks gives.
+func TestDashboardAndCommandsShareTheLockBehindAFolderLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows drops .. as text when it opens a link")
+	}
+	t.Setenv("CAREER_OPS_TRACKER", "")
+	t.Setenv("CAREER_OPS_TRACKER_LOCK", "")
+	t.Setenv("CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS", "30")
+	t.Setenv("CAREER_OPS_TRACKER_LOCK_RETRY_MS", "5")
+	before := statusTargetHeader + statusTargetRow
+	base := t.TempDir()
+	root := filepath.Join(base, "ws")
+	opened := filepath.Join(base, "physical", "data", "applications.md")
+	writeStatusTarget(t, opened, before)
+	for _, dir := range []string{filepath.Join(root, "data"), filepath.Join(base, "physical", "inner")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, "data", "applications.md")
+	for name, target := range map[string]string{
+		filepath.Join(base, "bridge"): "physical/inner",
+		link:                          "../../bridge/../data/applications.md",
+	} {
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The file the text of the link names. Nothing may use it.
+	other := filepath.Join(base, "data", "applications.md")
+	writeStatusTarget(t, other, before)
+
+	lock := holdNodeTrackerLock(t, link)
+	defer lock.release()
+	err := UpdateApplicationStatus(root, model.CareerApplication{ReportNumber: "7"}, "Interview")
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "lock") {
+		t.Fatalf("the dashboard did not wait for the lock a command holds: %v", err)
+	}
+	assertStatusTargetBytes(t, opened, before)
+	if err := lock.release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateApplicationStatus(root, model.CareerApplication{ReportNumber: "7"}, "Interview"); err != nil {
+		t.Fatal(err)
+	}
+	assertStatusTargetBytes(t, opened, strings.Replace(before, "| Applied |", "| Interview |", 1))
+	assertStatusTargetBytes(t, other, before)
 }
 
 func TestDashboardStatusRequiresNode(t *testing.T) {

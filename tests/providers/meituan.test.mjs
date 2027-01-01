@@ -340,6 +340,67 @@ try {
   } else {
     fail('meituan.fetch() swallowed a first-request failure');
   }
+
+  // A response that is not the documented envelope must not read as an empty
+  // board (ADDING_A_PROVIDER.md, "Defensive parsing").
+  const notABoard = [{}, null, '', { error: 'Service unavailable' }, { data: null }, { data: {} }, { data: { list: null } }, { data: { page: { totalCount: 1 }, list: {} } }];
+  const accepted = notABoard.filter((body) => {
+    try { parseMeituanResponse(body, '美团'); return true; } catch (e) { return !/^meituan: unexpected response/.test(e.message); }
+  });
+  if (accepted.length === 0) pass('parseMeituanResponse() throws on a response that is not a board');
+  else fail(`parseMeituanResponse() did not throw for ${JSON.stringify(accepted)}`);
+
+  // A null list is an empty board only beside a zero page.totalCount, number or
+  // string. Number(null) and Number('') are 0 too, so those must still throw.
+  let textZero;
+  try { textZero = parseMeituanResponse({ data: { page: { totalCount: '0' }, list: null } }, '美团'); } catch (e) { textZero = e.message; }
+  if (textZero?.jobs?.length === 0 && textZero.total === 0) pass('parseMeituanResponse() reads a text "0" count as an empty board');
+  else fail(`parseMeituanResponse() on a text "0" count: ${JSON.stringify(textZero)}`);
+
+  const notZero = [1, '5', null, '', false, undefined].filter((count) => {
+    try { parseMeituanResponse({ data: { page: { totalCount: count }, list: null } }, '美团'); return true; } catch (e) { return !/^meituan: unexpected response/.test(e.message); }
+  });
+  if (notZero.length === 0) pass('parseMeituanResponse() throws on a null list without a zero count');
+  else fail(`parseMeituanResponse() read a null list as empty for counts ${notZero.map((c) => JSON.stringify(c) ?? 'undefined').join(', ')}`);
+
+  let badFirst;
+  try {
+    await meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI'] }, mkCtx(() => ({})).ctx);
+  } catch (e) { badFirst = e.message; }
+  if (/^meituan: unexpected response/.test(badFirst || '')) pass('meituan.fetch() fails the board when the first response is not a board');
+  else fail(`meituan.fetch() on {}: ${badFirst ?? 'returned a list'}`);
+
+  const oddThenGood = mkCtx((_call, n) => (n === 1 ? { error: 'busy' } : { data: { page: { totalCount: 1 }, list: [mkJob(78, '重试岗位')] } }));
+  const retriedJobs = await meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI'] }, oddThenGood.ctx);
+  if (retriedJobs.length === 1 && oddThenGood.calls.length === 2 && oddThenGood.sleeps[0] > 0) {
+    pass('meituan.fetch() backs off and retries a response that is not a board before failing');
+  } else {
+    fail(`meituan.fetch() retry on a bad response: ${retriedJobs.length} jobs, ${oddThenGood.calls.length} requests`);
+  }
+
+  const badLater = mkCtx(({ keywords }) => (keywords === 'AI' ? { data: { page: { totalCount: 1 }, list: [mkJob(77, '保留岗位')] } } : {}));
+  const { result: keptJobs } = await captureConsoleErrors(() =>
+    meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI', '大模型'] }, badLater.ctx));
+  if (keptJobs.length === 1 && keptJobs.truncated?.reason === 'unrecognised-page') pass('meituan.fetch() keeps earlier jobs and marks the board partial on a later bad response');
+  else fail(`meituan.fetch() later bad response: ${keptJobs.length} jobs, truncated=${JSON.stringify(keptJobs.truncated)}`);
+
+  // A challenge or rate-limit page in HTML never parses: ctx.fetchJson throws,
+  // so it counts as a fetch error, not as a changed board.
+  const htmlLater = mkCtx(({ keywords: keyword }) => {
+    if (keyword !== 'AI') throw new SyntaxError('Unexpected token < in JSON');
+    return { data: { page: { totalCount: 1 }, list: [mkJob(88, '保留岗位')] } };
+  });
+  const { result: htmlKept } = await captureConsoleErrors(() =>
+    meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI', '大模型'] }, htmlLater.ctx));
+  if (htmlKept.length === 1 && htmlKept.truncated?.reason === 'fetch-error') pass('meituan.fetch() marks a later HTML body as a fetch error');
+  else fail(`meituan.fetch() later HTML body: ${htmlKept.length} jobs, truncated=${JSON.stringify(htmlKept.truncated)}`);
+
+  let htmlFirst;
+  try {
+    await meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI'] }, mkCtx(() => { throw new SyntaxError('Unexpected token < in JSON'); }).ctx);
+  } catch (e) { htmlFirst = e.name; }
+  if (htmlFirst === 'SyntaxError') pass('meituan.fetch() fails the board when the first response is HTML');
+  else fail(`meituan.fetch() on a first HTML body: ${htmlFirst ?? 'returned a list'}`);
 } catch (e) {
   fail(`meituan provider tests crashed: ${e.message}`);
 }

@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { test } from "node:test";
 import { liveServerSkip } from "../helpers/live-server.mjs";
+import { assistantReply, assistantResponse } from "../helpers/assistant-stream.mjs";
 
 const url = process.env.ASSISTANT_CONFIRM_TEST_URL;
 
@@ -17,7 +18,7 @@ test("assistant confirmation context and keyboard continuation during streaming"
     for await (const chunk of request) { /* consume the fictional request */ }
     res.writeHead(200, { "Content-Type": "text/plain", "Access-Control-Allow-Origin": origin.origin });
     res.flushHeaders();
-    response = res;
+    response = assistantResponse(res);
   });
   await new Promise((resolve) => fixture.listen(0, "127.0.0.1", resolve));
   t.after(() => { response?.end(); fixture.closeAllConnections(); fixture.close(); });
@@ -168,7 +169,7 @@ test("assistant confirmations report settled writes and an empty launch accurate
     const body = message === "Batch"
       ? action("evaluateCompany", { company: "Fixture Co" }) + inbox.map(({ url, role }) => action("evaluate", { url, title: role })).join("")
       : action("setProfile", { location: message === "Refuse profile" ? "Berlin" : "Hamburg" });
-    return route.fulfill({ contentType: "text/plain", body });
+    return route.fulfill({ contentType: "application/x-ndjson", body: assistantReply(body) });
   });
   await page.route("**/api/run", (route) => {
     usedWorkerUrls.push(route.request().postDataJSON().input);
@@ -199,6 +200,7 @@ test("assistant confirmations report settled writes and an empty launch accurate
     await writeResponse.fulfill({ status, json });
     if (status === 200) {
       await latest.getByText("✓ saved", { exact: true }).waitFor();
+      await latest.getByRole("status").filter({ hasText: /^Save your profile.*✓ saved$/ }).waitFor({ state: "attached", timeout: 5_000 });
       await saveNote.waitFor();
     } else {
       await latest.getByRole("alert").filter({ hasText: /Profile was changed/ }).waitFor();

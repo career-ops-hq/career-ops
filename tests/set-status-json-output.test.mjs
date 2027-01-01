@@ -1,4 +1,5 @@
 import { pass, fail, NODE, ROOT } from './helpers.mjs';
+import { refused } from './helpers/refusal.mjs';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
 import {
@@ -135,10 +136,10 @@ try {
 
   const failureStdout = failure.stdout || '';
 
-  if (failure.status !== 0) {
-    pass('failed set-status command exits non-zero');
+  if (refused(failure, { stderr: '"NotARealStatus" is not a canonical state', stdout: '"code":"invalid-state"' })) {
+    pass('failed set-status command exits 1 with the invalid-state error');
   } else {
-    fail('failed set-status command should exit non-zero');
+    fail(`failed set-status command should exit 1 with the invalid-state error: status=${failure.status} signal=${failure.signal} stderr=${JSON.stringify((failure.stderr || '').slice(0, 200))}`);
   }
 
   const failureResult = parseFinalJson(failureStdout, 'failure');

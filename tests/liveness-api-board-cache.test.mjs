@@ -107,15 +107,15 @@ test('check-liveness fetches a shared Ashby board once per run', () => {
     const calls = JSON.parse(readFileSync(countFile, 'utf-8'));
     assert.equal(calls.filter((u) => u.includes('posting-api/job-board/acme')).length, 1, `board fetched ${calls.length} times: ${out}`);
     assert.match(out, /active.*\(api\).*11111111/);
-    assert.match(out, /expired.*\(api\).*22222222/);
+    assert.match(out, /uncertain.*\(api\).*22222222/);
   } catch (err) {
-    // check-liveness exits non-zero when any URL is expired; the verdicts are
+    // check-liveness exits non-zero when any URL is not active; the verdicts are
     // what this test reads, so keep its output.
     if (err.status === undefined || !err.stdout) throw err;
     const calls = JSON.parse(readFileSync(join(dir, 'fetches.json'), 'utf-8'));
     assert.equal(calls.filter((u) => u.includes('posting-api/job-board/acme')).length, 1, `board fetched ${calls.length} times: ${err.stdout}`);
     assert.match(err.stdout, /active.*\(api\).*11111111/);
-    assert.match(err.stdout, /expired.*\(api\).*22222222/);
+    assert.match(err.stdout, /uncertain.*\(api\).*22222222/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

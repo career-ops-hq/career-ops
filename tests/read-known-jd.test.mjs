@@ -90,6 +90,7 @@ test('actual isolated CLI delegates native Ashby normalization once and records 
   const packet = JSON.parse(result.stdout);
   assert.equal(packet.originalURL, ORIGINAL); assert.equal(packet.result.url, ORIGINAL);
   assert.equal(packet.result.ats, 'ashby'); assert.equal(packet.result.title, 'Fictional Product Manager');
+  assert.equal('header' in packet.result, false, 'the reader header is not part of the packet');
   assert.ok(packet.result.text.includes(JD.trim()));
   assert.equal(packet.transport.fetchCallCount, 1); assert.equal(f.requests().length, 1);
   assert.equal(packet.transport.requests[0].requestURL, API); assert.equal(packet.transport.requests[0].finalURL, API);
@@ -155,7 +156,9 @@ test('actual isolated Workday CLI carries same-response facts with exactly one f
       ...(state === 'boolean' ? { canApply: value } : {}) });
     assert.equal(packet.transport.fetchCallCount, 1); assert.equal(f.requests().length, 1); assert.equal(f.bodyParses(), 1);
     assert.equal(packet.transport.requests[0].httpStatus, 200); assert.equal('open' in packet, false);
-    assert.ok(packet.result.text.includes(JD.trim()));
+    // A closed posting carries no JD text: the API's own closure, never a live JD.
+    if (value === false) assert.deepEqual([packet.result.closed, packet.result.text], [true, '']);
+    else assert.ok(packet.result.text.includes(JD.trim()));
   }
 });
 

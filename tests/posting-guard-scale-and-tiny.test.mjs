@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guard } from '../posting-guard.mjs';
+import { startCpuTimer } from './helpers/cpu-time.mjs';
 
 // A scale() override whose arguments nest commas (min(1,1)) is valid CSS:
 // rejecting it resurrected an earlier scale(0) and wiped visible posting text.
@@ -32,10 +33,10 @@ test('opacity zero in exponent notation still hides', () => {
 
 test('deeply nested markup closes in linear time', () => {
   const html = '<i>'.repeat(100000) + 'x' + '</i>'.repeat(100000);
-  const start = Date.now();
+  const cpuMs = startCpuTimer();
   const { clean } = guard(html, 'html');
-  const ms = Date.now() - start;
-  assert.ok(ms < 5000, `nested closes took ${ms}ms`);
+  const ms = cpuMs();
+  assert.ok(ms < 5000, `nested closes took ${ms}ms of processor time`);
   assert.ok(clean.includes('x'));
 });
 
@@ -68,17 +69,17 @@ test('a parenthesized operand keeps the override valid', () => {
 
 test('extreme calc nesting is rejected without exhausting the stack', () => {
   const html = '<div style="transform:scale(' + 'calc('.repeat(100000) + '0' + ')'.repeat(100000) + ')">Apply today</div>';
-  const start = Date.now();
+  const cpuMs = startCpuTimer();
   const { clean } = guard(html, 'html');
-  assert.ok(Date.now() - start < 5000, 'deep calc nesting stalled the guard');
+  assert.ok(cpuMs() < 5000, 'deep calc nesting stalled the guard');
   assert.ok(clean.includes('Apply today'));
 });
 
 test('a deep failing calculation is checked once', () => {
   const html = '<div style="transform:scale(' + 'calc('.repeat(30) + 'min()' + ')'.repeat(30) + ',0)">Apply today</div>';
-  const start = Date.now();
+  const cpuMs = startCpuTimer();
   const { clean } = guard(html, 'html');
-  assert.ok(Date.now() - start < 3000, 'failing subtree validated more than once');
+  assert.ok(cpuMs() < 3000, 'failing subtree validated more than once');
   assert.ok(clean.includes('Apply today'));
 });
 

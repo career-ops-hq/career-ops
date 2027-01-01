@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { safeEncodeURIComponent } from './_safe-url.mjs';
 
 // Hacker News "Ask HN: Who is hiring?" provider — no auth required.
 //
@@ -322,11 +323,24 @@ export default {
       // only the first was ever considered, and its pipeline row opened the
       // whole thread (#5478). The thread URL stays the last resort for a
       // comment that carries no id.
-      const commentId = child.id ?? child.objectID;
-      const fallbackUrl = commentId != null && String(commentId) !== ''
-        ? `https://news.ycombinator.com/item?id=${encodeURIComponent(String(commentId))}`
+      // Prefer a usable id, then a usable objectID. An id that is present but
+      // unusable (lone surrogate, object, NaN) must not collapse the row onto the
+      // shared thread URL, where it would dedupe against every other such row:
+      // such a row survives only through a job link of its own.
+      let encodedCommentId = null;
+      let unusableId = false;
+      for (const candidate of [child.id, child.objectID]) {
+        if (candidate == null || candidate === '') continue;
+        const usable = (typeof candidate === 'string') || (typeof candidate === 'number' && Number.isFinite(candidate));
+        const encoded = usable ? safeEncodeURIComponent(String(candidate)) : null;
+        if (encoded) { encodedCommentId = encoded; break; }
+        unusableId = true;
+      }
+      const fallbackUrl = encodedCommentId
+        ? `https://news.ycombinator.com/item?id=${encodedCommentId}`
         : threadHnUrl;
       const parsed = parseHnComment(text, fallbackUrl);
+      if (parsed && !encodedCommentId && unusableId && parsed.url === threadHnUrl) continue;
       if (!parsed) continue;
 
       jobs.push({

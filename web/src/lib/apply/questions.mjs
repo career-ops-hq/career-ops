@@ -16,6 +16,16 @@ export const MAX_QUESTION_CHARS = 2000;
 export const MAX_ANSWER_CHARS = 20000;
 
 /**
+ * Body cap for /api/answers. A full request carries MAX_QUESTIONS questions and
+ * answers at their kept length, which is about 880,000 characters: close to the
+ * 1 MiB default in plain ASCII and past it once the text has accents or other
+ * non-ASCII characters. In JSON a UTF-16 code unit takes at most 6 bytes (a
+ * control character escaped as \u0001), and 64 KiB leaves room for the keys and
+ * the other fields, so any request sanitizeQuestions would keep in full fits.
+ */
+export const MAX_ANSWERS_BODY_BYTES = MAX_QUESTIONS * (MAX_QUESTION_CHARS + MAX_ANSWER_CHARS) * 6 + 64 * 1024;
+
+/**
  * Split a pasted block into individual questions.
  *
  * Blank-line separated when the paste uses blank lines, because a single
@@ -59,6 +69,27 @@ export function wordCapFrom(text) {
  * @property {string} answer
  * @property {number} [maxWords]
  */
+
+/**
+ * What the limits in sanitizeQuestions would cut from a list, or "" when it fits.
+ *
+ * A save replaces the whole stored list, so whatever is cut is deleted. Callers
+ * that save check this first and refuse with the limit named.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function pastLimit(raw) {
+  if (!Array.isArray(raw)) return "";
+  if (raw.length > MAX_QUESTIONS) return `${raw.length} questions, and the limit is ${MAX_QUESTIONS}`;
+  for (const [i, item] of raw.entries()) {
+    const question = String(item?.question ?? "").trim().length;
+    const answer = String(item?.answer ?? "").length;
+    if (question > MAX_QUESTION_CHARS) return `question ${i + 1} has ${question} characters, and the limit is ${MAX_QUESTION_CHARS}`;
+    if (answer > MAX_ANSWER_CHARS) return `the answer to question ${i + 1} has ${answer} characters, and the limit is ${MAX_ANSWER_CHARS}`;
+  }
+  return "";
+}
 
 /**
  * Coerce an untrusted list into questions, dropping anything unusable.

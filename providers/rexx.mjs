@@ -4,6 +4,7 @@
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
+import { postedDateMs } from './_posted-date.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 // rexx systems provider — the server-rendered job portal ("Jobportal") that
@@ -47,8 +48,9 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 //
 // Dates: the cards carry none. Most portals advertise an Atom feed in the
 // page head (<link rel="alternate" type="application/atom+xml">, served by
-// rss_generator-rss0.php) whose <entry><updated> equals the posting's
-// JSON-LD datePosted on the detail page (checked live). When the list page
+// rss_generator-rss0.php) whose <entry><updated> is the posting's JSON-LD
+// datePosted from the detail page (checked live), stamped at the portal's
+// midnight ("2026-12-18T00:00:00+01:00"). When the list page
 // links one on the portal's own host, it is read once per scan, after the
 // walk, and its dates are joined onto the cards by job id. The feed carries
 // no location, which is why the list page and not the feed is the inventory.
@@ -140,14 +142,6 @@ export function resolveMaxPages(entry) {
   const v = entry?.max_pages;
   if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
   return DEFAULT_MAX_PAGES;
-}
-
-// NaN-safe: `Date.parse(s) || undefined` would also drop a valid epoch 0.
-/** @param {string | undefined} value */
-export function toEpochMs(value) {
-  if (!value) return undefined;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? undefined : parsed;
 }
 
 /**
@@ -287,7 +281,7 @@ export function parseFeedDates(xml, baseUrl, host) {
     }
     if (!link) continue;
     const dateText = (tag) => block.match(new RegExp(`<${tag}\\b[^>]*>([^<]+)</${tag}>`, 'i'))?.[1].trim();
-    const postedAt = toEpochMs(dateText('updated') ?? dateText('published') ?? dateText('pubDate'));
+    const postedAt = postedDateMs(dateText('updated') ?? dateText('published') ?? dateText('pubDate'));
     if (postedAt === undefined || dates.has(link.id)) continue;
     dates.set(link.id, postedAt);
   }

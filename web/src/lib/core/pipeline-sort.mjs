@@ -7,7 +7,7 @@
  *
  * Plain .mjs with no npm deps, so `node:test` imports it without a TS runner.
  * That is also why the score parser arrives as a parameter: the one parser for
- * a score cell lives in `lib/format.ts`, and a second copy here drifted the
+ * a score cell lives in `lib/report-sections.mjs`, and a second copy here drifted the
  * moment a real tracker cell (`4.2/5`) met its `Number()` (#4333).
  */
 
@@ -23,14 +23,14 @@ import { compareTrackerNumbers } from '../pipeline-sort.mjs';
  *
  * `scoreOf` is injected rather than imported, the same pattern as
  * `lib/home/awaiting.mjs`: the tracker stores scores as `X.X/5`, and what that
- * means is defined once, in `lib/format.ts`'s `scoreNum`. A copy using
+ * means is defined once, in `lib/report-sections.mjs`'s `scoreNum`. A copy using
  * `Number()` read every real cell as NaN, so sorting by score went dead on the
  * user's actual data (#4333).
  *
  * @param {Array<Record<string, any>>} rows
  * @param {{ key: string, dir: 1 | -1 }} sort
  * @param {(score: string) => number} scoreOf Parses a row's score cell, NaN for
- *   a cell it cannot read. `lib/format.ts`'s `scoreNum` is the real one.
+ *   a cell it cannot read. `lib/report-sections.mjs`'s `scoreNum` is the real one.
  * @param {(row: any) => string} [companyLabel] Resolves a row's displayed company
  *   name, so sorting by company uses the same text the table shows.
  * @returns {Array<Record<string, any>>} A new array; the input is not mutated.
@@ -66,12 +66,13 @@ export function sortRows(rows, sort, scoreOf, companyLabel = (row) => String(row
       // never reach the row-number tie-break below.
       return av === bv ? 0 : (av - bv) * dir;
     }
-    if (sort.key === 'applied') {
+    if (sort.key === 'applied' || sort.key === 'posted' || sort.key === 'reposted' || sort.key === 'changed') {
       // Most rows were evaluated and never sent, so most have no application
-      // date. Those rows sort after every dated row in both directions, the way
+      // date, and many have no posting or repost date. Those rows sort after every dated row in both directions, the way
       // an unusable score does, rather than filling the top of an ascending sort.
-      const av = a.appliedDate || '';
-      const bv = b.appliedDate || '';
+      const field = { applied: 'appliedDate', posted: 'postedAt', reposted: 'repostedAt', changed: 'lastStatusChange' }[sort.key];
+      const av = a[field] || '';
+      const bv = b[field] || '';
       if (!av || !bv) return av === bv ? 0 : av ? -1 : 1;
       return av.localeCompare(bv) * dir;
     }

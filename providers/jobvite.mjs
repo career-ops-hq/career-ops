@@ -102,18 +102,32 @@ function assertJobviteHost(url) {
   } catch {
     throw new Error(`jobvite: invalid URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:')
-    throw new Error(`jobvite: URL must use HTTPS: ${url}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port)
+    throw new Error(`jobvite: URL must use HTTPS on default port without credentials: ${url}`);
   if (!ALLOWED_HOSTS.has(parsed.hostname))
     throw new Error(`jobvite: untrusted hostname "${parsed.hostname}" — must be ${BOARD_HOST} or ${FEED_HOST}`);
   return url;
 }
 
-// NaN-safe Date.parse → epoch ms.
+// Jobvite sends M/D/YYYY, which Date.parse() reads as LOCAL midnight — east of
+// UTC that lands on the previous UTC day (2026-12-01 became 2026-11-30 under
+// Asia/Kolkata). Read it as a UTC calendar date; other formats fall back to
+// Date.parse. NaN-safe → epoch ms.
 /** @param {string} value */
 function toEpochMs(value) {
   if (!value) return undefined;
-  const parsed = Date.parse(value);
+  const text = String(value).trim();
+  const mdy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+  if (mdy) {
+    const month = Number(mdy[1]);
+    const day = Number(mdy[2]);
+    const year = Number(mdy[3]);
+    const ms = Date.UTC(year, month - 1, day);
+    const d = new Date(ms);
+    const valid = d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+    return valid ? ms : undefined;
+  }
+  const parsed = Date.parse(text);
   return Number.isNaN(parsed) ? undefined : parsed;
 }
 
@@ -125,7 +139,7 @@ function toEpochMs(value) {
  * @returns {string | null}
  */
 export function resolveSlug(entry) {
-  const raw = typeof entry.careers_url === 'string' ? entry.careers_url : '';
+  const raw = typeof entry?.careers_url === 'string' ? entry.careers_url.trim() : '';
   if (!raw) return null;
   let parsed;
   try {
@@ -133,7 +147,7 @@ export function resolveSlug(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:' || parsed.hostname !== BOARD_HOST) return null;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || parsed.hostname !== BOARD_HOST) return null;
   const segments = parsed.pathname.split('/').filter(Boolean);
   if (!segments.length || segments[0] === 'api') return null;
   return segments[0];
@@ -147,10 +161,10 @@ export function resolveSlug(entry) {
  * @returns {string | null}
  */
 export function resolveConfiguredEid(entry) {
-  const direct = typeof entry.company_eid === 'string' ? entry.company_eid.trim() : '';
+  const direct = typeof entry?.company_eid === 'string' ? entry.company_eid.trim() : '';
   if (direct) return direct;
 
-  const api = typeof entry.api === 'string' ? entry.api.trim() : '';
+  const api = typeof entry?.api === 'string' ? entry.api.trim() : '';
   if (!api) return null;
   let parsed;
   try {
@@ -158,7 +172,7 @@ export function resolveConfiguredEid(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:' || !ALLOWED_HOSTS.has(parsed.hostname)) return null;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || !ALLOWED_HOSTS.has(parsed.hostname)) return null;
   const c = parsed.searchParams.get('c');
   return c && c.trim() ? c.trim() : null;
 }

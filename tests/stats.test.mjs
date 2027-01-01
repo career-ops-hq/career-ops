@@ -1,5 +1,5 @@
 // tests/stats.test.mjs — moved verbatim from test-all.mjs (#1604).
-import { pass, fail, run, NODE, ROOT, lastRunFailure } from './helpers.mjs';
+import { pass, fail, run, runRejects, formatRunFailure, NODE, ROOT } from './helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
@@ -319,13 +319,10 @@ try {
   }
 
   // Unknown flag smoke: must fail cleanly and report the invalid-flag message.
-  const bogusOut = run(NODE, [join(ROOT, 'stats.mjs'), '--bogus']);
-  const bogusFailure = lastRunFailure();
-  const bogusOutput = `${bogusFailure?.stdout ?? ''}\n${bogusFailure?.stderr ?? ''}`;
-  if (bogusOut === null && bogusFailure?.status !== 0 && /invalid|unrecognized|unknown/i.test(bogusOutput)) {
-    pass('stats.mjs --bogus rejects unknown flags with a non-zero exit status');
+  if (runRejects(NODE, [join(ROOT, 'stats.mjs'), '--bogus'], { stderr: 'unrecognized flag(s): --bogus' })) {
+    pass('stats.mjs --bogus exits 1 naming the unrecognized flag');
   } else {
-    fail(`stats.mjs --bogus did not fail as expected: exit=${bogusFailure?.status ?? 'null'} output=${bogusOutput.trim()}`);
+    fail(`stats.mjs --bogus did not fail as expected${formatRunFailure()}`);
   }
 
   // --summary cold-classification integration (#2123): the CLI resolves its

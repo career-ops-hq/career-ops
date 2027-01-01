@@ -48,7 +48,7 @@
 |---|---|
 | 简历匹配度 (Match con CV) | 技能、经验与量化成果的匹配度 |
 | 职业方向契合度 (North Star alignment) | 职位与候选人在 `_profile.md` 中定义的目标角色的契合程度 |
-| 薪酬竞争力 (Comp) | 职位薪资与市场水准的对比 (5=顶尖, 1=远低于市场) |
+| 薪酬竞争力 (Comp) | 仅以职位公开的薪资对照 `config/profile.yml`：见 `modes/_shared.md` 的 **Comp score**；未公开薪资时为 `unknown` |
 | 文化信号 (Cultural signals) | 公司文化、增长性、稳定性以及远程/考勤政策 |
 | 红线警告 (Red flags) | 潜在的风险点、扣分项 (负向调整) |
 | **综合评分 (Global)** | 整合以上五个维度的整体判断（没有算术公式） |
@@ -133,7 +133,7 @@
 | **竞业限制** | 离职后不得去竞争对手公司工作，公司需按月支付补偿金（一般不低于离职前平均工资的30%）。 | 潜在红线/风险点。需评估竞业范围是否过宽、竞业期限（最长2年）以及补偿金比例是否合规合理。 |
 | **应届生 vs 社会招聘** | 应届生看重潜力和学历，有专门落户指标和校招通道；社招看重即战力和项目经验。 | 评估时必须明确岗位是校招还是社招，确保简历框架对齐。 |
 | **996 / 弹性工作制** | 996 (朝九晚九周六工作)，或弹性上下班。 | 严重加班是文化信号（Cultural signals）的关键扣分项。需评估是否有加班费或调休，调休是否能落实。 |
-| **税前/税后薪资** | 招聘时通常沟通税前月薪/年薪，但求职者更关注税后实际到手。 | 评分 Comp 时，默认以税前为准进行市场竞争力对比，但必须向求职者提供税后实得预估。 |
+| **税前/税后薪资** | 招聘时通常沟通税前月薪/年薪，但求职者更关注税后实际到手。 | 评分 Comp 时，仅以职位公开的薪资对照 `config/profile.yml`（见 `modes/_shared.md` 的 **Comp score**），但必须向求职者提供税后实得预估。 |
 | **人才引进 / 落户政策** | 各地（如北京、上海、深圳）的落户政策、人才租房或税收补贴。 | 一些企业能提供落户指标或地方人才补贴，这是重要的加分项，需在文化/附加福利（Cultural signals）中体现。 |
 
 ---
@@ -164,6 +164,19 @@
 8. 生成中文技术文本（自荐信、LinkedIn 话术等）时：使用自然地道的中文技术交流习惯。多使用短句、主动语态，避免西式生硬的被动句式。常见的通用行业术语（如 stack, pipeline, deployment, embedding）无需强行生硬汉化，保留英文即可。
 9. **向 tracker 添加新记录时必须使用 TSV 格式** -- 严禁直接编辑 `applications.md`，将 TSV 文件写入 `batch/tracker-additions/` 目录，由 `merge-tracker.mjs` 统一合并。先写一行**列名**，其下正好一行数据（参见 AGENTS.md 的 "TSV Format for Tracker Additions"）。有了这行列名，`merge-tracker.mjs` 才能按名称解析各字段，而不必猜测哪一列是 score、哪一列是 status。
 10. **在每份评估报告的头部，必须包含 `**URL:**` 字段。**
+
+### 工具 (Tools)
+
+| 工具 | 用途 |
+|------|------|
+| WebSearch | 薪酬调研、行业趋势、公司文化、LinkedIn 联系人，以及 JD 的备用获取途径 |
+| WebFetch | 从静态页面提取 JD 的备用方式 |
+| Playwright | 核实职位是否仍在招聘（browser_navigate + browser_snapshot）。**严禁让 2 个及以上 agent 同时操控同一个 Playwright/MCP 浏览器会话。** |
+| Read | cv.md、_profile.md、article-digest.md、cv-template.html |
+| Write | 生成 PDF 用的临时 HTML、报告 .md、写入 `{DATA_ROOT}/batch/tracker-additions/` 的 tracker 新增 TSV（严禁直接写 `applications.md`） |
+| Edit | 修正报告及其他已生成内容。严禁直接编辑 tracker 表格：新行以 TSV 写入后由 `node merge-tracker.mjs` 合并，状态和备注的变更一律通过 `node set-status.mjs` |
+| Canva MCP | 可选的视觉版简历生成。复制基础设计、编辑文字、导出 PDF。需要 `profile.yml` 中的 `cv.canva_resume_design_id` |
+| Bash | `node generate-pdf.mjs`、`node merge-tracker.mjs`、`node set-status.mjs` |
 
 ---
 

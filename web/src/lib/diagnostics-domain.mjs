@@ -1,9 +1,9 @@
 /**
  * diagnostics-domain.mjs — pure runtime support check mirroring lib/node-floor.mjs
- * (`^22.13.0 || >=23.4.0`, kept in parity by web/tests/lib/diagnostics-domain.test.mjs).
+ * (`^22.19.0 || >=23.4.0`, kept in parity by web/tests/lib/diagnostics-domain.test.mjs).
  */
 
-export const NODE_MIN = "22.13.0";
+export const NODE_MIN = "22.19.0";
 export const NODE_MIN_23 = "23.4.0";
 export const NODE_SUPPORT_RANGE = `^${NODE_MIN} || >=${NODE_MIN_23}`;
 
@@ -21,7 +21,7 @@ function compareCore(version, floor) {
 }
 
 /**
- * Determine whether `version` satisfies web/package.json's `^22.13.0 || >=23.4.0`
+ * Determine whether `version` satisfies web/package.json's `^22.19.0 || >=23.4.0`
  * and `lib/node-floor.mjs`'s pre-release boundary rules.
  *
  * @param {string} [version]
