@@ -219,3 +219,23 @@ test('a German compound degree before "oder" is another way in', () => {
   assert.equal(parseYearsRequirement('Mindestens 5 Jahre Berufserfahrung oder Hochschulabschluss.').display, '5+ or equivalent');
   assert.equal(parseYearsRequirement('Hochschulabschluss und 5 Jahre Berufserfahrung.').display, '5+');
 });
+
+test('beginners accepted right after the bar are another way in', () => {
+  for (const text of [
+    "Vous avez au moins 5 ans d'expérience. Débutants acceptés.",
+    "5 ans d'expérience\nDébutants acceptés",
+    "5 ans d'expérience. Les débutants sont les bienvenus.",
+    '5 años de experiencia. Se aceptan principiantes.',
+    '5 Jahre Berufserfahrung. Berufseinsteiger sind willkommen.',
+  ]) assert.equal(parseYearsRequirement(text).display, '5+ or equivalent', text);
+  for (const text of [
+    "5 ans d'expérience. Débutants non acceptés.",
+    "5 ans d'expérience. Les débutants ne sont pas acceptés.",
+    "5 ans d'expérience. Débutants s'abstenir.",
+    '5 años de experiencia. No se aceptan principiantes.',
+    '5 Jahre Berufserfahrung. Keine Berufseinsteiger.',
+    '5 Jahre Berufserfahrung. Berufseinsteiger sind nicht willkommen.',
+    "5 ans d'expérience. Vous savez encadrer des débutants.",
+    "5 ans d'expérience. Anglais courant. Débutants acceptés en anglais.",
+  ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
+});
