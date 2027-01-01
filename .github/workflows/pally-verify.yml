@@ -1,0 +1,26 @@
+name: pally-verify
+on:
+  push:
+    branches: [fix/remote-com-employment-type]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - name: Baseline on upstream main provider must fail the new test
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/c4eccd72433ea44e24f0691ed6a4607638664985/providers/remote-com.mjs -o providers/remote-com.mjs
+          if node --test tests/providers/remote-com-employment-type.test.mjs > baseline.log 2>&1; then echo "baseline unexpectedly passed"; cat baseline.log; exit 1; fi
+          echo "baseline failed as expected"
+          tail -n 20 baseline.log
+      - name: Patched provider passes new and existing provider suites
+        run: |
+          git checkout -- providers/remote-com.mjs
+          node --test tests/providers/remote-com-employment-type.test.mjs tests/providers/remote-com.test.mjs

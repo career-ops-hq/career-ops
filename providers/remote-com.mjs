@@ -1,6 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 /** @typedef {import('./_types.js').Job} Job */
+import { employmentTypeField } from './_employment-type.mjs';
 
 // Remote (remote.com, the employer-of-record company) — its own in-house ATS
 // at apply.remote.com. Single-company `tracked_companies:` adapter (like
@@ -173,6 +174,10 @@ export function parseRemoteJobs(json) {
     if (postedAt !== undefined) job.postedAt = postedAt;
     const salary = parsePay(row.pay);
     if (salary) job.salary = salary;
+    // `employment_type` is the posting's arrangement ("Full-time", ...); the
+    // shared normalizer maps it to the Job's employmentType and omits the key
+    // when the value names no known type.
+    Object.assign(job, employmentTypeField(row.employment_type));
     out.push(job);
   }
   return out;
