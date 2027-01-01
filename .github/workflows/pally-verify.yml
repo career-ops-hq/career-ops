@@ -1,0 +1,33 @@
+name: pally-verify
+on:
+  push:
+    branches:
+      - docs/one-workspace-two-devices-10507
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: docs/one-workspace-two-devices-10507
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Apply patch
+        run: node .github/pally-fix.mjs
+      - name: Check doc
+        run: grep -q "even one inside the data root" docs/ONE_WORKSPACE_TWO_DEVICES.md
+      - name: Push patched files
+        run: |
+          git config user.name "pally"
+          git config user.email "pally@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "no changes to push"
+          else
+            git commit -m "docs: say a non-default CAREER_OPS_PROFILE is not copied by the backup either"
+            git push
+          fi
