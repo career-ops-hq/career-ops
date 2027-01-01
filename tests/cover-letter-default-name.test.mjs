@@ -7,7 +7,10 @@
 // with no Latin letters both gave "--{role}-cover.pdf", so the second letter
 // was written over the first.
 import { defaultCoverName } from '../generate-cover-letter.mjs';
-import { pass, fail, results } from './helpers.mjs';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { pass, fail, warn, results, ROOT } from './helpers.mjs';
 
 console.log('\nCover letter default file name folds company and role (#9546)');
 
@@ -40,12 +43,48 @@ checkEqual('Acme, Inc. drops the punctuation', name('Acme, Inc.'), 'acme-inc-sen
 checkEqual('missing role falls back to role', name('Acme', ''), 'acme-role-cover.pdf');
 checkEqual('plain ASCII name is unchanged', name('Acme', 'Data Engineer'), 'acme-data-engineer-cover.pdf');
 
-// The 30-character cap on the role still holds, without a trailing dash.
-checkEqual(
-  'long role is capped at exactly 30 characters',
-  name('Acme', 'Senior Data Engineer, Cloud Platform Team'),
-  'acme-senior-data-engineer-cloud-pla-cover.pdf',
-);
+// A role over 30 characters is cut there, without a trailing dash, and carries
+// a hash of all of it. Without the hash, two titles that start alike shared one
+// path, and the second letter was written over the first.
+checkEqual('role of exactly 30 characters is unchanged', name('Acme', 'Senior Director of Engineering'), 'acme-senior-director-of-engineering-cover.pdf');
+{
+  const cut = name('Acme', 'Senior Data Engineer, Cloud Platform Team');
+  if (/^acme-senior-data-engineer-cloud-pla-[0-9a-f]{8}-cover\.pdf$/.test(cut)) pass('long role is cut at 30 characters and carries a hash');
+  else fail(`long role is cut at 30 characters and carries a hash — got ${cut}`);
+  checkEqual('the same title gives the same name', name('Acme', 'Senior Data Engineer, Cloud Platform Team'), cut);
+  const dash = name('Acme', 'Senior Manager of Engineering Operations');
+  if (/^acme-senior-manager-of-engineering-[0-9a-f]{8}-cover\.pdf$/.test(dash)) pass('a cut that lands on a dash leaves no double dash');
+  else fail(`a cut that lands on a dash leaves no double dash — got ${dash}`);
+}
+for (const [first, second] of [
+  ['Senior Customer Success Manager, Enterprise', 'Senior Customer Success Manager, Midmarket'],
+  // The first title is all of what the second is cut to.
+  ['Senior Director of Engineering', 'Senior Director of Engineering, Platform'],
+]) {
+  const names = [name('Acme', first), name('Acme', second)];
+  if (names[0] !== names[1]) pass(`"${first}" and "${second}" get their own names`);
+  else fail(`"${first}" and "${second}" share ${names[0]}`);
+}
+
+// The web app looks a letter without a report up by its role slug, whole or cut
+// at 30 characters (web/src/lib/apply/cover.ts). An install without web/ skips
+// this part; a module missing under a present web/ still fails the import.
+if (!existsSync(join(ROOT, 'web', 'src'))) {
+  warn('web/ not present in this checkout — skipping the web lookup checks');
+} else {
+  const web = (...parts) => import(pathToFileURL(join(ROOT, 'web', 'src', 'lib', ...parts)).href);
+  const { hasToken, matchesTailoredCover } = await web('apply', 'cv-match.mjs');
+  const { companySlug } = await web('company-slug.mjs');
+  const finds = (file, title) => {
+    const { slug } = companySlug(title);
+    return matchesTailoredCover(file, 'acme') && [slug, slug.slice(0, 30)].some((s) => hasToken(file, s));
+  };
+  const long = 'Senior Product and Customer Marketing Manager';
+  if (finds(name('Acme', long), long)) pass('web lookup finds a long role');
+  else fail(`web lookup misses ${name('Acme', long)}`);
+  if (!finds(name('Acme', long), 'Marketing Manager')) pass('web lookup does not take it for a role named in its cut-off part');
+  else fail(`web lookup takes ${name('Acme', long)} for "Marketing Manager"`);
+}
 
 // A missing company falls back to company, as before.
 checkEqual('missing company falls back to company', name(undefined), 'company-senior-data-engineer-cover.pdf');

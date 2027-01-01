@@ -43,7 +43,8 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
   // This read's own mark on each control. When a later read has marked them since, this
   // one leaves that read's ids alone: the form may have changed.
   const read = tag ? crypto.randomUUID() : "";
-  const data = await ctx.evaluate(({ read, consentWords }) => {
+  const knownAs = Object.fromEntries((known ?? []).map((q) => [q.id, q.label]));
+  const data = await ctx.evaluate(({ read, knownAs, consentWords }) => {
     const consentPattern = new RegExp(consentWords, "i");
     const normalize = (s: string | null | undefined) => (s || "").replace(/\s+/g, " ").trim();
     // The shown label stays short. A trailing star is read on the full text,
@@ -153,7 +154,47 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
       return current === document.body;
     }
 
-    function labelFor(el: Element): string {
+    // An answer can add a follow-up box next to its question, and then the box that
+    // holds both no longer says whose title it has. The title is still this control's
+    // when an earlier read knew it by exactly these words, and they are still the
+    // nearest thing to read above it, with no other control in between.
+    function keptTitle(el: Element): string {
+      const words = knownAs[el.getAttribute("data-co-field") ?? ""];
+      if (!words) return "";
+      const titles = 'label, legend, h1, h2, h3, h4, h5, h6, [class*="heading" i], [class*="label" i], [class*="title" i], [class*="question" i]';
+      // A react-select shows its value or placeholder ahead of its own input.
+      const widget = el.getAttribute("role") === "combobox" ? el.closest('[class*="select__control"], .select-shell') : null;
+      // A fixed box has no offsetParent, but the page still draws what is in it.
+      const drawn = (part: Node) => {
+        const range = document.createRange();
+        range.selectNode(part);
+        const box = part.nodeType === Node.ELEMENT_NODE ? (part as Element) : part.parentElement!;
+        return range.getClientRects().length > 0 && getComputedStyle(box).visibility !== "hidden";
+      };
+      const before = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      before.currentNode = el;
+      for (let node = before.previousNode(); node; node = before.previousNode()) {
+        const own = !!widget?.contains(node);
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          const control = node as HTMLElement;
+          // The loop below never reads a react-select's extra input as a question.
+          if (own && control.tagName === "INPUT" && control.getAttribute("role") !== "combobox") continue;
+          if (control.matches("input, textarea, select") && (isEligibleControl(control) || (control.offsetParent === null && drawn(control)))) return "";
+          continue;
+        }
+        if (own) continue;
+        const text = normalize(node.textContent);
+        // A star or a dash asks nothing.
+        if (!/[\p{L}\p{N}]/u.test(text) || !(isVisibleNode(node.parentElement!) || drawn(node))) continue;
+        // Only a whole title counts, not a part such as the words without the star.
+        let title: Element | null = null;
+        for (let up = node.parentElement?.closest(titles); up && !up.contains(el); up = up.parentElement?.closest(titles)) title = up;
+        return pure(title) === words ? words : "";
+      }
+      return "";
+    }
+
+    function labelFor(el: Element, isOption = false): string {
       const aria = el.getAttribute("aria-label");
       if (ok(aria)) return aria!;
       const labelledby = el.getAttribute("aria-labelledby");
@@ -184,6 +225,8 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
           .find((node) => isVisibleNode(node));
         if (lab && ok(pure(lab))) return pure(lab);
       }
+      const kept = isOption ? "" : keptTitle(el);
+      if (kept) return kept;
       const ph = (el as HTMLInputElement).placeholder;
       if (ok(ph)) return ph;
       const name = (el as HTMLInputElement).name;
@@ -223,7 +266,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
           if (t && t.length > 2 && !optSet.has(t.toLowerCase()) && !isUuid(t) && !isGenericPh(t)) return t;
         }
       }
-      return "";
+      return keptTitle(firstRadio);
     }
 
     // Collected here: the tags are written once each question has its id.
@@ -274,7 +317,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
         }
         const allRadios = Array.from(document.querySelectorAll(`input[type=radio][name="${CSS.escape(name)}"]`)).filter((r) => sameForm(r, el));
         if (name) allRadios.forEach((r) => seenRadio.add(r));
-        const allLabels = allRadios.map((r) => normalize(labelFor(r)));
+        const allLabels = allRadios.map((r) => normalize(labelFor(r, true)));
         // Only the options the person can see: a hidden choice gets no handle.
         const group = allRadios.filter(isEligibleControl);
         const fullLabels = group.map((r) => allLabels[allRadios.indexOf(r)]);
@@ -318,7 +361,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
             continue;
           }
           allBoxes.forEach((box) => seenCheckbox.add(box));
-          const allLabels = allBoxes.map((box) => normalize(labelFor(box)));
+          const allLabels = allBoxes.map((box) => normalize(labelFor(box, true)));
           // Only the options the person can see: a hidden choice gets no handle.
           const boxes = allBoxes.filter(isEligibleControl);
           const fullLabels = boxes.map((box) => allLabels[allBoxes.indexOf(box)]);
@@ -393,7 +436,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
       return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin };
     });
     return { title: document.title, fields, questions, tags: tags.map(({ fid, option, consent }) => ({ fid, option, consent })) };
-  }, { read, consentWords: CONSENT_LABEL.source });
+  }, { read, knownAs, consentWords: CONSENT_LABEL.source });
 
   const { ids, asked } = askedAs(data.questions ?? [], known, "co");
   const idOf = new Map(ids.map((id, i) => [data.fields[i].id as string, id]));

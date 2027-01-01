@@ -238,6 +238,51 @@ for (const [label, heading, link] of [
   });
 }
 
+for (const [title, company] of [
+  ['Software Engineer, AI Platform', 'Example Corp'],
+  ['Product Manager, EU', 'Example Corp'],
+  ['Senior Widget Director', 'Example Corp, SA'],
+]) {
+  test(`"${title}" at "${company}" is not read as a City, ST place`, () => {
+    const text = [
+      title,
+      company,
+      'Dallas, TX',
+      'View job: https://www.linkedin.com/comm/jobs/view/4000000009/?trk=x',
+    ].join('\n');
+    const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+    assert.equal(offer.title, title);
+    assert.equal(offer.company, company);
+    assert.equal(offer.location, 'Dallas, TX');
+  });
+}
+
+test('a title with a comma stays the title when the card has a line below the place', () => {
+  const text = [
+    'Software Engineer, AI Platform',
+    'Example Corp',
+    'Dallas, TX',
+    'Hybrid',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000011/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Software Engineer, AI Platform');
+  assert.equal(offer.company, 'Example Corp');
+  assert.equal(offer.location, 'Hybrid');
+});
+
+test('a City, ST line right below the title is still the place when no company is given', () => {
+  const text = [
+    'Senior Widget Director',
+    'Dallas, TX',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000010/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'LinkedIn');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
 test('a title that only starts like the alert heading stays the title', () => {
   const text = [
     'Your Job Alerting Platform Engineer',
