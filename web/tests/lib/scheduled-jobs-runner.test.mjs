@@ -1480,3 +1480,11 @@ test("a lock timeout caused by a permission error is not reported as another run
   assert.equal(heldByAnotherRun(timeout("EPERM")), false);
   assert.equal(heldByAnotherRun(new Error("other")), false);
 });
+
+test("a pipeline edit before a manual claim cannot add unbudgeted steps", () => {
+  const job = { id: JOB_ID, status: "active", pipeline: { archivePostings: true } };
+  const store = { jobs: [job], queue: [], runs: [] };
+  assert.throws(() => claimManualJob(store, JOB_ID, Date.now(), "null"), /pipeline changed/i);
+  assert.deepEqual(store.queue, []);
+  assert.deepEqual(store.runs, []);
+});
