@@ -197,6 +197,24 @@ test('insurance, shares and variable pay beside the salary are extras', () => {
   ]) assert.deepEqual(read(text), [18 * LAKH, 18 * LAKH, 'INR', 'year'], text);
 });
 
+test('a salary given twice, per year and per month, counts once', () => {
+  for (const text of [
+    '₹15,00,000 per annum (₹1.25 lakh per month)', '₹15,00,000 (15 LPA)', '₹1,25,000 per month (₹15 LPA)', 'Monthly: ₹1.25 lakh (15 LPA)',
+  ]) assert.deepEqual(read(text), [15 * LAKH, 15 * LAKH, 'INR', 'year'], text);
+  for (const text of [
+    '₹18-24 LPA (₹1.5-2 lakh per month)', '₹1.5-2 lakh per month (18-24 LPA)',
+    '₹18,00,000 - ₹24,00,000 per annum (₹1.5-2 lakh per month)', '₹1,50,000 - ₹2,00,000 per month (₹18-24 lakh per annum)',
+  ]) assert.deepEqual(read(text), [18 * LAKH, 24 * LAKH, 'INR', 'year'], text);
+  const report = '# Acme\n\n## D) Comp\n\n- Posted monthly salary: ₹1.5-2 lakh (₹150000-₹200000 per month)\n\n## E) Plan\n';
+  const { fields } = compFromReport(report);
+  assert.deepEqual([fields.comp_min, fields.comp_max], [18 * LAKH, 24 * LAKH]);
+});
+
+test('a range that is no extra stays', () => {
+  assert.deepEqual(read('Pune: ₹18-24 lakh; Bengaluru salary: ₹30-40 lakh'), [18 * LAKH, 40 * LAKH, 'INR', 'year']);
+  assert.deepEqual(read('₹18,00,000 - ₹18 lakh'), [18 * LAKH, 18 * LAKH, 'INR', 'year']);
+});
+
 test('a report range with a long dash is read, in any currency', () => {
   const report = '# Acme\n\n## D) Comp\n\n- Posted range: $120,000 – $150,000 per year\n\n## E) Plan\n';
   const { fields, evidence } = compFromReport(report);
