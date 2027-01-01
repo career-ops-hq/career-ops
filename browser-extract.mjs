@@ -1694,7 +1694,10 @@ export async function readDom(page) {
     // block-break implementation rather than a second one inside the page.
     let jsonLdDescription = '';
     let jsonLdTitle = '';
-    for (const el of document.querySelectorAll('script[type="application/ld+json"]')) {
+    for (const el of document.querySelectorAll('script')) {
+      // MIME parameters and case are allowed in the type attribute.
+      const scriptType = String(el.getAttribute?.('type') || '').split(';')[0].trim().toLowerCase();
+      if (scriptType !== 'application/ld+json') continue;
       let parsed;
       try {
         parsed = JSON.parse(el.textContent || 'null');
@@ -1702,17 +1705,23 @@ export async function readDom(page) {
         continue; // a malformed block must not cost us the well-formed one after it
       }
       // Publishers ship a bare object, an array, or an @graph wrapper.
-      const candidates = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray(parsed?.['@graph'])
-          ? parsed['@graph']
-          : [parsed];
+
       // @type is the bare token in most feeds, but some publishers use the
-      // absolute schema.org IRI instead — both forms occur in the wild.
+      // absolute schema.org IRI or the CURIE; all forms occur in the wild.
       const isJobPostingType = (t) =>
-        t === 'JobPosting' || t === 'http://schema.org/JobPosting' || t === 'https://schema.org/JobPosting';
-      for (const node of candidates) {
-        const type = node?.['@type'];
+        typeof t === 'string'
+        && ['JobPosting', 'http://schema.org/JobPosting', 'https://schema.org/JobPosting', 'schema:JobPosting'].includes(t.trim());
+      // Walk arrays and @graph wrappers at any depth, like providers/_json-ld.mjs
+      // flattenJsonLd (which cannot be imported into the page context).
+      const queue = [parsed];
+      for (let qi = 0; qi < queue.length; qi += 1) {
+        const node = queue[qi];
+        if (!node || typeof node !== 'object') continue;
+        if (Array.isArray(node)) { for (const child of node) queue.push(child); continue; }
+        const graph = node['@graph'];
+        if (Array.isArray(graph)) { for (const child of graph) queue.push(child); }
+        else if (graph && typeof graph === 'object') queue.push(graph);
+        const type = node['@type'];
         const isJobPosting = Array.isArray(type) ? type.some(isJobPostingType) : isJobPostingType(type);
         if (!isJobPosting) continue;
         const desc = typeof node.description === 'string' ? node.description : '';
