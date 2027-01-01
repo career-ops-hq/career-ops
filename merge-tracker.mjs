@@ -2577,6 +2577,12 @@ export async function mergeTracker(options = {}) {
         const candHasUrl = Boolean(normalizeUrl(candPostingUrl));
         const addHasUrl = Boolean(addUrl);
         if (candHasUrl !== addHasUrl) {
+          // A pasted JD reference names one posting. It must match in both
+          // arrival orders: a keyed addition may not claim a keyless row that
+          // names a different (or no) JD reference, just as an older keyless
+          // arrival may not fold into a keyed row whose reference differs.
+          const candJdRef = jdReferenceNote(cand.notes);
+          if ((additionJdRef || candJdRef) && additionJdRef !== candJdRef) return true;
           const addDay = String(addition.date ?? '').trim();
           const rowDay = String(cand.date ?? '').trim();
           if (ISO_DAY_RE.test(addDay) && ISO_DAY_RE.test(rowDay)) {
@@ -2588,12 +2594,6 @@ export async function mergeTracker(options = {}) {
             }
             if (addHasUrl) return addDay < rowDay;
             if (addDay > rowDay) return true;
-            // An older keyless arrival gets the JD reference check too: a pasted
-            // JD names one posting, so the addition is not proven to be the keyed
-            // row's posting unless the row names the same reference. Without
-            // this the reverse merge order (K3, U2, K1) folds the keyless row
-            // away while the forward order keeps it.
-            if (additionJdRef && jdReferenceNote(cand.notes) !== additionJdRef) return true;
             const rowReportNum = extractReportNum(cand.report, cand.notes);
             return !(rowReportNum != null && !isUnscoreable(cand.score));
           }
@@ -3255,10 +3255,24 @@ export async function mergeTracker(options = {}) {
               const first = entries[0] ?? '';
               if (first && !machine(first) && !['—', '-', 'N/A'].includes(first)) {
                 const original = archivedEvaluationNotes(app);
-                if (original !== undefined) {
-                  const originalFirst = original.split('; ').map(s => s.trim()).filter(Boolean)[0] ?? '';
-                  const noEvalNote = !originalFirst || ['—', '-', 'N/A'].includes(originalFirst);
-                  if (noEvalNote || !(first === originalFirst || first.startsWith(originalFirst + '. '))) return true;
+                // No archive to compare against: provenance is unknown and the
+                // entry could be the user's, so keep the row.
+                if (original === undefined) return true;
+                const originalFirst = original.split('; ').map(s => s.trim()).filter(Boolean)[0] ?? '';
+                const noEvalNote = !originalFirst || ['—', '-', 'N/A'].includes(originalFirst);
+                // The evaluation wrote no note, so this first entry is the user's.
+                if (noEvalNote) return true;
+                if (first !== originalFirst) {
+                  // Appended text counts as machine-written only when every clause
+                  // is a known generated fragment; anything else (such as set-status
+                  // replacing `u2` with `u2. call recruiter back`) may be the user's,
+                  // so keep the row.
+                  if (!first.startsWith(originalFirst + '. ')) return true;
+                  const tail = first.slice(originalFirst.length + 2);
+                  const machineClause = (c) => /^Re-eval /.test(c) || /^Superseded report /.test(c)
+                    || /^Report: /.test(c) || /^location:/i.test(c) || /^Also listed /i.test(c)
+                    || /^JD: local:jds\//.test(c);
+                  if (!tail.split(/\.\s+/).map(s => s.trim()).filter(Boolean).every(machineClause)) return true;
                 }
               }
               const merged = ['num', 'date', 'company', 'via', 'role', 'location', 'score', 'status', 'pdf', 'report', 'notes', 'url']
