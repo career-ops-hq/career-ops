@@ -1,0 +1,26 @@
+name: pally-verify
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  web2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --ignore-scripts
+      - name: diagnose web-suites-2
+        run: |
+          set +e
+          FILES=$(node -e "Promise.all([import('./tests/web-suites.mjs'), import('./tests/shard.mjs')]).then(([w,s])=>{console.log(s.pickShard(w.webSuites(),{index:2,count:2}).join(' '))})")
+          echo "web suite files: $(echo $FILES | wc -w)"
+          node --experimental-strip-types --test --test-concurrency=2 $FILES > /tmp/out.txt 2>&1
+          echo "node --test exit: $?"
+          echo '--- failures ---'
+          grep -nE "^not ok|^# (tests|pass|fail)|✖|AssertionError|Error:|expected |actual " /tmp/out.txt | head -80
+          echo '--- tail ---'
+          tail -60 /tmp/out.txt
