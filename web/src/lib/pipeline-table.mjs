@@ -46,7 +46,8 @@ const TRAILING_NOTE = /^(.*?)\s+—\s+(.+)$/;
 /** The spaced ASCII `--` note separator that modes/es and modes/ko pipeline
  *  docs write on blocked and finished rows. An ordinary open row can carry
  *  ` -- ` inside a field (`Remote -- US only`), so it is only split there on
- *  blocked and finished rows. */
+ *  blocked and finished rows, and on a bare URL row that has no field to
+ *  protect. */
 const ASCII_TRAILING_NOTE = /^(.*?)\s+--\s+(.+)$/;
 
 /** Parse data/pipeline.md — `- [ ] URL | Company | Role [| Location [| Compensation]] [| label: …]*`.
@@ -65,9 +66,10 @@ const ASCII_TRAILING_NOTE = /^(.*?)\s+--\s+(.+)$/;
  *  when the URL itself is the last cell, and on a pending row only when it has
  *  columns beyond URL, company and role, so an em dash inside a three-column
  *  role title stays put — and `posted:` still parses (#9162). The ASCII `--`
- *  note form is split only on blocked and finished rows, so an open row keeps
- *  a field like `Remote -- US only`. The columns are counted from the URL
- *  cell, so a report prefix (`#143 |`) changes nothing.
+ *  note form is split on blocked and finished rows and on a bare URL row, so
+ *  an open row keeps a field like `Remote -- US only`; both separators split
+ *  at the earliest one. The columns are counted from the URL cell, so a report
+ *  prefix (`#143 |`) changes nothing.
  *  @param {string} md - content of data/pipeline.md.
  *  @returns {{url: string, company: string, role: string, location?: string, compensation?: string, done: boolean, postedAt?: string, rankStamp?: string, needsUser?: true, expired?: true, note?: string}[]}
  */
@@ -106,10 +108,14 @@ export function parseInbox(md) {
     // row ends on its URL cell and has no role title to protect.
     const bareUrl = last === urlIndex;
     const columnsPastUrl = all.length - 1 - urlIndex;
-    const allowAsciiNote = done || needsUser;
-    if (!note && !keepsDash && (bareUrl || allowAsciiNote || columnsPastUrl >= 3)) {
-      const split = all[last].match(TRAILING_NOTE)
-        ?? (allowAsciiNote ? all[last].match(ASCII_TRAILING_NOTE) : null);
+    // A bare URL row has no role or location cell to protect, so its ASCII
+    // note is read whether the row is open or checked — the target stays the
+    // same across Skip and Undo.
+    const allowAsciiNote = done || needsUser || bareUrl;
+    if (!note && !keepsDash && (allowAsciiNote || columnsPastUrl >= 3)) {
+      const em = all[last].match(TRAILING_NOTE);
+      const ascii = allowAsciiNote ? all[last].match(ASCII_TRAILING_NOTE) : null;
+      const split = em && ascii ? (ascii[1].length < em[1].length ? ascii : em) : (em ?? ascii);
       if (split) {
         all[last] = split[1].trim();
         note = split[2].trim();
