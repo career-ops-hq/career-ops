@@ -35,7 +35,9 @@
  *                          reopened since (the note tag or a `close-stale`
  *                          ledger line is present): the user's reopen wins;
  *   - `duplicate-num`      two rows share the tracker # (#1704), so the ledger
- *                          cannot say which one a transition belongs to.
+ *                          cannot say which one a transition belongs to;
+ *   - `extra-cell`         the row has a cell too many and the Status cell may be
+ *                          another one: remove the extra "|".
  *
  * Rows in any other state (Evaluated, Responded, Assessment, Interview, Offer,
  * Hired, Rejected, Discarded, SKIP) are never touched.
@@ -66,15 +68,15 @@
  * Paths follow CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / CAREER_OPS_TRACKER.
  */
 
-import { readFileSync, existsSync, statSync } from 'fs';
+import { existsSync, statSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
 import {
-  resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowSeparator, normalizeTextKey,
+  resolveColumns, parseTrackerRow, splitTrackerRow, trackerRowSeparator, normalizeTextKey,
 } from './tracker-parse.mjs';
 import {
-  loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, appendLedgerRows, cell,
+  loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, readUserText, appendLedgerRows, cell,
   companiesMatchIgnoringCorporateForm, stripStatusDecoration, statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
@@ -272,6 +274,7 @@ export function classifyRows(trackerMd, ctx) {
       : timeline.slice(lastAppliedIdx + 1).filter((o) => o.to !== 'Applied');
     if (later.length > 0) { skip('status-log'); continue; }
     if (hasOpenFollowup(row.num, followups, { today, cutoff })) { skip('open-follow-up'); continue; }
+    if (!splitTrackerRow(row.raw, colmap, ['status'], options)) { skip('extra-cell'); continue; }
 
     out.candidates.push(info);
   }
@@ -304,7 +307,7 @@ export function applyClosures(lines, colmap, candidates, { targetStatus, tag }) 
   for (const c of candidates) {
     const rawLine = lines[c.lineIdx];
     const separator = trackerRowSeparator(rawLine);
-    const parts = splitTrackerCells(rawLine);
+    const parts = splitTrackerRow(rawLine, colmap, ['status'], { allowTabs: true });
     while (parts.length <= Math.max(colmap.status, colmap.notes)) parts.push('');
     // A dated Status cell (`Applied 2026-08-03`, `Applied 2026-08-03 via
     // referral`) is often the only record of when the row was applied to, so
@@ -376,7 +379,7 @@ function ledgerSize(path) {
  */
 function readIfExists(path) {
   try {
-    return readFileSync(path, 'utf-8');
+    return readUserText(path);
   } catch (err) {
     if (err.code === 'ENOENT') return '';
     // Thrown, not fail(): the caller holds the tracker lock and must release it.
@@ -495,7 +498,7 @@ if (isMainModule(import.meta.url)) {
     }
     try {
       // Read inside the try so a read failure still releases the lock.
-      content = confirm ? tx.read() : readFileSync(trackerPath, 'utf-8');
+      content = confirm ? tx.read() : readUserText(trackerPath);
       // Signals are read INSIDE the lock window on --confirm, so a status-log
       // line a concurrent set-status appends cannot be missed.
       const ctx = loadContext({ dataRoot, trackerPath, today, days, states });

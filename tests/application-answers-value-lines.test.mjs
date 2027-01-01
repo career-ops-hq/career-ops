@@ -161,8 +161,8 @@ for (const [name, block] of [
       const old = `# Evaluation\n\n${inOldForm(made).replaceAll('   BLOCK', block)}\n## Notes\n\nKeep notes.\n`;
       assert.deepEqual(parseApplicationAnswersSection(old).files, answers.files);
       const save = () => upsertApplicationAnswersSection(old, withValue('Changed', 'new.pdf'));
-      // A line at the margin is unreadable, so a sealed section is refused as before.
-      if (sealed && block.endsWith('\n```')) return assert.throws(save, /unreadable/);
+      // A line at the margin is unreadable, so the save is refused, naming nothing of the next section.
+      if (block.endsWith('\n```')) return assert.throws(save, /unreadable (?!.*notes)/i);
       const updated = save();
       assert.ok(updated.endsWith('\n## Notes\n\nKeep notes.\n'), updated);
     });

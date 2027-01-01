@@ -26,7 +26,7 @@ type StatsMetrics = {
   qualityTiers: { label: string; count: number; pct: number }[];
   qualityBarPct: number;
   seniorityMix: { label: string; count: number; pct: number }[];
-  pay: { count: number; postedCount: number; estimatedCount: number; avgPayMax: number; medianPayMax: number; maxPayMax: number };
+  pay: { count: number; postedCount: number; avgPayMax: number; medianPayMax: number; maxPayMax: number };
   payHistogram: { label: string; count: number; pct: number }[];
 };
 
@@ -189,10 +189,10 @@ export async function StatsPanel({ metrics, insights }: { metrics: StatsMetrics;
             <PayStat label={t("Median")} value={money(metrics.pay.medianPayMax)} />
             <PayStat label={t("Peak")} value={money(metrics.pay.maxPayMax)} />
             <PayStat label={t("Data points")} value={metrics.pay.count} />
-            <PayStat label={t("Posted / est.")} value={`${metrics.pay.postedCount} / ${metrics.pay.estimatedCount}`} />
+            <PayStat label={t("Posted")} value={`${metrics.pay.postedCount}`} />
           </div>
           <div className="mt-6 border-t border-border pt-5"><p className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">{t("Salary band distribution")}</p><div className="mt-4 space-y-3">{metrics.payHistogram.map((row, index) => <BarRow key={row.label} t={t} label={row.label} count={row.count} pct={row.pct} widthPct={row.pct} tone={BAR_TONES[index]} />)}</div></div>
-        </> : <EmptyData label={t("No USD compensation data")} detail={t("Pay appears when tracker notes contain a USD-denominated posted or estimated range.")} />}
+        </> : <EmptyData label={t("No USD compensation data")} detail={t("Pay appears only when tracker notes carry a USD range marked as posted. Pay is never estimated.")} />}
       </Panel>
     </div>
   );

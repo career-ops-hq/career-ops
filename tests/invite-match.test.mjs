@@ -672,7 +672,8 @@ eq('rejection language wins when both invite and rejection phrasing appear (refe
   }
   const strong = analyzeInvite(cases[0][1], stripeRows, { clarificationDraft: false });
   eq('strong rejection with an exact company: selects the tracker row', selectApplyTarget(strong, null).target?.appNumber, 1);
-  const weak = analyzeInvite(cases[1][1], stripeRows, { clarificationDraft: false });
+  const weak = analyzeInvite('Thank you for applying to the Backend Engineer position at Stripe. Unfortunately, you were not successful.', stripeRows, { clarificationDraft: false });
+  eq('weak rejection with an exact company: classifies the email', [weak.classification, weak.phraseStrength], ['rejection', 'weak']);
   eq('weak rejection with an exact company: still refuses auto-apply', selectApplyTarget(weak, null).code, 2);
   const unnamed = analyzeInvite(`Thank you for your interest. ${rejection}`, stripeRows, { clarificationDraft: false });
   eq('rejection with no company: extracts no company', unnamed.signals.company, null);

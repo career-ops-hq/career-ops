@@ -370,6 +370,15 @@ test('a JD inside a Greenhouse iframe is read from Greenhouse', async () => {
   assert.equal(calls.length, 1);
 });
 
+test('a framed Greenhouse JD keeps the header its reader wrote, for the word floor', async () => {
+  const { readPostingPage } = await import('../browser-extract.mjs');
+  stubFetch({ 'boards-api.greenhouse.io/v1/boards/acme/jobs/123': () => new Response(JSON.stringify({ id: 123, title: 'Quant Engineer', content: `<p>${JD}</p>`, absolute_url: C, location: { name: 'New York' } }), { status: 200 }) });
+  const { session } = fakeBrowser({ gamma: () => ({ at: [[0, 'Apply below']], frames: ['https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123'] }) });
+  const { result } = await session.withPage(C, (page) => readPostingPage(page, C));
+  assert.equal(result.header, 'Location: New York');
+  assert.ok(result.text.startsWith(`${result.header}\n\n`));
+});
+
 test('a closed posting that frames another Greenhouse job is closed, not that job', async () => {
   const calls = stubFetch({ 'boards-api.greenhouse.io': () => new Response(JSON.stringify({ id: 123, title: 'Another job', content: `<p>${JD}</p>`, location: { name: 'New York' } }), { status: 200 }) });
   const { results } = await inBrowser([C], { gamma: () => ({ at: [[0, 'This job is no longer available']], frames: ['https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123'] }) });

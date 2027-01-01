@@ -215,7 +215,17 @@ function corporateFormStems(company) {
 // its host ("https://192.0.2.1/acme", "https://jobs.example:8443/acme"); an
 // email address ("no-reply@acme-partners.com"); or a bare hostname with its
 // port and path ("careers.acme.io", "jobs.example:8443/acme").
-const ADDRESS_OR_HOST_RE = /[a-z][a-z\d+.-]*:\/\/[^\s<>()"']*|[^\s<>()"',;]+@[^\s<>()"',;]+|(?:[\p{L}\p{M}\p{N}-]+\.)+\p{L}{2,}(?::\d+)?(?:[/?#][^\s<>()"']*)?/giu;
+//
+// The sender writes this text, so the search runs in linear time. A string of
+// thousands of characters without a space (a tracking code, encoded text, a
+// Chinese paragraph) must not be read again from each of its characters. So an
+// email address is tried only where its run of characters starts, and a host
+// only at its first label: when that start fails, every later one in the same
+// run fails too. A host can also follow the port of the host before it, with or
+// without a dot (":8443.acme.example"), so it may start there. A scheme name
+// can start anywhere, so its length has a limit. Of a longer one, only the last
+// 128 characters go with the URL, and what stands before them stays as words.
+const ADDRESS_OR_HOST_RE = /[a-z][a-z\d+.-]{0,127}:\/\/[^\s<>()"']*|(?<![^\s<>()"',;])[^\s<>()"',;]+@[^\s<>()"',;]+|(?:(?<![\p{L}\p{M}\p{N}-]\.?)|(?<=:\d+\.)|(?!\d)(?<=:\d+))(?:[\p{L}\p{M}\p{N}-]+\.)+\p{L}{2,}(?::\d+)?(?:[/?#][^\s<>()"']*)?/giu;
 
 // Whole-token match in the same key space as the stem, so "acme" is found in
 // "Thanks for applying to Acme!" but not inside "Acmecorp". A stem is shorter
@@ -225,9 +235,23 @@ const ADDRESS_OR_HOST_RE = /[a-z][a-z\d+.-]*:\/\/[^\s<>()"']*|[^\s<>()"',;]+@[^\
 // shares a tracked company's first word is not evidence for that company.
 // Domains are the sender-domain signal's job.
 function textHasTokenRun(text, stem) {
-  const words = text.replace(ADDRESS_OR_HOST_RE, ' ');
-  const tokens = normalizeTextKey(words, ' ').split(' ').filter(Boolean).join(' ');
-  return ` ${tokens} `.includes(` ${stem} `);
+  return wordsOutsideAddresses(text).includes(` ${stem} `);
+}
+
+// Every tracker row looks at the same few texts of one mail (sender, subject,
+// body, and subject with body), so each is prepared once and not once per row.
+const PREPARED_TEXTS_MAX = 4;
+const preparedTexts = new Map();
+
+function wordsOutsideAddresses(text) {
+  let words = preparedTexts.get(text);
+  if (words === undefined) {
+    const tokens = normalizeTextKey(text.replace(ADDRESS_OR_HOST_RE, ' '), ' ').split(' ').filter(Boolean).join(' ');
+    words = ` ${tokens} `;
+    if (preparedTexts.size >= PREPARED_TEXTS_MAX) preparedTexts.clear();
+    preparedTexts.set(text, words);
+  }
+  return words;
 }
 
 // Generic recruiting/HR vocabulary. These words are common enough in unrelated

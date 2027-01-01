@@ -37,6 +37,7 @@ import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolvePipelin
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { canonicalLockPath } from './lib/lock-path.mjs';
+import { findReportNames } from './lib/output-names.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
 import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
@@ -173,11 +174,13 @@ for (const line of existsSync(STATE_FILE) ? readFileSync(STATE_FILE, 'utf-8').sp
   const [, url, status, , , reportNum, score, error] = c;
   // "completed" and "skipped" (below --min-score) both produced a report. A
   // dealbreaker skip (batch-prompt.md Step 1.6) is finished without one: its
-  // SKIP tracker row is the record.
+  // SKIP tracker row is the record. So is a posting the runner found closed. A
+  // JD nobody could read ("no usable JD text") is not finished and stays Pending.
   if (status !== 'completed' && status !== 'skipped') continue;
   if (!url || !url.trim()) continue;
-  const dealbreaker = status === 'skipped' && (error || '').startsWith('dealbreaker:');
-  DONE.set(urlKey(url.trim()), { reportNum: (reportNum || '').trim(), score: (score || '').trim(), dealbreaker });
+  const finished = status === 'skipped' && /^(dealbreaker:|posting closed \()/.exec(error || '');
+  const skip = finished ? (finished[1] === 'dealbreaker:' ? 'dealbreaker' : 'posting closed') : null;
+  DONE.set(urlKey(url.trim()), { reportNum: (reportNum || '').trim(), score: (score || '').trim(), skip });
 }
 
 if (DONE.size === 0 && !REFILTER) {
@@ -193,10 +196,7 @@ function findReportFile(reportNum) {
   if (!reportNum || reportNum === '-') return null;
   const n = parseInt(reportNum, 10);
   if (Number.isNaN(n)) return null;
-  return reportFiles.find(f => {
-    const m = f.match(/^(\d+)-/);
-    return m && parseInt(m[1], 10) === n;
-  }) || null;
+  return findReportNames(n, reportFiles)[0] || null;
 }
 
 function readReportField(reportFile, field) {
@@ -326,9 +326,9 @@ function reconcile(lockedPath = null) {
       continue;
     }
 
-    if (done.dealbreaker) {
+    if (done.skip) {
       movedProcLines.push(formatPipelineRow(['SKIP', url, company, role, 'N/A', 'PDF ❌'], { checked: true }));
-      moved.push({ url, company, role, num: '-', score: 'SKIP, dealbreaker' });
+      moved.push({ url, company, role, num: '-', score: `SKIP, ${done.skip}` });
       procUrls.add(key);
       removeIdx.add(i);
       continue;

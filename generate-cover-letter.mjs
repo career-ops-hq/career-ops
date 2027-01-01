@@ -25,6 +25,7 @@ import {
   readSync,
   realpathSync,
 } from "fs";
+import { createHash } from "crypto";
 import { dirname, resolve, join, relative, isAbsolute, sep } from "path";
 import { fileURLToPath } from "url";
 import { parseArgs } from "util";
@@ -717,7 +718,8 @@ function localDate() {
  * Default output basename when neither --out nor payload.output_path is set.
  * With --report and a report file to read the company slug from, this is the
  * standard artifact name (lib/output-names.mjs, #6667). Otherwise it is the
- * legacy `{company}-{role}-cover.pdf`, so a run without a report is unchanged.
+ * legacy `{company}-{role}-cover.pdf`, where a role over 30 characters is cut
+ * and carries a short hash of the whole role.
  */
 export function defaultCoverName(payload, report) {
   if (report) {
@@ -736,8 +738,15 @@ export function defaultCoverName(payload, report) {
   // A name that folds to nothing (a CJK company) falls back, so two such
   // letters no longer share the path `--{role}-cover.pdf` (#9546).
   const company = kebab(typeof payload.letter?.company === "string" ? payload.letter.company : "") || "company";
-  const role = kebab(typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "").slice(0, 30).replace(/-+$/, "") || "role";
-  return `${company}-${role}-cover.pdf`;
+  const role = kebab(typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "") || "role";
+  if (role.length <= 30) return `${company}-${role}-cover.pdf`;
+  // Two long titles can share their first 30 characters, and the second letter
+  // then replaced the first. The hash keeps them apart, and the same title
+  // still gives the same name. The cut stays: web/src/lib/apply/cover.ts finds
+  // a long role by those 30 characters, and it would take a whole title in the
+  // name for the letter of any role whose words the title contains.
+  const digest = createHash("sha256").update(role).digest("hex").slice(0, 8);
+  return `${company}-${role.slice(0, 30).replace(/-+$/, "")}-${digest}-cover.pdf`;
 }
 
 const USAGE = `

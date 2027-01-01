@@ -84,14 +84,19 @@ test('--apply resolves set-status.mjs from the code root, not the data root', ()
   }
 });
 
-for (const change of ['replaced', 'removed', 'unrelated']) {
+for (const change of ['replaced', 'removed', 'moved to Offer', 'unrelated']) {
   test(`--apply handles a tracker row ${change} after matching`, () => {
     const { dataRoot, tracker } = seedDataRoot();
     try {
       const original = readFileSync(tracker, 'utf8');
       const other = '| 2 | 2026-01-02 | Litware | Designer | 4.0/5 | Applied | ❌ | [1](../reports/001-litware.md) | seeded |\n';
-      const changed = change === 'replaced'
-        ? original.replace('Fabrikam | Engineer', 'Litware | Designer')
+      const edits = {
+        replaced: ['Fabrikam | Engineer', 'Litware | Designer'],
+        'moved to Offer': ['| Applied |', '| Offer |'],
+      };
+      const codes = { replaced: 'row-changed', removed: 'not-found', 'moved to Offer': 'status-changed' };
+      const changed = edits[change]
+        ? original.replace(...edits[change])
         : (change === 'removed' ? original.slice(0, original.indexOf('| 1 |')) : original) + other;
       const staged = join(dataRoot, 'updated-applications.md');
       const preload = join(dataRoot, 'publish-tracker-update.mjs');
@@ -117,8 +122,8 @@ syncBuiltinESMExports();
         assert.equal(JSON.parse(result.stdout).applied.newStatus, 'Rejected');
       } else {
         assert.equal(result.status, 1, describeSpawn(result));
-        assert.equal(actual, changed, 'a different application was updated');
-        assert.equal(JSON.parse(result.stdout).applied.code, change === 'replaced' ? 'row-changed' : 'not-found');
+        assert.equal(actual, changed, 'the changed row was overwritten');
+        assert.equal(JSON.parse(result.stdout).applied.code, codes[change]);
       }
     } finally {
       rmSync(dataRoot, { recursive: true, force: true });

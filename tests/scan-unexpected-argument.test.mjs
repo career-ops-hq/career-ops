@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from '../scan.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const OVERRIDES = ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_PIPELINE', 'CAREER_OPS_SCAN_HISTORY', 'CAREER_OPS_PORTALS', 'CAREER_OPS_PROFILE', 'CAREER_OPS_FOLLOWUPS', 'CAREER_OPS_REPORTS', 'CAREER_OPS_CV', 'CAREER_OPS_JDS', 'CAREER_OPS_ADDITIONS'];
@@ -24,6 +25,8 @@ function scan(...args) {
   }
 }
 
+const parse = (...args) => parseArgs(['node', 'scan.mjs', ...args]);
+
 test('a bare company name exits 1 and names --company', () => {
   const r = scan('Acme', '--dry-run');
   assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
@@ -34,15 +37,16 @@ test('a bare company name exits 1 and names --company', () => {
 });
 
 test('--company still accepts the name that follows it', () => {
-  const r = scan('--company', 'Acme', '--dry-run');
-  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
-  assert.match(`${r.stdout}\n${r.stderr}`, /portals\.yml not found/);
-  assert.doesNotMatch(r.stderr, /unexpected argument/);
+  const { error, filterCompanyRaw, dryRun } = parse('--company', 'Acme', '--dry-run');
+  assert.deepEqual({ error, filterCompanyRaw, dryRun }, { error: undefined, filterCompanyRaw: 'Acme', dryRun: true });
 });
 
 test('--since still accepts the number that follows it', () => {
-  const r = scan('--since', '7', '--dry-run');
-  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
-  assert.match(`${r.stdout}\n${r.stderr}`, /portals\.yml not found/);
-  assert.doesNotMatch(r.stderr, /unexpected argument/);
+  const { error, effectiveAfter } = parse('--since', '7', '--dry-run');
+  assert.equal(error, undefined);
+  assert.match(effectiveAfter, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('a second word after a value is still refused', () => {
+  assert.match(parse('--company', 'Acme', 'Labs').error, /unexpected argument "Labs"/);
 });
