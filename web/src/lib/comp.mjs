@@ -221,7 +221,7 @@ export function formatPayRange(range) {
   return lo === hi ? lo : `${lo}-${hi}`;
 }
 
-// ── Profile target / floor ─────────────────────────────────────────
+// ── Profile target / floor ──────────────────────────────────────────────────
 //
 // The amount clean-up below is a copy of the one in lib/comp-fields.mjs: this
 // module reaches the browser, and that one reads files. comp.test.mjs holds the
@@ -632,8 +632,8 @@ export function locationLabel(loc) {
 
 function groupKey(row, groupBy) {
   if (groupBy === "company") return row.company || "";
-  if (groupBy === "location") return locationLabel(row.location) || "";
-  return roleFamily(row.role, row.location) || (row.role ? String(row.role).toLowerCase() : "");
+  if (groupBy === "location") return locationLabel(row.rawLocation ?? row.location) || "";
+  return roleFamily(row.role, row.rawLocation ?? row.location) || (row.role ? String(row.role).toLowerCase() : "");
 }
 
 /**
@@ -676,6 +676,7 @@ export function salaryView(rows, profile, f = {}) {
       company: r.company || "",
       role: r.role || "",
       location: locationLabel(r.location),
+      rawLocation: r.location || "",
       status,
       score: scoreOf(r),
       range,
