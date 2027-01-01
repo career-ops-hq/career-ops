@@ -57,22 +57,25 @@ function clean(s) {
 // search id in its path; falls back to the well-known DB id.
 /** @param {import('./_types.js').PortalEntry} entry */
 export function resolveConfig(entry) {
-  const raw = entry.api || entry.careers_url || '';
-  let u;
-  try {
-    u = new URL(raw);
-  } catch {
-    return null;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let u;
+    try {
+      u = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') continue;
+    const host = u.host.toLowerCase();
+    if (host !== 'db.jobs' && !host.endsWith('.db.jobs')) continue;
+    const idM = u.pathname.match(/\/service\/search\/de-de\/(\d+)/) || u.pathname.match(/\/(\d{6,})(?:[/?]|$)/);
+    const searchId = idM ? idM[1] : '5441588';
+    return {
+      origin: u.origin,
+      searchBase: `${u.origin}/service/search/de-de/${searchId}`,
+    };
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-  const host = u.host.toLowerCase();
-  if (host !== 'db.jobs' && !host.endsWith('.db.jobs')) return null;
-  const idM = u.pathname.match(/\/service\/search\/de-de\/(\d+)/) || u.pathname.match(/\/(\d{6,})(?:[/?]|$)/);
-  const searchId = idM ? idM[1] : '5441588';
-  return {
-    origin: u.origin,
-    searchBase: `${u.origin}/service/search/de-de/${searchId}`,
-  };
+  return null;
 }
 
 /**
@@ -203,9 +206,12 @@ export default {
   id: 'deutschebahn',
 
   detect(entry) {
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
-    return resolveConfig({ api: url }) ? { url } : null;
+    for (const raw of [entry?.api, entry?.careers_url]) {
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      const url = raw.trim();
+      if (resolveConfig({ api: url })) return { url };
+    }
+    return null;
   },
 
   async fetch(entry, ctx) {
