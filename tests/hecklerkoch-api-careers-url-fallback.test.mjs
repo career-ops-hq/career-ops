@@ -13,7 +13,7 @@ test('resolveListUrl falls back to a valid heckler-koch careers_url when api is 
 });
 
 test('a valid api still wins, and api-only entries still resolve', () => {
-  assert.equal(resolveListUrl({ api: 'https://www.heckler-koch.com/de/Karriere/Stellenangebote', careers_url: 'https://example.com/' }), LIST);
+  assert.equal(resolveListUrl({ api: 'https://www.heckler-koch.com/en/Stellenangebote', careers_url: LIST }), 'https://www.heckler-koch.com/en/Stellenangebote');
   assert.equal(resolveListUrl({ api: 'https://heckler-koch.com/de/Karriere/Stellenangebote' }), LIST);
 });
 
