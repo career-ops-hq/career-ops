@@ -54,3 +54,29 @@ test('a choice in a later schedule does not erase the work schedule (#10706)', (
   assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['rotating', '06:00', '14:00']);
   assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'hit');
 });
+
+
+test('weekday-labeled ranges stay one schedule and read as rotating (#10706)', () => {
+  for (const text of [
+    'Work hours: Monday 6am-2pm, Tuesday 10pm-6am',
+    'Shifts: Mon-Thu 6am-2pm, Fri 10pm-6am',
+    'Work hours: Mon-Fri 6am-2pm, Sat-Sun 10pm-6am',
+    'Shifts: Tues 6am-2pm, Wed 2pm-10pm',
+  ]) {
+    const r = parseShiftFields(text);
+    assert.equal(r.shift_class, 'rotating', text);
+    assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'hit', text);
+  }
+});
+
+test('weekday labels do not carry ranges past a sentence break or another label (#10706)', () => {
+  for (const text of [
+    'Work hours: Monday 6am-2pm. Training schedule: Tuesday 10pm-6am',
+    'Shifts: 6am-2pm\n10pm-6am shifts',
+    'Shifts: Monday 6am-2pm\nShifts: Tuesday 10pm-6am',
+  ]) {
+    const r = parseShiftFields(text);
+    assert.equal(r.shift_class, 'day', text);
+    assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'clear', text);
+  }
+});
