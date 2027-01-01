@@ -67,6 +67,30 @@ export function resolveListUrl(raw) {
 }
 
 /**
+ * Pick the first usable search URL from the entry's `api` and `careers_url`,
+ * validating each candidate on its own so an unusable `api` value (malformed,
+ * or belonging to another provider on the same entry) does not hide a valid
+ * Computrabajo careers_url. When no candidate is usable the first candidate's
+ * error is thrown; an entry with no candidate at all returns null.
+ * @param {any} entry
+ * @returns {URL | null}
+ */
+export function resolveEntryListUrl(entry) {
+  let firstError = null;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw === 'string' && !raw.trim()) continue;
+    try {
+      return resolveListUrl(raw);
+    } catch (err) {
+      if (!firstError) firstError = err;
+    }
+  }
+  if (firstError) throw firstError;
+  return null;
+}
+
+/**
  * Parse the posting cards out of one search page.
  * @param {string} html
  * @param {string} origin - e.g. https://co.computrabajo.com
@@ -115,20 +139,18 @@ export default {
   id: 'computrabajo',
 
   detect(entry) {
-    const raw = entry?.api || entry?.careers_url;
-    if (typeof raw !== 'string' || !raw) return null;
     try {
-      return { url: resolveListUrl(raw).href };
+      const url = resolveEntryListUrl(entry);
+      return url ? { url: url.href } : null;
     } catch {
       return null;
     }
   },
 
   async fetch(entry, ctx) {
-    const raw = entry.api || entry.careers_url;
-    if (!raw) throw new Error(`computrabajo: no URL provided for ${entry.name}`);
     // Host allowlist before any request (SSRF guard).
-    const listUrl = resolveListUrl(raw);
+    const listUrl = resolveEntryListUrl(entry);
+    if (!listUrl) throw new Error(`computrabajo: no URL provided for ${entry.name}`);
 
     // verify-portals' health probe sets ctx.maxPages: one page, no retries,
     // and a fetch rejection propagates unwrapped.
