@@ -566,8 +566,8 @@ export function healthLine(health, now) {
     const stale = scanIsStale(scan.timestamp, now);
     const what = scan.companies === null
       ? ""
-      // A keyword scanner such as scan-seek.mjs checks no company: it runs searches.
-      : `: ${scan.companies === 0 && scan.boards > 0 ? `${plural(scan.boards, "search", "searches")} run` : `${plural(scan.companies, "company", "companies")} checked`}, ${plural(scan.newAdded, "new role", "new roles")}`;
+      // The ledger counts both board targets and keyword searches in boards.
+      : `: ${scan.companies === 0 && scan.boards > 0 ? `${plural(scan.boards, "board or search", "boards or searches")} checked` : `${plural(scan.companies, "company", "companies")} checked`}, ${plural(scan.newAdded, "new role", "new roles")}`;
     const errors = scan.errors === null
       ? ", error count unavailable"
       : scan.errors > 0 ? `, ${plural(scan.errors, "error", "errors")}` : "";
