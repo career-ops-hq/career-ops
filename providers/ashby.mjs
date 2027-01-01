@@ -218,16 +218,25 @@ function assertAshbyUrl(url, hosts = ALLOWED_ASHBY_HOSTS) {
   return url;
 }
 
+/** @param {string} url */
+function isAshbyApiUrl(url) {
+  try {
+    assertAshbyUrl(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** @param {import('./_types.js').PortalEntry} entry */
 function resolveApiUrl(entry) {
   // Explicit api: wins — lets an entry keep a human-facing corporate
   // careers_url (e.g. https://openai.com/careers) while still pinning the
-  // Ashby posting-api board (mirrors greenhouse's api: precedence).
+  // Ashby posting-api board (mirrors greenhouse's api: precedence). An
+  // unusable api value (malformed, or not an api.ashbyhq.com URL) is skipped
+  // instead of hiding the board a valid jobs.ashbyhq.com careers_url names.
   const api = typeof entry?.api === 'string' ? entry.api.trim() : '';
-  if (api) {
-    assertAshbyUrl(api);
-    return api;
-  }
+  if (api && isAshbyApiUrl(api)) return api;
   const slug = boardSlugFromCareersUrl(entry?.careers_url || '');
   if (!slug) return null;
   return `https://api.ashbyhq.com/posting-api/job-board/${slug}?includeCompensation=true`;
