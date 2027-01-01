@@ -59,3 +59,31 @@ test("salaryView groups one role posted in two cities under one family", () => {
   const v = salaryView(rows, profile);
   assert.deepEqual(v.groups.map((g) => [g.key, g.n]), [["software engineer", 2]]);
 });
+
+test("roleFamily keeps specialties before ambiguous region codes", () => {
+  assert.equal(roleFamily("Analyst, Healthcare, PE"), "analyst healthcare");
+  assert.equal(roleFamily("Analyst, Software, PE"), "analyst software");
+  assert.equal(roleFamily("Technician, Lab, QC"), "technician lab");
+  assert.equal(roleFamily("Nurse, Charge, OR"), "nurse charge");
+});
+
+test("roleFamily still drops an ambiguous-code City, ST pair when the location confirms it", () => {
+  assert.equal(roleFamily("Software Engineer - Portland, OR", "Portland, OR"), "software engineer");
+  assert.equal(roleFamily("Software Engineer - Austin, TX", "Austin, TX"), "software engineer");
+  assert.equal(roleFamily("Analyst - Charlottetown, PE", "Charlottetown, PE"), "analyst");
+  assert.equal(roleFamily("Analyst, Healthcare, PE", "New York, NY"), "analyst healthcare");
+});
+
+test("salaryView keeps Healthcare and Software specialties with PE apart", () => {
+  const profile = profileComp({ target_range: "$150K-200K", currency: "USD", minimum: "$140K" });
+  const base = { score: "4.0/5", comp_min: 150000, comp_max: 180000, comp_currency: "USD", comp_period: "year", comp_source: "jd_stated" };
+  const rows = [
+    { ...base, id: 1, company: "Acme", role: "Analyst, Healthcare, PE", location: "Remote" },
+    { ...base, id: 2, company: "Acme", role: "Analyst, Software, PE", location: "Remote" },
+  ];
+  const v = salaryView(rows, profile);
+  assert.deepEqual(
+    v.groups.map((g) => [g.key, g.n]).sort(),
+    [["analyst healthcare", 1], ["analyst software", 1]],
+  );
+});
