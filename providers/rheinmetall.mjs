@@ -38,25 +38,27 @@ function clean(s) {
 /** Resolve the list URL (entry.api / careers_url) or the /en default. */
 export function resolveListUrl(entry) {
   if (!entry || typeof entry !== 'object') return null;
-  const rawApi = typeof entry.api === 'string' ? entry.api.trim() : '';
-  const rawCareers = typeof entry.careers_url === 'string' ? entry.careers_url.trim() : '';
-  const raw = rawApi || rawCareers;
-  if (!raw) return null;
-  try {
-    const u = new URL(raw);
-    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) return null;
-    const host = u.hostname.replace(/\.+$/, '').toLowerCase();
-    if (host !== 'rheinmetall.com' && !host.endsWith('.rheinmetall.com')) return null;
-    // The apex 301s to www and http 301s to https (same registrable domain). Pin
-    // both here so the transport's redirect:'error' never refuses a URL detect() accepts.
-    u.hostname = host === 'rheinmetall.com' ? 'www.rheinmetall.com' : host;
-    u.protocol = 'https:';
-    if (/\/career\/vacancies\/?$/.test(u.pathname)) return `${u.origin}${u.pathname.replace(/\/$/, '')}`;
-    // Any other rheinmetall.com URL (e.g. the branded career hub) → EN default.
-    return `${u.origin}/en/career/vacancies`;
-  } catch {
-    return null;
+  // Validate each candidate field in turn (`api`, then `careers_url`): a
+  // malformed or foreign `api` must not hide a usable careers_url.
+  for (const candidate of [entry.api, entry.careers_url]) {
+    if (typeof candidate !== 'string' || !candidate.trim()) continue;
+    try {
+      const u = new URL(candidate.trim());
+      if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) continue;
+      const host = u.hostname.replace(/\.+$/, '').toLowerCase();
+      if (host !== 'rheinmetall.com' && !host.endsWith('.rheinmetall.com')) continue;
+      // The apex 301s to www and http 301s to https (same registrable domain). Pin
+      // both here so the transport's redirect:'error' never refuses a URL detect() accepts.
+      u.hostname = host === 'rheinmetall.com' ? 'www.rheinmetall.com' : host;
+      u.protocol = 'https:';
+      if (/\/career\/vacancies\/?$/.test(u.pathname)) return `${u.origin}${u.pathname.replace(/\/$/, '')}`;
+      // Any other rheinmetall.com URL (e.g. the branded career hub) → EN default.
+      return `${u.origin}/en/career/vacancies`;
+    } catch {
+      continue;
+    }
   }
+  return null;
 }
 
 /**
