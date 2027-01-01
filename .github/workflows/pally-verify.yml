@@ -1,0 +1,24 @@
+name: pally-verify
+on: workflow_dispatch
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Baseline test fails on main's provider
+        run: |
+          git fetch --depth 1 origin 19101f8d66965221f73f8ba3e642508778564986
+          git checkout FETCH_HEAD -- providers/rexx.mjs
+          if node --test tests/rexx-api-fallback.test.mjs; then
+            echo "baseline unexpectedly passed"
+            exit 1
+          fi
+          echo "baseline failed as expected"
+      - name: Patched test passes
+        run: |
+          git checkout HEAD -- providers/rexx.mjs
+          node --check providers/rexx.mjs
+          node --test tests/rexx-api-fallback.test.mjs
