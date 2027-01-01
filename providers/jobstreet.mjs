@@ -20,6 +20,7 @@
 
 import { fetchJsonWithRetry, sleep } from "./_http.mjs";
 import { safeEncodeURIComponent } from "./_safe-url.mjs";
+import { normalizeWorkplaceType, workplaceField } from "./_workplace-type.mjs";
 
 // Jobstreet / SEEK provider — hits the public SEEK v5 JobSearch REST API.
 //
@@ -215,6 +216,24 @@ function normalizeJobId(value) {
   return "";
 }
 
+/**
+ * Work model from the SEEK v5 `workArrangements` block, e.g.
+ *   workArrangements: { data: [{ id: "1", label: { text: "On-site" } }] }
+ * A single recognized arrangement ("Remote", "Hybrid", "On-site") becomes
+ * the Job's workplaceType; conflicting or unrecognized values stay unset.
+ * @param {any} item
+ * @returns {'remote' | 'hybrid' | 'onsite' | undefined}
+ */
+function workplaceTypeOf(item) {
+  const rows = Array.isArray(item?.workArrangements?.data) ? item.workArrangements.data : [];
+  const kinds = new Set();
+  for (const row of rows) {
+    const wt = normalizeWorkplaceType(row?.label?.text);
+    if (wt) kinds.add(wt);
+  }
+  return kinds.size === 1 ? [...kinds][0] : undefined;
+}
+
 export function parseJobstreetItem(
   item,
   origin,
@@ -273,6 +292,7 @@ export function parseJobstreetItem(
     url,
     company,
     location,
+    ...workplaceField(workplaceTypeOf(item)),
     ...(postedAt != null ? { postedAt } : {}),
   };
 }
