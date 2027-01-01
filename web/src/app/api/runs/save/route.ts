@@ -17,7 +17,7 @@ type Body = {
   page?: string;
   input?: string;
   status?: "done" | "gated";
-  gate?: { reason: string; message: string; confirmationRequired: boolean };
+  gate?: { reason: string; message: string; confirmationRequired: boolean; trackerRow?: boolean };
   result?: { score: number | null; summary: string };
   steps?: { kind: string; label: string }[];
   output?: string;
@@ -39,7 +39,9 @@ export async function POST(req: Request) {
   const gate = b.status === "gated" ? b.gate : undefined;
   if (b.status === "gated" && (!gate || !EVALUATION_GATE_REASONS.some(reason => reason === gate.reason)
     || typeof gate.message !== "string" || !gate.message.trim() || gate.message.trim().length > 1200
-    || typeof gate.confirmationRequired !== "boolean" || b.result?.score != null)) {
+    || typeof gate.confirmationRequired !== "boolean"
+    || (gate.trackerRow !== undefined && typeof gate.trackerRow !== "boolean")
+    || b.result?.score != null)) {
     return NextResponse.json({ error: "invalid evaluation stop" }, { status: 400 });
   }
 
@@ -65,6 +67,7 @@ ${gate ? `
 ## Evaluation stop
 - reason: ${gate.reason}
 - confirmation required: ${gate.confirmationRequired ? "yes" : "no"}
+- tracker row: ${gate.trackerRow ? "SKIP row saved" : "none"}
 
 ${gate.message.trim()}
 ` : ""}

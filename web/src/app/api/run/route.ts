@@ -18,7 +18,7 @@ import { materializeTailoredCv, withSharedPdfPath } from "@/lib/cv-from-json.mjs
 import { saveBuiltCv } from "@/lib/pdf-run-save.mjs";
 import { createCvEnvelopeFilter } from "@/lib/cv-envelope.mjs";
 import { createReportEnvelopeFilter } from "@/lib/report-envelope.mjs";
-import { persistEvaluation, evaluateRunOutcome, evaluationOutcomeEvent } from "@/lib/report-persist.mjs";
+import { persistEvaluation, persistDealbreakerSkip, evaluateRunOutcome, evaluationOutcomeEvent } from "@/lib/report-persist.mjs";
 import { buildPrompt, isShellSafeCompanyName } from "@/lib/run-prompts.mjs";
 import { isTruncatedJd, prefetchJd } from "@/lib/jd-prefetch.mjs";
 import { isLocalInput, isWorkerReadLocalCapture, readLocalJd } from "@/lib/jd-local.mjs";
@@ -46,9 +46,14 @@ export const maxDuration = 800; // a real oferta evaluation / pdf-mode CV tailor
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ kind?: string; input?: string; cliId?: string; brief?: unknown; evaluationSections?: unknown; ats?: unknown }>(req, { maxBytes: MAX_BODY_BYTES });
+  const body = await readJsonObject<{ kind?: string; input?: string; cliId?: string; brief?: unknown; evaluationSections?: unknown; ats?: unknown; evaluateAnyway?: unknown }>(req, { maxBytes: MAX_BODY_BYTES });
   if (!body) return new Response(JSON.stringify({ error: "bad json" }), { status: 400 });
+  if (body.evaluateAnyway !== undefined && typeof body.evaluateAnyway !== "boolean") {
+    return Response.json({ error: "evaluateAnyway must be a boolean" }, { status: 400 });
+  }
   const { kind = "evaluate", input, cliId: requestedCliId, brief } = body;
+  // The candidate's explicit answer to a dealbreaker stop, scoped to this run's posting.
+  const evaluateAnyway = kind === "evaluate" && body.evaluateAnyway === true;
   const evaluation = kind === "evaluate" ? parseEvaluationOptions(body.evaluationSections) : undefined;
   if (evaluation && !evaluation.ok) return Response.json({ error: evaluation.error }, { status: 400 });
   if (!input || !requestedCliId) {
@@ -285,6 +290,7 @@ export async function POST(req: Request) {
       coverBrief: coverRequest?.ok ? coverRequest.brief : undefined,
       profile: profileRef(careerOpsRoot()),
       evaluationInstructions: instructionFile?.reference,
+      evaluateAnyway,
       prefetchedJd,
       closedEvidence,
       localJd: localJd?.ok ? { reference: localJd.reference, text: localJd.text } : null,
@@ -770,6 +776,39 @@ export async function POST(req: Request) {
           });
           if (!outcome.ok) {
             const event = evaluationOutcomeEvent(outcome, { tokens: lastTokens, costUsd: lastCostUsd });
+            // A dealbreaker stop writes the same SKIP row as the headless run.
+            // Keep the stop even if the row cannot be written, and say so.
+            if (event?.type === "gated" && outcome.reason === "dealbreaker") {
+              evaluatePersistPromise = (async () => {
+                send({ type: "status", label: "Saving SKIP row…" });
+                let saved = false;
+                try {
+                  const result = await persistDealbreakerSkip({
+                    spawnFn: spawn,
+                    execPath: process.execPath,
+                    root: careerOpsRoot(),
+                    coreRoot: resolveCodeRoot(process.cwd(), process.env),
+                    url: input,
+                    today,
+                    company: outcome.company ?? "",
+                    role: outcome.role ?? "",
+                    rule: outcome.rule ?? "",
+                    jdLine: outcome.jdLine ?? "",
+                  });
+                  if (result.ok) {
+                    saved = true;
+                    sendWarnings(result.warnings);
+                  } else {
+                    send({ type: "text", text: `⚠️ ${result.error}\n` });
+                  }
+                } catch (e) {
+                  send({ type: "text", text: `⚠️ The SKIP row could not be saved: ${e instanceof Error ? e.message : String(e)}\n` });
+                }
+                send(saved ? { ...event, trackerRow: true } : event);
+                close();
+              })();
+              return;
+            }
             if (event) send(event);
           } else if (envelope?.ok !== true) {
             send({ type: "error", msg: "Internal error: the evaluate run passed its gate with no report to save — please report this." });

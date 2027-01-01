@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import { noMarkdownImages } from "@/lib/markdown-options.mjs";
 import { ArrowLeft, Loader2, Wrench, CircleDot, Check, X, CirclePause } from "lucide-react";
 import { evaluationGateForJob, isLegacyMissingReportMessage, jobOutputForDisplay } from "@/lib/job-gate.mjs";
-import { notFound, useSearchParams } from "next/navigation";
+import { notFound, useRouter, useSearchParams } from "next/navigation";
 import { useJobs } from "@/components/jobs/job-store";
 import { missingWorker } from "@/lib/job-route.mjs";
 import JobLoading from "./loading";
@@ -20,7 +20,8 @@ import { useT } from "@/components/i18n-provider";
 
 export default function JobPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const { jobs, ready } = useJobs();
+  const { jobs, ready, startJob } = useJobs();
+  const router = useRouter();
   const t = useT();
   const job = jobs.find((j) => j.id === id);
   const query = pipelineQuery(useSearchParams().toString());
@@ -72,9 +73,34 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
           <p className="mt-2 text-sm text-muted">
             {gate.legacy ? t("The saved output records an evaluation stop. The earlier run's process exit could not be verified; its technical details are kept below.") : t("No score or evaluation report was created. Your conditions were kept.")}
           </p>
-          <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("co-assistant"))} className="mt-3 rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover">
-            {t("Open assistant to review")}
-          </button>
+          {gate.trackerRow && (
+            <p className="mt-2 text-sm text-muted">{t("A SKIP row is in your tracker. Evaluating it anyway updates that row.")}</p>
+          )}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("co-assistant"))} className="rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover">
+              {t("Open assistant to review")}
+            </button>
+            {gate.reason === "dealbreaker" && job.kind === "evaluate" && job.input && (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextId = startJob({
+                    title: job.title,
+                    subtitle: job.subtitle,
+                    kind: "evaluate",
+                    input: job.input!,
+                    page: `/jobs/${job.id}`,
+                    evaluationSections: job.evaluationSections,
+                    evaluateAnyway: true,
+                  });
+                  if (nextId) router.push(`/jobs/${nextId}`);
+                }}
+                className="rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover"
+              >
+                {t("Evaluate anyway")}
+              </button>
+            )}
+          </div>
           {gate.legacy && (
             <details className="mt-3 text-sm text-muted">
               <summary className="cursor-pointer font-medium">{t("Earlier run details")}</summary>

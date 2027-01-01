@@ -1,6 +1,6 @@
 /**
  * @typedef {{ type: "text", text: string } | { type: "tool", name: string } | { type: "status", label: string }} JobProgress
- * @typedef {{ status: "done", tokens?: number, costUsd?: number, reportN?: number, verdict?: string } | { status: "gated", reason: (typeof EVALUATION_GATE_REASONS)[number], message: string, confirmationRequired: boolean, tokens?: number, costUsd?: number } | { status: "error", message: string }} JobCompletion
+ * @typedef {{ status: "done", tokens?: number, costUsd?: number, reportN?: number, verdict?: string } | { status: "gated", reason: (typeof EVALUATION_GATE_REASONS)[number], message: string, confirmationRequired: boolean, trackerRow?: boolean, tokens?: number, costUsd?: number } | { status: "error", message: string }} JobCompletion
  */
 
 /**
@@ -52,6 +52,7 @@ async function readCompletion(stream, onProgress) {
         reason: event.reason,
         message: event.message,
         confirmationRequired: event.confirmationRequired,
+        ...(event.trackerRow === true ? { trackerRow: true } : {}),
         ...(Number.isFinite(event.tokens) && event.tokens >= 0 ? { tokens: event.tokens } : {}),
         ...(Number.isFinite(event.costUsd) && event.costUsd >= 0 ? { costUsd: event.costUsd } : {}),
       };

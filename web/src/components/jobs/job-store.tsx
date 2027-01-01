@@ -13,7 +13,7 @@ import type { EVALUATION_GATE_REASONS } from "@/lib/evaluation-gate.mjs";
 import { createRunSlots, DEFAULT_MAX_PARALLEL_RUNS, MAX_PARALLEL_RUNS_KEY, parseMaxParallelRuns } from "@/lib/run-slots.mjs";
 
 export type JobStep = { kind: "tool" | "status"; label: string; ts: number };
-export type JobGate = { reason: (typeof EVALUATION_GATE_REASONS)[number]; message: string; confirmationRequired: boolean };
+export type JobGate = { reason: (typeof EVALUATION_GATE_REASONS)[number]; message: string; confirmationRequired: boolean; trackerRow?: boolean };
 export type JobResult = { score: number | null; summary: string; tone: "good" | "warn" | "bad" | "muted" };
 
 export type Job = {
@@ -24,6 +24,7 @@ export type Job = {
   input?: string; // the URL/posting it processed (links inbox rows to their worker)
   kind?: string;
   evaluationSections?: string[];
+  evaluateAnyway?: boolean;
   // A cover run's answers to modes/cover.md Step 6, kept so a failed run still
   // shows them on its run page and refills the form (#7441). Read through
   // storedCoverBrief(): a job restored from localStorage may predate this.
@@ -40,7 +41,7 @@ export type Job = {
   endedAt?: number;
 };
 
-type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; brief?: Record<string, string>; evaluationSections?: string[] };
+type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; brief?: Record<string, string>; evaluationSections?: string[]; evaluateAnyway?: boolean };
 
 type Ctx = {
   jobs: Job[];
@@ -156,6 +157,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
         input: opts.input,
         kind: opts.kind,
         evaluationSections: opts.evaluationSections ? [...opts.evaluationSections] : undefined,
+        ...(opts.evaluateAnyway ? { evaluateAnyway: true } : {}),
         brief: opts.brief ? { ...opts.brief } : undefined,
         batchId: opts.batchId,
         status: "running",
@@ -251,7 +253,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
               })));
               // Tell server-snapshot surfaces (Today, pipeline) to refetch — the
               // worker just wrote a real tracker row / report they don't yet see.
-              if (status === "done" && typeof window !== "undefined" && (opts.kind === "evaluate" || opts.kind === "pdf")) {
+              if ((status === "done" || (status === "gated" && gate?.trackerRow === true)) && typeof window !== "undefined" && (opts.kind === "evaluate" || opts.kind === "pdf")) {
                 window.dispatchEvent(new CustomEvent("co-job-done", { detail: { kind: opts.kind, input: opts.input } }));
               }
             }
@@ -261,7 +263,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
             const res = await fetch("/api/run", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ kind: opts.kind, input: opts.input, cliId, brief: opts.brief, evaluationSections: opts.evaluationSections }),
+              body: JSON.stringify({ kind: opts.kind, input: opts.input, cliId, brief: opts.brief, evaluationSections: opts.evaluationSections, ...(opts.evaluateAnyway ? { evaluateAnyway: true } : {}) }),
             });
             if (!res.ok || !res.body) {
               const e = await res.json().catch(() => ({}));
@@ -294,6 +296,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
                 reason: completion.reason,
                 message: completion.message,
                 confirmationRequired: completion.confirmationRequired,
+                ...(completion.trackerRow === true ? { trackerRow: true } : {}),
               });
               return;
             }
