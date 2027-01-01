@@ -32,8 +32,24 @@ export function sanitizeAtsText(text) {
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/\u00A0/g, ' ')
-    .replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '')
+    // Only remove a joiner inside an emoji sequence; scripts such as Malayalam
+    // use U+200D to form letters (\u0D28\u0D4D\u200D).
+    // Extended_Pictographic also covers ordinary text symbols such as ©, ®, ™
+    // and ↔; keep those when bare and remove them only in emoji presentation.
+    .replace(/(?:[\p{Extended_Pictographic}\p{Regional_Indicator}\u2600-\u26FF\u2700-\u27BF][\uFE0F]?[\u{1F3FB}-\u{1F3FF}\u{20E3}]?(?:\u{200D}[\p{Extended_Pictographic}\p{Regional_Indicator}\u2600-\u26FF\u2700-\u27BF][\uFE0F]?[\u{1F3FB}-\u{1F3FF}\u{20E3}]?)*|[\u{FE0F}\u{20E3}\u{1F3FB}-\u{1F3FF}])/gu, (match) => (/^[\u00A9\u00AE\u203C\u2049\u2122\u2139\u2194-\u2199\u21A9\u21AA]$/u.test(match) ? match : ''))
     .trim();
+}
+
+// A bullet read from profile.yml can already carry its own bullet glyph
+// ("• Led ...", "– Cut ..."). sanitizeAtsText turns that glyph into "-", so
+// adding the list marker again would write "- - Led ...". Remove a raw leading
+// bullet glyph before sanitizing, otherwise strip a leading "- " afterwards.
+function atsBullet(value) {
+  const unmarked = value.replace(/^\s*[\u2022\u2023\u25B6\u25C6\u25CA\u25E6\u25AA\u25AB][\uFE0E\uFE0F]?\s*/, '');
+  const sanitized = sanitizeAtsText(unmarked);
+  // Skip the hyphen strip when a glyph was removed so a content dash survives
+  // ("• - 5% churn" -> "- - 5% churn").
+  return unmarked === value ? sanitized.replace(/^-\s+/, '') : sanitized;
 }
 
 // A job date line. Year-first ("2020-2024"), a month and a year
@@ -451,7 +467,7 @@ export function formatAtsText(profile = {}, options = {}) {
         }
         const header = headerParts.join(' ');
         const bullets = Array.isArray(e.bullets)
-          ? e.bullets.filter(b => typeof b === 'string' && b.trim()).map(b => `- ${sanitizeAtsText(b)}`).join('\n')
+          ? e.bullets.filter(b => typeof b === 'string' && b.trim()).map(b => `- ${atsBullet(b)}`).join('\n')
           : '';
         return bullets ? (header ? `${header}\n${bullets}` : bullets) : header;
       })
@@ -506,7 +522,7 @@ export function formatAtsText(profile = {}, options = {}) {
       if (!item || typeof item !== 'object') return '';
       const name = sanitizeAtsText(item.name || item.title || '');
       const bullets = Array.isArray(item.bullets)
-        ? item.bullets.filter(b => typeof b === 'string' && b.trim()).map(b => `- ${sanitizeAtsText(b)}`).join('\n')
+        ? item.bullets.filter(b => typeof b === 'string' && b.trim()).map(b => `- ${atsBullet(b)}`).join('\n')
         : '';
       if (name && bullets) return `${name}\n${bullets}`;
       return name || bullets;
