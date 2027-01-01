@@ -1,0 +1,40 @@
+name: pally-tmp-10893-verify
+
+on:
+  push:
+    branches: [fix/jd-page-fetch-jsonld-type]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fix-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/jd-page-fetch-jsonld-type
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Apply patch
+        run: python3 .github/pally_patch.py
+      - name: Syntax check
+        run: node --check lib/jd-page-fetch.mjs
+      - name: Run jd-page-fetch tests
+        run: node --test tests/jd-page-fetch*.test.mjs
+      - name: Commit fix and drop temp workflow
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add lib/jd-page-fetch.mjs tests/jd-page-fetch-jsonld-type.test.mjs
+          git commit -m "fix(jd-page-fetch): bound JSON-LD canonicalization depth for deep fields"
+          git rm -q .github/workflows/pally-tmp-10893-verify.yml .github/pally_patch.py
+          git commit -m "chore: remove temporary verification workflow"
+          git push origin HEAD:fix/jd-page-fetch-jsonld-type
