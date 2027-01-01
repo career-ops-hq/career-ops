@@ -275,3 +275,38 @@ test('a preferred heading that welcomes beginners stays a heading', () => {
   const read = parseYearsRequirement('Wünschenswert: Berufseinsteiger sind willkommen\n5 Jahre Berufserfahrung.');
   assert.equal(read.display, 'pref 5+');
 });
+
+test('education offered in place of experience counts after a comma too', () => {
+  for (const text of [
+    "5 ans d'expérience ou à défaut, formation supérieure.",
+    '5 años de experiencia o en su defecto, formación superior.',
+  ]) assert.equal(parseYearsRequirement(text).display, '5+ or equivalent', text);
+});
+
+test('beginners are welcomed after a hyphenated word', () => {
+  for (const text of [
+    '5 Jahre Berufserfahrung. Auch Quer- und Berufseinsteiger sind willkommen.',
+    '5 Jahre Berufserfahrung. Quer- und Berufseinsteiger willkommen.',
+  ]) assert.equal(parseYearsRequirement(text).display, '5+ or equivalent', text);
+});
+
+test("the employer's own years are no bar, also when it says it is hiring", () => {
+  for (const text of [
+    "Fort de ses 15 ans d'expérience, notre cabinet recherche un comptable.",
+    "Forte d'une expérience de 15 ans, notre agence recrute un comptable.",
+    "Notre client, qui a 15 ans d'expérience, recherche un comptable.",
+    "Notre client a 15 ans d'expérience et recherche un comptable.",
+    "Acme, forte de 15 ans d'expérience, recherche son futur comptable.",
+    "Vous rejoignez Acme, forte de 15 ans d'expérience.",
+    "Notre société, riche de 15 ans d'expérience, vous accompagne.",
+  ]) assert.equal(parseYearsRequirement(text).display, 'none stated', text);
+  for (const text of [
+    "Notre équipe recherche un comptable avec 5 ans d'expérience.",
+    "Notre client recherche un comptable qui a 5 ans d'expérience.",
+    "Fort de 5 ans d'expérience, vous êtes autonome.",
+    "Fort de vos 5 ans d'expérience, vous rejoignez notre cabinet.",
+    "Vous êtes fort de 5 ans d'expérience.",
+    "Nous recherchons un comptable, fort de 5 ans d'expérience.",
+    "Développeur, fort de 5 ans d'expérience, vous maîtrisez Java.",
+  ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
+});
