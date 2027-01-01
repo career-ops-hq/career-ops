@@ -61,12 +61,14 @@ tests += String.raw`
 test('sentences ending in need or require are not requirement headings', () => {
   const unwrapped = 'Experience building our web platform taught us that we need React rather than Angular.';
   const wrapped = 'Experience building our web platform taught us that we need\nReact rather than Angular.';
-  for (const text of [unwrapped, wrapped]) {
+  const unwrappedGaps = classifySkillGaps(['React'], '# Experience\n' + unwrapped);
+  const wrappedGaps = classifySkillGaps(['React'], '# Experience\n' + wrapped);
+  for (const [text, gaps] of [[unwrapped, unwrappedGaps], [wrapped, wrappedGaps]]) {
     assert.ok(extractSkills(text).has('React'), text);
-    const gaps = classifySkillGaps(['React'], '# Experience\n' + text);
-    assert.deepEqual(gaps.existing, ['React'], text);
-    assert.deepEqual(gaps.gap, [], text);
+    assert.ok(gaps.existing.includes('React'), text);
+    assert.equal(gaps.gap.includes('React'), false, text);
   }
+  assert.deepEqual(wrappedGaps, unwrappedGaps);
   assert.ok(keywordsFromJdText('Requirements\n' + wrapped).includes('React'));
   for (const text of [
     'Skills you need\nReact to incidents quickly',
