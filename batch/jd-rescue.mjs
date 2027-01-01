@@ -88,7 +88,8 @@ export async function fromKnownApi(url, fetchJd) {
     if (result.text.length === 20_001 && result.text.endsWith('\u2026')) return null;
     const text = result.title ? `${result.title}\n\n${result.text}` : result.text;
     // The floor counts the description and title, not the header lines above it.
-    return { text, bodyWords: wordCount(text) - wordCount(result.header ?? ''), locationSource: result.text, method: `ats-api:${result.ats}` };
+    const bodyWords = wordCount(text) - wordCount(result.header ?? '');
+    return { text, bodyWords, floorWords: bodyWords, locationSource: result.text, method: `ats-api:${result.ats}` };
   } catch {
     return null;
   }
