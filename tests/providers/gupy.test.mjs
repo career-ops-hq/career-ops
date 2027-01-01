@@ -42,14 +42,20 @@ try {
   }
 
   // workplace_filter reads job.workplaceType, not the location text.
-  const workplaceTypeOf = (workplaceType) => normalizeGupyApiJob({
-    name: 'Dev', jobUrl: 'https://acme.gupy.io/job/wt', careerPageName: 'Acme', workplaceType,
+  const workplaceTypeOf = (fields) => normalizeGupyApiJob({
+    name: 'Dev', jobUrl: 'https://acme.gupy.io/job/wt', careerPageName: 'Acme', ...fields,
   })?.workplaceType;
-  const types = ['remote', 'hybrid', 'on-site', 'satellite', undefined].map(workplaceTypeOf);
+  const types = ['remote', 'hybrid', 'on-site', 'satellite', undefined].map((workplaceType) => workplaceTypeOf({ workplaceType }));
   if (JSON.stringify(types) === JSON.stringify(['remote', 'hybrid', 'onsite', undefined, undefined])) {
     pass('normalizeGupyApiJob sets workplaceType for remote, hybrid and on-site, and leaves an unknown one out');
   } else {
     fail(`normalizeGupyApiJob workplaceType = ${JSON.stringify(types)}`);
+  }
+  const flagged = [{ isRemoteWork: true }, { isRemoteWork: false }, { isRemoteWork: true, workplaceType: 'hybrid' }].map(workplaceTypeOf);
+  if (JSON.stringify(flagged) === JSON.stringify(['remote', undefined, 'hybrid'])) {
+    pass('normalizeGupyApiJob reads isRemoteWork as remote when the row has no workplaceType, as its location does');
+  } else {
+    fail(`normalizeGupyApiJob workplaceType from isRemoteWork = ${JSON.stringify(flagged)}`);
   }
 
   // The raw API exposes workplaceType as a SINGULAR string; a plural
