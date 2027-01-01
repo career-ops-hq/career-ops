@@ -17,15 +17,16 @@ test('detect falls back to a valid careers_url when api is malformed', () => {
   assert.deepEqual(umantis.detect({ api: 'not a url', careers_url: CAREERS }), { url: ALL });
 });
 
-test('a valid Umantis api still wins over careers_url', () => {
+test('a valid Umantis api still resolves the tenant', () => {
+  assert.deepEqual(umantis.detect({ api: `https://${HOST}/`, careers_url: CAREERS }), { url: ALL });
   assert.deepEqual(
-    umantis.detect({ api: 'https://recruitingapp-77.umantis.com/', careers_url: CAREERS }),
+    umantis.detect({ api: 'https://recruitingapp-77.umantis.com/' }),
     { url: 'https://recruitingapp-77.umantis.com/Jobs/All' },
   );
 });
 
 test('two different Umantis tenants on one entry still return null', () => {
-  assert.equal(umantis.detect({ api: 'https://recruitingapp-1.de.umantis.com/', careers_url: CAREERS }), null);
+  assert.equal(umantis.detect({ api: 'https://recruitingapp-9.de.umantis.com/', careers_url: CAREERS }), null);
 });
 
 test('fetch uses the careers_url host when api is unusable (explicit provider)', async () => {
