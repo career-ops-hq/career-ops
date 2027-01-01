@@ -161,7 +161,7 @@ export function parseCvMarkdown(markdown) {
   }
 
   // 3. Split by H2 sections
-  const sectionRegex = /^##\s+(.+)$/gm;
+  const sectionRegex = /^ {0,3}##\s+(.+)$/gm;
   let match;
   const sections = [];
   while ((match = sectionRegex.exec(markdown)) !== null) {
@@ -177,15 +177,19 @@ export function parseCvMarkdown(markdown) {
     const endIndex = (i + 1 < sections.length) ? sections[i + 1].start : markdown.length;
     const rawBody = markdown.slice(current.index, endIndex);
     const body = rawBody.trim();
+    // Keep each line's indentation when locating H3 subsections: body.trim()
+    // strips it from the first line, which would turn a code-indented
+    // "    ### Heading" into a column-0 heading.
+    const indentedBody = rawBody.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
     const sectionKey = exportSectionKey(current.title);
 
     if (sectionKey === 'summary') {
       result.summary = body;
     } else if (sectionKey === 'experience') {
-      const h3Regex = /^###\s+(.+)$/gm;
+      const h3Regex = /^ {0,3}###\s+(.+)$/gm;
       let h3Match;
       const h3Sections = [];
-      while ((h3Match = h3Regex.exec(body)) !== null) {
+      while ((h3Match = h3Regex.exec(indentedBody)) !== null) {
         h3Sections.push({
           title: h3Match[1].trim(),
           start: h3Match.index,
@@ -196,8 +200,8 @@ export function parseCvMarkdown(markdown) {
       if (h3Sections.length > 0) {
         for (let j = 0; j < h3Sections.length; j++) {
           const h3Curr = h3Sections[j];
-          const h3End = (j + 1 < h3Sections.length) ? h3Sections[j + 1].start : body.length;
-          const h3Body = body.slice(h3Curr.index, h3End);
+          const h3End = (j + 1 < h3Sections.length) ? h3Sections[j + 1].start : indentedBody.length;
+          const h3Body = indentedBody.slice(h3Curr.index, h3End);
 
           const companyTitle = unwrapPandocLine(h3Curr.title);
           const heading = parseCompanyHeading(`### ${companyTitle}`);
@@ -260,10 +264,10 @@ export function parseCvMarkdown(markdown) {
     } else if (sectionKey === 'certifications') {
       result.certifications = bulletItems(rawBody);
     } else if (sectionKey === 'projects') {
-      const h3Regex = /^###\s+(.+)$/gm;
+      const h3Regex = /^ {0,3}###\s+(.+)$/gm;
       let h3Match;
       const h3Sections = [];
-      while ((h3Match = h3Regex.exec(body)) !== null) {
+      while ((h3Match = h3Regex.exec(indentedBody)) !== null) {
         h3Sections.push({
           title: h3Match[1].trim(),
           start: h3Match.index,
@@ -273,8 +277,8 @@ export function parseCvMarkdown(markdown) {
       if (h3Sections.length > 0) {
         for (let j = 0; j < h3Sections.length; j++) {
           const h3Curr = h3Sections[j];
-          const h3End = (j + 1 < h3Sections.length) ? h3Sections[j + 1].start : body.length;
-          const h3Body = body.slice(h3Curr.index, h3End);
+          const h3End = (j + 1 < h3Sections.length) ? h3Sections[j + 1].start : indentedBody.length;
+          const h3Body = indentedBody.slice(h3Curr.index, h3End);
           result.projects.push({ name: h3Curr.title, bullets: bulletItems(h3Body) });
         }
       } else {
