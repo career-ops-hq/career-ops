@@ -172,6 +172,30 @@ for (const mergeOrder of ['keyed first', 'keyless first']) {
   });
 }
 
+for (const mergeOrder of ['keyed first', 'keyless first']) {
+  test(`keyed N/A newer + keyless scored older give two rows (${mergeOrder})`, async () => {
+    const env = makeRoot();
+    try {
+      const keyed = evaluation({ keyed: true, older: false, score: 'N/A' });
+      const keyless = evaluation({ keyed: false, older: true, score: '4.0/5' });
+      const groups = mergeOrder === 'keyed first' ? [[keyed], [keyless]] : [[keyless], [keyed]];
+      await mergeAll(env, groups);
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+      const keyedRow = rows.find((r) => r.includes(keyed.file));
+      const keylessRow = rows.find((r) => r.includes(keyless.file));
+      assert.ok(keyedRow, `the keyed row is missing:\n${rows.join('\n')}`);
+      assert.ok(keylessRow, `the keyless row is missing:\n${rows.join('\n')}`);
+      assert.equal(urlOf(keyedRow), KEYED_URL, `the keyed row lost its URL: ${keyedRow}`);
+      assert.equal(cellsOf(keyedRow)[5], 'N/A', `the keyed row lost its N/A score: ${keyedRow}`);
+      assert.ok(!/https?:\/\//.test(keylessRow), `the keyless row gained a URL: ${keylessRow}`);
+      assert.equal(cellsOf(keylessRow)[5], '4.0/5', `the keyless row lost its score: ${keylessRow}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
 test('keyed newer + keyless older in one run give one row', async () => {
   const env = makeRoot();
   try {

@@ -2592,7 +2592,15 @@ export async function mergeTracker(options = {}) {
               // orphaned; a placeholder (no score yet) is still completed.
               return !isUnscoreable(addition.score) && !isUnscoreable(cand.score);
             }
-            if (addHasUrl) return addDay < rowDay;
+            if (addHasUrl) {
+              // Mirror the keyless branch below: an older keyless arrival
+              // folds into a newer keyed row only when the keyed row holds a
+              // scored evaluation with its own report. A keyed N/A evaluation
+              // must likewise stay apart from an older scored keyless row
+              // rather than claim it, so the pair gives the same rows in
+              // either merge order.
+              return addDay < rowDay || !(reportNum != null && !isUnscoreable(addition.score));
+            }
             if (addDay > rowDay) return true;
             const rowReportNum = extractReportNum(cand.report, cand.notes);
             return !(rowReportNum != null && !isUnscoreable(cand.score));
