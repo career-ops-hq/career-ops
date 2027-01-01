@@ -38,3 +38,19 @@ test('Manfred placeless offers derive both the location and the workplace type',
   assert.deepEqual([remote.workplaceType, hybrid.workplaceType, onsite.workplaceType], ['remote', 'hybrid', 'onsite']);
   assert.deepEqual([remote.location, hybrid.location, onsite.location], ['Remote', 'Hybrid', '']);
 });
+
+test('Manfred remotePercentage stays unknown for non-numeric values instead of coercing or throwing', () => {
+  const rejected = [' ', '\t', false, true, [], [100], {}, { toString: null }, { toString: null, valueOf: null }];
+  for (const remotePercentage of rejected) {
+    const job = parse({ remotePercentage });
+    assert.equal(job.workplaceType, undefined, `workplaceType for ${JSON.stringify(remotePercentage)}`);
+    assert.equal(job.location, 'Madrid, Spain');
+    const placeless = parse({ locations: [], remotePercentage });
+    assert.equal(placeless.workplaceType, undefined, `placeless workplaceType for ${JSON.stringify(remotePercentage)}`);
+    assert.equal(placeless.location, '');
+  }
+  assert.deepEqual(
+    [' 60 ', 60, 100, 0].map((remotePercentage) => parse({ remotePercentage }).workplaceType),
+    ['hybrid', 'hybrid', 'remote', 'onsite'],
+  );
+});

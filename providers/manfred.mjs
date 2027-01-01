@@ -113,6 +113,24 @@ export function parseCompensation(offer) {
 }
 
 /**
+ * The feed's remotePercentage as a finite number, accepting only numbers and
+ * non-blank strings: booleans, arrays and whitespace stay unknown instead of
+ * being coerced, and objects with no primitive conversion cannot throw.
+ * @param {any} offer
+ * @returns {number | undefined}
+ */
+function remotePercentageOf(offer) {
+  const raw = offer?.remotePercentage;
+  const remote =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim() !== ''
+        ? Number(raw)
+        : NaN;
+  return Number.isFinite(remote) ? remote : undefined;
+}
+
+/**
  * Location for an offer.
  *
  * `locations` is a plain string array ("Madrid, Spain") and is empty on 932 of
@@ -134,8 +152,8 @@ export function resolveLocation(offer) {
     : [];
   if (listed.length > 0) return listed.join(', ');
 
-  const remote = Number(offer?.remotePercentage);
-  if (!Number.isFinite(remote)) return '';
+  const remote = remotePercentageOf(offer);
+  if (remote === undefined) return '';
   if (remote >= 100) return 'Remote';
   if (remote > 0) return 'Hybrid';
   return '';
@@ -149,10 +167,8 @@ export function resolveLocation(offer) {
  * @returns {'remote' | 'hybrid' | 'onsite' | undefined}
  */
 function workplaceFromRemotePercentage(offer) {
-  const raw = offer?.remotePercentage;
-  if (raw === null || raw === undefined || raw === '') return undefined;
-  const remote = Number(raw);
-  if (!Number.isFinite(remote)) return undefined;
+  const remote = remotePercentageOf(offer);
+  if (remote === undefined) return undefined;
   if (remote >= 100) return 'remote';
   if (remote > 0) return 'hybrid';
   return 'onsite';
