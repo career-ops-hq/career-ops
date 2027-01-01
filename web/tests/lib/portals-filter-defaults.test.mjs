@@ -1,9 +1,11 @@
 // The portals.yml filter lists a scheduled scan falls back to when its list is
 // left empty (#10742). The fallback itself lives in writeJobPortals()
-// (web/scripts/scheduled-jobs-runner.mjs); this pins what the form shows.
+// (web/scripts/scheduled-jobs-runner.mjs); this pins what the form shows to it.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import * as yaml from "js-yaml";
 import {
@@ -11,6 +13,7 @@ import {
   emptyListDefaults,
   portalsFilterDefaults,
 } from "../../src/lib/portals-filter-defaults.mjs";
+import { writeJobPortals } from "../../scripts/scheduled-jobs-runner.mjs";
 
 const PORTALS_DOC = {
   title_filter: { positive: ["Engineer", "Developer"], negative: ["Intern"] },
@@ -112,4 +115,34 @@ test("the shipped portals.example.yml has lists the form would show", () => {
   assert.ok(defaults.negative.length > 0, "template should ship title_filter.negative");
   const rows = emptyListDefaults({ positive: [] }, defaults, "full");
   assert.ok(rows.some((row) => row.field === "positive"));
+});
+
+// Parity with the runner (web/AGENTS.md rule 1): the lists the form shows are
+// the lists writeJobPortals() really falls back to for a job that leaves its
+// filters empty, for both engines.
+test("the values shown match the lists writeJobPortals() falls back to", () => {
+  const root = mkdtempSync(join(tmpdir(), "portals-filter-defaults-"));
+  try {
+    writeFileSync(join(root, "portals.yml"), yaml.dump({
+      title_filter: { positive: ["Engineer"], negative: ["Intern"] },
+      title_filter_full: { negative: ["Contractor"] },
+      location_filter: { allow: ["Remote"], block: ["India"], block_hard: ["USA"], always_allow: ["Berlin"] },
+    }));
+    const defaults = portalsFilterDefaults(yaml.load(readFileSync(join(root, "portals.yml"), "utf8")));
+    for (const engine of ["full", "portals"]) {
+      const file = writeJobPortals(root, { id: "job-1", engine, filters: { positive: [] } });
+      const overlay = yaml.load(readFileSync(file, "utf8"));
+      rmSync(file, { force: true });
+      const rows = Object.fromEntries(emptyListDefaults({ positive: [] }, defaults, engine).map((row) => [row.field, row.values]));
+      assert.deepEqual(overlay.title_filter.positive, rows.positive, `${engine}: positive`);
+      const negative = engine === "full" ? overlay.title_filter_full.negative : overlay.title_filter.negative;
+      assert.deepEqual(negative, rows.negative, `${engine}: negative`);
+      assert.deepEqual(overlay.location_filter.allow, rows.allow, `${engine}: allow`);
+      assert.deepEqual(overlay.location_filter.block, rows.block, `${engine}: block`);
+      assert.deepEqual(overlay.location_filter.block_hard, rows.blockHard, `${engine}: block_hard`);
+      assert.deepEqual(overlay.location_filter.always_allow, rows.alwaysAllow, `${engine}: always_allow`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
