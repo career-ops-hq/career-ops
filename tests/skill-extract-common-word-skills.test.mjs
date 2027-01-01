@@ -317,3 +317,33 @@ test('a sentence ending in "for" still wraps onto the next line', () => {
   }
   assert.deepEqual([...extractSkills(unwrapped)].filter((s) => AMBIGUOUS.includes(s)), ['React']);
 });
+
+test('ordinary sentences ending in "looking for" or "responsible for" still wrap', () => {
+  const cases = [
+    'We are responsible for\nReact performance and accessibility',
+    'You are responsible for\nReact performance and accessibility',
+    'They are responsible for\nReact performance and accessibility',
+    'We are looking for\nReact performance and accessibility',
+    'They are looking for\nReact performance and accessibility',
+    'The team was responsible for\nReact performance and accessibility',
+    'Our team is responsible for\r\nReact performance and accessibility',
+  ];
+  for (const text of cases) assert.ok(extractSkills(text).has('React'), text);
+
+  for (const text of [
+    'What we are looking for\nSwift and friendly communication',
+    "What we're looking for\nSwift and friendly communication",
+    'Who we are looking for\nSwift and friendly communication',
+    'The skills we are looking for\nSwift and friendly communication',
+    'Looking for\nSwift and friendly communication',
+    'What you will be responsible for\nReact to incidents quickly',
+  ]) {
+    assert.deepEqual([...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill)), [], text);
+  }
+
+  assert.deepEqual(keywordsFromJdText('Requirements\nWe are responsible for\nReact performance and accessibility'), ['React']);
+  const unwrapped = classifySkillGaps(['React'], '# Experience\nWe are responsible for React performance and accessibility');
+  const wrapped = classifySkillGaps(['React'], '# Experience\nWe are responsible for\nReact performance and accessibility');
+  assert.deepEqual(wrapped, unwrapped);
+  assert.deepEqual(wrapped.gap, []);
+});
