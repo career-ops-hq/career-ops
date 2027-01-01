@@ -1,6 +1,7 @@
 // tests/cv-markdown-company-hyphen.test.mjs — parseCompanyHeading() must not
 // read a spaced hyphen inside a company name as the separator when the heading
-// has an em or en dash before the location.
+// has an em or en dash before the location, and a descriptor after "·" must
+// not supply the separator either.
 //
 // `### Acme - Health — New York, NY` split on the first " - ", so the company
 // was "Acme" and the location "Health — New York, NY" (in the ATS export, the
@@ -16,6 +17,21 @@ test('an em or en dash separator wins over a hyphen inside the company name', ()
   assert.deepEqual(heading('### Acme - Health --- New York, NY'), { company: 'Acme - Health', location: 'New York, NY' });
   assert.deepEqual(heading('### Acme - Health -- Remote'), { company: 'Acme - Health', location: 'Remote' });
   assert.deepEqual(heading('### Acme - Health, Inc. – Berlin'), { company: 'Acme - Health, Inc.', location: 'Berlin' });
+});
+
+test('a descriptor after · does not supply the separator', () => {
+  assert.deepEqual(heading('### Acme - Austin, TX · Series B — fintech'), {
+    company: 'Acme',
+    location: 'Austin, TX · Series B — fintech',
+  });
+  assert.deepEqual(heading('### Acme — Austin, TX · Series B — fintech'), {
+    company: 'Acme',
+    location: 'Austin, TX · Series B — fintech',
+  });
+  assert.deepEqual(heading('### Acme - Health — New York, NY · Series B – fintech'), {
+    company: 'Acme - Health',
+    location: 'New York, NY · Series B – fintech',
+  });
 });
 
 test('other headings keep their split', () => {
