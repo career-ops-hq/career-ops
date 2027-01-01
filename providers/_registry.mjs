@@ -54,7 +54,9 @@ export async function loadProviders(dir) {
  * Resolve which provider handles a portals.yml entry (tracked_companies or job_boards).
  *   1. Explicit `provider:` field wins (skips detect()).
  *   2. local-parser when parser.command + script are configured (before API detect).
- *   3. Otherwise each provider's detect() runs in load order; first hit wins.
+ *   3. An explicit nonblank `api` is offered alone first, so the provider that
+ *      owns it wins over another provider matching an older `careers_url`.
+ *   4. Otherwise each provider's detect() runs in load order; first hit wins.
  *
  * @param {object} entry - portals.yml entry (tracked_companies or job_boards).
  * @param {Map<string, object>} providers - id→provider Map from loadProviders().
@@ -82,16 +84,24 @@ export function resolveProvider(entry, providers, { skipIds = [] } = {}) {
     }
   }
 
-  for (const p of providers.values()) {
-    if (skipIds.includes(p.id)) continue;
-    let hit;
-    try {
-      hit = p.detect?.(entry);
-    } catch (err) {
-      console.error(`⚠️  ${p.id}: detect() threw for "${entry.name}" — ${err.message}`);
-      continue;
+  const candidates = [entry];
+  if (typeof entry?.api === 'string' && entry.api.trim()) {
+    // Offer the explicit API alone first so another provider's careers_url
+    // match cannot steal the entry from the API's owner.
+    candidates.unshift({ ...entry, careers_url: undefined });
+  }
+  for (const candidate of candidates) {
+    for (const p of providers.values()) {
+      if (skipIds.includes(p.id)) continue;
+      let hit;
+      try {
+        hit = p.detect?.(candidate);
+      } catch (err) {
+        console.error(`⚠️  ${p.id}: detect() threw for "${entry.name}" — ${err.message}`);
+        continue;
+      }
+      if (hit) return { provider: p };
     }
-    if (hit) return { provider: p };
   }
   return null;
 }
