@@ -2,6 +2,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -15,7 +16,7 @@ import { nextScheduledRun, onAllowedWeekday } from "../src/lib/scheduled-cadence
 import { isMainModule } from "../../lib/is-main-module.mjs";
 import { loadYaml } from "../../lib/yaml-document.mjs";
 import { scheduledRunnerResourcePath, scheduledStorePath } from "../src/lib/scheduled-runner-path.mjs";
-import { getCareerOpsRoot } from "../../path-resolver.mjs";
+import { defaultPipelinePath, getCareerOpsRoot } from "../../path-resolver.mjs";
 import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
@@ -543,18 +544,38 @@ function stepEnv(root) {
   };
 }
 
+// Commute 0.2 reads fixed paths below cwd. Give it the scanner's inputs
+// without changing the default inbox or moving its output and cache.
+function linkCommuteFiles(dir, root, env) {
+  const data = path.join(dir, "data");
+  fs.mkdirSync(data);
+  const lane = env.CAREER_OPS_PIPELINE;
+  const history = env.CAREER_OPS_SCAN_HISTORY;
+  fs.symlinkSync(lane ? path.resolve(CODE_ROOT, lane) : defaultPipelinePath(root), path.join(data, "pipeline.md"));
+  fs.symlinkSync(history ? path.resolve(CODE_ROOT, history) : path.join(root, "data", "scan-history.tsv"), path.join(data, "scan-history.tsv"));
+  for (const file of ["applications.md", "commute.tsv", ".geocode-cache.json"]) {
+    fs.symlinkSync(path.join(root, "data", file), path.join(data, file));
+  }
+  fs.symlinkSync(path.join(root, "reports"), path.join(dir, "reports"), "dir");
+}
+
 function runStep(root, job, step, spawnFn, lockFd) {
   // As for the scanner: a job-board step keeps the lock if this process is killed.
   const lock = (step.scanLock || step.relock) && Number.isInteger(lockFd) ? [lockFd] : [];
   let portals = null;
+  let commuteDir = null;
   try {
+    if (step.name === "commute" && (step.env.CAREER_OPS_PIPELINE || step.env.CAREER_OPS_SCAN_HISTORY)) {
+      commuteDir = fs.mkdtempSync(path.join(tmpdir(), "career-ops-commute-"));
+      linkCommuteFiles(commuteDir, root, step.env);
+    }
     // The job's own title and location filters, as the main scan read them.
     if (step.jobPortals) portals = writeJobPortals(root, job);
     // A plugin reads its data files from the working directory, so such a step
     // starts in the data root and names its script in full.
     const args = step.dataRootCwd ? [path.join(CODE_ROOT, step.args[0]), ...step.args.slice(1)] : step.args;
     const spawnOnce = (timeout, capture) => spawnFn(step.command, args, {
-      cwd: step.dataRootCwd ? root : CODE_ROOT,
+      cwd: commuteDir ?? (step.dataRootCwd ? root : CODE_ROOT),
       env: { ...stepEnv(root), ...step.env, ...(portals ? { CAREER_OPS_PORTALS: portals } : {}) },
       encoding: "utf8",
       // Step output goes to the runner's stderr, which the scheduler logs.
@@ -595,6 +616,7 @@ function runStep(root, job, step, spawnFn, lockFd) {
     process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
     return { name: step.name, ok: false, optional: step.optional, added: 0 };
   } finally {
+    if (commuteDir) removeOverlay(commuteDir, (dir) => fs.rmSync(dir, { recursive: true, force: true }));
     if (portals) removeOverlay(portals);
   }
 }

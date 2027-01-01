@@ -20,7 +20,7 @@ const job = {
   pipeline: { commute: true, detectReposts: false, liveness: false, archivePostings: false, refresh: false },
 };
 
-function run(t, line, updated = 1) {
+function run(t, line, updated = 1, setup = () => ({}), inspect = () => {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'co-commute-step-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'portals.yml'), 'title_filter:\n  positive: [engineer]\n');
@@ -28,9 +28,10 @@ function run(t, line, updated = 1) {
   fs.writeFileSync(path.join(root, 'config', 'plugins.yml'), 'plugins:\n  commute:\n    enabled: true\n');
   const calls = [];
   const result = executeJob(root, job, {
-    env: {},
+    env: setup(root),
     spawnFn: (_node, args, options) => {
       if (!args.includes('commute')) return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: '' };
+      inspect(options.cwd);
       calls.push({ script: args[0], cwd: options.cwd });
       const left = calls.length < 3 ? ', 5 left: run again, WARNING 1 failed' : '';
       return { status: 0, stdout: `${line}\ncommute: ${updated} updated, ${updated} total, 0 over 60 min${left}\n`, stderr: '' };
@@ -58,4 +59,27 @@ test('a pass that stores no row is not repeated', { skip }, (t) => {
   const { calls, result } = run(t, 'commute https://example.com/1: Nominatim 503', 0);
   assert.equal(calls.length, 1);
   assert.match(result.message || '', /commute/);
+});
+
+test('commute reads the scan lane and history under its fixed filenames', { skip }, (t) => {
+  const seen = [];
+  const { root, calls } = run(t, '', 1, (dir) => {
+    const data = path.join(dir, 'data');
+    fs.mkdirSync(data);
+    fs.writeFileSync(path.join(data, 'pipeline.md'), 'default');
+    fs.writeFileSync(path.join(data, 'scan-history.tsv'), 'default history');
+    fs.writeFileSync(path.join(data, 'lane.md'), 'lane');
+    fs.writeFileSync(path.join(data, 'history.tsv'), 'lane history');
+    return {
+      CAREER_OPS_PIPELINE: path.relative(ROOT, path.join(data, 'lane.md')),
+      CAREER_OPS_SCAN_HISTORY: path.join(data, 'history.tsv'),
+    };
+  }, (cwd) => {
+    const data = path.join(cwd, 'data');
+    seen.push(['pipeline.md', 'scan-history.tsv'].map(file => fs.readFileSync(path.join(data, file), 'utf8')));
+    fs.writeFileSync(path.join(data, 'commute.tsv'), 'updated');
+  });
+  assert.deepEqual(seen, Array(3).fill(['lane', 'lane history']));
+  assert.equal(fs.readFileSync(path.join(root, 'data', 'commute.tsv'), 'utf8'), 'updated');
+  assert.equal(fs.existsSync(calls[0].cwd), false);
 });
