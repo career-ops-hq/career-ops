@@ -163,6 +163,14 @@ test('in a report, a period or a bonus label before the range counts', () => {
     const { fields } = of(line);
     assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [18 * LAKH, 24 * LAKH, 'year'], line);
   }
+  // "Paid monthly" says how the yearly salary is paid out.
+  for (const line of [
+    'Paid monthly, posted range: ₹18,00,000 - ₹24,00,000, ₹1 lakh relocation',
+    'Paid monthly, posted range: ₹18-24 lakh', 'Posted monthly salary: ₹18-24 LPA',
+  ]) {
+    const { fields } = of(line);
+    assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [18 * LAKH, 24 * LAKH, 'year'], line);
+  }
   assert.equal(of('Posted joining bonus: ₹1-2 lakh').status, 'none');
 });
 
@@ -205,5 +213,6 @@ test('long text without a figure stays linear', () => {
   const started = Date.now();
   parseCompText(`₹18 lakh ${'1 '.repeat(30_000)}`);
   parseCompText(`${'12 - '.repeat(20_000)}LPA`);
+  parseCompText(`18 LPA 1${' 000'.repeat(30_000)}`);
   assert.ok(Date.now() - started < 3000);
 });
