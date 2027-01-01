@@ -470,3 +470,23 @@ test('bulleted skills in technical context after in or at still count', () => {
     assert.deepEqual([...extractSkills(text)].filter((s) => AMBIGUOUS.includes(s)), [], text);
   }
 });
+
+
+test('verb uses after in real time are not the skill', () => {
+  const text = '- React in real time to customer feedback';
+  assert.deepEqual([...extractSkills(text)].filter((skill) => AMBIGUOUS.includes(skill)), []);
+  assert.equal(keywordsFromJdText(text).includes('React'), false);
+  const gaps = classifySkillGaps(['React'], '# Experience\n' + text);
+  assert.equal(gaps.supportedByResume.includes('React'), false);
+  assert.ok(gaps.gap.includes('React'));
+  for (const prose of [
+    'React in real-time to incidents',
+    '- React in real time with live customer feedback',
+    '- React in real time as alerts arrive',
+  ]) {
+    assert.deepEqual([...extractSkills(prose)].filter((skill) => AMBIGUOUS.includes(skill)), [], prose);
+  }
+  for (const entry of ['- React in real time', '- React in real-time.', '- React in real time (required)']) {
+    assert.ok(extractSkills(entry).has('React'), entry);
+  }
+});

@@ -416,7 +416,13 @@ const AMBIGUOUS_SKILL_LIST_SEPARATOR = /^[ \t]*(?:[(\[&+\/|]|[-–—](?![ \t]*(
 // A prepositional phrase after the name still names the technology when the
 // context is technical ("- React in production", "- Rust at scale", "- React
 // in the browser"); ordinary prose ("- React in a friendly team") does not.
-const AMBIGUOUS_IN_AT_TECH = /^(?:production(?:[ -]grade)?|scale|enterprise|real[ -]time|the[ \t]+(?:browser|server|backend|frontend|cloud|web))\b/i;
+const AMBIGUOUS_IN_AT_TECH = /^(?:production(?:[ -]grade)?|scale|enterprise|the[ \t]+(?:browser|server|backend|frontend|cloud|web))\b/i;
+
+// "In real time" is also the ordinary adverbial of the verb "react" ("React
+// in real time to customer feedback"), so it names the skill only when the
+// entry stops there ("- React in real time"); a clause that goes on in words
+// ("to ...", "with ...", "as ...") is the verb.
+const AMBIGUOUS_IN_REAL_TIME = /^real[ -]time\b(?!\s*[\p{L}\p{N}])/iu;
 
 // A function word from French, Spanish or Portuguese after the name means the
 // line is a non-English requirement ("React de préférence"), not English prose.
@@ -478,7 +484,7 @@ function isProseAmbiguousOpener(text, wordEnd) {
   }
   if (word === 'in' || word === 'at') {
     const rest = after.slice(first[0].length).trimStart();
-    return !(isKnownSkillWord(first[1]) || AMBIGUOUS_IN_AT_TECH.test(rest));
+    return !(isKnownSkillWord(first[1]) || AMBIGUOUS_IN_AT_TECH.test(rest) || AMBIGUOUS_IN_REAL_TIME.test(rest));
   }
   if (word === 'with') {
     const rest = after.slice(first[0].length);
