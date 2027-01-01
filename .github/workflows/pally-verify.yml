@@ -1,0 +1,92 @@
+name: pally-verify
+on:
+  push:
+    paths:
+      - '.github/workflows/pally-verify.yml'
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/browser-extract-jsonld-type
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install deps
+        run: npm install --no-audit --no-fund
+      - name: Apply patch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('browser-extract.mjs')
+          s = p.read_text()
+          old_sel = "for (const el of document.querySelectorAll('script[type=\"application/ld+json\"]')) {"
+          assert old_sel in s, 'selector line not found'
+          new_sel = ("for (const el of document.querySelectorAll('script')) {\n"
+                     "      // MIME parameters and case are allowed in the type attribute.\n"
+                     "      const scriptType = String(el.getAttribute?.('type') || '').split(';')[0].trim().toLowerCase();\n"
+                     "      if (scriptType !== 'application/ld+json') continue;")
+          s = s.replace(old_sel, new_sel, 1)
+          start = s.index("      const candidates = Array.isArray(parsed)")
+          end = s.index("\n    }\n\n    // The unstripped body:", start)
+          new_block = """
+                // @type is the bare token in most feeds, but some publishers use the
+                // absolute schema.org IRI or the CURIE; all forms occur in the wild.
+                const isJobPostingType = (t) =>
+                  typeof t === 'string'
+                  && ['JobPosting', 'http://schema.org/JobPosting', 'https://schema.org/JobPosting', 'schema:JobPosting'].includes(t.trim());
+                // Walk arrays and @graph wrappers at any depth, like providers/_json-ld.mjs
+                // flattenJsonLd (which cannot be imported into the page context).
+                const queue = [parsed];
+                for (let qi = 0; qi < queue.length; qi += 1) {
+                  const node = queue[qi];
+                  if (!node || typeof node !== 'object') continue;
+                  if (Array.isArray(node)) { for (const child of node) queue.push(child); continue; }
+                  const graph = node['@graph'];
+                  if (Array.isArray(graph)) { for (const child of graph) queue.push(child); }
+                  else if (graph && typeof graph === 'object') queue.push(graph);
+                  const type = node['@type'];
+                  const isJobPosting = Array.isArray(type) ? type.some(isJobPostingType) : isJobPostingType(type);
+                  if (!isJobPosting) continue;
+                  const desc = typeof node.description === 'string' ? node.description : '';
+                  if (desc.length > jsonLdDescription.length) {
+                    jsonLdDescription = desc;
+                    // Always reset, never carry over: a stub JobPosting's title must not
+                    // survive onto the description of a later, longer JobPosting node.
+                    jsonLdTitle = typeof node.title === 'string' ? node.title : '';
+                  }
+                }""".rstrip('\n')
+          s = s[:start] + new_block + s[end:]
+          p.write_text(s)
+          print('patched')
+          PY
+      - name: Check syntax
+        run: node --check browser-extract.mjs
+      - name: Patched tests
+        run: |
+          node --test tests/browser-extract-jsonld-readdom.test.mjs 2>&1 | tee /tmp/patched.txt
+          node tests/browser-extract.test.mjs 2>&1 | tee /tmp/existing.txt
+      - name: Baseline on upstream main must fail the new test
+        run: |
+          cp browser-extract.mjs /tmp/patched-browser-extract.mjs
+          git show HEAD:browser-extract.mjs > browser-extract.mjs
+          set +e
+          node --test tests/browser-extract-jsonld-readdom.test.mjs > /tmp/baseline.txt 2>&1
+          rc=$?
+          set -e
+          cat /tmp/baseline.txt
+          cp /tmp/patched-browser-extract.mjs browser-extract.mjs
+          if [ "$rc" -eq 0 ]; then echo 'BASELINE UNEXPECTEDLY PASSED'; exit 1; fi
+          echo "baseline failed as expected (rc=$rc)"
+      - name: Commit patch
+        run: |
+          git config user.name 'adityajai119'
+          git config user.email 'tummalamohanaditya119@gmail.com'
+          git add browser-extract.mjs
+          git commit -m 'fix(browser-extract): read CURIE/nested JSON-LD JobPosting in readDom'
+          git push origin HEAD:fix/browser-extract-jsonld-type
