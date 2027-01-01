@@ -2,6 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // BambooHR provider — hits the public per-tenant careers list API.
 // Auto-detects from careers_url pattern `https://<tenant>.bamboohr.com[/...]`.
@@ -223,13 +224,23 @@ export function bamboohrListingIdentity(tenant, id) {
 }
 
 /**
+ * Whether the feed marks an opening as remote. Live boards mark a remote
+ * opening with `locationType: "1"` and leave `isRemote` null (checked
+ * 2026-11-23); either one counts.
+ * @param {any} j
+ * @returns {boolean}
+ */
+function isRemoteOpening(j) {
+  return Boolean(j.isRemote) || String(j.locationType) === '1';
+}
+
+/**
  * An opening's place, with "Remote" appended for a remote opening. The place
  * is the office in `location` (`city`, `state`), or when that is empty the one
  * in `atsLocation` (`city`, `state` or `province`, `country`): a remote
  * opening has no office, and its `atsLocation` is where the hire has to be,
- * when the employer says. Live boards mark a remote opening with
- * `locationType: "1"` and leave `isRemote` null (checked 2026-11-23); either
- * one counts. "Remote" is not appended to a place that already says it.
+ * when the employer says. "Remote" is not appended to a place that already
+ * says it.
  * @param {any} j
  * @returns {string}
  */
@@ -240,7 +251,7 @@ function locationOf(j) {
     ? [office.city, office.state]
     : [ats.city, ats.state || ats.province, ats.country]
   ).filter(Boolean).join(', ');
-  const remote = Boolean(j.isRemote) || String(j.locationType) === '1';
+  const remote = isRemoteOpening(j);
   return remote && !/\bremote\b/i.test(place) ? [place, 'Remote'].filter(Boolean).join(', ') : place;
 }
 
@@ -260,13 +271,18 @@ function locationOf(j) {
  * - location: the office's `city` + `state`, else the place in `atsLocation`
  *   (where a remote opening has it), with "Remote" appended when
  *   `locationType` is "1" or `isRemote` is truthy (see locationOf).
+ * - workplaceType: "remote" for the same remote openings (`locationType` "1"
+ *   or `isRemote` truthy), independently of the location text; omitted
+ *   otherwise, so an opening with no remote flag stays unknown to
+ *   workplace_filter rather than being read as on-site (the feed's other
+ *   `locationType` values are not documented to separate hybrid from on-site).
  * - listingIdentity: `bamboohr` / tenant / payload `id`, when the id has a
  *   canonical decimal form (see bamboohrListingIdentity); absent otherwise.
  *
  * @param {any} json
  * @param {string} companyName
  * @param {string} origin  e.g. "https://acme.bamboohr.com"
- * @returns {Array<{title: string, url: string, company: string, location: string, listingIdentity?: {ats_provider: string, board_slug: string, posting_id: string}}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, workplaceType?: 'remote', listingIdentity?: {ats_provider: string, board_slug: string, posting_id: string}}>}
  */
 export function parseBambooHRResponse(json, companyName, origin) {
   // { result: [] } is an empty board (a live tenant with no openings answers
@@ -297,6 +313,7 @@ export function parseBambooHRResponse(json, companyName, origin) {
         company: companyName,
         ...(listingIdentity ? { listingIdentity } : {}),
         location,
+        ...workplaceField(isRemoteOpening(j) ? 'remote' : ''),
       };
     })
     .filter(Boolean);
