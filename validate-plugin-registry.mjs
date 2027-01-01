@@ -301,6 +301,7 @@ if (isMainModule(import.meta.url)) {
     process.exit(1);
   }
   const problems = validateRegistry(root);
+  let audited = 0;
   // --deep: clone each entry at its pinned SHA + statically validate it (no
   // plugin code is executed). Used by the registry-validate CI in a sandbox.
   // With --only, entries the PR did not add or change are reported as skipped
@@ -313,6 +314,7 @@ if (isMainModule(import.meta.url)) {
         console.log(`– ${e.name}: deep audit skipped (not changed by this PR)`);
         continue;
       }
+      audited++;
       const warn = (w) => console.log(`⚠ ${e.name}: ${w}`);
       for (const p of auditRegistryEntry(e.repo, e.sha, e.id, warn)) problems.push(`${e.name}: ${p}`);
     }
@@ -340,5 +342,5 @@ if (isMainModule(import.meta.url)) {
     }
   }
   if (problems.length) { for (const p of problems) console.error(`✗ ${p}`); process.exit(1); }
-  console.log(`✓ plugin registry is valid${deep ? (only ? ` (deep: ${only.size} changed ${only.size === 1 ? 'entry' : 'entries'} cloned + audited)` : ' (deep: all entries cloned + audited)') : ''}`); process.exit(0);
+  console.log(`✓ plugin registry is valid${deep ? (only ? ` (deep: ${audited} changed ${audited === 1 ? 'entry' : 'entries'} cloned + audited)` : ' (deep: all entries cloned + audited)') : ''}`); process.exit(0);
 }

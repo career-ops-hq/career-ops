@@ -57,6 +57,7 @@ test('--deep --only skips entries the PR did not change without touching the net
     const res = spawnSync(process.execPath, [SCRIPT, '--deep', '--only=none'], { cwd: dir, encoding: 'utf8', timeout: 30_000 });
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /deep audit skipped \(not changed by this PR\)/);
+    assert.match(res.stdout, /\(deep: 0 changed entries cloned \+ audited\)/);
     assert.match(res.stdout, /plugin registry is valid/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -70,6 +71,9 @@ test('the PR workflow audits only the changed entry, and a scheduled job audits 
   assert.ok(deepStep, 'expected a --deep step');
   assert.match(deepStep, /git diff --name-only[^\n]*plugins-registry\/\*\.json/);
   assert.match(deepStep, /--deep --only/);
+  // Legacy single-file additions and bumps must take the full-audit fallback too.
+  assert.doesNotMatch(deepStep, /--diff-filter=D[^\n]*plugins-registry\.json/);
+  assert.match(deepStep, /if git diff --name-only "origin\/\$BASE_REF"\.\.\.HEAD -- plugins-registry\.json \| grep -q \.; then/);
   for (const line of deepStep.split('\n')) {
     if (/^(node|npm|npx|bash|sh|python3?)\b/.test(line.trim())) {
       assert.match(line.trim(), /^node base\/validate-plugin-registry\.mjs(\s|$)/, 'only the base validator runs');
