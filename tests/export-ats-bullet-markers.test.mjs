@@ -11,6 +11,20 @@ test('bullets that already carry a bullet glyph are not double-marked', () => {
   assert.ok(text.includes('Engineer at Acme\n- Led migration\n- Cut latency'), text);
   assert.ok(text.includes('Tool\n- Built parser'), text);
   assert.ok(!text.includes('- - '), text);
+
+  const unspaced = formatAtsText({
+    name: 'Jane Doe',
+    experience: [{ role: 'Engineer', company: 'Acme', bullets: ['•Led migration', '-5% churn'] }],
+  });
+  assert.ok(unspaced.includes('- Led migration\n- -5% churn'), unspaced);
+});
+
+test('sanitizeAtsText keeps a joiner outside emoji and strips emoji ZWJ sequences', () => {
+  assert.equal(sanitizeAtsText('\u0D28\u0D4D\u200D'), '\u0D28\u0D4D\u200D');
+  assert.equal(sanitizeAtsText('a\u200Db'), 'a\u200Db');
+  assert.equal(sanitizeAtsText('👨‍👩‍👧'), '');
+  assert.equal(sanitizeAtsText('👩🏽‍💻'), '');
+  assert.equal(sanitizeAtsText('❤️‍🔥'), '');
 });
 
 test('sanitizeAtsText strips emoji outside the old 1F300-1F9FF block, keeping text', () => {

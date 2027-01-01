@@ -32,7 +32,9 @@ export function sanitizeAtsText(text) {
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/\u00A0/g, ' ')
-    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{20E3}]/gu, '')
+    // Only remove a joiner inside an emoji sequence; scripts such as Malayalam
+    // use U+200D to form letters (\u0D28\u0D4D\u200D).
+    .replace(/(?:[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}][\u{FE0F}\u{1F3FB}-\u{1F3FF}\u{20E3}]?(?:\u{200D}[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}][\u{FE0F}\u{1F3FB}-\u{1F3FF}\u{20E3}]?)*|[\u{FE0F}\u{20E3}])/gu, '')
     .trim();
 }
 
@@ -41,7 +43,8 @@ export function sanitizeAtsText(text) {
 // adding the list marker again would write "- - Led ...". Strip the marker
 // normalizeAtsBullet produced before adding ours.
 function atsBullet(value) {
-  return sanitizeAtsText(value).replace(/^-\s+/, '');
+  const unmarked = value.replace(/^\s*[\u2022\u2023\u25B6\u25C6\u25CA\u25E6\u25AA\u25AB][\uFE0E\uFE0F]?\s*/, '');
+  return sanitizeAtsText(unmarked).replace(/^-\s+/, '');
 }
 
 // A job date line. Year-first ("2020-2024"), a month and a year
