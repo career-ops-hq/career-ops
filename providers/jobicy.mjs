@@ -232,7 +232,7 @@ export default {
  *
  * @param {any} json - Raw response payload.
  * @param {string} defaultCompany - Fallback company name.
- * @returns {Array<{title: string, url: string, company: string, location: string}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, isRemote: true, workplaceType: 'remote', postedAt?: number}>}
  */
 export function parseJobicyResponse(json, defaultCompany = 'Jobicy') {
   if (!json || !Array.isArray(json.jobs)) return [];
@@ -273,7 +273,13 @@ export function parseJobicyResponse(json, defaultCompany = 'Jobicy') {
         url,
         company,
         location,
+        // Jobicy lists only remote jobs, and jobGeo names the countries a
+        // candidate may live in ("Worldwide", "Europe", "USA"), with no
+        // Remote word. Without isRemote, workplace_policy reads it as an office,
+        // and without workplaceType a workplace_filter with include_unknown:false
+        // drops every row as unknown.
         isRemote: true,
+        workplaceType: 'remote',
         ...(typeof j.jobDescription === 'string' ? { description: j.jobDescription } : {}),
         postedAt,
       };
