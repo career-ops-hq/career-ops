@@ -164,6 +164,54 @@ test('a Report link whose label and target disagree is not trusted for a posting
   assert.deepEqual(trackerLivenessTargets(text, { reportsRoot: reportsDir }).noUrl, [7]);
 });
 
+// Two reports with one number: the link in the row says which one is its own.
+const SHARED_NUMBER = { '041-hooli-2026-11-19.md': EXPIRED_URL, '042-acme-2026-11-20.md': EXPIRED_URL, '042-globex-2026-11-21.md': LIVE_URL };
+const sharedRow = (report, notes = '') => `| 9 | 2026-11-21 | Globex | Engineer | 4.0/5 | Evaluated | ❌ | ${report} | ${notes} |`;
+
+for (const [where, row] of [
+  ['the Report cell', sharedRow('[42](../reports/042-globex-2026-11-21.md)')],
+  ['Notes', sharedRow('—', 'See [42](../reports/042-globex-2026-11-21.md)')],
+  ['the Report: field of Notes, after another report', sharedRow('—', 'Like [42](../reports/042-acme-2026-11-20.md). Report: [42](../reports/042-globex-2026-11-21.md).')],
+  ['the Report: field of Notes, before another report', sharedRow('—', 'Report: [42](../reports/042-globex-2026-11-21.md). Like [42](../reports/042-acme-2026-11-20.md)')],
+  ['the Report: field of Notes, before a typed "Previous report:"', sharedRow('—', 'Report: [42](../reports/042-globex-2026-11-21.md). Previous report: [41](../reports/041-hooli-2026-11-19.md).')],
+  ['the last Report: field of Notes', sharedRow('—', 'Report: [41](../reports/041-hooli-2026-11-19.md). Report: [42](../reports/042-globex-2026-11-21.md).')],
+]) {
+  test(`two reports with one number: a link in ${where} picks the row's own posting`, (t) => {
+    const { trackerPath, reportsDir } = discardSandbox(t, [row], SHARED_NUMBER);
+    const text = readFileSync(trackerPath, 'utf8');
+    assert.deepEqual(trackerLivenessTargets(text, { reportsRoot: reportsDir }).targets.map((r) => r.url), [LIVE_URL]);
+    assert.deepEqual(planExpiredDiscards(text, [EXPIRED_URL], { reportsRoot: reportsDir }), []);
+    assert.deepEqual(planExpiredDiscards(text, [LIVE_URL], { reportsRoot: reportsDir }).map((r) => r.num), [9]);
+  });
+}
+
+test('two reports with one number: --apply discards only the row whose posting closed', (t) => {
+  const { trackerPath, run } = discardSandbox(t, [
+    '| 8 | 2026-11-20 | Acme | Engineer | 4.0/5 | Evaluated | ❌ | [42](../reports/042-acme-2026-11-20.md) | |',
+    sharedRow('[42](../reports/042-globex-2026-11-21.md)'),
+  ], SHARED_NUMBER);
+  const result = run('--apply');
+  const rows = readFileSync(trackerPath, 'utf8').split('\n').filter((line) => /^\| [89] \|/.test(line));
+  assert.match(rows[0], /\| Discarded \|/, result.stdout + result.stderr);
+  assert.match(rows[1], /\| Evaluated \|/, result.stdout + result.stderr);
+});
+
+for (const [what, cell, notes] of [
+  ['a linked report that is gone', '[42](../reports/042-initech-2026-11-22.md)'],
+  ['a cell that links both reports', '[42](../reports/042-acme-2026-11-20.md) [42](../reports/042-globex-2026-11-21.md)'],
+  ['a link to a file of that name in another folder', '[42](../archive/042-acme-2026-11-20.md)'],
+  ['a Report: field whose report is gone', '—', 'Like [41](../reports/041-hooli-2026-11-19.md). Report: [42](../reports/042-initech-2026-11-22.md).'],
+  ['Notes that link two reports with one number', '—', '[42](../reports/042-acme-2026-11-20.md) and [42](../reports/042-globex-2026-11-21.md)'],
+  ['Notes that link two reports', '—', '[41](../reports/041-hooli-2026-11-19.md) and [42](../reports/042-globex-2026-11-21.md)'],
+]) {
+  test(`${what}: no posting is borrowed from another report`, (t) => {
+    const { trackerPath, reportsDir } = discardSandbox(t, [sharedRow(cell, notes)], SHARED_NUMBER);
+    const text = readFileSync(trackerPath, 'utf8');
+    assert.deepEqual(trackerLivenessTargets(text, { reportsRoot: reportsDir }).noUrl, [9]);
+    assert.deepEqual(planExpiredDiscards(text, [EXPIRED_URL, LIVE_URL], { reportsRoot: reportsDir }), []);
+  });
+}
+
 test('--apply leaves a row that moved out of Evaluated after the check', (t) => {
   const { trackerPath, reportsDir } = discardSandbox(t, [
     '| 1 | 2026-09-01 | Acme | Engineer | 4.0/5 | Applied | ❌ | [1](../reports/001-acme.md) | |',

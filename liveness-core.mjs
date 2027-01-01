@@ -1,4 +1,4 @@
-import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers, stripStatusDecoration, statusTextAfterDate } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, linkedReportUrl, stripStatusDecoration, statusTextAfterDate } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
@@ -1531,7 +1531,7 @@ function afterDateNamesState(cell, states) {
 const isWebUrl = (url) => /^https?:\/\//i.test(url);
 
 const rowPostingUrl = (row, reportsRoot) => (isWebUrl(row.url) ? row.url
-  : reportUrlForNumbers(linkedReportNumbers(row.report, row.notes), reportsRoot, isWebUrl));
+  : linkedReportUrl(row.report, row.notes, reportsRoot, isWebUrl));
 
 /**
  * Which tracker rows a liveness sweep checks, and at which posting URL: the

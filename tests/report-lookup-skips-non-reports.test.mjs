@@ -19,7 +19,6 @@ import { fileURLToPath } from 'node:url';
 
 import { locateApplyReport } from '../apply-scope.mjs';
 import { findReportName, findReportNames } from '../lib/output-names.mjs';
-import { reportUrlForNumbers } from '../tracker-parse.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -53,8 +52,6 @@ for (const { num, report, other, text } of [DIGEST_CASE, RESERVED_CASE]) {
     const located = locateApplyReport(root, String(num), applyIo);
     assert.equal(located.ok, true, JSON.stringify(located));
     assert.equal(basename(located.path), report);
-
-    assert.equal(reportUrlForNumbers([num], join(root, 'reports'), () => true), POSTING);
   });
 
   test(`report ${num} beside ${other}: reconcile-pipeline links the report and its score`, (t) => {
@@ -85,20 +82,4 @@ test('a number that only a scan digest starts with names no report', (t) => {
   const root = dataRoot(t, { '2026-11-01.md': DIGEST });
   assert.equal(findReportName(2026, ['2026-11-01.md']), null);
   assert.deepEqual(locateApplyReport(root, '2026', applyIo), { ok: false, reason: 'missing' });
-});
-
-// tracker-parse.mjs imports only Node built-ins, so it spells the rule out
-// itself. This keeps its copy in step with findReportNames().
-test('reportUrlForNumbers and findReportNames agree on what a report is', (t) => {
-  const names = [
-    '2026-acme-2026-11-20.md', '2026-acme.md', '2026-11-01-acme.md', '2026-11-acme-2026-11-20.md',
-    '2026-11-01.md', '2026-RESERVED.md', '2026-reserved.md', '2026-reserved-inc-2026-11-20.md',
-    '2026-acme-2026-11-20.md.bak', '20260-acme-2026-11-20.md', '02026-acme-2026-11-20.md',
-    '02026-11-01.md', '2026-11-01.MD', '2026-acme-2026-11-20.MD', '2026.md', 'acme-2026.md',
-  ];
-  for (const name of names) {
-    const root = dataRoot(t, { [name]: REPORT });
-    const found = reportUrlForNumbers([2026], join(root, 'reports'), () => true) === POSTING;
-    assert.equal(found, findReportNames(2026, [name]).length === 1, name);
-  }
 });

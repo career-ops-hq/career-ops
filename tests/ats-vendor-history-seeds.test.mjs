@@ -372,6 +372,12 @@ try {
       'ashby',
       'the linked report target is used when its label agrees',
     );
+    writeFileSync(join(root, 'reports/002-first.md'), '**URL:** https://jobs.lever.co/first/job-3\n', 'utf-8');
+    assert.deepEqual(
+      parseTrackerAtsSeeds(matchedReportLink, { reportsRoot: join(root, 'reports') }).map((seed) => seed.careersUrl),
+      ['https://jobs.ashbyhq.com/other'],
+      'another report with the same number may not supply the board',
+    );
     const externalReportLink = matchedReportLink.replace(
       '[2](../reports/002-other.md)',
       '[2](https://example.com/002-other.md)',

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { atsVendorOf } from './ats-vendor.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
-import { detectColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedReportNumbers, reportUrlForNumbers as reportUrlFromReports } from './tracker-parse.mjs';
+import { detectColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedReportUrl } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { resolveSite as resolveAdpMyjobsSite } from './providers/adp-myjobs.mjs';
 import { boardPermalinkOf as careerPuckPermalinkOf } from './providers/careerpuck.mjs';
@@ -300,10 +300,6 @@ function seedOf(company, rawUrl, source) {
   };
 }
 
-export function reportUrlForNumbers(reportNumbers, reportsRoot, accept = atsVendorOf) {
-  return reportUrlFromReports(reportNumbers, reportsRoot, accept);
-}
-
 export function parseTrackerAtsSeeds(text, { reportsRoot } = {}) {
   if (typeof text !== 'string' || !text) return [];
   const lines = text.split(/\r?\n/);
@@ -322,11 +318,12 @@ export function parseTrackerAtsSeeds(text, { reportsRoot } = {}) {
     // at the link's closing paren — the same contract every tracker reader
     // follows, and one regex edit away from breaking if left implicit.
     const directUrl = columns.url == null ? null : extractCellUrl(cells[columns.url]);
-    const reportNumbers = linkedReportNumbers(
+    const url = webUrlFrom(directUrl) || linkedReportUrl(
       columns.report == null ? '' : cells[columns.report],
       columns.notes == null ? '' : cells[columns.notes],
+      reportsRoot,
+      atsVendorOf,
     );
-    const url = webUrlFrom(directUrl) || reportUrlForNumbers(reportNumbers, reportsRoot);
     const seed = seedOf(cells[columns.company], url, 'tracker');
     if (seed) seeds.push(seed);
   }

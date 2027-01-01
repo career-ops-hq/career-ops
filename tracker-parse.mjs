@@ -12,7 +12,7 @@
  * leading pipe, so the first real column ("#"/num) is index 1.
  */
 
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { readFileSync } from 'fs';
 import { join } from 'path';
 import { createHash } from 'node:crypto';
 
@@ -1032,11 +1032,14 @@ export function extractTrackerReportNumbers(reportCell, notesCell = '') {
   return [...numbers];
 }
 
+// A markdown link in a Report cell, also one whose target is invalid.
+const REPORT_LINK_RE = /\[(?:\\[\s\S]|[^\]\\])*\]\(/;
+
 export function linkedReportNumbers(reportCell, notesCell) {
   // Link syntax decides the Notes fallback, not a parsed target: `[1](<missing)`
   // is a present-but-invalid link and must not borrow a number from Notes. The
   // label rule is parseMarkdownLinks': it ends at the first unescaped `]`.
-  if (!/\[(?:\\[\s\S]|[^\]\\])*\]\(/.test(String(reportCell ?? ''))) return extractTrackerReportNumbers(reportCell, notesCell);
+  if (!REPORT_LINK_RE.test(String(reportCell ?? ''))) return extractTrackerReportNumbers(reportCell, notesCell);
   // Reuse the tracker's canonical local-target validation. It rejects HTTP(S)
   // and protocol-relative links, and returns both numbers on a label/target
   // mismatch. Exactly one number therefore proves a local, self-consistent
@@ -1197,38 +1200,62 @@ export function unwrapReportUrlToken(token) {
 }
 
 /**
- * True when `name` is the report file numbered `reportNum`. A reservation
- * (`042-RESERVED.md`) and a scan digest (`2026-11-01.md`) are not reports. Same
- * rule as findReportNames() in lib/output-names.mjs, spelled out here because
- * this module imports only Node built-ins.
+ * The name of the one report file a tracker row links to, or null when it links
+ * none or the link leaves a choice. The name comes from the link and is never
+ * looked up by its number: two reports can carry one number, and the other one
+ * is another job's.
+ *
+ * The Report cell wins over Notes, as in linkedReportNumbers(). In Notes the last
+ * "Report: <link>." field is the active report, as merge-tracker.mjs reads it;
+ * without one, Notes must link a single report.
  */
-function isReportNumbered(name, reportNum) {
-  if (/^\d+-RESERVED\.md$/i.test(name) || /^\d{4}-\d{2}-\d{2}\.md$/.test(name)) return false;
-  return Number(/^(\d+)-.*\.md$/i.exec(name)?.[1]) === Number(reportNum);
+function linkedReportFile(reportCell, notesCell) {
+  const cell = String(reportCell ?? '').trim();
+  const numbers = extractTrackerReportNumbers(cell);
+  let targets;
+  if (numbers.length > 0 || REPORT_LINK_RE.test(cell)) {
+    if (numbers.length !== 1) return null;
+    targets = parseMarkdownLinks(cell).map((link) => link.target);
+    if (targets.length === 0) targets = [cell];
+  } else {
+    const notes = String(notesCell ?? '');
+    // The scripts write a capital "Report:". A typed "Previous report:" is not it.
+    const own = markedNotesReportLinks(notes).filter(({ start }) => notes.startsWith('Report:', start)).at(-1);
+    targets = parseMarkdownLinks(own?.link ?? notes)
+      .map((link) => link.target)
+      .filter((target) => /(?:^|[\\/])reports[\\/]/i.test(target));
+  }
+  const files = new Set(targets
+    .filter((target) => reportNumberFromTarget(target) !== null)
+    // A file in another folder is not the one of that name in reports/.
+    .map((target) => /^(?:.*[\\/])?reports[\\/]([^\\/]+)$|^([^\\/]+)$/i.exec(target.split(/[?#]/, 1)[0].trim()))
+    .map((match) => match?.[1] ?? match?.[2] ?? null));
+  return files.size === 1 ? [...files][0] : null;
 }
 
 /**
- * The posting URL recorded in the first of `reportNumbers` whose report file in
- * `reportsRoot` has a `**URL:**` line that `accept` takes. Lives here, not in
- * history-ats-seeds.mjs, because liveness-core.mjs needs it and the web app
- * loads liveness-core: it must not pull in tracker-utils.mjs and its npm
- * dependencies, which the web install does not have.
+ * The posting URL of the report a tracker row links to: the `**URL:**` line of
+ * linkedReportFile(), when `accept` takes it. Null when that file is gone: no
+ * other report stands in for it.
+ *
+ * Lives here, not in history-ats-seeds.mjs, because liveness-core.mjs needs it
+ * and the web app loads liveness-core: it must not pull in tracker-utils.mjs and
+ * its npm dependencies, which the web install does not have.
+ *
+ * @param {string} reportCell - Raw Report cell.
+ * @param {string} notesCell - Raw Notes cell.
+ * @param {string} [reportsRoot] - The reports directory.
+ * @param {(url: string) => unknown} accept - Truthy for a usable posting URL.
+ * @returns {string|null}
  */
-export function reportUrlForNumbers(reportNumbers, reportsRoot, accept) {
-  if (!reportsRoot || !existsSync(reportsRoot) || reportNumbers.length === 0) return null;
-  let filenames;
-  try { filenames = readdirSync(reportsRoot); } catch { return null; }
-  for (const reportNum of reportNumbers) {
-    const reportName = filenames.find((name) => isReportNumbered(name, reportNum));
-    if (!reportName) continue;
-    let report;
-    try { report = readFileSync(join(reportsRoot, reportName), 'utf-8'); } catch { continue; }
-    const match = report.match(/\*\*URL:\*\*[ \t]*(\S+)/);
-    if (!match) continue;
-    const url = unwrapReportUrlToken(match[1]);
-    if (accept(url)) return url;
-  }
-  return null;
+export function linkedReportUrl(reportCell, notesCell, reportsRoot, accept) {
+  const file = reportsRoot ? linkedReportFile(reportCell, notesCell) : null;
+  if (!file) return null;
+  let report;
+  try { report = readFileSync(join(reportsRoot, file), 'utf-8'); } catch { return null; }
+  const match = report.match(/\*\*URL:\*\*[ \t]*(\S+)/);
+  const url = match ? unwrapReportUrlToken(match[1]) : '';
+  return url && accept(url) ? url : null;
 }
 
 // A date in a Status cell and whatever joins it to the state: `Applied 2026-01-02`,
