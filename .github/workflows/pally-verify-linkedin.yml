@@ -1,0 +1,17 @@
+name: pally-verify-linkedin
+on:
+  push:
+    branches: [fix/linkedin-import-trailing-punctuation]
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install js-yaml
+        run: npm install --no-save --no-audit --no-fund js-yaml
+      - name: Run linkedin-import tests
+        run: node --test tests/linkedin-import-trailing-punctuation.test.mjs tests/linkedin-import.test.mjs
