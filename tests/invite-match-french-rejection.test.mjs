@@ -1,0 +1,60 @@
+// tests/invite-match-french-rejection.test.mjs — a rejection written in French.
+//
+// reply-matcher.mjs read "votre candidature n'a pas été retenue" as a rejection while
+// invite-match.mjs called the same email unknown, and found no company in "votre
+// candidature chez Acme", so --apply had no row to update.
+// Run: node --test tests/invite-match-french-rejection.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyEmail, extractCompany } from '../invite-match.mjs';
+
+test('a French rejection is a strong rejection', () => {
+  for (const text of [
+    "Nous avons le regret de vous informer que votre candidature n'a pas été retenue.",
+    'Malheureusement, nous ne donnerons pas suite à votre candidature.',
+    'Nous avons décidé de poursuivre avec d’autres candidats.',
+    'Nous ne sommes pas en mesure de vous adresser une proposition d’embauche.',
+  ]) {
+    const { classification, phraseStrength, matchedPhrases } = classifyEmail(text);
+    assert.equal(classification, 'rejection', text);
+    assert.equal(phraseStrength, 'strong', text);
+    assert.ok(matchedPhrases.length > 0, text);
+  }
+});
+
+test('a filled position alone is too weak to write a status', () => {
+  const { classification, phraseStrength } = classifyEmail('Le poste a été pourvu.');
+  assert.equal(classification, 'rejection');
+  assert.equal(phraseStrength, 'weak');
+});
+
+test('a receipt, a condition or an invitation is no rejection', () => {
+  for (const text of [
+    'Nous avons bien reçu votre candidature.',
+    'Sans réponse de notre part sous 15 jours, considérez que votre candidature n’a pas été retenue.',
+    'Nous ne manquerons pas de donner suite à votre candidature.',
+    'Nous avons le plaisir de vous inviter à un entretien.',
+  ]) assert.notEqual(classifyEmail(text).classification, 'rejection', text);
+});
+
+test('the company is read after "candidature chez"', () => {
+  for (const [text, company] of [
+    ['Objet : Votre candidature chez Acme\n\nBonjour,', 'Acme'],
+    ["Votre candidature chez Acme n'a pas été retenue.", 'Acme'],
+    ['Votre candidature au poste de comptable chez Acme Conseil a été étudiée.', 'Acme Conseil'],
+    ['Merci pour votre candidature chez Acme, nous avons le regret de vous écrire.', 'Acme'],
+    ['Merci pour votre candidature au sein de Crédit Exemple et nous revenons vers vous.', 'Crédit Exemple'],
+    ['Votre candidature chez Acme pour le poste de comptable.', 'Acme'],
+  ]) assert.equal(extractCompany(text), company, text);
+  for (const text of ['Votre candidature chez nous a été étudiée.', 'Votre candidature est en cours.']) assert.equal(extractCompany(text), null, text);
+});
+
+test('a long hostile text stays fast', () => {
+  const started = performance.now();
+  for (const unit of ['candidature ', 'candidature chez A ', 'candidature chez ', 'ne donnerons pas ']) {
+    const text = unit.repeat(8000);
+    extractCompany(text);
+    classifyEmail(text);
+  }
+  assert.ok(performance.now() - started < 3000);
+});
