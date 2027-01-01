@@ -41,7 +41,11 @@ test('a place and a work mode around the employment type are both kept', () => {
   check([
     ['Acme | London, UK | Full-time | ONSITE', 'London, UK · ONSITE'],
     ['Acme | Multiple roles | Full-time | Onsite | Los Angeles, CA', 'Onsite · Los Angeles, CA'],
+    ['Acme | USA | Full-time | SF HYBRID and REMOTE', 'USA · SF HYBRID and REMOTE'],
+    ['Acme | Engineer | Full-time | Remote | Germany', 'Remote · Germany'],
+    ['Acme | Engineer | Full-time | Hybrid | California', 'Hybrid · California'],
   ]);
+  assert.equal(kept({ allow: ['Remote'], block: ['Germany'] }, 'Acme | Engineer | Full-time | Remote | Germany'), false);
 });
 
 test('with no field that is clearly a place, the next one that is no role and no amount is used', () => {
@@ -65,6 +69,8 @@ test('a role is not read as a place', () => {
     ['Acme | Recruiting, HR | Full-time | Remote', 'Remote'],
     ['Acme | Data, ML | Full-time | Remote', 'Remote'],
     ['Acme | Backend, FE, BE | Full-time | Remote', 'Remote'],
+    ['Acme | QA | Full-time | Remote', 'Remote'],
+    ['Acme | GTM | Full-time | Remote', 'Remote'],
   ]);
   for (const role of ['Engineer', 'Developer', 'Scientist', 'Architect', 'Analyst', 'Program Manager']) {
     const header = `Acme | Remote Sensing ${role} | Full-time | Berlin`;
@@ -114,6 +120,11 @@ test('a field that denies remote work is not the location', () => {
     assert.equal(locationOf(header), 'Full-time', header);
     assert.equal(kept({ allow: ['Remote'] }, header), false, header);
   }
+  for (const field of ['Remote: No', 'Remote: no, Berlin', 'Remote? No']) {
+    const header = `Acme | Engineer | Full-time | ${field}`;
+    assert.equal(locationOf(header), 'Full-time', header);
+    assert.equal(kept({ allow: ['Remote'], remote_title_fallback: false }, header), false, header);
+  }
   // The same when another field ends in "remote" and names no state or country.
   for (const header of [
     'Acme | SRE (Remote) | Full-time | Berlin, no remote',
@@ -134,6 +145,8 @@ test('a field that denies remote work is not the location', () => {
     ['Acme | Visa: no | Full-time | Remote', 'Remote'],
     ['Acme | Engineer | Full-time | Remote-first', 'Remote-first'],
     ['Acme | Engineer | Full-time | Remote (no office)', 'Remote (no office)'],
+    ['Acme | Engineer | Full-time | Remote: no office', 'Remote: no office'],
+    ['Acme | Engineer | Full-time | Remote (NO)', 'Remote (NO)'],
     ['Acme | Engineer | Full-time | REMOTE (non-US)', 'REMOTE (non-US)'],
   ]);
 });

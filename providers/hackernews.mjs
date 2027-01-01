@@ -120,7 +120,8 @@ function isOnlyEmploymentType(field) {
 
 /** @param {string} text */
 function deniesRemote(text) {
-  return NOT_REMOTE.test(text.toLowerCase()) || /\bremote (?:is )?not\b/i.test(text);
+  // "Remote: No", but not "Remote: no office" or "Remote (NO)", which is Norway.
+  return NOT_REMOTE.test(text.toLowerCase()) || /\bremote (?:is )?not\b|\bremote ?[:?] ?no\b(?! ?\w)/i.test(text);
 }
 
 /**
@@ -129,7 +130,8 @@ function deniesRemote(text) {
  */
 function isPlace(field, modes) {
   // The state or country is at the end of a field, and namesRegion() is slow on very long text.
-  const end = field.slice(-100);
+  // With a comma in front it reads one that stands alone, too. An amount never is one.
+  const end = (/\d/.test(field) ? '' : ',') + field.slice(-100);
   const [, last, beforeRemote] = CODE_RE.exec(end) ?? [];
   const code = last ?? beforeRemote ?? '';
   // location_filter would read GTM as Guatemala and QA as Qatar. Such a code is a country
