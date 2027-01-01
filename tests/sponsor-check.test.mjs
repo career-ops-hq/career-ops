@@ -262,19 +262,22 @@ test('lookupSponsor: a legal form in front of a name is part of the name', () =>
     'Co-operative Bank PLC,Manchester,,Worker (A rating),Skilled Worker',
     'SA Brain and Co Limited,Cardiff,,Worker (A rating),Skilled Worker',
     'Brain Labs Digital Ltd,London,,Worker (A rating),Skilled Worker',
+    'AB Borel GB Limited,London,,Worker (A rating),Skilled Worker',
   ].join('\n')).organisations);
   // "AB Volvo" is the same employer, but nothing in the name sets it apart from
   // "AB Concrete", so the row is offered instead of confirmed.
-  for (const [query, name, relation] of [
-    ['AS Hampton', 'HAMPTON DATA SERVICES LTD', 'register-name-lacks-a-filler-word'],
-    ['SAS Institute', 'Energy Institute', 'register-name-lacks-a-filler-word'],
-    ['AB Volvo', 'Volvo Group UK Ltd', 'register-name-lacks-a-filler-word'],
-    ['Rogers Corporation', 'Ab Rogers Limited', 'register-name-is-longer'],
+  for (const [query, name] of [
+    ['AS Hampton', 'HAMPTON DATA SERVICES LTD'],
+    ['SAS Institute', 'Energy Institute'],
+    ['AB Volvo', 'Volvo Group UK Ltd'],
+    ['Rogers Corporation', 'Ab Rogers Limited'],
+    // {borel, uk} and {borel, gb} contain neither the other.
+    ['Borel UK', 'AB Borel GB Limited'],
   ]) {
     const r = lookupSponsor(own, query);
     assert.equal(r.verdict, 'ambiguous', query);
     assert.deepEqual(r.organisations, [], query);
-    assert.equal(r.candidates.find((c) => c.name === name)?.relation, relation, query);
+    assert.equal(r.candidates.find((c) => c.name === name)?.relation, 'register-name-opens-differently', query);
   }
   // The same letters on both sides, or a legal form that follows the name.
   for (const [query, name] of [
@@ -289,7 +292,9 @@ test('lookupSponsor: a legal form in front of a name is part of the name', () =>
     assert.equal(r.organisations[0].name, name, query);
   }
   // Two rows stay a tie: without "SA Brain" the other one would be the answer.
-  assert.equal(lookupSponsor(own, 'Brain & Co Ltd').verdict, 'ambiguous');
+  const tie = lookupSponsor(own, 'Brain & Co Ltd');
+  assert.equal(tie.matchTier, 'strong');
+  assert.deepEqual(tie.organisations.map((o) => o.name).sort(), ['Brain Labs Digital Ltd', 'SA Brain and Co Limited']);
 });
 
 test('lookupSponsor jurisdiction tier: "UK" cannot discriminate inside a UK register', () => {

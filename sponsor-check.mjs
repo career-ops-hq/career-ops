@@ -630,9 +630,10 @@ export function lookupSponsor(index, company) {
   // there too. One row that differs in it is no answer: "AS Hampton" is not
   // "Hampton Data Services Ltd", nor is "Rogers Corporation" "Ab Rogers Limited".
   const opening = leadingForm(tokens);
+  const opensDifferently = new Set();
   const withOpening = (ids) => {
     if (ids.length !== 1 || leadingForm(index.tokensById[ids[0]]) === opening) return ids;
-    if (opening) lacksFiller.add(ids[0]);
+    opensDifferently.add(ids[0]);
     return [];
   };
 
@@ -655,10 +656,9 @@ export function lookupSponsor(index, company) {
   }
 
   // Tier 4: containment, both directions. Candidates only, never a verdict.
-  // A row ruled out above for a missing filler word starts the list: "Acme UK
-  // Consulting" and "Acme GB Limited" contain neither the other, and would
-  // otherwise read as not found.
-  const candidateIds = new Set(lacksFiller);
+  // A row ruled out above starts the list: "Acme UK Consulting" and "Acme GB
+  // Limited" contain neither the other, and would otherwise read as not found.
+  const candidateIds = new Set([...lacksFiller, ...opensDifferently]);
 
   // query ⊆ candidate: intersect the posting lists of every query token.
   const postings = tokens.distinctive.map((t) => index.byToken.get(t) || []);
@@ -732,11 +732,13 @@ export function lookupSponsor(index, company) {
         ? 'register-name-expands-the-initials'
         : lacksFiller.has(id)
           ? 'register-name-lacks-a-filler-word'
-          : overlapIds.has(id)
-            ? 'shares-two-or-more-words'
-            : isSubset(tokens.distinctive, index.tokensById[id].distinctive)
-              ? 'register-name-is-longer'
-              : 'register-name-is-shorter',
+          : opensDifferently.has(id)
+            ? 'register-name-opens-differently'
+            : overlapIds.has(id)
+              ? 'shares-two-or-more-words'
+              : isSubset(tokens.distinctive, index.tokensById[id].distinctive)
+                ? 'register-name-is-longer'
+                : 'register-name-is-shorter',
     }))
     .sort((a, b) => b.sharedWords - a.sharedWords
       || a.name.length - b.name.length
