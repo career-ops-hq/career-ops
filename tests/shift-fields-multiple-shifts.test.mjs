@@ -142,3 +142,38 @@ test('a split day ending after 18:00 stays a day shift (#10706)', () => {
     assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'clear', text);
   }
 });
+
+test('employee-work wording only overrides operating hours for the ranges it covers (#10706)', () => {
+  const r = parseShiftFields('Store hours: 9am-9pm, you will work 10pm-6am');
+  assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['night', '22:00', '06:00']);
+  assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'hit');
+  const work = parseShiftFields('You will work during store hours: 3pm-11pm');
+  assert.deepEqual([work.shift_class, work.shift_start, work.shift_end], ['evening', '15:00', '23:00']);
+  assert.equal(shiftDealbreaker(['1st shift only'], work).state, 'hit');
+});
+
+test('different-day ranges are not a split shift on one day (#10706)', () => {
+  const r = parseShiftFields('Work hours: Monday 6am-2pm, Tuesday 3pm-11pm');
+  assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['rotating', '06:00', '14:00']);
+  assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'hit');
+  const same = parseShiftFields('Work hours: Monday 9am-1pm and Monday 2pm-6:30pm');
+  assert.equal(same.shift_class, 'day');
+  assert.equal(shiftDealbreaker(['1st shift only'], same).state, 'clear');
+  const plain = parseShiftFields('Work hours: 9am-1pm and 2pm-6:30pm');
+  assert.equal(plain.shift_class, 'day');
+  assert.equal(shiftDealbreaker(['1st shift only'], plain).state, 'clear');
+});
+
+test('repeated separators before an unknown label stay linear (#10706)', () => {
+  const text = (n) => `Shifts: 6am-2pm${', '.repeat(n)}Training schedule: 10pm-6am`;
+  const timeRun = (n) => {
+    const started = performance.now();
+    parseShiftFields(text(n));
+    return performance.now() - started;
+  };
+  timeRun(6);
+  const small = Math.max(timeRun(12), 1);
+  const large = timeRun(48);
+  assert.ok(large < 1000 || large / small < 40, `scaled superlinearly: ${Math.round(small)} ms -> ${Math.round(large)} ms`);
+  assert.equal(parseShiftFields(text(24)).shift_class, 'day');
+});
