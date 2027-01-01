@@ -230,8 +230,11 @@ export function computeFunnelWithHistory(statusByNum, ledger) {
 
 /** ISO week key ("2026-W27") for a YYYY-MM-DD string; null for bad input. Exported for the year-boundary tests. */
 export function isoWeek(dateStr) {
-  const d = new Date(`${dateStr}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return null;
+  const text = String(dateStr ?? '');
+  const d = new Date(`${text}T00:00:00Z`);
+  // An impossible calendar date (e.g. 2026-02-30) parses as a rolled-over day
+  // (2026-03-02), so accept the date only when it round-trips as written.
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== text) return null;
   const day = (d.getUTCDay() + 6) % 7; // Mon=0
   d.setUTCDate(d.getUTCDate() - day + 3); // nearest Thursday decides the ISO year
   const jan4 = new Date(Date.UTC(d.getUTCFullYear(), 0, 4));
