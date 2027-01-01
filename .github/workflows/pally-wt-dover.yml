@@ -1,0 +1,45 @@
+name: pally-wt-dover
+on:
+  push:
+    paths:
+      - '.github/workflows/pally-wt-dover.yml'
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Baseline on upstream main
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/career-ops-hq/career-ops/8c6af8888937c221b884c66c9c7ac240ef881252/providers/dover.mjs -o providers/dover.mjs
+          set +e
+          node --test tests/dover-workplace-type.test.mjs > baseline.log 2>&1
+          echo "BASELINE_EXIT=$?"
+          tail -25 baseline.log
+          set -e
+      - name: Patch and test
+        run: |
+          cat > /tmp/patch.cjs <<'EOF'
+          const fs = require('fs');
+          function patch(file, pairs) {
+            let s = fs.readFileSync(file, 'utf8');
+            for (const [from, to] of pairs) {
+              const n = s.split(from).length - 1;
+              if (n !== 1) throw new Error('anchor count ' + n + ' in ' + file + ': ' + from.slice(0, 60));
+              s = s.replace(from, to);
+            }
+            fs.writeFileSync(file, s);
+          }
+          patch('providers/dover.mjs', [
+          [`import { safeEncodeURIComponent } from './_safe-url.mjs';`,
+          `import { safeEncodeURIComponent } from './_safe-url.mjs';
+          import { normalizeWorkplaceType, workplaceField } from './_workplace-type.mjs';`],
+          [`/**
+           * Parse one page of the careers-page jobs endpoint.`,...]
+          ]);
+          EOF
+          node /tmp/patch.cjs
