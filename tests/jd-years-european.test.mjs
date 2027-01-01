@@ -237,6 +237,7 @@ test('beginners accepted right after the bar are another way in', () => {
     '5 Jahre Berufserfahrung. Berufseinsteiger sind nicht willkommen.',
     "5 ans d'expérience. Vous savez encadrer des débutants.",
     "5 ans d'expérience. Anglais courant. Débutants acceptés en anglais.",
+    '5 años de experiencia. Se aceptan principiantes en inglés.',
   ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
 });
 
@@ -266,5 +267,11 @@ test('training named after the bar is another way in', () => {
     "5 ans d'expérience et formation supérieure.",
     "5 ans d'expérience en cabinet ou bureau d'études.",
     "5 ans d'expérience en entreprise ou centre de formation.",
+    "5 ans d'expérience ou plus, formation continue assurée.",
   ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
+});
+
+test('a preferred heading that welcomes beginners stays a heading', () => {
+  const read = parseYearsRequirement('Wünschenswert: Berufseinsteiger sind willkommen\n5 Jahre Berufserfahrung.');
+  assert.equal(read.display, 'pref 5+');
 });
