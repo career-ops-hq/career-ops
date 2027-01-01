@@ -46,6 +46,7 @@ test('closed-posting notices in eight more languages read as expired', () => {
 
 test('copy that only talks about a closure, or a card badge, is not a closure', () => {
   const copy = [
+    'Diese Stelle ist nicht mehr besetzt und wird neu ausgeschrieben.',
     'Wenn diese Stelle besetzt ist, informieren wir Sie.',
     'Ist diese Stelle bereits besetzt?',
     'Ob diese Stelle besetzt ist, erfahren Sie hier.',
