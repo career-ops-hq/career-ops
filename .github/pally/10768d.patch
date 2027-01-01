@@ -1,0 +1,273 @@
+diff --git a/merge-tracker.mjs b/merge-tracker.mjs
+index c4c1a4a7..bb478484 100644
+--- a/merge-tracker.mjs
++++ b/merge-tracker.mjs
+@@ -408,21 +408,27 @@ function jdReferenceNote(notes) {
+ }
+ 
+ /**
+- * The posting URL a report-less row keeps in its Notes when the tracker has
+- * no URL column (a dealbreaker SKIP row: report `-`, score `N/A`). buildRow()
+- * writes the `Posting: …` clause; postingUrl() reads it so a later evaluation
+- * of the same posting finds that row by its URL, like a URL-column row.
++ * The posting URL a report-less row keeps at the START of its Notes when the
++ * tracker has no URL column (a dealbreaker SKIP row: report `-`, score `N/A`).
++ * buildRow() writes the `Posting: …` clause as the cell's first clause, ahead
++ * of the notes text; postingUrl() reads only that leading clause, so a later
++ * evaluation of the same posting finds the row by its URL, like a URL-column
++ * row. Notes text can quote the posting (the rule and JD sentence a
++ * dealbreaker stop records), and quoted text is never row identity: a
++ * `Posting:` mention inside it is neither read as the URL nor taken as proof
++ * the clause is already there.
+  *
+  * @param {string} notes
+  * @returns {string} The URL, or '' when there is no clause.
+  */
+ function postingNoteUrl(notes) {
+-  // The clause ends at whitespace, a pipe, or the semicolon that joins the next
+-  // clause (`; Location:`, `; JD:`). A semicolon inside the URL itself
+-  // (`/vacancy;id=10740`) stays part of the key, so the URL buildRow() wrote
+-  // reads back unchanged and a shorter URL never matches this row.
+-  const m = String(notes ?? "").match(/(?:^|[;\s])Posting:\s*(https?:\/\/[^\s|]+)/);
+-  return m ? m[1].replace(/[.;]+$/, "") : "";
++  // The clause leads the cell and ends at the `; ` that joins the notes text,
++  // at the `. ` a marker appends, or at the end of the cell. A semicolon inside
++  // the URL itself (`/vacancy;id=10740`) stays part of the key, so the URL
++  // buildRow() wrote reads back unchanged and a shorter URL never matches this
++  // row.
++  const m = String(notes ?? "").match(/^Posting:\s*(https?:\/\/\S+?)(?=;\s|\.\s|$)/);
++  return m ? m[1] : "";
+ }
+ 
+ /**
+@@ -1385,11 +1391,13 @@ export async function mergeTracker(options = {}) {
+     // dealbreaker SKIP row (report `-`, score `N/A`) is that row, so its
+     // posting URL is kept in Notes: a later evaluation of the same posting
+     // reads it back through postingUrl() like a URL cell, and updates the row
+-    // instead of adding a second one. Written once.
++    // instead of adding a second one. Written once, as the cell's first clause
++    // and ahead of the notes text that can quote the posting's own words, so
++    // quoted evidence cannot pass for it or push it out.
+     if (!urlWritten && normalizeUrl(o.url) && !postingNoteUrl(notes)
+         && ['skip', 'discarded'].includes(resolveCanonicalStateId(o.status, _canonicalStates))) {
+       const key = cell(o.url);
+-      if (!/\s/.test(key)) notes = notes ? `${notes.replace(/[\s;]*$/, '')}; Posting: ${key}` : `Posting: ${key}`;
++      if (!/\s/.test(key)) notes = notes ? `Posting: ${key}; ${notes}` : `Posting: ${key}`;
+     }
+     put('notes', notes);
+ 
+diff --git a/tests/merge-tracker-jd-ref-employer-conflict.test.mjs b/tests/merge-tracker-jd-ref-employer-conflict.test.mjs
+index 6241bb1e..c7288994 100644
+--- a/tests/merge-tracker-jd-ref-employer-conflict.test.mjs
++++ b/tests/merge-tracker-jd-ref-employer-conflict.test.mjs
+@@ -22,6 +22,12 @@ test('a shared JD reference does not merge two different declared employer posti
+   try {
+     mkdirSync(join(root, 'data'));
+     mkdirSync(join(root, 'reports'));
++    mkdirSync(join(root, 'batch'));
++    // An empty batch-state fixture inside root: the merge must read this, not
++    // the checkout's batch/batch-state.tsv where a failed or unfinished report
++    // in the developer's own data could refuse the fixture addition.
++    const batchStateFile = join(root, 'batch', 'batch-state.tsv');
++    writeFileSync(batchStateFile, '');
+     const tracker = join(root, 'data', 'applications.md');
+     writeFileSync(join(root, 'reports', '101-exampleco.md'), REPORT('3.7', AGG, FIRST));
+     writeFileSync(tracker, [
+@@ -34,7 +40,7 @@ test('a shared JD reference does not merge two different declared employer posti
+       company: 'OtherCo', role: 'Product Lead', score: '4.0/5',
+       url: SECOND, notes: `Dealbreaker: "No on-site" vs "On site."; JD: ${JD_REF}`, reportFile: '102-otherco-2026-10-01.md',
+     }), { ok: true });
+-    await mergeTracker({ appsFile: tracker, dataRoot: root, logger: { log() {}, warn() {}, error() {} } });
++    await mergeTracker({ appsFile: tracker, dataRoot: root, batchStateFile, logger: { log() {}, warn() {}, error() {} } });
+     const rows = readFileSync(tracker, 'utf8').split('\n').filter(line => /^\|\s*\d+\s*\|/.test(line));
+     assert.equal(rows.length, 2, rows.join('\n'));
+     assert.ok(rows.some(row => row.includes('3.7/5') && row.includes('ExampleCo')), 'the original row is intact');
+diff --git a/tests/merge-tracker-posting-note-identity.test.mjs b/tests/merge-tracker-posting-note-identity.test.mjs
+new file mode 100644
+index 00000000..9f1466ce
+--- /dev/null
++++ b/tests/merge-tracker-posting-note-identity.test.mjs
+@@ -0,0 +1,102 @@
++// A tracker with no URL column keeps a report-less SKIP row's posting URL as
++// the leading clause of its Notes. Quoted evidence copied from the posting
++// (the dealbreaker rule and JD sentence) is never the row's posting identity,
++// and a semicolon-bearing URL keeps its own key.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { mergeTracker } from '../merge-tracker.mjs';
++import { writeEvaluationArtifacts } from '../persist-evaluation-report.mjs';
++
++const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |';
++const SEP = '|---|---|---|---|---|---|---|---|---|';
++const REAL = 'https://jobs.example.test/10740';
++const OTHER = 'https://jobs.example.test/other';
++const SEMI = 'https://jobs.example.test/vacancy;id=10740';
++const SHORT = 'https://jobs.example.test/vacancy';
++const REPORT = (score, url) => `# Evaluation: ExampleCo\n\n**Score:** ${score}/5 | **URL:** ${url} | **PDF:** not generated\n\n## A. Summary\nA fictional evaluation.\n`;
++
++function workspace(t) {
++  const root = mkdtempSync(join(tmpdir(), 'posting-note-identity-'));
++  t.after(() => rmSync(root, { recursive: true, force: true }));
++  mkdirSync(join(root, 'data'));
++  mkdirSync(join(root, 'reports'));
++  mkdirSync(join(root, 'batch', 'tracker-additions'), { recursive: true });
++  writeFileSync(join(root, 'batch', 'batch-state.tsv'), '');
++  const tracker = join(root, 'data', 'applications.md');
++  writeFileSync(tracker, `${HEADER}\n${SEP}\n`);
++  const batchStateFile = join(root, 'batch', 'batch-state.tsv');
++  const merge = () => mergeTracker({ appsFile: tracker, dataRoot: root, batchStateFile, logger: { log() {}, warn() {}, error() {} } });
++  const rows = () => readFileSync(tracker, 'utf8').split('\n').filter((line) => /^\|\s*\d+\s*\|/.test(line));
++  const notesOf = (row) => row.split('|').map((cell) => cell.trim()).at(-2);
++  return { root, tracker, merge, rows, notesOf };
++}
++
++const skipTsv = (url, jdLine) => [
++  'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl',
++  ['101', '2026-10-01', 'ExampleCo', 'Product Designer', 'SKIP', 'N/A', '❌', '-', `Dealbreaker: "No fully on-site roles" vs "${jdLine}"`, url].join('\t'),
++  '',
++].join('\n');
++
++const evaluation = (root, { num, url, score, company }) => {
++  assert.deepEqual(writeEvaluationArtifacts(root, {
++    markdown: REPORT(score, url), num, today: '2026-10-02', company, role: 'Product Designer',
++    score: `${score}/5`, url, notes: 'fresh evaluation', reportFile: `${num}-${company.toLowerCase()}-2026-10-02.md`,
++  }), { ok: true });
++};
++
++test('quoted JD text is not the posting identity of a SKIP row', async (t) => {
++  const ws = workspace(t);
++  writeFileSync(join(ws.root, 'batch', 'tracker-additions', '101-exampleco.tsv'),
++    skipTsv(REAL, `On site. Posting: ${OTHER} has details.`));
++  assert.equal(await ws.merge(), 0);
++  let rows = ws.rows();
++  assert.equal(rows.length, 1);
++  assert.ok(ws.notesOf(rows[0]).startsWith(`Posting: ${REAL}; Dealbreaker:`), rows[0]);
++
++  // An evaluation of the URL quoted inside the JD sentence is another posting:
++  // it adds its own row and never selects or overwrites the SKIP row, even
++  // under a different company name.
++  evaluation(ws.root, { num: '102', url: OTHER, score: '4.0', company: 'OtherCo' });
++  assert.equal(await ws.merge(), 0);
++  rows = ws.rows();
++  assert.equal(rows.length, 2, rows.join('\n'));
++  const skipped = rows.find((row) => row.includes('Dealbreaker:'));
++  assert.ok(skipped.includes(`Posting: ${REAL};`), skipped);
++  assert.match(skipped, /\| N\/A \| SKIP \|/, 'the SKIP row keeps its stop');
++  assert.ok(!skipped.includes('4.0/5'), 'the quoted URL did not overwrite the SKIP row');
++
++  // Evaluating the posting the stop actually named updates its SKIP row.
++  evaluation(ws.root, { num: '103', url: REAL, score: '4.2', company: 'ExampleCo' });
++  assert.equal(await ws.merge(), 0);
++  rows = ws.rows();
++  assert.equal(rows.length, 2, rows.join('\n'));
++  const updated = rows.find((row) => row.includes('Dealbreaker:'));
++  assert.ok(updated.includes(`Posting: ${REAL};`), updated);
++  assert.match(updated, /\| 4\.2\/5 \| SKIP \|/);
++});
++
++test('a semicolon-bearing posting URL keeps its own row apart from its prefix', async (t) => {
++  const ws = workspace(t);
++  writeFileSync(join(ws.root, 'batch', 'tracker-additions', '101-exampleco.tsv'),
++    skipTsv(SEMI, 'On site five days a week.'));
++  assert.equal(await ws.merge(), 0);
++  let rows = ws.rows();
++  assert.equal(rows.length, 1);
++  assert.ok(ws.notesOf(rows[0]).startsWith(`Posting: ${SEMI}; `), rows[0]);
++
++  evaluation(ws.root, { num: '102', url: SHORT, score: '4.0', company: 'ExampleCo' });
++  assert.equal(await ws.merge(), 0);
++  rows = ws.rows();
++  assert.equal(rows.length, 2, 'the shorter URL is a different posting');
++
++  evaluation(ws.root, { num: '103', url: SEMI, score: '4.2', company: 'ExampleCo' });
++  assert.equal(await ws.merge(), 0);
++  rows = ws.rows();
++  assert.equal(rows.length, 2, 'the semicolon URL updates its own SKIP row');
++  const updated = rows.find((row) => row.includes('Dealbreaker:'));
++  assert.ok(updated.includes(`Posting: ${SEMI}; `), updated);
++  assert.match(updated, /\| 4\.2\/5 \| SKIP \|/);
++});
+diff --git a/web/tests/lib/dealbreaker-skip-row.test.mjs b/web/tests/lib/dealbreaker-skip-row.test.mjs
+index 0b7a1157..e1316d70 100644
+--- a/web/tests/lib/dealbreaker-skip-row.test.mjs
++++ b/web/tests/lib/dealbreaker-skip-row.test.mjs
+@@ -73,8 +73,9 @@ const urlCellDestination = (cell) => {
+   return link ? link[1] : null;
+ };
+ 
+-// The posting URL a tracker without a URL column keeps in the row's Notes.
+-const postingNote = (row) => /(?:^|[;\s])Posting:\s*(https?:\/\/[^\s;|]+?)(?=\.?(?:[\s;|]|$))/.exec(row)?.[1] ?? null;
++// The posting URL a tracker without a URL column keeps at the start of the
++// row's Notes. A semicolon inside the URL itself stays part of it.
++const postingNote = (row) => /(?:^|[;\s])Posting:\s*(https?:\/\/\S+?)(?=;\s|\s*\|)/.exec(row)?.[1] ?? null;
+ 
+ test("a structured dealbreaker stop carries the rule, JD sentence, company and role", () => {
+   const gate = classifyEvaluationGate(stopText(dealbreaker));
+@@ -286,7 +287,7 @@ test("a semicolon-bearing posting URL round-trips in Notes and keeps its own row
+       let rows = trackerRows(dir);
+       assert.equal(rows.length, 1, "one SKIP row is in the tracker");
+       const notesCell = rows[0].split('|').map((cell) => cell.trim()).at(-2);
+-      assert.equal(notesCell.slice(notesCell.indexOf('Posting: ') + 'Posting: '.length), SEMI);
++      assert.ok(notesCell.startsWith(`Posting: ${SEMI}; `), notesCell);
+ 
+       // A different posting that is a prefix of the URL is another row.
+       const other = await persistEvaluation({
+@@ -311,3 +312,55 @@ test("a semicolon-bearing posting URL round-trips in Notes and keeps its own row
+     rmSync(dir, { recursive: true, force: true });
+   }
+ });
++
++
++test("a quoted Posting clause in the JD sentence is not the SKIP row's posting identity", async () => {
++  const REAL = "https://jobs.example.test/10740";
++  const OTHER = "https://jobs.example.test/other";
++  const dir = workspace(HEADER_NINE);
++  try {
++    await withRoot(dir, async () => {
++      const stopped = await persistDealbreakerSkip({
++        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
++        url: REAL, today: "2027-01-01", company: "Fabrikam", role: "Product Designer",
++        rule: "No fully on-site roles",
++        jdLine: `On site. Posting: ${OTHER} has details.`,
++      });
++      assert.equal(stopped.ok, true, stopped.error);
++      let rows = trackerRows(dir);
++      assert.equal(rows.length, 1, "one SKIP row is in the tracker");
++      assert.equal(postingNote(rows[0]), REAL, "the SKIP row keeps its own posting URL, not the quoted one");
++      const notesCell = rows[0].split('|').map((cell) => cell.trim()).at(-2);
++      assert.ok(notesCell.startsWith(`Posting: ${REAL}; Dealbreaker: "No fully on-site roles" vs "On site. Posting: ${OTHER} has details."`), notesCell);
++
++      // The URL quoted in the JD sentence is another posting: its evaluation
++      // adds its own row and does not select the SKIP row, even under another
++      // company name.
++      const quoted = await persistEvaluation({
++        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
++        markdown: evaluationMarkdown("OtherCo", "Product Designer"), url: OTHER, today: "2027-01-02",
++      });
++      assert.equal(quoted.ok, true, quoted.error);
++      rows = trackerRows(dir);
++      assert.equal(rows.length, 2, "the quoted URL does not claim the SKIP row");
++      const skipped = rows.find((row) => row.includes("Dealbreaker:"));
++      assert.ok(skipped.includes(`Posting: ${REAL};`), skipped);
++      assert.match(skipped, /\| N\/A \| SKIP \|/, "the SKIP row keeps its stop");
++      assert.ok(!skipped.includes("4.2/5"), "the other posting did not overwrite it");
++
++      // Evaluating the posting the stop named updates its SKIP row.
++      const saved = await persistEvaluation({
++        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
++        markdown: evaluationMarkdown("Fabrikam", "Product Designer"), url: REAL, today: "2027-01-02",
++      });
++      assert.equal(saved.ok, true, saved.error);
++      rows = trackerRows(dir);
++      assert.equal(rows.length, 2, "evaluating the real URL updates the SKIP row and adds no row");
++      const updated = rows.find((row) => row.includes("Dealbreaker:"));
++      assert.ok(updated.includes(`Posting: ${REAL};`), updated);
++      assert.match(updated, /\| 4\.2\/5 \| SKIP \|/);
++    });
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
