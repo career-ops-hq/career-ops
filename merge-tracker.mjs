@@ -38,10 +38,10 @@ import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnset
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
-import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
+import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, readUserText, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
-import { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
+import { normalizeUrl, isLossyPostingKey, fragmentRouteKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
@@ -153,6 +153,35 @@ function fileIdentity(file) {
   return { dev: stats.dev, ino: stats.ino, isLink: stats.isSymbolicLink() };
 }
 
+/**
+ * Where an applied addition goes in merged/: its own name, or `<name>.2.tsv` and
+ * up when that name holds the addition of another report. Batch workers name the
+ * file after the offer id, and ids repeat with a new batch-input.tsv.
+ */
+function archivePathFor(mergedDir, file, content, reportCell) {
+  // The shared link parser: a report name may hold balanced parentheses.
+  const report = (text) => parseMarkdownLinks(reportCell(text) ?? '')
+    .map((link) => /(?:^|\/)reports\/(.+)$/.exec(String(link.target).replace(/^<|>$/g, ''))?.[1]).find(Boolean) ?? null;
+  const incoming = report(content);
+  const taken = (path) => {
+    // A link, or an archived file with no report, is replaced as before. An
+    // addition with no report (a SKIP row) does not replace one that has one.
+    if (!existsSync(path) || fileIdentity(path).isLink) return false;
+    const held = report(readFileSync(path, 'utf-8'));
+    return held !== null && held !== incoming;
+  };
+  const stem = basename(file, '.tsv');
+  // The slot that already holds this report wins, wherever it sits.
+  const slots = existsSync(mergedDir) ? readdirSync(mergedDir).filter((name) => name === file
+    || (name.startsWith(`${stem}.`) && /^\d+\.tsv$/.test(name.slice(stem.length + 1)))) : [];
+  const same = incoming && slots.map((name) => join(mergedDir, name))
+    .find((slot) => !fileIdentity(slot).isLink && report(readFileSync(slot, 'utf-8')) === incoming);
+  if (same) return same;
+  let path = join(mergedDir, file);
+  for (let n = 2; taken(path); n++) path = join(mergedDir, `${stem}.${n}.tsv`);
+  return path;
+}
+
 // Give `from` the name `to` as well, never replacing a file that is already there.
 // False when there was one.
 function putBackUnlessNewer(from, to) {
@@ -175,6 +204,19 @@ function putBackUnlessNewer(from, to) {
 // through CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / .career-ops-data.
 const CAREER_OPS_CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 
+// The offer rows of every batch-state.tsv in `paths`; a missing file has none.
+function* batchStateRows(paths) {
+  for (const path of paths) {
+    if (!existsSync(path)) continue;
+    for (const line of readFileSync(path, 'utf-8').split(/\r?\n/)) {
+      if (!line.trim() || line.startsWith('id\t')) continue;
+      const cols = line.split('\t');
+      if (cols.length < 6) continue;
+      yield { id: cols[0], status: cols[2], reportNum: cols[5] };
+    }
+  }
+}
+
 // Cross-check against batch-state.tsv (found 2026-07-30): a worker can write
 // a well-formed tracker TSV even when its own JSON result said "failed" --
 // e.g. two workers that fabricated a placeholder score (0.0/5, "Suspicious")
@@ -186,27 +228,47 @@ const CAREER_OPS_CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 // well-formed the TSV itself looks in isolation.
 function reportNumbersWithStatus(paths, wanted) {
   const nums = new Set();
-  for (const path of paths) {
-    if (!existsSync(path)) continue;
-    for (const line of readFileSync(path, 'utf-8').split(/\r?\n/)) {
-      if (!line.trim() || line.startsWith('id\t')) continue;
-      const cols = line.split('\t');
-      if (cols.length < 6) continue;
-      const status = cols[2];
-      const reportNum = cols[5];
-      if (status === wanted && reportNum && reportNum !== '-') {
-        // Digits only, positive, safe: parseInt would accept "12abc" and
-        // 9007199254740992, and an unsafe number in the occupied set makes
-        // reserveReportNumbers throw "No safe report-number range remains".
-        const n = /^\d+$/.test(reportNum) ? Number(reportNum) : NaN;
-        if (Number.isSafeInteger(n) && n > 0) nums.add(n);
-      }
+  for (const { status, reportNum } of batchStateRows(paths)) {
+    if (status === wanted && reportNum && reportNum !== '-') {
+      // Digits only, positive, safe: parseInt would accept "12abc" and
+      // 9007199254740992, and an unsafe number in the occupied set makes
+      // reserveReportNumbers throw "No safe report-number range remains".
+      const n = /^\d+$/.test(reportNum) ? Number(reportNum) : NaN;
+      if (Number.isSafeInteger(n) && n > 0) nums.add(n);
     }
   }
   return nums;
 }
 function loadFailedReportNumbers(paths) {
   return reportNumbersWithStatus(paths, 'failed');
+}
+// The offers whose every state row has one of `statuses`. A batch worker names
+// its TSV after the offer's id, which ties a row to its offer when the row links
+// no report: a worker that skips a posting for a hard rule writes no report.
+function offerIdsWithOnly(paths, statuses) {
+  const only = new Set();
+  const other = new Set();
+  for (const { id, status } of batchStateRows(paths)) (statuses.includes(status) ? only : other).add(id);
+  for (const id of other) only.delete(id);
+  return only;
+}
+function loadFailedOfferIds(paths) {
+  return offerIdsWithOnly(paths, ['failed']);
+}
+
+// An offer the batch runner has not finished: its worker is still running, a
+// stopped run cut it off, or it waits on a rate-limit retry or a pause. The
+// worker writes its TSV before the runner accepts the result, so that row must
+// not merge yet. Maps each such report number to its status.
+const UNFINISHED_BATCH_STATUSES = ['processing', 'rate_limited', 'paused_rate_limit'];
+function loadUnfinishedReportStatus(paths) {
+  const byNum = new Map();
+  for (const status of UNFINISHED_BATCH_STATUSES) {
+    for (const n of reportNumbersWithStatus(paths, status)) {
+      if (!byNum.has(n)) byNum.set(n, status);
+    }
+  }
+  return byNum;
 }
 
 /**
@@ -485,12 +547,15 @@ export async function mergeTracker(options = {}) {
   const MERGED_DIR = join(ADDITIONS_DIR, 'merged');
   const BATCH_STATE_FILES = options.batchStateFile ? [options.batchStateFile] : resolveBatchStatePaths(DATA_ROOT);
   const FAILED_REPORT_NUMBERS = loadFailedReportNumbers(BATCH_STATE_FILES);
+  const FAILED_OFFER_IDS = loadFailedOfferIds(BATCH_STATE_FILES);
   // Read only to explain a skip, never to lift one. Before #4391, a failed
   // worker's released number could be handed to the next offer, so one number
   // carries both a "failed" and a "completed" row. The guard still has to hold
   // there (the failed worker may have written a TSV under that number too), but
   // the warning can say what the user is most likely looking at (#4505).
   const COMPLETED_REPORT_NUMBERS = reportNumbersWithStatus(BATCH_STATE_FILES, 'completed');
+  const UNFINISHED_REPORT_STATUS = loadUnfinishedReportStatus(BATCH_STATE_FILES);
+  const UNFINISHED_OFFER_IDS = offerIdsWithOnly(BATCH_STATE_FILES, UNFINISHED_BATCH_STATUSES);
   const DRY_RUN = Boolean(flags.dryRun);
   const VERIFY = Boolean(flags.verify);
   const MIGRATE = Boolean(flags.migrate);
@@ -1264,7 +1329,7 @@ export async function mergeTracker(options = {}) {
     };
 
     put('num', o.num);
-    put('date', o.date);
+    put('date', cell(o.date));
     put('company', cell(o.company));
     put('via', cell(o.via) || '—');
     put('role', cell(o.role));
@@ -1272,7 +1337,7 @@ export async function mergeTracker(options = {}) {
     const locationWritten = put('location', location || '—');
     put('score', o.score);
     put('status', o.status);
-    put('pdf', o.pdf);
+    put('pdf', cell(o.pdf));
     // Optional trailing URL column — the stable natural key, rendered as a
     // markdown link so the table stays readable (#3516). The cell being replaced
     // (copied from `o.raw` above, '—' for a new row) is passed through so an
@@ -1284,8 +1349,9 @@ export async function mergeTracker(options = {}) {
     // how extractReportNum already READS it back. Without this the link would be
     // dropped outright on such trackers.
     let notes = cell(o.notes);
-    if (!put('report', o.report) && o.report && String(o.report).trim() !== '—') {
-      const link = String(o.report).trim();
+    const reportCell = o.report != null ? cell(o.report) : o.report;
+    if (!put('report', reportCell) && reportCell && String(reportCell).trim() !== '—') {
+      const link = String(reportCell).trim();
       if (markedNotesReportField(notes) !== link) {
         notes = notes ? `${notes.trimEnd()} Report: ${link}.` : `Report: ${link}.`;
       }
@@ -1599,7 +1665,7 @@ export async function mergeTracker(options = {}) {
    * @param {string} filename - Source filename used in warning messages.
    * @returns {object|null} Parsed tracker addition, or null when malformed.
    */
-  function parseTsvContent(content, filename) {
+  function parseTsvContent(content, filename, allowHeaderless = ALLOW_HEADERLESS) {
     // Split the RAW content: trimming the whole file strips the data row's
     // trailing tab, and that tab IS the final empty cell (`…\tnotes\t` for an
     // absent url). Trimming first made a row's last column disappear, so the
@@ -1641,7 +1707,7 @@ export async function mergeTracker(options = {}) {
     // and is re-headed with the nine core labels only would leave the extra cell
     // unlabelled, and parseHeadedAddition reads by label, so the value is dropped
     // while the file is archived.
-    if (!ALLOW_HEADERLESS) {
+    if (!allowHeaderless) {
       console.warn(`⚠️  Skipping ${filename}: headerless tracker-addition refused — a positional file (TSV or Markdown row) cannot say which cell is the score and which is the status (#1427/#1799). Add a header row with one matching label for every populated field — num, date, company, role, status, score, pdf, report, notes, plus via, location or url when the row carries them — in the same order as the data cells, so every field resolves by name; or re-run with --allow-headerless to accept this legacy file`);
       return null;
     }
@@ -1787,7 +1853,7 @@ export async function mergeTracker(options = {}) {
     // such as the web evaluate flow read as success: the score showed and the
     // Pipeline tab stayed empty. With nothing pending, no file is created.
     const appContent = existsSync(APPS_FILE)
-      ? readFileSync(APPS_FILE, 'utf-8')
+      ? readUserText(APPS_FILE)
       : createMissingTracker();
     if (appContent === null) return 0;
     // Test-only synchronization hook: the concurrent merge test waits for the
@@ -2296,6 +2362,34 @@ export async function mergeTracker(options = {}) {
         refusedAdditions.push(file);
         continue;
       }
+      if (FAILED_OFFER_IDS.has(basename(file, '.tsv'))) {
+        console.warn(`⚠️  Skipping ${file}: offer #${basename(file, '.tsv')} is marked "failed" in batch-state.tsv — refusing to merge the row its failed attempt left. Run the batch again to retry the offer, with a higher --max-retries if its tries are used up, or delete the file.`);
+        skipped++;
+        refusedAdditions.push(file);
+        continue;
+      }
+
+      // The same for an offer the runner has not finished. The row stays where
+      // it is: the runner accepts a worker that is still running, or a result
+      // whose state change waits in a recovery record, under this number, and
+      // sets aside what a stopped run left when the next run starts.
+      const UNFINISHED_ROW_WAITS = 'its result is not accepted there yet. The row is left where it is, and is not merged before batch-state.tsv marks the offer completed or skipped.';
+      const unfinished = reportNum ? UNFINISHED_REPORT_STATUS.get(reportNum) : undefined;
+      if (unfinished) {
+        console.warn(`⚠️  Skipping ${file}: report #${reportNum} belongs to an offer batch-state.tsv marks "${unfinished}": ${UNFINISHED_ROW_WAITS}`);
+        if (COMPLETED_REPORT_NUMBERS.has(reportNum)) {
+          console.warn(`   batch-state.tsv also has a "completed" row for #${reportNum}: the number was likely handed to two offers by an older batch runner. If this report is the completed offer's, set report_num to "-" on the "${unfinished}" row and re-run.`);
+        }
+        skipped++;
+        refusedAdditions.push(file);
+        continue;
+      }
+      if (UNFINISHED_OFFER_IDS.has(basename(file, '.tsv'))) {
+        console.warn(`⚠️  Skipping ${file}: offer #${basename(file, '.tsv')} is not finished in batch-state.tsv: ${UNFINISHED_ROW_WAITS}`);
+        skipped++;
+        refusedAdditions.push(file);
+        continue;
+      }
 
       // #4748: the report cell is copied into the tracker as-is, so a link to a
       // report that is not on disk would otherwise go in silently and only surface
@@ -2358,18 +2452,21 @@ export async function mergeTracker(options = {}) {
       // missed that row, and the title tiers then appended a second row for the
       // same posting or updated a same-title row from another board.
       //
-      // A key that lost a fragment or is an index page is not a posting on its
-      // own: two hash-routed postings on one board both key to the host root.
+      // A key that lost (part of) a fragment or is an index page is not a posting
+      // on its own: two hash-routed postings on one board can share it.
       // There the role must agree too, or a new evaluation renames and relinks
-      // an existing row, Applied included, to a different job.
+      // an existing row, Applied included, to a different job. The exception is
+      // a `#/job/` route that is the same on both sides: that is one link.
       const addUrl = normalizeUrl(addition.url);
       const addKeyLossy = isLossyPostingKey(addition.url);
+      const addRoute = fragmentRouteKey(addition.url);
       let dupReason = null;
       if (addUrl) {
         for (const app of existingApps) {
           const appPostingUrl = postingUrl(app);
           if (normalizeUrl(appPostingUrl) !== addUrl) continue;
-          if ((addKeyLossy || isLossyPostingKey(appPostingUrl)) && !roleFuzzyMatch(addition.role, app.role)) continue;
+          const sameJobRoute = addRoute !== '' && fragmentRouteKey(appPostingUrl) === addRoute;
+          if (!sameJobRoute && (addKeyLossy || isLossyPostingKey(appPostingUrl)) && !roleFuzzyMatch(addition.role, app.role)) continue;
           // Exact URL matches can cross company labels and report numbers.
           if (!resolvePostingApi && declaredEmployerUrl(app)) await loadAtsIdentityParsers();
           if (declaredEmployerConflict(app, addition)) continue;
@@ -3208,7 +3305,10 @@ export async function mergeTracker(options = {}) {
       let strandedAdditions = 0;
       for (const file of archivable) {
         const pending = join(ADDITIONS_DIR, file);
-        const archived = join(MERGED_DIR, file);
+        const archived = archivePathFor(MERGED_DIR, file, readContents.get(file), (text) => parseTsvContent(text, file, true)?.report);
+        if (basename(archived) !== file) {
+          console.warn(`⚠️  merged/ already has a ${file} for another report, so this one is archived as ${basename(archived)}`);
+        }
         const { dev, ino, isLink } = fileIdentity(pending);
         // After a merge that put a version back and stopped, both names can be
         // the same file. A rename then does nothing, and leaves it pending.

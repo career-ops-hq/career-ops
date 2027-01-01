@@ -539,7 +539,9 @@ async function commitState(result, only = []) {
       // the ledger entry and --diff falls back to the full text.
       if (typeof s.text === 'string') {
         mkdirSync(SNAPSHOT_DIR, { recursive: true });
-        writeFileAtomic(join(SNAPSHOT_DIR, snapshotFileName(s.path)), s.text);
+        // As bytes: a source saved as UTF-16 without a mark leaves a snapshot that
+        // looks like UTF-16 too, and the repaired source has to replace it.
+        writeFileAtomic(join(SNAPSHOT_DIR, snapshotFileName(s.path)), Buffer.from(s.text));
       }
       Object.defineProperty(state.ingested, s.path, {
         value: { hash: s.hash, ingestedAt: now },

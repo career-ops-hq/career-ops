@@ -19,6 +19,7 @@
   <a href="README.nb.md">Norsk (bokmål)</a> |
   <a href="README.ta.md">தமிழ்</a> |
   <a href="README.ar.md">العربية</a> |
+  <a href="README.fa.md">فارسی</a> |
   <a href="README.hi.md">हिन्दी</a> |
   <a href="README.tr.md">Türkçe</a> |
   <a href="README.vi.md">Tiếng Việt</a> |
@@ -412,7 +413,7 @@ All of them share one router, `.agents/skills/career-ops/SKILL.md`, and the same
 | --- | --- |
 | [`interview`](modes/interview.md) | Profile setup: an interactive interview about your experience that builds your CV and profile (not interview practice) |
 | [`intake`](modes/intake.md) | Build or enrich your profile from files in `documents/` (master CV, LinkedIn export). Nothing is written without your confirmation |
-| [`master-profile`](modes/master-profile.md) | Import, review and validate your Master Career Profile, and prepare selected facts as CV bullets |
+| [`master-profile`](modes/master-profile.md) | Import, review and validate your Master Career Profile, prepare selected facts as CV bullets, and generate checked PDFs from them |
 | [`add`](modes/add.md) | Add a project, paper or role to your CV (fetch, preview, confirm) |
 | [`expand`](modes/expand.md) | Discover competencies missing from your CV, from your profile links |
 | [`retro`](modes/retro.md) | Review this session and keep what you taught it as rules (writes only the ones you accept) |

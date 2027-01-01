@@ -542,7 +542,7 @@ console.log('\n🧪 Testing that apply() verifies its update target (#3052)...')
 {
   const source = readFileSync(join(REPO_ROOT, 'update-system.mjs'), 'utf-8');
   const start = source.indexOf('async function apply() {');
-  const end = source.indexOf('\nfunction rollback(', start);
+  const end = source.indexOf('\nasync function rollback(', start);
   if (start === -1 || end === -1) {
     fail('could not locate apply() in update-system.mjs — update this test');
   } else {

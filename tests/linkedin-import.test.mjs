@@ -238,6 +238,51 @@ for (const [label, heading, link] of [
   });
 }
 
+for (const [title, company] of [
+  ['Software Engineer, AI Platform', 'Example Corp'],
+  ['Product Manager, EU', 'Example Corp'],
+  ['Senior Widget Director', 'Example Corp, SA'],
+]) {
+  test(`"${title}" at "${company}" is not read as a City, ST place`, () => {
+    const text = [
+      title,
+      company,
+      'Dallas, TX',
+      'View job: https://www.linkedin.com/comm/jobs/view/4000000009/?trk=x',
+    ].join('\n');
+    const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+    assert.equal(offer.title, title);
+    assert.equal(offer.company, company);
+    assert.equal(offer.location, 'Dallas, TX');
+  });
+}
+
+test('a title with a comma stays the title when the card has a line below the place', () => {
+  const text = [
+    'Software Engineer, AI Platform',
+    'Example Corp',
+    'Dallas, TX',
+    'Hybrid',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000011/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Software Engineer, AI Platform');
+  assert.equal(offer.company, 'Example Corp');
+  assert.equal(offer.location, 'Hybrid');
+});
+
+test('a City, ST line right below the title is still the place when no company is given', () => {
+  const text = [
+    'Senior Widget Director',
+    'Dallas, TX',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000010/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'LinkedIn');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
 test('a title that only starts like the alert heading stays the title', () => {
   const text = [
     'Your Job Alerting Platform Engineer',
@@ -248,6 +293,96 @@ test('a title that only starts like the alert heading stays the title', () => {
   const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
   assert.equal(offer.title, 'Your Job Alerting Platform Engineer');
   assert.equal(offer.company, 'Example Corp');
+});
+
+// A recommendations email puts the title on the link's own line and the company
+// with the place on the line below, so there is nothing to read above the link.
+const RECOMMENDATIONS = [
+  'Your job recommendations from LinkedIn',
+  '',
+  'Top job picks for you<https://www.linkedin.com/comm/jobs/collections/recommended?trackingId=x>',
+  '',
+  '[Example Corp]<https://www.linkedin.com/comm/jobs/view/4000000001/?trackingId=x>',
+  '',
+  'Senior Widget Director<https://www.linkedin.com/comm/jobs/view/4000000001/?trackingId=x>',
+  '',
+  'Example Corp · Springfield, IL, US',
+  '',
+  '1 connection',
+  '',
+  '[Sample Industries]<https://www.linkedin.com/comm/jobs/view/4000000002/?trackingId=x>',
+  '',
+  'Widget Operations Manager<https://www.linkedin.com/comm/jobs/view/4000000002/?trackingId=x>',
+  '',
+  'Sample Industries · Springfield, IL, US',
+].join('\n');
+
+test('a title on the link line and the company below it are read from a recommendations email (#8732)', () => {
+  const offers = linkedInOffers(linkedInJobsFromText(RECOMMENDATIONS), RECOMMENDATIONS);
+  assert.equal(offers.length, 2);
+  assert.deepEqual(offers.map(({ title, company, location }) => ({ title, company, location })), [
+    { title: 'Senior Widget Director', company: 'Example Corp', location: 'Springfield, IL, US' },
+    { title: 'Widget Operations Manager', company: 'Sample Industries', location: 'Springfield, IL, US' },
+  ]);
+});
+
+test('the second posting is read when the place under the first is outside the US (#8732)', () => {
+  const email = RECOMMENDATIONS
+    .replace('Example Corp · Springfield, IL, US', 'Example Corp · Berlin, Germany')
+    .replace('Sample Industries · Springfield, IL, US', 'Sample Industries · Munich, Germany');
+  const offers = linkedInOffers(linkedInJobsFromText(email), email);
+  assert.deepEqual(offers.map(({ title, company, location }) => ({ title, company, location })), [
+    { title: 'Senior Widget Director', company: 'Example Corp', location: 'Berlin, Germany' },
+    { title: 'Widget Operations Manager', company: 'Sample Industries', location: 'Munich, Germany' },
+  ]);
+});
+
+test('a complete block above a labelled link keeps a title that has a · in it', () => {
+  const email = [
+    'Director · Engineering',
+    'Acme',
+    'Director<https://www.linkedin.com/comm/jobs/view/4000000003/?trackingId=x>',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(email), email);
+  assert.deepEqual({ title: offer.title, company: offer.company }, { title: 'Director · Engineering', company: 'Acme' });
+});
+
+for (const label of ['View job:', 'Jobangebot ansehen:']) {
+  for (const [form, link] of [
+    ['bare', 'https://www.linkedin.com/jobs/view/staff-analyst-4000000007/?trk=x'],
+    ['bracketed', '<https://www.linkedin.com/jobs/view/staff-analyst-4000000007/?trk=x>'],
+  ]) {
+    test(`a "${label}" ${form} link with nothing above it still takes its title from the slug`, () => {
+      const text = `${label} ${link}`;
+      const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+      assert.equal(offer.title, 'Staff Analyst');
+      assert.equal(offer.company, 'LinkedIn');
+    });
+  }
+}
+
+test('two labelled links on one line each keep their own label', () => {
+  const text = 'Analyst<https://www.linkedin.com/comm/jobs/view/4000000011/?t=x> Engineer<https://www.linkedin.com/comm/jobs/view/4000000012/?t=x>';
+  const offers = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.deepEqual(offers.map((offer) => offer.title), ['Analyst', 'Engineer']);
+});
+
+test('a logo link and a title link for one posting on the same line give both company and title', () => {
+  const text = [
+    '[Acme]<https://www.linkedin.com/comm/jobs/view/4000000014/?t=x> Engineer<https://www.linkedin.com/comm/jobs/view/4000000014/?t=y>',
+    'Acme · Berlin, Germany',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Engineer');
+  assert.equal(offer.company, 'Acme');
+  assert.equal(offer.location, 'Berlin, Germany');
+});
+
+test('a place above a labelled link is kept when no place follows it', () => {
+  const text = ['Remote', '', 'Engineer<https://www.linkedin.com/comm/jobs/view/4000000013/?t=x>'].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Engineer');
+  assert.equal(offer.location, 'Remote');
 });
 
 const FIRST_ALERT_JOB = ['Senior Widget Director', 'Example Corp', 'Dallas, TX', ''];
@@ -615,6 +750,52 @@ test('only a folded base64 transfer-encoding header is joined', () => {
     'Subject:\n base64\n\nQUJD',
     'Content-Transfer-Encoding:\n base64 is an encoding\n\nQUJD',
   ]) assert.equal(decodeBase64Parts(text), text);
+});
+
+test('a base64 part is read when the line under its headers holds spaces, or a mark opens the file', () => {
+  const html = `<a href="https://www.linkedin.com/comm/jobs/view/${B}?trk=eml">Analyst</a>`;
+  const encoded = Buffer.from(html, 'utf8').toString('base64');
+  const header = 'Content-Transfer-Encoding: base64';
+  for (const eol of ['\n', '\r\n']) {
+    for (const [name, top] of [
+      ['a space', [header, ' ']],
+      ['a tab', [header, '\t']],
+      ['two lines of spaces', [header, ' ', '  ']],
+      ['a byte order mark', [`\uFEFF${header}`, '']],
+      ['a byte order mark and a folded header', ['\uFEFFContent-Transfer-Encoding:', ' base64', '']],
+    ]) {
+      const root = sandbox();
+      try {
+        const file = join(root, 'alert.eml');
+        writeFileSync(file, [...top, encoded, ''].join(eol));
+        const result = runCli(root, ['--file', file, '--json']);
+        assert.equal(result.status, 0, `${name}: ${result.stderr}\n${result.stdout}`);
+        assert.equal(JSON.parse(result.stdout).added, 1, name);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('a line of spaces ends the headers only when base64 follows it', () => {
+  // Words are letters too, so they would decode to noise.
+  const words = `Content-Transfer-Encoding: base64\n \nData Analyst\nNorthwind\nhttps://www.linkedin.com/jobs/view/${A}\n`;
+  assert.equal(decodeBase64Parts(words), words);
+  // One in the middle of the headers does not hide the blank line below it.
+  const encoded = Buffer.from(`https://www.linkedin.com/comm/jobs/view/${B}?trk=eml`, 'utf8').toString('base64');
+  for (const rest of [['Content-Type: text/plain'], [` ${'aB3'.repeat(14)}`]]) {
+    const mail = ['Content-Transfer-Encoding: base64', 'X-Token:', ' ', ...rest, '', encoded, ''].join('\n');
+    assert.deepEqual(linkedInJobsFromText(decodeBase64Parts(mail)).map((job) => job.id), [B], rest[0]);
+  }
+});
+
+test('one huge base64 line is cut at the size limit, not a crash', () => {
+  const huge = 'A'.repeat(7_000_000);
+  for (const top of [' ', '\nQUJD\n']) {
+    const decoded = decodeBase64Parts(`Content-Transfer-Encoding: base64\n${top}\n${huge}`);
+    assert.equal(decoded.length, 2_000_001);
+  }
 });
 
 test('a paste over the size limit is still refused as too large', () => {

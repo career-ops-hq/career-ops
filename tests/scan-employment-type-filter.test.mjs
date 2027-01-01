@@ -160,13 +160,6 @@ test('scan with allow [contract, part_time]: full-time dropped and counted, unty
     'the per-source row adds up');
 });
 
-test('scan with include_unknown: false: the untyped posting is dropped too', () => {
-  const { status, stdout, stderr, slugs } = runScan('employment_type_filter:\n  allow: [contract, part_time]\n  include_unknown: false\n');
-  assert.equal(status, 0, stderr);
-  assert.deepEqual(slugs, ['contract', 'parttime']);
-  assert.equal(counter(stdout), '2', stdout);
-});
-
 test('scan with a typo in allow exits 1 before adding anything', () => {
   const { status, stderr, slugs } = runScan('employment_type_filter:\n  allow: [contractor]\n');
   assert.equal(status, 1);

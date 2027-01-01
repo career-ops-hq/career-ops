@@ -161,12 +161,17 @@ const EXEC_OPENS_TITLE = new RegExp(
 
 /** Cut a raw title segment down to the title itself. */
 export function trimTitle(raw) {
-  let t = String(raw ?? '').trim();
+  // clean() collapses whitespace runs at the end anyway. Doing it first keeps
+  // the \s+ patterns below linear: a long run of spaces in an invite line made
+  // each of them retry the whole run from every position in it.
+  let t = String(raw ?? '').replace(/\s+/g, ' ').trim();
   // sentence end or clause break
   const endRe = /\.(?:\s|$)|;/g;
   let em;
   while ((em = endRe.exec(t)) !== null) {
-    if (em[0][0] !== ';' && ABBREV_OPENS_TITLE.test(t.slice(0, em.index))
+    // Past MAX_TITLE the opener cannot fit in the title anyway, and re-testing
+    // a long "Sr. Sr. ..." prefix at every period would be quadratic.
+    if (em[0][0] !== ';' && em.index <= MAX_TITLE && ABBREV_OPENS_TITLE.test(t.slice(0, em.index))
       && !(/(?:^|\s)exec$/i.test(t.slice(0, em.index)) && !EXEC_OPENS_TITLE.test(t.slice(em.index + em[0].length)))) continue;
     t = t.slice(0, em.index);
     break;
@@ -186,7 +191,9 @@ export function trimTitle(raw) {
     }
   }
   t = t.slice(0, cut);
-  t = t.replace(/[\s,&:\-\u2013\u2014|]+$/, '').replace(/\s+(?:and|&)$/i, '').replace(/^[\s,:\-\u2013\u2014|]+/, '');
+  // The lookbehind lets only the start of a run try to reach the end, so a
+  // long ", , , x" run is scanned once instead of once per position.
+  t = t.replace(/(?<![\s,&:\-\u2013\u2014|])[\s,&:\-\u2013\u2014|]+$/, '').replace(/\s+(?:and|&)$/i, '').replace(/^[\s,:\-\u2013\u2014|]+/, '');
   return clean(t, MAX_TITLE);
 }
 
