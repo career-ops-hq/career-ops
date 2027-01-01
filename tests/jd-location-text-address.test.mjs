@@ -51,6 +51,12 @@ test('later plain-text places join the Location line like object places do', () 
   assert.match(result.text, /^\*\*Location:\*\* Chicago, IL; Austin, TX; R&D Park$/m);
 });
 
+test('repeated encoded plain-text places are deduplicated', () => {
+  const result = fromPage(jobPosting({ jobLocation: ['R&amp;amp;D Park', 'R&amp;amp;D Park'] }));
+  assert.ok(result);
+  assert.match(result.text, /^\*\*Location:\*\* R&amp;amp;D Park$/m);
+});
+
 test('a blank plain-text address adds no empty place', () => {
   const result = fromPage(jobPosting({ jobLocation: { '@type': 'Place', address: '   ' } }));
   assert.ok(result);
