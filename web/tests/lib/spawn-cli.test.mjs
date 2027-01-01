@@ -340,7 +340,13 @@ function spawnWithHelper(t, { helper = "", then, detached = true }) {
   run.close = new Promise((resolve) => child.once("close", (code) => { run.closed = true; resolve(code); }));
   t.after(() => {
     const pid = run.helperPid();
-    if (pid && pidAlive(pid)) process.kill(pid, "SIGKILL");
+    if (!pid) return;
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch (error) {
+      // The helper can exit before teardown, including after an explicit stop.
+      if (error.code !== "ESRCH") throw error;
+    }
   });
   return run;
 }
