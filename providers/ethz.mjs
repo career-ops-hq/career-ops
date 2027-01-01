@@ -38,9 +38,8 @@ const BOARD_URL = `https://${HOST}/?language=en`;
 const DATE_RE = /(\d{1,2})\.(\d{1,2})\.(\d{4})/;
 const MAX_BYTES = 4_000_000;
 
-/** @param {any} entry @returns {boolean} */
-export function isEthzBoard(entry) {
-  const raw = entry?.api || entry?.careers_url;
+/** @param {unknown} raw @returns {boolean} */
+function isEthzUrl(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return false;
   try {
     const url = new URL(raw.trim());
@@ -48,6 +47,13 @@ export function isEthzBoard(entry) {
   } catch {
     return false;
   }
+}
+
+/** @param {any} entry @returns {boolean} */
+export function isEthzBoard(entry) {
+  // Each candidate is validated on its own: a non-ETHZ `api` value must not
+  // hide a valid jobs.ethz.ch careers_url on the same entry.
+  return isEthzUrl(entry?.api) || isEthzUrl(entry?.careers_url);
 }
 
 /** @param {string} value @returns {string} */
