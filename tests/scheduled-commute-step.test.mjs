@@ -61,7 +61,7 @@ test('a pass that stores no row is not repeated', { skip }, (t) => {
   assert.match(result.message || '', /commute/);
 });
 
-test('commute reads the scan lane and history under its fixed filenames', { skip }, (t) => {
+function laneRun(t) {
   const seen = [];
   const { root, calls } = run(t, '', 1, (dir) => {
     const data = path.join(dir, 'data');
@@ -82,4 +82,16 @@ test('commute reads the scan lane and history under its fixed filenames', { skip
   assert.deepEqual(seen, Array(3).fill(['lane', 'lane history']));
   assert.equal(fs.readFileSync(path.join(root, 'data', 'commute.tsv'), 'utf8'), 'updated');
   assert.equal(fs.existsSync(calls[0].cwd), false);
+}
+
+test('commute reads the scan lane and history under its fixed filenames', { skip }, laneRun);
+
+// Windows without Developer Mode refuses file and directory symlinks, not junctions.
+test('a lane run needs no symlink privilege', { skip }, (t) => {
+  const symlink = fs.symlinkSync;
+  t.mock.method(fs, 'symlinkSync', (target, link, type) => {
+    if (type !== 'junction') throw Object.assign(new Error('EPERM: operation not permitted, symlink'), { code: 'EPERM' });
+    return symlink(target, link, type);
+  });
+  laneRun(t);
 });

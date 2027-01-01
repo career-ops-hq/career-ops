@@ -546,17 +546,35 @@ function stepEnv(root) {
 
 // Commute 0.2 reads fixed paths below cwd. Give it the scanner's inputs
 // without changing the default inbox or moving its output and cache.
-function linkCommuteFiles(dir, root, env) {
+// Copies and a junction, not symlinks: Windows refuses symlinks without
+// Developer Mode. Returns the function that saves what commute wrote.
+function overlayCommuteFiles(dir, root, env) {
   const data = path.join(dir, "data");
   fs.mkdirSync(data);
+  const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file) : null);
+  const copyIn = (source, name) => {
+    if (fs.existsSync(source)) fs.copyFileSync(source, path.join(data, name));
+  };
   const lane = env.CAREER_OPS_PIPELINE;
   const history = env.CAREER_OPS_SCAN_HISTORY;
-  fs.symlinkSync(lane ? path.resolve(CODE_ROOT, lane) : defaultPipelinePath(root), path.join(data, "pipeline.md"));
-  fs.symlinkSync(history ? path.resolve(CODE_ROOT, history) : path.join(root, "data", "scan-history.tsv"), path.join(data, "scan-history.tsv"));
-  for (const file of ["applications.md", "commute.tsv", ".geocode-cache.json"]) {
-    fs.symlinkSync(path.join(root, "data", file), path.join(data, file));
+  copyIn(lane ? path.resolve(CODE_ROOT, lane) : defaultPipelinePath(root), "pipeline.md");
+  copyIn(history ? path.resolve(CODE_ROOT, history) : path.join(root, "data", "scan-history.tsv"), "scan-history.tsv");
+  copyIn(path.join(root, "data", "applications.md"), "applications.md");
+  const outputs = new Map();
+  for (const name of ["commute.tsv", ".geocode-cache.json"]) {
+    copyIn(path.join(root, "data", name), name);
+    outputs.set(name, read(path.join(data, name)));
   }
-  fs.symlinkSync(path.join(root, "reports"), path.join(dir, "reports"), "dir");
+  fs.symlinkSync(path.resolve(root, "reports"), path.join(dir, "reports"), "junction");
+  return () => {
+    for (const [name, before] of outputs) {
+      const after = read(path.join(data, name));
+      // An untouched copy must not undo a write made in the data root meanwhile.
+      if (after === null || before?.equals(after)) continue;
+      fs.copyFileSync(path.join(data, name), path.join(root, "data", name));
+      outputs.set(name, after);
+    }
+  };
 }
 
 function runStep(root, job, step, spawnFn, lockFd) {
@@ -564,17 +582,18 @@ function runStep(root, job, step, spawnFn, lockFd) {
   const lock = (step.scanLock || step.relock) && Number.isInteger(lockFd) ? [lockFd] : [];
   let portals = null;
   let commuteDir = null;
+  let saveCommute = null;
   try {
     if (step.name === "commute" && (step.env.CAREER_OPS_PIPELINE || step.env.CAREER_OPS_SCAN_HISTORY)) {
       commuteDir = fs.mkdtempSync(path.join(tmpdir(), "career-ops-commute-"));
-      linkCommuteFiles(commuteDir, root, step.env);
+      saveCommute = overlayCommuteFiles(commuteDir, root, step.env);
     }
     // The job's own title and location filters, as the main scan read them.
     if (step.jobPortals) portals = writeJobPortals(root, job);
     // A plugin reads its data files from the working directory, so such a step
     // starts in the data root and names its script in full.
     const args = step.dataRootCwd ? [path.join(CODE_ROOT, step.args[0]), ...step.args.slice(1)] : step.args;
-    const spawnOnce = (timeout, capture) => spawnFn(step.command, args, {
+    const spawn = (timeout, capture) => spawnFn(step.command, args, {
       cwd: commuteDir ?? (step.dataRootCwd ? root : CODE_ROOT),
       env: { ...stepEnv(root), ...step.env, ...(portals ? { CAREER_OPS_PORTALS: portals } : {}) },
       encoding: "utf8",
@@ -584,6 +603,12 @@ function runStep(root, job, step, spawnFn, lockFd) {
       timeout,
       windowsHide: true,
     });
+    // Saved after each pass, so a later failure keeps the rows already routed.
+    const spawnOnce = (timeout, capture) => {
+      const result = spawn(timeout, capture);
+      saveCommute?.();
+      return result;
+    };
     if (!step.repeat) {
       const result = spawnOnce(STEP_TIMEOUT_MS, step.countOffers === true);
       const output = step.countOffers ? result.stdout || "" : "";
