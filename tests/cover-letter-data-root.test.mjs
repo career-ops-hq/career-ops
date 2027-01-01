@@ -75,6 +75,8 @@ function runChild(body, f) {
       CAREER_OPS_DATA_DIR: '',
       CAREER_OPS_TRACKER: '',
       CAREER_OPS_PDF_INDEX: '',
+      // The stub's PDF is a stand-in that Poppler, where installed, refuses.
+      CAREER_OPS_PDF_VERIFY: 'off',
     },
   });
   assert.equal(r.error, undefined, `spawn failed: ${r.error?.message}`);

@@ -86,8 +86,8 @@ trust).
 
 For human-confirmed tracker transitions, #3333 proposes a separate local
 drop-file bridge read by `reply-watch.mjs`: see the draft
-[reply proposal contract](REPLY_PROPOSALS.md). It adds no hook kind and grants
-no tracker-write permission to plugins. The directory and row format are
+[reply proposal contract](REPLY_PROPOSALS.md). It adds no hook kind and grants no
+tracker-write permission to plugins. The directory and row format are
 accepted as a v1 draft: they may change until a real producer writes to the
 directory.
 
@@ -166,6 +166,10 @@ Every community plugin in the registry is reviewed and pinned to an exact commit
 | [career-ops-plugin-recruiter-signal](https://github.com/cgenicq-spec/career-ops-plugin-recruiter-signal) | Recruiter signal: which search firms and agencies post roles in your niche, from your own scan history, with the mandates they told you about. Local, no LLM, no network. | export | None | @cgenicq-spec |
 
 To add your own plugin to the registry, follow the [Publishing + getting approved](#publishing--getting-approved) flow above.
+
+### Remote MCP access
+
+The `workspace-mcp` plugin serves a workspace over local stdio only. For a remote client reaching a privately operated workspace, [Private remote MCP access](REMOTE_MCP.md) describes a provider-neutral, operator-managed bridge to that stdio process: keep the workspace on your own machine, authenticate at the bridge, expose only read-only tools, and test against synthetic data first. Networking and hosted infrastructure stay out of core.
 
 ## Not a plugin
 

@@ -443,7 +443,8 @@ export function main(argv = process.argv.slice(2)) {
   planned.forEach((t, i) => {
     if (t.keep) return;
     mkdirSync(dirname(t.path), { recursive: true });
-    writeFileAtomic(t.path, texts[i]);
+    // As bytes: the old file has its backup, so it is replaced in any encoding.
+    writeFileAtomic(t.path, Buffer.from(texts[i]));
   });
   console.log(JSON.stringify({
     written: planned.filter((t) => !t.keep).map((t) => t.rel),

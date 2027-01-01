@@ -16,8 +16,8 @@
 // This test runs offline with stubs. Given no `providers` map a feed resolves to
 // `skipped` (it is still in the result); given a stub `providers` map it is
 // probed and classified. The per-ATS response shapes and the stub-provider
-// pattern match the tier-2 fixtures in test-all.mjs §10b. Entry names are
-// invented.
+// pattern match the provider fixtures in verify-portals.test.mjs. Entry names
+// are invented.
 import { mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';

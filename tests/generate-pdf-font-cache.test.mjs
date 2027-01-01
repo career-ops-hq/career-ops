@@ -73,6 +73,11 @@ try {
       `beforeHadBase64=${before.includes(missB64)} afterInlined=${after.includes(missB64)}`,
     );
   }
+  // The pack gate lets such a name through in a comment, so it must not stop a render.
+  const longHtml = `<style>/* url('./fonts/${'a'.repeat(300)}.woff2') */</style>`;
+  const kept = await inlineLocalFonts(longHtml).catch((err) => err);
+  if (kept === longHtml) pass('a font name too long for the filesystem is kept as written, like a missing one');
+  else fail(`a font name too long for the filesystem stopped the render: ${kept?.code || kept}`);
 } finally {
   rmSync(fontPath, { force: true });
   rmSync(missPath, { force: true });
