@@ -17,8 +17,8 @@
 //
 // The list is server-rendered (`cJobboard` markup), 25 postings per page, paged with
 // `?page=N`. Each posting is a `div[onclick="cJobboard.openJob('<url>')"]` holding a
-// `.stellenlink` title; the list carries no place or date (the place only exists as
-// a filter), so `location` is empty and no date is invented. The posting URL must be
+// `.stellenlink` title; the list carries no place or date (the place only exists as a
+// filter), so `location` is empty and no date is invented. The posting URL must be
 // on the board's own host. The number of pages is read from the pager's `page`
 // select (a board with no pager is one page) and always bounded by the provider's
 // own page ceiling.
@@ -46,12 +46,11 @@ const LIST_PATH_RE = /^\/prj\/lst\/[0-9a-f]{32}\/[\w.-]{1,120}\.htm$/i;
 const EMBED_QUERY = 'v=1&jsinclude=1';
 
 /**
- * Board host and list path of an entry, validated before any request.
- * @param {any} entry
+ * Board host and list path of one candidate URL, validated before any request.
+ * @param {any} raw
  * @returns {{ host: string, path: string }}
  */
-function resolveBoard(entry) {
-  const raw = entry?.api || entry?.careers_url;
+function boardFromUrl(raw) {
   let u;
   try {
     u = new URL(String(raw ?? ''));
@@ -67,6 +66,27 @@ function resolveBoard(entry) {
     throw new Error(`concludis: careers_url must be the board's list page /prj/lst/<32 hex>/<name>.htm: ${raw}`);
   }
   return { host: u.hostname, path: u.pathname };
+}
+
+/**
+ * Board host and list path of an entry, validated before any request. `api` and
+ * `careers_url` are checked in turn, so an unusable `api` value (malformed, or
+ * belonging to another provider on the same entry) does not hide a valid
+ * careers_url. When no candidate is usable the first candidate's error is thrown.
+ * @param {any} entry
+ * @returns {{ host: string, path: string }}
+ */
+function resolveBoard(entry) {
+  let firstError = null;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (raw === undefined || raw === null) continue;
+    try {
+      return boardFromUrl(raw);
+    } catch (err) {
+      if (!firstError) firstError = err;
+    }
+  }
+  throw firstError ?? new Error(`concludis: invalid careers_url: ${entry?.api ?? entry?.careers_url}`);
 }
 
 /** @param {any} entry */
