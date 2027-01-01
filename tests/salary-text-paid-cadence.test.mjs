@@ -128,3 +128,29 @@ test('an explicitly annual figure with paid monthly stays annual', () => {
   assert.equal(parseAnnualCompensation('$100,000 a year, paid monthly')?.mid, 100000);
   assert.equal(compensationPeriod('$100,000 a year, after a year of service, paid monthly'), 'annual');
 });
+
+test('a work schedule does not override paid monthly', () => {
+  for (const schedule of ['40 hours/week', '40 hours per week', '8 hours daily', '37.5 hours per week', '35h/Woche']) {
+    const raw = `$4,000 paid monthly, ${schedule}`;
+    assert.equal(compensationPeriod(raw), 'monthly', raw);
+    assert.equal(parseAnnualCompensation(raw), null, raw);
+  }
+  assert.equal(compensationPeriod('$25/hour'), 'hourly');
+  assert.equal(compensationPeriod('$25 per hour'), 'hourly');
+  assert.equal(compensationPeriod('$1,000 a week'), 'weekly');
+});
+
+test('leave-frequency notes do not override the stated pay rate', () => {
+  for (const [raw, period] of [
+    ['£4,000 (five weeks holiday a year; paid monthly)', 'monthly'],
+    ['£4,000 (25 days holiday a year; paid monthly)', 'monthly'],
+    ['£4,000 (30 days vacation per year; paid monthly)', 'monthly'],
+    ['£4,000 (20 days paid leave a year; paid hourly)', 'hourly'],
+  ]) {
+    assert.equal(compensationPeriod(raw), period, raw);
+    assert.equal(parseAmount(raw), null, raw);
+    assert.equal(parseAnnualCompensation(raw), null, raw);
+  }
+  assert.equal(compensationPeriod('$100,000 a year, paid monthly'), 'annual');
+  assert.equal(mid('$100,000 a year, paid monthly'), 100000);
+});

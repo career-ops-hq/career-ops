@@ -471,6 +471,14 @@ export function joinPcmWraps(text) {
   return joined.size ? value.replace(/[\r\n]/g, (char, offset) => (joined.has(offset) ? ' ' : char)) : value;
 }
 
+// A work schedule ("40 hours/week", "37.5 hours per week", "35h/Woche",
+// "8 hours daily", "3 days a week") names working time, not the pay period.
+const WORK_SCHEDULE_RE = /(?:\d\s*h|\b(?:hours?|hrs?|std\.?|stunden|uur|heures?|horas?|days?|tage?n?|dag(?:en)?|jours?|d[ií]as?))\s*(?:\/|\b(?:an?|per|pro|par|por|je)\b)\s*(?:(?:the|la|le|el|il|der|die|das|de|het)\s+)?(?:weeks?|wk|woche|semaine|semana|settimana|uke|uge|vecka|tydzie[ńn]|days?|tag|jour|d[ií]a|dag|giorno|months?|years?|monat|jahr|mois|an|ann[ée]e|mes|m[êe]s|a[ñn]o|ano|maand|jaar|mese|anno)(?![\p{L}\p{N}])/giu;
+const WORK_SCHEDULE_ADVERB_RE = /(?<!\d[.,]?)\d(?:[\d.,]*\d)?\s*(?:h|hours?|hrs?|std\.?|stunden|uur|heures?|horas?|days?|tage?n?|dag(?:en)?|jours?|d[ií]as?)\s*(?:weekly|daily|w[öo]chentlich|t[äa]glich|wekelijks|dagelijks|hebdomadaire|semanal(?:mente)?|settimanale)(?![\p{L}\p{N}])/giu;
+// A holiday or leave allowance ("five weeks holiday a year") says how much
+// time off is given, not the period the figure is paid in.
+const LEAVE_FREQUENCY_YEAR_RE = /\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off)\b[^.;)]{0,30}?\b(?:a|per)\s+(?:year|yr)\b/giu;
+
 /**
  * The pay period a compensation string names, or null when it names none.
  *
@@ -479,7 +487,10 @@ export function joinPcmWraps(text) {
  * @returns {'annual' | 'monthly' | 'weekly' | 'daily' | 'hourly' | null}
  */
 export function compensationPeriod(raw, { includePcm = true } = {}) {
-  const value = String(raw ?? '');
+  const value = String(raw ?? '')
+    .replace(WORK_SCHEDULE_RE, ' ')
+    .replace(WORK_SCHEDULE_ADVERB_RE, ' ')
+    .replace(LEAVE_FREQUENCY_YEAR_RE, ' ');
   // Chinese: 年薪 is annual, and so is an amount with an "N薪" month count,
   // because parseAmount() annualizes it. 月薪 alone is monthly.
   const zh = value.normalize('NFKC');
