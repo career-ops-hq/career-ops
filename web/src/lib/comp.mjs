@@ -587,10 +587,16 @@ const STATE_RE = /^\s*(?:[A-Z][a-z]+(?: [A-Z][a-z]+)*,?\s+)?[A-Z]{2}\s*$/;
 // A part that is the city of a "City, ST" pair: title-case words with at least
 // one lower-case letter, so an acronym like AI or ML is not taken for a city.
 const CITY_PART_RE = /^[A-Z][A-Za-z.'’-]*(?:\s+[A-Z][A-Za-z.'’-]*)*$/;
-const STATE_CODE_RE = /^[A-Z]{2}$/;
+// Recognised US state/DC and Canadian province codes: a bare two-letter part
+// is only a region when it is one of these, so specialties like UX, HR and
+// QA are not read as states.
+const REGION_CODES = new Set(
+  ("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC " +
+    "AB BC MB NB NL NS NT NU ON PE QC SK YT").split(" "),
+);
 const isLocationPart = (p) => LOCATION_WORD_RE.test(p) || STATE_RE.test(p);
 const isCityStatePair = (part, next) =>
-  next != null && STATE_CODE_RE.test(next.trim()) && /[a-z]/.test(part) && CITY_PART_RE.test(part.trim());
+  next != null && REGION_CODES.has(next.trim()) && /[a-z]/.test(part) && CITY_PART_RE.test(part.trim());
 
 /**
  * Role family for grouping: lower-case title without level words, a trailing

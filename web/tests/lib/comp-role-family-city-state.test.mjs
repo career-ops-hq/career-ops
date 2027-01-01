@@ -27,6 +27,28 @@ test("roleFamily does not take an acronym for a city", () => {
   assert.equal(roleFamily("AI Engineer, ML Platform"), "ai engineer ml platform");
 });
 
+test("roleFamily keeps distinct two-letter specialties like UX, HR and QA", () => {
+  assert.equal(roleFamily("Engineer, Search, UX"), "engineer search");
+  assert.equal(roleFamily("Engineer, Platform, UX"), "engineer platform");
+  assert.equal(roleFamily("Engineer, Search, HR"), "engineer search");
+  assert.equal(roleFamily("Engineer, Search, QA"), "engineer search");
+  assert.equal(roleFamily("Software Engineer - Austin, TX"), "software engineer");
+});
+
+test("salaryView keeps UX specialties in separate groups", () => {
+  const profile = profileComp({ target_range: "$150K-200K", currency: "USD", minimum: "$140K" });
+  const base = { score: "4.0/5", comp_min: 150000, comp_max: 180000, comp_currency: "USD", comp_period: "year", comp_source: "jd_stated" };
+  const rows = [
+    { ...base, id: 1, company: "Acme", role: "Engineer, Search, UX", location: "Remote" },
+    { ...base, id: 2, company: "Acme", role: "Engineer, Platform, UX", location: "Remote" },
+  ];
+  const v = salaryView(rows, profile);
+  assert.deepEqual(
+    v.groups.map((g) => [g.key, g.n]).sort(),
+    [["engineer platform", 1], ["engineer search", 1]],
+  );
+});
+
 test("salaryView groups one role posted in two cities under one family", () => {
   const profile = profileComp({ target_range: "$150K-200K", currency: "USD", minimum: "$140K" });
   const base = { score: "4.0/5", comp_min: 150000, comp_max: 180000, comp_currency: "USD", comp_period: "year", comp_source: "jd_stated" };
