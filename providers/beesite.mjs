@@ -51,10 +51,8 @@ const DESCRIPTOR = [
   'PublicationStartDate',
 ];
 
-/** @param {import('./_types.js').PortalEntry} entry */
-export function resolveConfig(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const raw = entry.api || entry.careers_url || '';
+/** @param {unknown} raw @returns {string | null} */
+function verifiedOrigin(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   let u;
   try {
@@ -67,7 +65,16 @@ export function resolveConfig(entry) {
   if (host !== 'beesite.de' && !host.endsWith('.beesite.de')) return null;
   // Only the validated hostname is kept: the input's scheme and port never
   // choose the service the search is sent to.
-  const origin = `https://${host}`;
+  return `https://${host}`;
+}
+
+/** @param {import('./_types.js').PortalEntry} entry */
+export function resolveConfig(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  // Try each configured field: a malformed or foreign `api` must not hide a
+  // valid `careers_url`. A valid `api` still wins.
+  const origin = verifiedOrigin(entry.api) ?? verifiedOrigin(entry.careers_url);
+  if (!origin) return null;
   const cfgBlock = entry.beesite && typeof entry.beesite === 'object' ? entry.beesite : {};
   return {
     searchApi: `${origin}/search`,
@@ -164,9 +171,10 @@ export default {
 
   detect(entry) {
     if (!entry || typeof entry !== 'object') return null;
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
-    return resolveConfig({ api: url }) ? { url } : null;
+    for (const raw of [entry.api, entry.careers_url]) {
+      if (verifiedOrigin(raw)) return { url: raw };
+    }
+    return null;
   },
 
   async fetch(entry, ctx) {
