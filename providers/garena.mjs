@@ -111,21 +111,35 @@ function idUrlSegment(id) {
   return safeEncodeURIComponent(id);
 }
 
+/**
+ * Return `raw` when it is an https URL on the Garena careers host.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function verifiedUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+    if (host === HOST) return raw;
+  } catch {
+    /* not an absolute URL */
+  }
+  return null;
+}
+
 /** @type {Provider} */
 export default {
   id: 'garena',
 
   detect(entry) {
     if (!entry || typeof entry !== 'object') return null;
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-      const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
-      if (host === HOST) return { url };
-    } catch {
-      /* not an absolute URL */
+    // Try each configured field: a malformed or foreign `api` must not hide a
+    // valid `careers_url`. A valid `api` still wins.
+    for (const raw of [entry.api, entry.careers_url]) {
+      const url = verifiedUrl(raw);
+      if (url) return { url };
     }
     return null;
   },

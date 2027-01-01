@@ -1,0 +1,31 @@
+name: pally-verify-garena
+on:
+  push:
+    branches: ['fix/garena-api-careers-url-fallback']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Baseline — new test fails against upstream main provider
+        run: |
+          git fetch --depth 1 origin 19101f8d66965221f73f8ba3e642508778564986
+          git checkout FETCH_HEAD -- providers/garena.mjs
+          if node --test tests/garena-api-careers-url-fallback.test.mjs; then
+            echo "ERROR: new tests passed on main provider"; exit 1
+          else
+            echo "baseline fails as expected";
+          fi
+      - name: Patched provider — new tests and existing garena suite pass
+        run: |
+          git checkout ${{ github.sha }} -- providers/garena.mjs
+          node --test tests/garena-api-careers-url-fallback.test.mjs
+          ls tests tests/providers 2>/dev/null | grep -i garena || true
+          for f in tests/garena.test.mjs tests/providers/garena.test.mjs; do if [ -f "$f" ]; then node "$f"; fi; done
