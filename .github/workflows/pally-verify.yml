@@ -28,21 +28,22 @@ jobs:
           s = s.replace(imp, imp + "\nimport { workplaceField } from './_workplace-type.mjs';", 1)
           anchor = "function withFullyRemote(location, remoteType) {\n  const fully = typeof remoteType === 'string' && remoteType.trim().toLowerCase() === 'fully remote';\n  if (!fully || /remote/i.test(location)) return location;\n  return location ? `${location} \u00b7 Remote` : 'Remote';\n}"
           assert anchor in s
-          helper = anchor + """
-
-/**
- * Workday's list endpoint names the work model in `remoteType` ("On-site",
- * "Hybrid", "Remote", "Fully Remote"). "Fully Remote" is the same remote
- * model as "Remote"; normalizeWorkplaceType() reads the other three.
- * @param {unknown} remoteType
- * @returns {string | undefined}
- */
-function workplaceFromRemoteType(remoteType) {
-  if (typeof remoteType !== 'string') return undefined;
-  const t = remoteType.trim().toLowerCase();
-  return t === 'fully remote' ? 'remote' : t;
-}"""
-          s = s.replace(anchor, helper, 1)
+          doc = "\n".join([
+            "",
+            "/**",
+            " * Workday's list endpoint names the work model in `remoteType` (\"On-site\",",
+            " * \"Hybrid\", \"Remote\", \"Fully Remote\"). \"Fully Remote\" is the same remote",
+            " * model as \"Remote\"; normalizeWorkplaceType() reads the other three.",
+            " * @param {unknown} remoteType",
+            " * @returns {string | undefined}",
+            " */",
+            "function workplaceFromRemoteType(remoteType) {",
+            "  if (typeof remoteType !== 'string') return undefined;",
+            "  const t = remoteType.trim().toLowerCase();",
+            "  return t === 'fully remote' ? 'remote' : t;",
+            "}",
+          ])
+          s = s.replace(anchor, anchor + doc, 1)
           loc = "      location: withFullyRemote(stripAreaSuffix(j.locationsText) || locationFromPath(j.externalPath), j.remoteType),"
           assert loc in s
           s = s.replace(loc, loc + "\n      ...workplaceField(workplaceFromRemoteType(j.remoteType)),", 1)
