@@ -221,7 +221,7 @@ export function formatPayRange(range) {
   return lo === hi ? lo : `${lo}-${hi}`;
 }
 
-// ── Profile target / floor ──────────────────────────────────────────────────
+// ── Profile target / floor ─────────────────────────────────────────
 //
 // The amount clean-up below is a copy of the one in lib/comp-fields.mjs: this
 // module reaches the browser, and that one reads files. comp.test.mjs holds the
