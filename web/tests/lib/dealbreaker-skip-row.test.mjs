@@ -23,7 +23,9 @@ for (const key of Object.keys(process.env)) if (key.startsWith("CAREER_OPS_")) d
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const URL_ONE = "https://jobs.example.test/10740";
+const URL_TWO = "https://jobs.example.test/20001";
 const HEADER = "| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|---|---|---|---|---|---|---|---|---|\n";
+const HEADER_NINE = "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n";
 const stopText = (fields) => `Stopped before Block A.\n\n<<evaluation-gate>>\n${JSON.stringify(fields)}\n<</evaluation-gate>>\nVERDICT: N/A/5 — The rule is broken.`;
 const dealbreaker = {
   status: "needs_confirmation",
@@ -34,13 +36,14 @@ const dealbreaker = {
   rule: "No fully on-site roles",
   jd_line: "This role is on site five days a week.",
 };
+const evaluationMarkdown = (company, role) => `# Evaluation: ${company} — ${role}\n\n## Machine Summary\n\`\`\`yaml\ncompany: ${company}\nrole: ${role}\nscore: 4.2\nvia: null\n\`\`\`\n\n## A) Role Summary\nSynthetic evaluation.\n`;
 
-function workspace() {
+function workspace(header = HEADER) {
   const dir = mkdtempSync(join(tmpdir(), "co-web-dealbreaker-"));
   mkdirSync(join(dir, "data"));
   mkdirSync(join(dir, "reports"));
   mkdirSync(join(dir, "batch", "tracker-additions"), { recursive: true });
-  writeFileSync(join(dir, "data", "applications.md"), `# Applications Tracker\n\n${HEADER}`);
+  writeFileSync(join(dir, "data", "applications.md"), `# Applications Tracker\n\n${header}`);
   writeFileSync(join(dir, "data", "pipeline.md"), `# Pipeline\n\n## Pending\n\n- [ ] ${URL_ONE} | Fabrikam | Product Designer\n`);
   return dir;
 }
@@ -60,6 +63,18 @@ async function withRoot(dir, fn) {
 
 const trackerRows = (dir) => readFileSync(join(dir, "data", "applications.md"), "utf8")
   .split("\n").filter((line) => line.startsWith("| ") && !line.startsWith("| #"));
+
+// The URL cell merge-tracker writes: a markdown link whose destination is the
+// posting URL, or the bare URL when no label can be made. Read the destination
+// out before comparing, so the assertion is about the URL and not the syntax.
+const urlCellDestination = (cell) => {
+  if (cell === URL_ONE || cell === URL_TWO) return cell;
+  const link = /^\[[^\]]*\]\(([^()]+)\)$/.exec(cell);
+  return link ? link[1] : null;
+};
+
+// The posting URL a tracker without a URL column keeps in the row's Notes.
+const postingNote = (row) => /(?:^|[;\s])Posting:\s*(https?:\/\/[^\s;|]+?)(?=\.?(?:[\s;|]|$))/.exec(row)?.[1] ?? null;
 
 test("a structured dealbreaker stop carries the rule, JD sentence, company and role", () => {
   const gate = classifyEvaluationGate(stopText(dealbreaker));
@@ -141,7 +156,7 @@ test("a dealbreaker stop writes the SKIP row, and evaluating it anyway updates t
       assert.match(rows[0], /\| Fabrikam \| Product Designer \| N\/A \| SKIP \|/);
       assert.ok(rows[0].includes('Dealbreaker: "No fully on-site roles" vs "This role is on site five days a week."'), rows[0]);
       const rowCells = rows[0].split("|").map((cell) => cell.trim());
-      assert.equal(rowCells[rowCells.length - 2], URL_ONE);
+      assert.equal(urlCellDestination(rowCells[rowCells.length - 2]), URL_ONE, rows[0]);
       assert.deepEqual(readdirSync(join(dir, "batch", "tracker-additions")).filter((f) => f.endsWith(".tsv")), []);
       assert.ok(readFileSync(join(dir, "data", "pipeline.md"), "utf8").includes(`- [x] ${URL_ONE}`), "the inbox item is marked done");
 
@@ -154,6 +169,85 @@ test("a dealbreaker stop writes the SKIP row, and evaluating it anyway updates t
       rows = trackerRows(dir);
       assert.equal(rows.length, 1, "evaluating anyway updates the SKIP row and adds no second row");
       assert.match(rows[0], /\| 4\.2\/5 \| SKIP \|/);
+      assert.ok(rows[0].includes(`[${saved.num}](../reports/${saved.reportFile})`), rows[0]);
+      assert.ok(rows[0].includes("Dealbreaker:"), "the original SKIP reason stays in the notes");
+      assert.ok(existsSync(join(dir, "reports", saved.reportFile)), "the report was written");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("on a nine-column tracker the stop keeps its posting identity and evaluating it anyway updates that row", async () => {
+  const dir = workspace(HEADER_NINE);
+  try {
+    await withRoot(dir, async () => {
+      const stopped = await persistDealbreakerSkip({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        url: URL_ONE, today: "2027-01-01", company: "Fabrikam", role: "Product Designer",
+        rule: "No fully on-site roles", jdLine: "This role is on site five days a week.",
+      });
+      assert.equal(stopped.ok, true, stopped.error);
+      assert.deepEqual(stopped.warnings, []);
+      let rows = trackerRows(dir);
+      assert.equal(rows.length, 1, "one SKIP row is in the tracker");
+      assert.match(rows[0], /\| Fabrikam \| Product Designer \| N\/A \| SKIP \|/);
+      assert.equal(postingNote(rows[0]), URL_ONE, "the SKIP row keeps the posting URL in its notes");
+
+      // An unrelated posting at the same company with the same role is another
+      // posting, so its evaluation adds a row of its own and leaves the stop as is.
+      const other = await persistEvaluation({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        markdown: evaluationMarkdown("Fabrikam", "Product Designer"), url: URL_TWO, today: "2027-01-02",
+      });
+      assert.equal(other.ok, true, other.error);
+      rows = trackerRows(dir);
+      assert.equal(rows.length, 2, "the unrelated posting is not folded into the SKIP row");
+
+      const saved = await persistEvaluation({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        markdown: evaluationMarkdown("Fabrikam", "Product Designer"), url: URL_ONE, today: "2027-01-02",
+      });
+      assert.equal(saved.ok, true, saved.error);
+      rows = trackerRows(dir);
+      assert.equal(rows.length, 2, "evaluating the stopped posting updates the SKIP row and adds no row");
+      const skipped = rows.find((row) => row.includes("Dealbreaker:"));
+      assert.ok(skipped, "the SKIP row is still there");
+      assert.match(skipped, /\| 4\.2\/5 \| SKIP \|/);
+      assert.ok(skipped.includes(`[${saved.num}](../reports/${saved.reportFile})`), skipped);
+      assert.ok(skipped.includes("Dealbreaker:"), "the original SKIP reason stays in the notes");
+      assert.ok(existsSync(join(dir, "reports", saved.reportFile)), "the report was written");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a dealbreaker stop from a pasted JD updates the same row on a nine-column tracker", async () => {
+  const JD_REF = "local:jds/fabrikam-product-designer.md";
+  const dir = workspace(HEADER_NINE);
+  try {
+    await withRoot(dir, async () => {
+      const stopped = await persistDealbreakerSkip({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        url: JD_REF, today: "2027-01-01", company: "Fabrikam", role: "Product Designer",
+        rule: "No fully on-site roles", jdLine: "This role is on site five days a week.",
+      });
+      assert.equal(stopped.ok, true, stopped.error);
+      let rows = trackerRows(dir);
+      assert.equal(rows.length, 1, "one SKIP row is in the tracker");
+      assert.ok(rows[0].includes(`; JD: ${JD_REF}`), rows[0]);
+
+      // The re-run names the company and the role differently; the JD reference
+      // is what identifies the posting, so the SKIP row is still the one updated.
+      const saved = await persistEvaluation({
+        spawnFn: spawn, execPath: process.execPath, root: dir, coreRoot: ROOT,
+        markdown: evaluationMarkdown("Fabrikam Labs", "Senior Product Designer"), url: JD_REF, today: "2027-01-02",
+      });
+      assert.equal(saved.ok, true, saved.error);
+      rows = trackerRows(dir);
+      assert.equal(rows.length, 1, "evaluating the pasted JD anyway updates the SKIP row and adds no row");
+      assert.match(rows[0], /\| Fabrikam Labs \| Senior Product Designer \| 4\.2\/5 \| SKIP \|/);
       assert.ok(rows[0].includes(`[${saved.num}](../reports/${saved.reportFile})`), rows[0]);
       assert.ok(rows[0].includes("Dealbreaker:"), "the original SKIP reason stays in the notes");
       assert.ok(existsSync(join(dir, "reports", saved.reportFile)), "the report was written");
