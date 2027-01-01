@@ -1,0 +1,31 @@
+name: pally-check
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run web filter/explore suites
+        run: |
+          set -uo pipefail
+          cd web
+          npm ci --no-audit --no-fund >/dev/null 2>&1
+          FILES=$(ls tests/lib | grep -E '(filter|explore|i18n-nb-integrity|i18n-core)' | grep '\.test\.mjs$' | grep -v '\.browser\.test\.mjs$' | sed 's#^#tests/lib/#')
+          echo "FILES: $FILES"
+          node --experimental-strip-types --test $FILES > /tmp/out.log 2>&1
+          RC=$?
+          tail -n 120 /tmp/out.log
+          exit $RC
