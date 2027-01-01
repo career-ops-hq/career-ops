@@ -1,5 +1,7 @@
 name: pally-verify
-on: workflow_dispatch
+on: [push]
+permissions:
+  contents: read
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -8,17 +10,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Baseline test fails on main's provider
+      - run: npm install --ignore-scripts --no-audit --no-fund
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - name: new test fails on upstream main
         run: |
+          cp providers/rexx.mjs /tmp/rexx-fixed.mjs
           git fetch --depth 1 origin 19101f8d66965221f73f8ba3e642508778564986
-          git checkout FETCH_HEAD -- providers/rexx.mjs
+          git show FETCH_HEAD:providers/rexx.mjs > providers/rexx.mjs
           if node --test tests/rexx-api-fallback.test.mjs; then
-            echo "baseline unexpectedly passed"
-            exit 1
+            echo "baseline unexpectedly passed"; exit 1
           fi
-          echo "baseline failed as expected"
-      - name: Patched test passes
+          cp /tmp/rexx-fixed.mjs providers/rexx.mjs
+      - name: new test and existing rexx suite pass with the fix
         run: |
-          git checkout HEAD -- providers/rexx.mjs
-          node --check providers/rexx.mjs
           node --test tests/rexx-api-fallback.test.mjs
+          node --test tests/providers/rexx.test.mjs

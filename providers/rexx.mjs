@@ -96,24 +96,30 @@ const LINK_TAG_RE = /<link\b[^>]*>/gi;
  * kept; the origin is rebuilt as https://{hostname}, so a port, credentials,
  * query string or fragment on the configured URL never reach a request.
  *
+ * `api` is tried first and wins when it is a usable public https URL; a
+ * malformed, http or non-public `api` value does not hide a valid
+ * `careers_url`.
+ *
  * @param {import('./_types.js').PortalEntry} entry
  * @returns {{ host: string, listUrl: string } | null}
  */
 export function resolveListUrl(entry) {
-  const raw = entry?.api || entry?.careers_url;
-  if (typeof raw !== 'string' || !raw.trim()) return null;
-  let u;
-  try {
-    u = new URL(raw.trim());
-  } catch {
-    return null;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let u;
+    try {
+      u = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (u.protocol !== 'https:') continue;
+    const host = u.hostname.toLowerCase().replace(/\.$/, '');
+    if (!isPublicNamedHost(host)) continue;
+    let path = u.pathname || '/';
+    if (path.endsWith('/')) path += DEFAULT_LIST_PAGE;
+    return { host, listUrl: `https://${host}${path}` };
   }
-  if (u.protocol !== 'https:') return null;
-  const host = u.hostname.toLowerCase().replace(/\.$/, '');
-  if (!isPublicNamedHost(host)) return null;
-  let path = u.pathname || '/';
-  if (path.endsWith('/')) path += DEFAULT_LIST_PAGE;
-  return { host, listUrl: `https://${host}${path}` };
+  return null;
 }
 
 /**
