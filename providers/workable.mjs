@@ -257,7 +257,7 @@ function toPlainText(html) {
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
       .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag)),
-  ).replace(/[ \t ]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  ).replace(/[ \t\u00a0]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 // Opaque board and posting ids, per docs/listing-fingerprint.md: a nonempty
