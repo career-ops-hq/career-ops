@@ -7,9 +7,34 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
+import { buildTitleFilter, entryTitleFilterConfig } from '../scan.mjs';
 
 console.log('\nscan.mjs — per-entry title_filter (#7244)');
 
+// ── 1. The filter an entry ends up with ─────────────────────────────────────
+// The titles the fixture board lists, through the two calls main() makes for
+// an entry: entryTitleFilterConfig, then buildTitleFilter. Section 2 runs the
+// scan itself.
+const TITLES = ['Contract Compliance Specialist', 'Software Engineer', 'Senior Contract Developer', 'Librarian'];
+const SOFTWARE = { positive: ['Software'] };
+
+for (const [label, entry, global, want] of [
+  ['an entry without its own title_filter uses the global one', undefined, SOFTWARE, [2]],
+  ['an entry without its own title_filter uses the global negatives', undefined, { positive: ['Contract'], negative: ['Compliance'] }, [3]],
+  ['an entry\'s positives replace the global positives', { positive: ['Librarian'] }, SOFTWARE, [4]],
+  ['an entry\'s own negatives drop matching titles', { positive: ['Contract'], negative: ['Senior'] }, { positive: ['Contract'] }, [1]],
+  ['an entry with negatives only keeps the global positives', { negative: ['Contract'] }, SOFTWARE, [2]],
+  ['an entry with negatives only drops a title the global positives match', { negative: ['Engineer'] }, SOFTWARE, []],
+  ['blank-string positives fall back to the global positives', { positive: ['', '   '], negative: ['Contract'] }, SOFTWARE, [2]],
+  ['blank-string positives with no negatives fall back to the global positives', { positive: ['', '   '] }, SOFTWARE, [2]],
+]) {
+  const filter = buildTitleFilter(entry ? entryTitleFilterConfig(entry, global) : global);
+  const got = TITLES.flatMap((title, i) => (filter(title) ? [i + 1] : []));
+  if (JSON.stringify(got) === JSON.stringify(want)) pass(label);
+  else fail(`${label}: kept jobs ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+}
+
+// ── 2. The scan reads it ────────────────────────────────────────────────────
 function runScan(portalsContent) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-title-filter-'));
   try {
@@ -52,78 +77,13 @@ function runScan(portalsContent) {
 
 const kept = urls => [1, 2, 3, 4].filter(n => urls.some(u => u.includes(`/jobs/${n}`)));
 
-// 1. Global title_filter only: applies to entry without its own.
+// 2a. An entry whose title_filter targets a title dropped by a global negative
+//     wins for that entry only, because the per-entry filter replaces the global
+//     negatives (#7244 / @Schlaflied test). Both entries list the same four jobs,
+//     so the count tells them apart: the entry's own filter removes 2 titles and
+//     the global one, still in force for the other entry, removes 3.
 {
   const portals = `title_filter:
-  positive:
-    - "Software"
-tracked_companies:
-  - name: Global Only Board
-    careers_url: https://example.invalid/jobs
-    parser:
-      command: node
-      script: tests/fixtures/title-filter-board.mjs
-`;
-  const { stdout, urls } = runScan(portals);
-  if (JSON.stringify(kept(urls)) === '[2]') {
-    pass('the global title_filter applies to an entry without its own');
-  } else {
-    fail(`expected only job 2 (Software Engineer), got ${JSON.stringify(urls)}`);
-  }
-  if (/Filtered by title:\s+3 removed/.test(stdout)) {
-    pass('title filter rejection count is accurate in summary');
-  } else {
-    fail(`expected "Filtered by title: 3 removed":\n${stdout}`);
-  }
-}
-
-// 2. An entry's title_filter replaces global positives and keeps only what it specifies.
-{
-  const portals = `title_filter:
-  positive:
-    - "Software"
-tracked_companies:
-  - name: Library Board
-    careers_url: https://example.invalid/jobs
-    title_filter:
-      positive:
-        - "Librarian"
-    parser:
-      command: node
-      script: tests/fixtures/title-filter-board.mjs
-`;
-  const { urls } = runScan(portals);
-  if (JSON.stringify(kept(urls)) === '[4]') {
-    pass('per-entry title_filter replaces global positive list for that entry');
-  } else {
-    fail(`expected only job 4 (Librarian), got ${JSON.stringify(urls)}`);
-  }
-}
-
-// 3. An entry whose title_filter targets a title dropped by global negative wins
-//    for that entry only, because per-entry filter replaces global negatives (#7244 / @Schlaflied test).
-{
-  const portalsDefault = `title_filter:
-  positive:
-    - "Contract"
-  negative:
-    - "Compliance"
-tracked_companies:
-  - name: Default Board
-    careers_url: https://example.invalid/jobs
-    parser:
-      command: node
-      script: tests/fixtures/title-filter-board.mjs
-`;
-  const { urls: urlsDefault } = runScan(portalsDefault);
-  // Default Board drops job 1 ("Contract Compliance Specialist") via global negative "Compliance"
-  if (!urlsDefault.some(u => u.includes('/jobs/1')) && urlsDefault.some(u => u.includes('/jobs/3'))) {
-    pass('global negative drops matching title for entry using global filter');
-  } else {
-    fail(`expected job 1 dropped by global negative, got: ${JSON.stringify(urlsDefault)}`);
-  }
-
-  const portalsOverride = `title_filter:
   positive:
     - "Contract"
   negative:
@@ -137,43 +97,26 @@ tracked_companies:
     parser:
       command: node
       script: tests/fixtures/title-filter-board.mjs
-`;
-  const { urls: urlsOverride } = runScan(portalsOverride);
-  // Override Board replaces global negatives with its own (none), so it keeps job 1
-  if (urlsOverride.some(u => u.includes('/jobs/1')) && urlsOverride.some(u => u.includes('/jobs/3'))) {
-    pass('per-entry title_filter replaces global negative list for that entry only');
-  } else {
-    fail(`expected job 1 and 3 kept by override board, got: ${JSON.stringify(urlsOverride)}`);
-  }
-}
-
-// 4. Per-entry title_filter respects its own negative list.
-{
-  const portals = `title_filter:
-  positive:
-    - "Contract"
-tracked_companies:
-  - name: Negative Override Board
+  - name: Default Board
     careers_url: https://example.invalid/jobs
-    title_filter:
-      positive:
-        - "Contract"
-      negative:
-        - "Senior"
     parser:
       command: node
       script: tests/fixtures/title-filter-board.mjs
 `;
-  const { urls } = runScan(portals);
-  // Job 1 is kept ("Contract Compliance Specialist"), Job 3 ("Senior Contract Developer") is dropped by entry negative.
-  if (JSON.stringify(kept(urls)) === '[1]') {
-    pass('per-entry negative filter drops matching titles');
+  const { stdout, urls } = runScan(portals);
+  if (JSON.stringify(kept(urls)) === '[1,3]') {
+    pass('per-entry title_filter replaces the global negative list for its entry');
   } else {
-    fail(`expected only job 1, got ${JSON.stringify(urls)}`);
+    fail(`expected jobs 1 and 3 kept by the override board, got: ${JSON.stringify(urls)}`);
+  }
+  if (/Filtered by title:\s+5 removed/.test(stdout)) {
+    pass('the other entry keeps the global filter, and the summary counts both entries\' rejections');
+  } else {
+    fail(`expected "Filtered by title: 5 removed":\n${stdout}`);
   }
 }
 
-// 5. Misspelled key in entry title_filter (e.g. positve:) is rejected at startup.
+// 2b. Misspelled key in entry title_filter (e.g. positve:) is rejected at startup.
 {
   const portals = `title_filter:
   positive:
@@ -201,7 +144,7 @@ tracked_companies:
   }
 }
 
-// 6. content_filter.rescue_title_misses reads the entry's own negative filter.
+// 2c. content_filter.rescue_title_misses reads the entry's own negative filter.
 {
   const portals = `title_filter:
   positive:
@@ -234,7 +177,7 @@ tracked_companies:
   }
 }
 
-// 7. content_filter.by_title_keyword reads the entry's own matched title keywords.
+// 2d. content_filter.by_title_keyword reads the entry's own matched title keywords.
 {
   const portals = `title_filter:
   positive:
@@ -267,112 +210,3 @@ tracked_companies:
     fail(`expected job 3 to be dropped by by_title_keyword scoped to entry keyword "Developer", got: ${JSON.stringify(urls)}`);
   }
 }
-
-// 8. An entry with negatives but no positives keeps the global positives (#7244).
-{
-  const portals = `title_filter:
-  positive:
-    - "Software"
-tracked_companies:
-  - name: Negative Only Board
-    careers_url: https://example.invalid/jobs
-    title_filter:
-      negative:
-        - "Contract"
-    parser:
-      command: node
-      script: tests/fixtures/title-filter-board.mjs
-`;
-  const { urls } = runScan(portals);
-  // Keeps job 2 ("Software Engineer") matching global positive.
-  // Does NOT keep job 4 ("Librarian") or job 1 ("Contract Compliance Specialist"),
-  // proving it did not match every title and preserved global positives.
-  if (JSON.stringify(kept(urls)) === '[2]') {
-    pass('an entry with negatives but no positives keeps the global positives');
-  } else {
-    fail(`expected only job 2, got ${JSON.stringify(urls)}`);
-  }
-}
-
-// 9. An entry with negatives only drops matching titles while keeping global positives.
-{
-  const portals = `title_filter:
-  positive:
-    - "Software"
-tracked_companies:
-  - name: Negative Drop Board
-    careers_url: https://example.invalid/jobs
-    title_filter:
-      negative:
-        - "Engineer"
-    parser:
-      command: node
-      script: tests/fixtures/title-filter-board.mjs
-`;
-  const { urls } = runScan(portals);
-  if (urls.length === 0) {
-    pass('an entry with negatives only drops matching titles while keeping global positives');
-  } else {
-    fail(`expected 0 jobs kept, got ${JSON.stringify(urls)}`);
-  }
-}
-
-// 10. An entry whose positive list holds only empty/blank strings falls back to global positives.
-{
-  const portals = `title_filter:
-  positive:
-    - "Software"
-tracked_companies:
-  - name: Blank Positives Board
-    careers_url: https://example.invalid/jobs
-    title_filter:
-      positive:
-        - ""
-        - "   "
-      negative:
-        - "Contract"
-    parser:
-      command: node
-      script: tests/fixtures/title-filter-board.mjs
-`;
-  const { urls } = runScan(portals);
-  // Keeps job 2 ("Software Engineer") by falling back to global positive "Software".
-  // Drops job 4 ("Librarian") because global positives are kept.
-  if (JSON.stringify(kept(urls)) === '[2]') {
-    pass('an entry with blank-string positives falls back to global positives');
-  } else {
-    fail(`expected only job 2, got ${JSON.stringify(urls)}`);
-  }
-}
-
-// 11. An entry with blank-only positives and NO negatives falls back to global positives (#7244).
-{
-  const portals = `title_filter:
-  positive:
-    - "Software"
-tracked_companies:
-  - name: Blank Positives No Negatives Board
-    careers_url: https://example.invalid/jobs
-    title_filter:
-      positive:
-        - ""
-        - "   "
-    parser:
-      command: node
-      script: tests/fixtures/title-filter-board.mjs
-`;
-  const { urls } = runScan(portals);
-  // Keeps job 2 ("Software Engineer") by falling back to global positive "Software".
-  // Drops job 4 ("Librarian"), job 1 ("Contract Compliance Specialist"), and job 3 ("Senior Contract Developer")
-  // because global positives are kept (proving it did not match every title).
-  if (JSON.stringify(kept(urls)) === '[2]') {
-    pass('an entry with blank-only positives and no negatives falls back to global positives');
-  } else {
-    fail(`expected only job 2, got ${JSON.stringify(urls)}`);
-  }
-}
-
-
-
-
-
