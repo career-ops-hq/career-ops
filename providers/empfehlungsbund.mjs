@@ -31,10 +31,8 @@ function attribute(tag, name) {
   return match ? (match[1] ?? match[2] ?? '') : '';
 }
 
-/** Resolve an entry URL to the trusted public search endpoint. */
-export function resolveSearchUrl(entry) {
-  const raw = entry?.api || entry?.careers_url || DEFAULT_SEARCH_URL;
-  if (typeof raw !== 'string') return null;
+/** @param {string} raw @returns {string | null} */
+function canonicalSearchUrl(raw) {
   try {
     const url = new URL(raw);
     if (url.protocol !== 'https:' || !TRUSTED_HOSTS.has(url.hostname.toLowerCase())) return null;
@@ -44,6 +42,20 @@ export function resolveSearchUrl(entry) {
   } catch {
     return null;
   }
+}
+
+/** Resolve an entry URL to the trusted public search endpoint. */
+export function resolveSearchUrl(entry) {
+  // Each candidate is validated on its own: a non-Empfehlungsbund `api` value
+  // must not hide a valid careers_url on the same entry.
+  const offered = [entry?.api, entry?.careers_url].filter((v) => v !== undefined && v !== null && v !== '');
+  if (offered.length === 0) return canonicalSearchUrl(DEFAULT_SEARCH_URL);
+  for (const raw of offered) {
+    if (typeof raw !== 'string') continue;
+    const resolved = canonicalSearchUrl(raw);
+    if (resolved) return resolved;
+  }
+  return null;
 }
 
 const JOB_ELEMENT_OPEN_RE = /<div\b(?=[^>]*\sclass=(?:"[^"]*\bjob-element\b[^"]*"|'[^']*\bjob-element\b[^']*'))[^>]*>/gi;
@@ -195,8 +207,10 @@ export default {
   id: 'empfehlungsbund',
 
   detect(entry) {
-    const raw = entry?.api || entry?.careers_url;
-    return typeof raw === 'string' && resolveSearchUrl({ api: raw }) ? { url: raw } : null;
+    for (const raw of [entry?.api, entry?.careers_url]) {
+      if (typeof raw === 'string' && canonicalSearchUrl(raw)) return { url: raw };
+    }
+    return null;
   },
 
   async fetch(entry, ctx) {
