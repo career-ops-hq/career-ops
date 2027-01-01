@@ -50,3 +50,14 @@ test('Workday maps Partially Remote to hybrid', () => {
   assert.equal(job.workplaceType, 'hybrid');
   assert.equal(job.location, 'Austin, TX');
 });
+
+
+test('Workday maps In Person to onsite', () => {
+  const job = parseWorkdayResponse({ jobPostings: [posting('Office Coordinator', 'Office-Coordinator_R1007', 'In Person')] }, entry)[0];
+  assert.equal(job.workplaceType, 'onsite');
+  assert.equal(job.location, 'Austin, TX');
+  const strictOnsite = buildWorkplaceFilter({ allow: ['onsite'], include_unknown: false });
+  const remoteOnly = buildWorkplaceFilter({ allow: ['remote'] });
+  assert.equal(strictOnsite(job.workplaceType), true);
+  assert.equal(remoteOnly(job.workplaceType), false);
+});

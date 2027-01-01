@@ -972,8 +972,9 @@ function withFullyRemote(location, remoteType) {
 }
 /**
  * Workday's list endpoint names the work model in `remoteType` ("On-site",
- * "Hybrid", "Remote", "Fully Remote", "Partially Remote"). "Fully Remote" is
- * the same remote model as "Remote", and "Partially Remote" is hybrid;
+ * "In Person", "Hybrid", "Remote", "Fully Remote", "Partially Remote").
+ * "Fully Remote" is the same remote model as "Remote", "Partially Remote"
+ * is hybrid, and "In Person" is the same onsite model as "On-site";
  * normalizeWorkplaceType() reads the rest.
  * @param {unknown} remoteType
  * @returns {string | undefined}
@@ -983,6 +984,7 @@ function workplaceFromRemoteType(remoteType) {
   const t = remoteType.trim().toLowerCase();
   if (t === 'fully remote') return 'remote';
   if (t === 'partially remote') return 'hybrid';
+  if (t === 'in person') return 'onsite';
   return t;
 }
 
