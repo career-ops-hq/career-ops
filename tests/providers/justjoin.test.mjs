@@ -63,6 +63,16 @@ try {
     fail(`justjoin parser mapped fields incorrectly: ${JSON.stringify(parsed[0])}`);
   }
 
+  // workplace_filter reads job.workplaceType. The board says "office" for on-site.
+  const types = parseJustJoinResponse({
+    data: ['remote', 'hybrid', 'office', 'mobile', undefined].map((workplaceType, i) => ({ slug: `acme-${i}`, title: 'Dev', workplaceType })),
+  }).map((job) => job.workplaceType);
+  if (JSON.stringify(types) === JSON.stringify(['remote', 'hybrid', 'onsite', undefined, undefined])) {
+    pass('justjoin parser sets workplaceType for remote, hybrid and office, and leaves an unknown one out');
+  } else {
+    fail(`justjoin parser workplaceType = ${JSON.stringify(types)}`);
+  }
+
   const dated = parseJustJoinResponse({
     data: [
       { slug: 'acme-refreshed', title: 'Refreshed', publishedAt: '2026-06-12T10:00:00.000Z', lastPublishedAt: '2026-05-20T08:00:00.000Z' },
