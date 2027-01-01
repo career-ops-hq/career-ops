@@ -18,8 +18,8 @@ test("title boxes explain word:, stem:, +, unless, short words and accents", () 
 });
 
 test("location boxes explain exact: and quoted entries with commas", () => {
-  assert.match(builder, /exact:remote matches the whole location only/);
-  assert.match(builder, /Portland, OR/);
+  assert.match(builder, /exact:remote matches the whole location string rather than part of it; a remote title can still pass the location filter/);
+  assert.match(builder, /An entry with a comma goes in double quotes: \\"Portland, OR\\"\./);
 });
 
 test("Explore and the scheduled scan form both render FilterBuilder", () => {

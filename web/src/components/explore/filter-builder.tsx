@@ -122,7 +122,7 @@ const TITLE_HINT_EXCLUDE = "explore-title-hint-exclude";
 
 function QuoteHint({ id }: { id: string }) {
   const t = useT();
-  return <p id={id} className="mt-1 text-[11px] text-faint">{t("An entry with a comma goes in double quotes: \"Portland, OR\".")}{" "}{t("exact:remote matches the whole location only, not a location that contains it.")}</p>;
+  return <p id={id} className="mt-1 text-[11px] text-faint">{t("An entry with a comma goes in double quotes: \"Portland, OR\".")}{" "}{t("exact:remote matches the whole location string rather than part of it; a remote title can still pass the location filter.")}</p>;
 }
 
 function TitleHint({ id, children }: { id: string; children: React.ReactNode }) {
