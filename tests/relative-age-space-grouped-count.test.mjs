@@ -31,3 +31,9 @@ test('a recognized space-grouped age leaves later matches and fallbacks unread',
   assert.equal(relativeAgeMs('1 000 days ago, yesterday'), undefined);
   assert.equal(relativeAgeMs('1 000 dzień temu'), undefined);
 });
+
+test('grouped non-age counts do not hide a later valid age', () => {
+  const day = 24 * 60 * 60 * 1000;
+  assert.equal(relativeAgeMs('1 000 applicants, posted 2 days ago'), 2 * day);
+  assert.equal(relativeAgeMs('1 000 applicants, yesterday'), day);
+});
