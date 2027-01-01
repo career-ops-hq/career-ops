@@ -217,8 +217,12 @@ export function parseAmount(raw) {
   // their period with the text around the number, and would read as annual.
   const period = compensationPeriod(s);
   if (period && period !== 'annual') return null;
-  // A payroll cadence after an annual figure says how it is paid out, not the period.
-  s = s.replace(/[\s,;]*\bpaid\s+(?:monthly|weekly|fortnightly|biweekly|daily|hourly|per\s+month)\b\s*$/i, '').trim();
+  // A payroll cadence after an annual figure says how it is paid out, not the
+  // period; it is the final bound's own period when that bound is not annual
+  // ("$80,000/yr - $100 paid hourly").
+  if (compensationPeriod(s.replace(/^.*\d/s, '').trim()) === 'annual') {
+    s = s.replace(/[\s,;]*\bpaid\s+(?:monthly|weekly|fortnightly|biweekly|daily|hourly|per\s+month)\b\s*$/i, '').trim();
+  }
   // Strings copied verbatim from a JD carry a leading label ("Annual Salary
   // Range: $165,000 - $190,000") and a trailing bullet suffix ("$204.4K -
   // $352K • Offers Equity"). Both are dropped before anything below reads the
@@ -339,7 +343,7 @@ export function parseAmount(raw) {
 
 // An annual marker that describes a review ("révision annuelle", "annual
 // review") is timing prose, not the pay period of the figure.
-const ANNUAL_WORD = String.raw`(?:annual(?:ly)?|yearly|annuel(?:le|lement)?|anual(?:mente)?|j[äa]hrlich(?:e|en)?|annuo|annuale|jaarlijks(?:e)?|rocznie)`;
+const ANNUAL_WORD = String.raw`(?:annual(?:ly)?|yearly|a\s+(?:year|yr)|annuel(?:le|lement)?|anual(?:mente)?|j[äa]hrlich(?:e|en)?|annuo|annuale|jaarlijks(?:e)?|rocznie)`;
 const REVIEW_WORD = String.raw`(?:r[ée]vision|revisi[óo]n|revisione|review(?:ed|s)?|raise|increase|adjustment|erh[öo]hung|anpassung|aumento|herziening)`;
 const REVIEW_THEN_ANNUAL_RE = new RegExp(String.raw`\b${REVIEW_WORD}\s+(?:\w+\s+)?${ANNUAL_WORD}\b`, 'giu');
 const ANNUAL_THEN_REVIEW_RE = new RegExp(String.raw`\b${ANNUAL_WORD}\s+(?:salary\s+)?${REVIEW_WORD}\b`, 'giu');
@@ -500,9 +504,10 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
     [/\ba\s+week\b/i, 'weekly'],
     [/\ba\s+month\b/i, 'monthly'],
   ];
+  const weakText = withoutReviewTiming(value);
   let first = null;
   for (const [re, period] of weak) {
-    const at = value.search(re);
+    const at = weakText.search(re);
     if (at !== -1 && (first === null || at < first.at)) first = { at, period };
   }
   if (first) return first.period;

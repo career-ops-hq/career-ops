@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAmount, compensationPeriod } from '../providers/_salary-text.mjs';
+import { parseAmount, compensationPeriod, parseAnnualCompensation } from '../providers/_salary-text.mjs';
 const mid = (raw) => parseAmount(raw)?.mid ?? null;
 test('an annual figure paid monthly keeps its annual period and amount', () => {
   assert.equal(compensationPeriod('$100,000 a year, paid monthly'), 'annual');
@@ -20,4 +20,13 @@ test('paid monthly with no annual marker is still monthly pay', () => {
 test('an explicit monthly rate still beats a weak yearly hint', () => {
   assert.equal(compensationPeriod('£2,500 a month, reviewed twice a year'), 'monthly');
   assert.equal(parseAmount('£2,500 a month'), null);
+});
+test('a mixed-period range is not made annual by a trailing paid cadence', () => {
+  assert.equal(parseAmount('$80,000/yr - $100 paid hourly'), null);
+  assert.equal(parseAnnualCompensation('$80,000/yr - $100 paid hourly'), null);
+});
+test('a review-timing phrase does not beat paid monthly', () => {
+  assert.equal(compensationPeriod('$4,000 (reviewed twice a year; paid monthly)'), 'monthly');
+  assert.equal(parseAmount('$4,000 (reviewed twice a year; paid monthly)'), null);
+  assert.equal(parseAnnualCompensation('$4,000 (reviewed twice a year; paid monthly)'), null);
 });
