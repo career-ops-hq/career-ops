@@ -83,6 +83,9 @@ const ATS_SAFE_FONTS = new Set([
   'apple sd gothic neo', 'malgun gothic', 'noto sans cjk kr', 'noto sans kr',
   'nanum gothic', 'pingfang tc', 'microsoft jhenghei', 'noto sans cjk tc',
   'noto sans tc', 'source han sans tc',
+  // Han-coverage fallback the template declares unconditionally (#6184), so the
+  // same reasoning as the Korean and Traditional Chinese stacks above applies.
+  'arial unicode ms',
 ]);
 
 // Generic CSS families — always valid, never "non-standard", so skip them.
@@ -1018,7 +1021,53 @@ const URL_TAIL_BREAK = /[\w\u0080-\uffff-]/;
  * @param {string} style
  * @returns {string[]}
  */
-function cssDeclarations(style, { blocks = false } = {}) {
+/**
+ * Whether every comma-separated selector in a rule prelude ends in an unescaped
+ * `:empty` pseudo-class. Such a rule can only match an element with no content,
+ * so its `display:none` / `visibility:hidden` / `font-size:0` declarations cannot
+ * hide text (for example the shipped template's `.cv-consent:empty { display: none; }`).
+ * Commas inside quoted strings, parentheses or brackets do not split selectors,
+ * and an escaped colon (e.g. `.kw\\:empty`) is part of an identifier, not `:empty`.
+ * @param {string} selectorList
+ * @returns {boolean}
+ */
+function isEmptyOnlySelectorList(selectorList) {
+  const selectors = [];
+  const n = selectorList.length;
+  let start = 0;
+  let quote = 0;
+  let depth = 0;
+  for (let i = 0; i < n; i++) {
+    const c = selectorList.charCodeAt(i);
+    if (c === BACKSLASH && i + 1 < n) {
+      i += selectorList.charCodeAt(i + 1) === CR && selectorList.charCodeAt(i + 2) === LF ? 2 : 1;
+      continue;
+    }
+    if (quote) {
+      if (c === quote || c === LF || c === CR || c === FF) quote = 0;
+      continue;
+    }
+    if (c === DOUBLE_QUOTE || c === SINGLE_QUOTE) quote = c;
+    else if (c === LPAREN || c === LBRACKET) depth++;
+    else if ((c === RPAREN || c === RBRACKET) && depth > 0) depth--;
+    else if (c === 44 /* ',' */ && depth === 0) {
+      selectors.push(selectorList.slice(start, i));
+      start = i + 1;
+    }
+  }
+  selectors.push(selectorList.slice(start));
+  if (selectors.length === 0) return false;
+  return selectors.every(raw => {
+    const sel = cssTrim(raw);
+    if (!/:empty$/i.test(sel)) return false;
+    const colonIdx = sel.length - 6;
+    let slashes = 0;
+    for (let k = colonIdx - 1; k >= 0 && sel.charCodeAt(k) === BACKSLASH; k--) slashes++;
+    return (slashes & 1) === 0;
+  });
+}
+
+function cssDeclarations(style, { blocks = false, skipEmptyRules = false } = {}) {
   const declarations = [];
   // Characters are compared as UTF-16 code units, not as one-character strings.
   // `style[i]` allocates a fresh string per position; on the 400,000-character
@@ -1041,6 +1090,11 @@ function cssDeclarations(style, { blocks = false } = {}) {
   let parts = null;
   let quote = 0;
   let customValue = false;
+  const emptyBlockStack = [];
+  const isEmptyDisplayNone = (decl) => {
+    const parsed = parseCssDeclaration(decl);
+    return parsed !== null && parsed.prop === 'display' && /^none$/i.test(cssTrim(parsed.val));
+  };
   for (let i = 0; i < n; i++) {
     const c = style.charCodeAt(i);
     if (c === BACKSLASH && i + 1 < n) {
@@ -1068,18 +1122,27 @@ function cssDeclarations(style, { blocks = false } = {}) {
       const head = parts === null ? style.slice(start, i) : parts.join('') + style.slice(start, i);
       if (CUSTOM_PROPERTY_HEAD.test(head)) customValue = true;
       else {
+        if (skipEmptyRules) emptyBlockStack.push(isEmptyOnlySelectorList(head));
         parts = null;
         start = i + 1;
         continue;
       }
     }
     if ((c === SEMICOLON || (blocks && c === RBRACE)) && depth === 0) {
+      let decl;
       if (parts === null) {
-        declarations.push(style.slice(start, i));
+        decl = style.slice(start, i);
       } else {
         if (i > start) parts.push(style.slice(start, i));
-        declarations.push(parts.join(''));
+        decl = parts.join('');
         parts = null;
+      }
+      const inEmptyBlock = skipEmptyRules && emptyBlockStack.length > 0 && emptyBlockStack[emptyBlockStack.length - 1];
+      if (!inEmptyBlock || !isEmptyDisplayNone(decl)) {
+        declarations.push(decl);
+      }
+      if (blocks && c === RBRACE && skipEmptyRules && emptyBlockStack.length > 0) {
+        emptyBlockStack.pop();
       }
       start = i + 1;
       customValue = false;
@@ -1116,11 +1179,18 @@ function cssDeclarations(style, { blocks = false } = {}) {
     else if (c === LBRACE) closers[depth++] = RBRACE;
     else if (depth > 0 && c === closers[depth - 1]) depth--;
   }
-  if (parts === null) {
-    declarations.push(style.slice(start));
-  } else {
-    if (n > start) parts.push(style.slice(start));
-    declarations.push(parts.join(''));
+  {
+    let decl;
+    if (parts === null) {
+      decl = style.slice(start);
+    } else {
+      if (n > start) parts.push(style.slice(start));
+      decl = parts.join('');
+    }
+    const inEmptyBlock = skipEmptyRules && emptyBlockStack.length > 0 && emptyBlockStack[emptyBlockStack.length - 1];
+    if (!inEmptyBlock || !isEmptyDisplayNone(decl)) {
+      declarations.push(decl);
+    }
   }
   return declarations;
 }
@@ -1401,7 +1471,8 @@ function auditAts(html, opts = {}) {
   const css = extractStyleText(htmlNoCS);
   // Stylesheet bodies are CSS, not markup: a `style="…"` inside a CSS comment is not a rendered span.
   const inlineStyles = extractInlineStyles(stripStyleBodies(htmlNoCS));
-  const cssParsedDecls = extractStyleBodies(htmlNoCS)
+  const styleBodies = extractStyleBodies(htmlNoCS);
+  const cssParsedDecls = styleBodies
     .flatMap(body => cssDeclarations(body, { blocks: true }))
     .map(parseCssDeclaration).filter(Boolean);
   const inlineParsedLists = inlineStyles.map(s => cssDeclarations(s).map(parseCssDeclaration).filter(Boolean));
@@ -1547,10 +1618,20 @@ function auditAts(html, opts = {}) {
 
   // 8. No hidden text / keyword stuffing. display:none / visibility:hidden /
   // font-size:0 are scanned across both <style> blocks and inline styles.
+  // CSS comments are not declarations, and a rule whose every selector ends in
+  // `:empty` only applies to an element with no content, so it cannot hide any
+  // text. The shipped templates collapse the optional consent footer that way
+  // (`.cv-consent:empty { display: none; }`), which docked them otherwise.
+  const hiddenCssDecls = styleBodies.some(body => /:empty/i.test(body))
+    ? styleBodies
+      .flatMap(body => cssDeclarations(body, { blocks: true, skipEmptyRules: true }))
+      .map(parseCssDeclaration).filter(Boolean)
+    : cssParsedDecls;
+  const hiddenParsedDecls = [...hiddenCssDecls, ...inlineParsedLists.flat()];
   const hiddenSignals = [];
-  if (allParsedDecls.some(d => d.prop === 'display' && /^none$/i.test(cssTrim(d.val)))) hiddenSignals.push('display:none');
-  if (allParsedDecls.some(d => d.prop === 'visibility' && /^hidden$/i.test(cssTrim(d.val)))) hiddenSignals.push('visibility:hidden');
-  if (allParsedDecls.some(d => d.prop === 'font-size' && /^[+-]?(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?$/i.test(cssTrim(d.val)))) hiddenSignals.push('font-size:0');
+  if (hiddenParsedDecls.some(d => d.prop === 'display' && /^none$/i.test(cssTrim(d.val)))) hiddenSignals.push('display:none');
+  if (hiddenParsedDecls.some(d => d.prop === 'visibility' && /^hidden$/i.test(cssTrim(d.val)))) hiddenSignals.push('visibility:hidden');
+  if (hiddenParsedDecls.some(d => d.prop === 'font-size' && /^[+-]?(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?$/i.test(cssTrim(d.val)))) hiddenSignals.push('font-size:0');
   // White text is checked on INLINE styles only, by design: a white color in a
   // <style> block is overwhelmingly legitimate (white-on-colored badges, section
   // headers, the header gradient), so scanning stylesheets for it would flag
