@@ -321,6 +321,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Delete note": "Slett notat",
   "Describe the role — an AI hunts the open web for it": "Beskriv rollen – en AI søker etter den på det åpne nettet",
   "Describe the role in plain language — an AI hunts the open web for it, on your own AI. Candidates are unverified until you evaluate.": "Beskriv rollen i klart språk — en AI søker etter den på det åpne nettet, på din egen AI. Kandidatene er ikke verifisert før du vurderer dem.",
+  "Diagnostics": "Diagnostikk",
   "Discard unsaved changes and start a new conversation? Saved conversations stay on disk. Export this conversation first if you want to keep the unsaved text.": "Skal du forkaste ulagrede endringer og starte en ny samtale? Lagrede samtaler forblir på disken. Eksporter denne samtalen først hvis du vil beholde den ulagrede teksten.",
   "Discard unsaved changes and start new chat": "Kast ubehandlede endringer og start en ny samtale",
   "Discarded": "Forkastet",

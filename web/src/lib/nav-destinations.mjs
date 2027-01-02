@@ -13,6 +13,7 @@ const destinations = /** @type {const} */ ([
   { href: "/workspace", label: "New application", icon: "FileText", chip: "Easy" },
   { href: "/documents", label: "Documents", icon: "Files" },
   { href: "/output", label: "Preparation", icon: "FolderOpen" },
+  { href: "/diagnostics", label: "Diagnostics", icon: "Activity" },
   { href: "/config", label: "Config", icon: "Settings" },
 ]);
 

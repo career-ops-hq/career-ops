@@ -42,6 +42,8 @@ export function translateNavLabel(t: T, label: string): string {
       return t("Documents");
     case "Preparation":
       return t("Preparation");
+    case "Diagnostics":
+      return t("Diagnostics");
     case "Config":
       return t("Config");
     default:
