@@ -247,9 +247,12 @@ export default {
     const entryMaxPages = resolveMaxPages(entry);
     // `ctx.maxPages` means verify-portals is probing, not scanning: walk one page
     // and one axis, so a liveness check costs one request instead of
-    // queries x teams (providers/ADDING_A_PROVIDER.md).
-    const ctxMaxPages = Number(/** @type {any} */ (ctx)?.maxPages);
-    const probing = ctxMaxPages > 0;
+    // queries x teams (providers/ADDING_A_PROVIDER.md). A positive fractional
+    // caller bound (e.g. 0.5) asks for the narrowest walk there is: floor it to
+    // one page so the page-1 loop still runs instead of reading nothing.
+    const rawCtxMaxPages = Number(/** @type {any} */ (ctx)?.maxPages);
+    const probing = rawCtxMaxPages > 0;
+    const ctxMaxPages = probing ? Math.max(1, Math.floor(rawCtxMaxPages)) : rawCtxMaxPages;
     const maxPages = probing ? Math.min(entryMaxPages, ctxMaxPages) : entryMaxPages;
     /** @type {Record<string,string>[]} */
     const axes = [
