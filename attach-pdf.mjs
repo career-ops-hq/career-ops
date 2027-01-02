@@ -207,6 +207,10 @@ export async function main(argv = process.argv.slice(2)) {
     return 1;
   }
   const row = matches[0];
+  if (row.reportNum !== null && rows.some(other => other !== row && other.reportNum === row.reportNum)) {
+    console.error(`❌ Multiple tracker rows use report number ${row.reportNum}. Fix the duplicate report link before attaching a PDF.`);
+    return 1;
+  }
   if (!existsSync(file)) {
     console.error(`❌ No such file: ${file}`);
     return 1;
