@@ -479,6 +479,82 @@ export function extractCompany(text) {
   return null;
 }
 
+// Where the email says the candidate applied: the words after "application to",
+// "interest in", "the role at". "Application for" opens a job, not a company. The
+// space between two words may be a line break. A job the candidate has now
+// ("your current role at Initech") is not one applied for.
+const GAP = String.raw`(?:[ \t]+|[ \t]*\r?\n[ \t]*)`;
+const APPLIED_TO = new RegExp(String.raw`\b(?:interest${GAP}in(?:${GAP}(?:joining|working${GAP}(?:for|with)))?|application${GAP}(?:(?:(?:was|has${GAP}been|you)${GAP})?(?:sent|submitted)${GAP}to|to(?:${GAP}(?:join|work${GAP}(?:at|for|with)))?|at|with|(for))|appl(?:y|ying|ied)${GAP}(?:to|at|with|(for))|(?<!\b(?:current|present|previous|former|last|recent)\s(?:(?!(?:for|about|the)\s)[\p{L}-]+\s){0,3})(?:role|position|opening|opportunity|job)${GAP}at)${GAP}(?=(\S[^\r\n]{0,120})(?:\r?\n([ \t]*)(\S[^\r\n]{0,120}))?)`, 'giu');
+// Where the sentence goes on ("... and good luck with your interview with Acme"),
+// and where a name ends inside it.
+const CLAUSE_END = /\.(?=\s|$)|[!?;:|]|\s(?:interview(?:ing)?\s+(?:with|at)|(?:and|but)\s+(?:the|a|an|your|our|we|you|they|it|will|have|has|are|is|would)|on|has|have|is|was|were|will|we|unfortunately|however|this|next|via|through|after|while|because|since|when|as)\b/iu;
+const NAME_END = /[,()]|\s[-–—]+\s|\sfor\b|'s\s/iu;
+// "Coca-Cola in the future" is "Coca-Cola", "Bank of America" goes on.
+const LOWER_CASE_TAIL = /(?:\s(?:and|or))?\s(?!(?:of|and|the|de|du|la|di|y|et|und)\s)\p{Ll}[\p{Ll}'-]*(?:\s.*)?$/u;
+// A job, a team or a programme, not a company: "Data Engineer II", "Summer Internship Program".
+const JOB_END = /(?:^|\s)(?:roles?|positions?|openings?|opportunit(?:y|ies)|vacanc(?:y|ies)|jobs?|careers?|teams?|departments?|programs?|programmes?|engineers?|developers?|managers?|analysts?|scientists?|designers?|architects?|consultants?|specialists?|coordinators?|directors?|assistants?|associates?|interns?|internships?|administrators?|technicians?|representatives?|officers?|leads?)(?:\s+(?:[IVX]+|\d{1,2}))?$/iu;
+// A mail program breaks lines near the margin, so a short line ends by itself.
+const WRAPPED_LINE_MIN = 50;
+
+/**
+ * The company the email says the candidate applied to, when that is not the one
+ * found: "Initech" for "Your application to Initech. We know your interview with
+ * Acme is still open" and Acme. Such an email is probably about the other one.
+ * null when there is none, and when the email also says they applied to the
+ * company found, or names it in a "Company:" line.
+ *
+ * @param {string} text - Email text in plain characters.
+ * @param {string[]} companies - The company read from the email and those of the applications found.
+ * @param {string[]} roles - The roles of the applications found.
+ * @returns {string|null}
+ */
+function otherCompanyAppliedTo(text, companies, roles) {
+  const keys = companies.map(normalizeCompanyName).filter(Boolean);
+  const roleKeys = roles.map(normalizeCompanyName).filter(Boolean);
+  const startsWith = (long, short) => long === short || long.startsWith(`${short} `);
+  const upTo = (words, end) => { const at = words.search(end); return (at === -1 ? words : words.slice(0, at)).trim().replace(/[.,]+$/, ''); };
+  // true for the company found, a string for another name, null for neither.
+  const nameIn = (words) => {
+    const whole = upTo(words, NAME_END).replace(/^the\s+(?=\p{Lu})/u, '');
+    // "a career with Acme", "our Talent Pool": what belongs to the sender is no other name.
+    const named = whole.replace(/^(?:\p{Ll}+\s+)+/u, '');
+    const name = named.replace(LOWER_CASE_TAIL, '');
+    const nameKeys = [...new Set([whole, name])].map(normalizeCompanyName).filter(Boolean);
+    if (nameKeys.some((key) => keys.some((k) => startsWith(k, key)))) return true;
+    if (!nameKeys.length || /^(?:our|my|your|this|that|any|other)(?:\s|$)/i.test(whole) || /^us\b/.test(whole)) return null;
+    if (!/^(?:\p{Ll}*[\p{Lu}\p{Lo}]|\d+-?(?![ap]m\b)\p{L})/iu.test(name) || !/[\p{Lu}\p{Lo}]/u.test(name)) return null;
+    if ([named, name].some((words) => JOB_END.test(words)) || nameKeys.some((key) => roleKeys.some((k) => startsWith(key, k) || startsWith(k, key)))) return null;
+    return whole.slice(0, whole.length - (named.length - name.length));
+  };
+  const readTarget = (words, opensJob) => {
+    const clause = upTo(words, CLAUSE_END);
+    const direct = opensJob ? null : nameIn(clause);
+    if (direct === true) return direct;
+    // "Software Engineer, Payments at Initech": the company comes after the job.
+    const afterJob = clause.match(/.*\s(?:at|with)\s+(.+)$/iu);
+    return (afterJob && nameIn(afterJob[1])) || direct;
+  };
+  const companyLine = text.match(COMPANY_LINE_PATTERNS[0]);
+  if (companyLine && nameIn(companyLine[1]) === true) return null;
+  // Quotes, bold and links around a name, and the ">" of a quoted line. A single
+  // such mark inside a name stays: "Acme_Cloud", "E*TRADE".
+  const plain = text.replace(/^[ \t]*>[> \t]*/gm, '').replace(/<[^<>\n]{0,200}>|(?<![\p{L}\p{N}])[*_"“”[\]]+|[*_"“”[\]]+(?![\p{L}\p{N}])/gu, '');
+  let other = null;
+  for (const { 0: words, 1: applicationFor, 2: applyFor, 3: line, 4: indent, 5: nextLine, index } of plain.matchAll(APPLIED_TO)) {
+    const opensJob = Boolean(applicationFor || applyFor);
+    let name = readTarget(line, opensJob);
+    const at = index + words.length;
+    const before = plain.slice(Math.max(0, at - 200), at).split('\n').pop();
+    // The name or the job goes on in the next line, but not below a header
+    // ("Subject: ..."), unless the header is folded: then that line is indented.
+    const wrapped = nextLine && before.length + line.length >= WRAPPED_LINE_MIN && (indent || !/^[ \t]*[\p{L}-]+[ \t]?:/u.test(before));
+    if (wrapped && name !== true) name = readTarget(`${line} ${nextLine}`, opensJob);
+    if (name === true) return null;
+    other ??= name;
+  }
+  return other;
+}
+
 const ENGLISH_MONTHS = [
   'january', 'february', 'march', 'april', 'may', 'june',
   'july', 'august', 'september', 'october', 'november', 'december',
@@ -1506,14 +1582,22 @@ export function buildClarificationDraft(analysis, text, options = {}) {
   return { subject: tpl.subject(company, role), body: lines.join('\n'), skipped: false, skipReason: null };
 }
 
-// For an application found only in plain characters (`needsConfirmation`).
-const MAY_BE_ANOTHER = 'The email has special characters, such as a curly apostrophe or a no-break hyphen, and may be about another company.';
+// Why an application needs confirming (`needsConfirmation`): the email names another
+// company as the one applied to, or the application was found only in plain characters.
+function mayBeAnother(result) {
+  if (!result.otherCompany) return 'The email has special characters, such as a curly apostrophe or a no-break hyphen, and may be about another company.';
+  // The name comes from the email, so only a plain one is shown. It may open with a digit ("3M").
+  const name = safeName(result.otherCompany.replace(/^\d+-?/, ''), 60) && result.otherCompany;
+  return `The email may be about another company${name ? `: it also names "${name}"` : ''}.`
+    + (result.refusedCall ? ` It also says no to a call: "${result.refusedCall}"` : '');
+}
 
 /**
  * End-to-end: parse invite text, load the tracker, return ranked candidates
  * plus the signals that were extracted (so the caller/CLI can show what was
  * understood from the email, not just the result). `needsConfirmation: true` is
- * added when the application was found only in plain characters.
+ * added when the application was found only in plain characters, or when the
+ * email names another company as the one applied to (`otherCompany`).
  *
  * @param {string} text - Raw invite/rejection email text.
  * @param {Array<object>} [trackerRows] - Injectable for tests; defaults to loadTracker().
@@ -1553,6 +1637,11 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
     }
     if (!company) return again;
   }
+  // The company read above may only be mentioned ("we know your interview with Acme
+  // is still open") in an email about an application somewhere else.
+  const otherCompany = candidates.length
+    ? otherCompanyAppliedTo(plain, [company, ...candidates.map((c) => c.company)], candidates.map((c) => c.role))
+    : null;
   const phrases = classifyEmail(text);
   const { matchedPhrases, phraseStrength } = phrases;
   // Evidence pass (#6167): a calendar invite, a booking link or a proposed time
@@ -1582,13 +1671,17 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   let clarificationDraft = null;
   if (options.clarificationDraft !== false) {
     const row = candidates.length === 1 ? rows.find(r => r.num === candidates[0].appNumber) : null;
-    clarificationDraft = buildClarificationDraft({ ...result, refusedCall }, text, {
+    // The draft names no company when the email may be about another one.
+    clarificationDraft = otherCompany ? buildClarificationDraft({ classification, refusedCall }, text) : buildClarificationDraft({ ...result, refusedCall }, text, {
       row,
       readReport: options.readReport ?? (r => readReportHeader(r.report, [dirname(APPS_FILE), CAREER_OPS])),
     });
   }
   // Additive (#6167): appended last, after clarificationDraft. Then refusedCall.
-  return { ...result, clarificationDraft, inviteEvidence: evidence, refusedCall };
+  return {
+    ...result, clarificationDraft, inviteEvidence: evidence, refusedCall,
+    ...(otherCompany && { needsConfirmation: true, otherCompany }),
+  };
 }
 
 /**
@@ -1681,8 +1774,8 @@ const OFFER_STATUSES = new Set(['offer', 'hired']);
  * branch directly (#2100 CodeRabbit review nitpick: this branch logic had no
  * direct test coverage).
  *
- * An application found only in plain characters (`needsConfirmation`) is never
- * changed without `--id`.
+ * An application found only in plain characters, or in an email that names another
+ * company as the one applied to (`needsConfirmation`), is never changed without `--id`.
  *
  * The single-candidate auto-select branch additionally requires confidence
  * and safety gates:
@@ -1724,7 +1817,7 @@ export function selectApplyTarget(result, idArg) {
     const [found, ...others] = result.candidates;
     if (others.length) {
       return {
-        error: `invite-match: found ${result.candidates.length} applications, but nothing was saved. ${MAY_BE_ANOTHER} `
+        error: `invite-match: found ${result.candidates.length} applications, but nothing was saved. ${mayBeAnother(result)} `
           + 'If it is about one of these, run the same command again and add --id <#>.',
         code: 3,
         candidates: result.candidates,
@@ -1732,7 +1825,7 @@ export function selectApplyTarget(result, idArg) {
     }
     const isInvite = result.classification === 'invite';
     return {
-      error: `invite-match: found #${found.appNumber} ${found.company} — ${found.role} (${found.status}), but nothing was saved. ${MAY_BE_ANOTHER} `
+      error: `invite-match: found #${found.appNumber} ${found.company} — ${found.role} (${found.status}), but nothing was saved. ${mayBeAnother(result)} `
         + (found.nameScore === 1 ? '' : 'The company names are only similar. ')
         + (result.phraseStrength === 'strong' ? '' : `Check that it really is ${isInvite ? 'an invitation' : 'a rejection'}. `)
         + `If it is about this application, run the same command again and add --id ${found.appNumber} to set it to ${isInvite ? 'Interview' : 'Rejected'}.`,
@@ -1826,7 +1919,7 @@ function printSummary(result) {
   if (constraints.some(c => c.key === 'length-not-stated')) {
     console.log('  Length not stated -- mark the calendar block as a guess.');
   }
-  if (result.needsConfirmation) console.log(`  Check the company:  ${MAY_BE_ANOTHER}`);
+  if (result.needsConfirmation) console.log(`  Check the company:  ${mayBeAnother(result)}`);
   console.log('');
   printClarificationDraft(result.clarificationDraft);
 
@@ -1906,8 +1999,8 @@ if (isMainModule(import.meta.url)) {
 
     const trackerRows = loadTracker();
     const result = analyzeInvite(text, trackerRows, { clarificationDraft: !noClarificationDraft });
-    // The date --apply writes is read from the text again: from the one the
-    // application was found in.
+    // The date --apply writes is read from the text again: from its plain
+    // characters when the application needs confirming.
     if (result.needsConfirmation) text = plainTypography(text);
 
     if (applyMode) {
