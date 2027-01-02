@@ -175,7 +175,8 @@ export default {
     const board = resolveOrigin(entry);
     if (!board) throw new Error(`recman: no <tenant>.recman.io/.no/.page board in careers_url/api for ${entry?.name}`);
     const probing = Number(ctx?.maxPages) > 0;
-    const pages = probing ? Math.min(resolveMaxPages(entry), Number(ctx.maxPages)) : resolveMaxPages(entry);
+    const callerPages = probing ? Math.max(1, Math.floor(Number(ctx.maxPages))) : Infinity;
+    const pages = Math.min(resolveMaxPages(entry), callerPages);
 
     const xml = await fetchTextWithRetry(ctx, `${board.origin}/sitemap.xml`, { redirect: 'error' });
     const ids = parseSitemapIds(xml, board.host);
