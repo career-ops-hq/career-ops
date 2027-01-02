@@ -447,7 +447,6 @@ const HARD_EXPIRED_PATTERNS = [
   // posting-subjected closures are checked via CLOSED_ON_DATE_PATTERNS on
   // line-preserving text so unrelated sentences ("Our Series B funding round
   // closed on May 15", "Our warehouse was closed on Nov 26") never false-expire.
-  /(?<!\b(?:ist|sind|ob|falls|wenn|sollte|sobald)\s+)diese stelle (ist )?(nicht mehr|bereits) besetzt/i,
   // VDAB keeps a closed vacancy's page, "Solliciteer nu" button and all, under
   // this banner.
   /deze vacature is niet meer gepubliceerd/i,
