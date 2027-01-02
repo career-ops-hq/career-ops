@@ -482,8 +482,9 @@ const WORK_SCHEDULE_ADVERB_RE = /(?<!\d[.,]?)\d(?:[\d.,]*\d)?\s*(?:h|hours?|hrs?
 // "paid leave, paid monthly for a year") or a salary amount ("Paid leave,
 // £50,000 a year", "Paid leave, 50,000 a year"), so the gap stops at clause
 // punctuation and only lets through a short count a time unit follows
-// ("25 days holiday", "4 weeks").
-const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off|(?:days?|weeks?|months?)\s+off)\b(?:[^.;,:)£$€\d]|\b\d{1,2}\b(?=\s*(?:days?|weeks?|months?|hours?|hrs?)\b)){0,30}?\b(?:a|per)\s+(?:year|yr)\b`, 'giu');
+// ("25 days holiday", "4 weeks"); a comma or colon opens only when a count
+// and a leave unit follow directly ("paid leave, four weeks a year").
+const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off|(?:days?|weeks?|months?)\s+off)\b(?:[^.;,:)£$€\d]|\b\d{1,2}\b(?=\s*(?:days?|weeks?|months?|hours?|hrs?)\b)|[:,](?=\s*(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:days?|weeks?)\b)){0,30}?\b(?:a|per)\s+(?:year|yr)\b`, 'giu');
 
 /**
  * The pay period a compensation string names, or null when it names none.

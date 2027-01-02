@@ -198,3 +198,16 @@ test('a year in a paid-leave note does not hide a paid monthly cadence', () => {
   assert.equal(parseAmount(raw), null);
   assert.equal(parseAnnualCompensation(raw), null);
 });
+
+test('a comma-separated leave allowance does not hide a paid monthly cadence', () => {
+  for (const raw of [
+    '£4,000 (paid leave, four weeks a year; paid monthly)',
+    '£4,000 (paid leave: four weeks a year; paid monthly)',
+  ]) {
+    assert.equal(compensationPeriod(raw), 'monthly', raw);
+    assert.equal(parseAmount(raw), null, raw);
+    assert.equal(parseAnnualCompensation(raw), null, raw);
+  }
+  assert.equal(compensationPeriod('Paid leave, salary: 50 k a year'), 'annual');
+  assert.equal(mid('Paid leave, salary: 50 k a year'), 50000);
+});
