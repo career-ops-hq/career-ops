@@ -110,16 +110,81 @@ m = apply(m,
             if (addHasUrl) {`,
   'stopped rows');
 
+m = apply(m,
+  String.raw`              // The Date column cannot order one day. Two scored evaluations
+              // stay apart whichever arrives first, so neither report is
+              // orphaned; a placeholder (no score yet) is still completed,
+              // except on a stopped row: replacing its score and report while
+              // the row keeps its terminal status would bury the incoming
+              // evaluation. A stopped addition stays apart the same way, so
+              // the stopped row is not buried whichever of the pair arrives first.
+              if (isStoppedRow(cand) || isStoppedRow(addition)) return true;
+              return !isUnscoreable(addition.score) && !isUnscoreable(cand.score);
+            }`,
+  String.raw`              // The Date column cannot order one day. Two scored evaluations
+              // stay apart whichever arrives first, so neither report is
+              // orphaned; a placeholder (no score yet) is still completed.
+              if (!isUnscoreable(addition.score) && !isUnscoreable(cand.score)) return true;
+              // A stopped side keeps the one-way guard: a keyless addition
+              // never claims a keyed row, while a keyed evaluation may still
+              // complete a stopped keyless row that carries a posting identity
+              // (a stop with none was blocked as an unkeyed historical stop).
+              if (isStoppedRow(cand) || isStoppedRow(addition)) return candHasUrl && !addHasUrl;
+              return false;
+            }`,
+  'same-day stopped');
+
 writeFileSync('merge-tracker.mjs', m);
 console.log('merge-tracker.mjs updated');
 
 const testFile = 'tests/merge-tracker-url-order.test.mjs';
-const testText = readFileSync(testFile, 'utf8');
+let tf = readFileSync(testFile, 'utf8');
+const oldStopMarker = 'same-day keyed Evaluated and keyless SKIP stay two rows';
+if (tf.includes(oldStopMarker)) {
+  const markerIdx = tf.indexOf(oldStopMarker);
+  const startIdx = tf.lastIndexOf('for (const mergeOrder of', markerIdx);
+  const endIdx = tf.indexOf('for (const [order, groups] of [', markerIdx);
+  if (startIdx < 0 || endIdx < 0) throw new Error('could not locate the stopped same-day test block');
+  const replacement = String.raw`for (const mergeOrder of ['keyed first', 'keyless first']) {
+  test('same-day keyed Evaluated and keyless SKIP follow the one-way guard (' + mergeOrder + ')', async () => {
+    const env = makeRoot();
+    try {
+      const keyed = evaluation({ keyed: true, date: '2026-12-02', num: '001', score: '4.0/5', notes: 'keyed evaluation' });
+      const keylessSkip = evaluation({ keyed: false, date: '2026-12-02', num: '002', score: 'N/A', notes: 'u2 skipped' });
+      keylessSkip.tsv = ['num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes',
+        '002\t2026-12-02\tAcme\tSolutions Architect\tSKIP\tN/A\t\u274c\t[002](reports/' + keylessSkip.file + ')\tu2 skipped', ''].join('\n');
+      const groups = mergeOrder === 'keyed first' ? [[keyed], [keylessSkip]] : [[keylessSkip], [keyed]];
+      await mergeAll(env, groups);
+      const rows = rowsOf(env.tracker);
+      const evaluatedRow = rows.find((r) => r.includes(keyed.file));
+      assert.ok(evaluatedRow, 'the keyed Evaluated row is missing: ' + rows.join(' | '));
+      assert.equal(urlOf(evaluatedRow), KEYED_URL, 'the keyed row lost its URL: ' + evaluatedRow);
+      assert.equal(cellsOf(evaluatedRow)[5], '4.0/5', 'the keyed row lost its score: ' + evaluatedRow);
+      if (mergeOrder === 'keyed first') {
+        assert.equal(rows.length, 2, 'two rows expected: ' + rows.join(' | '));
+        const skippedRow = rows.find((r) => r.includes(keylessSkip.file));
+        assert.ok(skippedRow, 'the keyless SKIP row is missing: ' + rows.join(' | '));
+        assert.equal(cellsOf(skippedRow)[6], 'SKIP', 'the SKIP row lost its status: ' + skippedRow);
+        assert.ok(!/https?:\/\//.test(skippedRow), 'the SKIP row gained a URL: ' + skippedRow);
+      } else {
+        assert.equal(rows.length, 1, 'one row expected: ' + rows.join(' | '));
+        assert.equal(cellsOf(evaluatedRow)[6], 'SKIP', 'the merged row lost the SKIP status: ' + evaluatedRow);
+      }
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
+`;
+  tf = tf.slice(0, startIdx) + replacement + tf.slice(endIdx);
+  console.log('same-day stopped test rewritten');
+}
 const marker = 'keyless SKIP older and keyed Evaluated newer stay two rows';
-if (!testText.includes(marker)) {
-  const add = readFileSync('pally-tmp-10722c-tests.txt', 'utf8');
-  writeFileSync(testFile, testText + add);
+if (!tf.includes(marker)) {
+  tf = tf + readFileSync('pally-tmp-10722c-tests.txt', 'utf8');
   console.log('tests appended');
 } else {
   console.log('tests already present');
 }
+writeFileSync(testFile, tf);
