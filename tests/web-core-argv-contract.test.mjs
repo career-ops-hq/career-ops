@@ -86,6 +86,29 @@ const CALL_SITES = [
     probe: 'run',
   },
   {
+    source: 'web/src/lib/core-cli.ts',
+    argvSource: 'web/src/app/api/training/route.ts',
+    script: 'assessment-log.mjs',
+    args: [
+      'add',
+      '--company',
+      'Northwind Robotics',
+      '--report',
+      '1',
+      '--platform',
+      'HackerRank',
+      '--subject',
+      'Algorithms',
+      '--threshold',
+      '70',
+      '--score',
+      '92',
+      '--stale',
+      'fixture note',
+    ],
+    probe: 'run',
+  },
+  {
     // The same route's {n, undo: true} shape. It takes back the Responded
     // write above, so row 1 is Applied again for the probes below.
     source: 'web/src/lib/core-cli.ts',

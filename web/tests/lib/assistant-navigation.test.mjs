@@ -11,7 +11,7 @@ function promptPaths(followupsEnabled) {
 
 for (const path of [
   "/", "/explore", "/scheduled-scans", "/pipeline", "/inbox", "/followups", "/portals",
-  "/analytics", "/cv", "/workspace", "/documents", "/output", "/config",
+  "/analytics", "/training", "/cv", "/workspace", "/documents", "/output", "/config",
 ]) {
   test(`the assistant offers and allows ${path}`, () => {
     assert.equal(isAllowedPath(path, true), true);

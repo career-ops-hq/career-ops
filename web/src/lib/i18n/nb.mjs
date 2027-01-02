@@ -1039,6 +1039,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Tracked": "Sporet",
   "Tracked applications": "Sporede søknader",
   "tracker": "sporing",
+  "Training": "Opplæring",
   "Triage inbox ({count})": "Sorter innboksen ({count})",
   "Try a different urgency filter or clear the search.": "Prøv et annet hastefilter, eller fjern søket.",
   "Try again": "Prøv igjen",
