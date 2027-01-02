@@ -1684,31 +1684,30 @@ function runSelfTest() {
   const hasIssue = (issues, substr) => issues.some(i => i.message.toLowerCase().includes(substr.toLowerCase()));
   const hasCritical = issues => issues.some(i => i.severity === 'critical');
   // Checks that auditing grows with the input, not with its square, by timing
-  // one audit of the full input against four audits of a quarter of it. That is
+  // seven audits of the full input against 28 audits of a quarter of it. That is
   // the same work for a linear scan and about four times less on the quarter
   // side for a quadratic one. Both are timed in this run, so the runner's speed
-  // cancels out, where a fixed millisecond budget measured it. Equal durations
-  // leave both sides equally exposed to a GC pause or a descheduled process, the
-  // fastest of several rounds drops those, and the floor keeps timer noise on a
-  // very short run from deciding the ratio.
+  // cancels out, where a fixed millisecond budget measured it. The time is CPU
+  // time: on a busy runner the wall clock also counts the waits for a core, and
+  // there a linear scan measured up to 3.4 times the quarters. Windows counts
+  // CPU time in steps of about 16 ms, so each side is one long block: short
+  // alternating ones can line up with the steps and be rounded the same way each
+  // time. The floor keeps a few steps from deciding the ratio.
   const checkLinear = (label, htmlOfSize, size) => {
-    const timed = (html, times) => {
-      const started = performance.now();
+    const cpuMs = (html, times) => {
+      const started = process.cpuUsage();
       for (let i = 0; i < times; i++) auditAts(html);
-      return performance.now() - started;
+      const { user, system } = process.cpuUsage(started);
+      return (user + system) / 1000;
     };
     const quarter = htmlOfSize(size / 4);
     const full = htmlOfSize(size);
-    timed(quarter, 4); // warm-up
-    let fastestQuarters = Infinity;
-    let fastestFull = Infinity;
-    for (let round = 0; round < 7; round++) {
-      fastestQuarters = Math.min(fastestQuarters, timed(quarter, 4));
-      fastestFull = Math.min(fastestFull, timed(full, 1));
-    }
+    cpuMs(quarter, 4); // warm-up
+    const quartersMs = cpuMs(quarter, 28);
+    const fullMs = cpuMs(full, 7);
     check(
-      `${label} (four audits of a quarter ${fastestQuarters.toFixed(1)} ms, one of the whole ${fastestFull.toFixed(1)} ms)`,
-      fastestFull < 2.5 * Math.max(fastestQuarters, 4),
+      `${label} (CPU time: audits of a quarter ${quartersMs.toFixed(1)} ms, of the whole ${fullMs.toFixed(1)} ms)`,
+      fullMs < 2 * Math.max(quartersMs, 32),
     );
   };
 
@@ -2004,7 +2003,7 @@ function runSelfTest() {
   checkLinear(
     'a long run of unterminated comments stays linear',
     n => buildCleanHtml({ extraBody: `<span style="${';/*'.repeat(n)}colour:#fff">Senior engineer</span>` }),
-    33334,
+    100000,
   );
   // A semicolon inside a string or a comment does not end a declaration, so
   // white text written inside either one is never applied by the browser.
