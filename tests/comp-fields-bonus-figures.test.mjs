@@ -47,10 +47,33 @@ test('a plain "bonus" leaves the figure as pay', () => {
   assert.deepEqual(range('€60.000 - €70.000 per year, joining bonus'), [60000, 70000, 'EUR', 'year']);
 });
 
+test('a bonus in brackets after the pay does not disown it', () => {
+  assert.deepEqual(range('$30-$35 per hour (plus bonus)'), [30, 35, 'USD', 'hour']);
+  assert.deepEqual(range('$30-$35 (plus bonus)'), [30, 35, 'USD', null]);
+  // Without a joiner the bracket names the figure.
+  assert.equal(parseCompText('$30-$35 per hour (bonus)'), null);
+});
+
 test('a bonus word on the next line or in the next sentence leaves the pay alone', () => {
   assert.deepEqual(range('Salary: £50,000\nSigning bonus available'), [50000, 50000, 'GBP', 'year']);
   assert.deepEqual(range('Salary: £50,000. Signing bonus available'), [50000, 50000, 'GBP', 'year']);
   assert.deepEqual(range('Salary: $80,000 - $90,000\nSigning bonus: $5,000'), [80000, 90000, 'USD', 'year']);
+});
+
+test('a bonus named after a full stop does not remove the pay before it', () => {
+  assert.deepEqual(range('$20-$25 per hour. Bonus available'), [20, 25, 'USD', 'hour']);
+  assert.deepEqual(range('$20-$25 per hour. Sign-on bonus available.'), [20, 25, 'USD', 'hour']);
+  // "Annual" is a period word and is blanked before the bonus check reads the text.
+  assert.deepEqual(range('$20-$25 per hour. Annual bonus available'), [20, 25, 'USD', 'hour']);
+  // The same sentence still names the figure.
+  assert.equal(parseCompText('$20-$25 per hour bonus available'), null);
+});
+
+test('the full stop of an abbreviation does not end the sentence that names a figure', () => {
+  for (const abbr of ['e.g.', 'i.e.', 'incl.', 'excl.', 'approx.', 'vs.', 'e.g.,', 'i.e.,']) {
+    const read = parseCompText(`Base $30-$35; $120,000 (${abbr} RSUs)`);
+    assert.deepEqual([read.min, read.max, read.periodUnstated], [30, 35, true], abbr);
+  }
 });
 
 test('the period and currency said of a bonus go with it', () => {
@@ -145,4 +168,15 @@ test('a bonus after a dash does not take the top of the salary range', () => {
   for (const text of ['signing bonus $5k-10k', '$5-10k signing bonus', '$5k-10 signing bonus', '$5,000 - $10,000 relocation bonus']) {
     assert.equal(parseCompText(text), null, text);
   }
+});
+
+test('"of base" inside a bonus clause does not make the bonus the pay', () => {
+  assert.deepEqual(range('Base $30-$35; annual bonus $1K-$2K (10% of base)'), [30, 35, 'USD', null]);
+  assert.deepEqual(range('base $50K-60K (bonus eligible)'), [50000, 60000, 'USD', 'year']);
+});
+
+test('a bonus range listed before the base range is not a bound of the pay', () => {
+  assert.deepEqual(range('Bonus $100-$200; Base $30-$35'), [30, 35, 'USD', null]);
+  assert.deepEqual(range('Bonus $100-$200; Base $30-$35 per hour'), [30, 35, 'USD', 'hour']);
+  assert.equal(parseCompText('Bonus $100-$200'), null);
 });

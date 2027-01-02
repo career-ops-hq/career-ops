@@ -40,7 +40,8 @@ test('a space away from any currency mark is not a thousands group', () => {
 test('existing US shapes are unchanged', () => {
   assert.deepEqual(range('$120,000 - $150,000 per year'), [120000, 150000, 'USD', 'year']);
   assert.deepEqual(range('$120k-$150k'), [120000, 150000, 'USD', 'year']);
-  assert.deepEqual(range('$30.00-$35.00'), [30, 35, 'USD', 'hour']);
+  // Fork: an unstated period stays unknown (posted pay only).
+  assert.deepEqual(range('$30.00-$35.00'), [30, 35, 'USD', null]);
   assert.deepEqual(range('$17.25 hourly - $28 hourly'), [17.25, 28, 'USD', 'hour']);
 });
 
