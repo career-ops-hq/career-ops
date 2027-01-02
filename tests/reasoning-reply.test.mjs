@@ -222,6 +222,9 @@ test('with the reasoning in its own field, a closing tag in the content is part 
     assert.match(rows[0], /\t4\.4\/5\t/);
     assert.match(reports[0], /## A\) Role/, field);
   }
+  // A blank field does not hide the other one.
+  const both = tailor(page, { reasoning_content: ' \n', reasoning: DRAFT });
+  assert.deepEqual(both.html.map((text) => text.trim()), [page], both.out);
   // An empty field says nothing about where the reasoning is.
   assert.deepEqual(tailor(`The CV has gaps.\n</think>\n${HTML}`, { reasoning: '' }).html.map((text) => text.trim()), [HTML]);
 });
