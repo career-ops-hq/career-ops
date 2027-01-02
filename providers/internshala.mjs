@@ -89,6 +89,34 @@ function listingUrl(page) {
 }
 
 /**
+ * Whether one configured URL is this provider's board: exact internshala.com
+ * host (or a real subdomain), and not the separate internships source.
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
+function isInternshalaBoardUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  let parsed;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return false;
+  }
+  // URL-pattern detection only claims HTTPS candidates; http:/ftp: must fall
+  // through (the fetch path always uses the fixed HTTPS origin).
+  if (parsed.protocol !== 'https:') return false;
+  // Exact host, or a real subdomain. A hostname-suffix spoof like
+  // internshala.com.evil.example must not match.
+  const host = parsed.hostname.toLowerCase();
+  if (host !== TRUSTED_HOST && !host.endsWith(`.${TRUSTED_HOST}`)) return false;
+  // The internships board is a separate source (out of scope) — do not claim
+  // it. /jobs and /jobs_ajax/ are this provider's routes.
+  const path = parsed.pathname;
+  if (path.includes(INVENTORY_ROUTE) || path.startsWith('/internships')) return false;
+  return true;
+}
+
+/**
  * Build the optional category/keyword + city filter path segment, mirroring
  * the URLs the board's own search form generates (verified live 2026-11):
  *   - keyword/category:  `/jobs_ajax/<slug>-jobs/`
@@ -277,23 +305,12 @@ export default {
   detect(entry) {
     /** @type {PortalEntry} */
     const e = entry;
-    const probe = e?.careers_url || e?.api || '';
-    if (!probe) return null;
-    let parsed;
-    try {
-      parsed = new URL(probe);
-    } catch {
-      return null;
-    }
-    // Exact host, or a real subdomain. A hostname-suffix spoof like
-    // internshala.com.evil.example must not match.
-    const host = parsed.hostname.toLowerCase();
-    if (host !== TRUSTED_HOST && !host.endsWith(`.${TRUSTED_HOST}`)) return null;
-    // The internships board is a separate source (out of scope) — do not claim
-    // it. /jobs and /jobs_ajax/ are this provider's routes.
-    const path = parsed.pathname;
-    if (path.includes(INVENTORY_ROUTE) || path.startsWith('/internships')) return null;
-    return { url: listingUrl(1) };
+    // Validate each candidate URL on its own: an unusable careers_url (foreign
+    // host, malformed, or the out-of-scope internships board) must not hide a
+    // valid api, and a valid careers_url keeps precedence.
+    if (isInternshalaBoardUrl(e?.careers_url)) return { url: listingUrl(1) };
+    if (isInternshalaBoardUrl(e?.api)) return { url: listingUrl(1) };
+    return null;
   },
 
   async fetch(entry, ctx) {
