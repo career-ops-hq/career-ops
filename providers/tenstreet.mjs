@@ -23,11 +23,9 @@ import { fetchTextWithRetry } from './_http.mjs';
 const ORIGIN = 'https://pulse.tenstreet.com';
 const ID_RE = /^\d{1,12}$/;
 
-/** @param {any} entry @returns {string | null} the numeric company id, or null */
-function resolveCompanyId(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const raw = typeof entry.api === 'string' && entry.api.trim() ? entry.api : entry.careers_url;
-  if (typeof raw !== 'string') return null;
+/** @param {unknown} raw @returns {string | null} the numeric company id in a pulse URL, or null */
+function companyIdFromUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   let parsed;
   try {
     parsed = new URL(raw.trim());
@@ -38,6 +36,16 @@ function resolveCompanyId(entry) {
   if (parsed.hostname.replace(/\.$/, '').toLowerCase() !== 'pulse.tenstreet.com') return null;
   const id = parsed.searchParams.get('company_id');
   return id && ID_RE.test(id) ? id : null;
+}
+
+/** @param {any} entry @returns {string | null} the numeric company id, or null */
+function resolveCompanyId(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  for (const raw of [entry.api, entry.careers_url]) {
+    const id = companyIdFromUrl(raw);
+    if (id) return id;
+  }
+  return null;
 }
 
 /** @param {string} s */
