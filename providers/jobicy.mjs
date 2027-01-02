@@ -3,6 +3,7 @@
 
 import { hasControlChar } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
+import { employmentTypeField } from './_employment-type.mjs';
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 
 // Jobicy provider — board-wide remote-jobs aggregator feed, for a `job_boards:`
@@ -228,11 +229,28 @@ export default {
 };
 
 /**
+ * The posting's employment type from the feed's own `jobTypeSlugs` / `jobType`
+ * lists ("full-time", "Full-Time", "Contract", ...). Both are read; the
+ * shared normalizer decides which known type wins, and a posting whose lists
+ * name no known type leaves employmentType off.
+ * @param {any} j
+ * @returns {string[]}
+ */
+function jobicyJobTypes(j) {
+  const out = [];
+  for (const raw of [j?.jobTypeSlugs, j?.jobType]) {
+    if (Array.isArray(raw)) out.push(...raw);
+    else if (typeof raw === 'string') out.push(raw);
+  }
+  return out;
+}
+
+/**
  * Parse a Jobicy API response. Exported for unit tests.
  *
  * @param {any} json - Raw response payload.
  * @param {string} defaultCompany - Fallback company name.
- * @returns {Array<{title: string, url: string, company: string, location: string}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, employmentType?: string}>}
  */
 export function parseJobicyResponse(json, defaultCompany = 'Jobicy') {
   if (!json || !Array.isArray(json.jobs)) return [];
@@ -274,6 +292,7 @@ export function parseJobicyResponse(json, defaultCompany = 'Jobicy') {
         company,
         location,
         isRemote: true,
+        ...employmentTypeField(jobicyJobTypes(j)),
         ...(typeof j.jobDescription === 'string' ? { description: j.jobDescription } : {}),
         postedAt,
       };
