@@ -89,7 +89,7 @@ Copy `templates/blacklist.example.md` to `data/blacklist.md` (or `data/blocklist
 | Acme Corp | 2026-01-15 | company | what happened |
 ```
 
-The scanner reads only table rows, so a plain list of names, one per line, filters nothing. `Scope` is `company` (match the company name, ignoring case and punctuation) or `domain` (put a hostname such as `ibm.com` in the Company column to match postings on `jobs.ibm.com`).
+The scanner reads only table rows, so a plain list of names, one per line, filters nothing. `Scope` is `company` (match the company name, ignoring case, punctuation and a legal form on one side only: `Acme` also matches `Acme Inc.`, not `Acme Robotics`) or `domain` (put a hostname such as `ibm.com` in the Company column to match postings on `jobs.ibm.com`).
 
 If a listed company is encountered, the scan reports that it was skipped (never silently). You can bypass the filter with `--include-blacklisted` (or `--include-blocklisted`) if you want to audit matching postings.
 
