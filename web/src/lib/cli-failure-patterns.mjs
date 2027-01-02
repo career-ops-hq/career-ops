@@ -18,3 +18,7 @@ export const KEY_FAILURE_RE = /(?:invalid|missing|expired|rejected|revoked|denie
 export const NOT_CONFIGURED_RE = /\bno\s+(?:cli|api[ -]?key|credentials?)\s+configured\b|\b(?:cli|api[ -]?key|credentials?)\s+not\s+configured\b/i;
 
 export const CLAUDE_CODE_TIP = " (career-ops is best on Claude Code.)";
+
+// Starts the line a rejected CV run adds after its reason (pdf-render.mjs). The
+// path on it holds the company name, which says nothing about why the run failed.
+export const DRAFT_KEPT = "The draft was kept.";

@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { jobErrorHint } from "../../src/lib/job-error-hint.mjs";
+import { renderFailedMessage } from "../../src/lib/pdf-render.mjs";
 
 /** Build a minimal error job whose terminal step carries `label`. */
 function errorJob(label, text = "") {
@@ -165,6 +166,13 @@ test("other terminal errors -> no hint", () => {
     jobErrorHint(errorJob("This run hit an error before finishing, so it isn't recorded as a confident result — re-run it to verify.")),
     null,
   );
+});
+
+test("a rejected CV's draft path does not decide the hint, its reason does", () => {
+  const label = (error) => renderFailedMessage({ kind: "render-failed", error, draft: "/r/output/diagnostics/018-login-ventures-cv-draft-2027-01-02.html" });
+  assert.match(label("x"), /login-ventures/);
+  assert.equal(jobErrorHint(errorJob(label('❌ Voice check failed: "proven track record".'))), null);
+  assert.equal(jobErrorHint(errorJob(label("The CLI exited with an error — is it installed and authenticated?")))?.kind, "auth");
 });
 
 test("running job -> no hint", () => {

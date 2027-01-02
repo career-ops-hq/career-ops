@@ -44,6 +44,7 @@ test("resolvePdfPaths: happy path builds html + finalPdf from report + profile",
     assert.equal(result.paths.reportNum, "018");
     assert.equal(result.paths.html, join(root, ".career-ops-web", "pdf-tmp", "cv-web-018.html"));
     assert.equal(result.paths.finalPdf, join(root, "output", "cv-jane-smith-018-acme-2026-07-26.pdf"));
+    assert.equal(result.paths.rejectedDraft, join(root, "output", "diagnostics", "018-acme-cv-draft-2026-07-26.html"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
