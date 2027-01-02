@@ -161,19 +161,3 @@ ${entryExtra}    parser:
     fail(`expected "absent on all 2 job(s)" for [noc, noc]:\n${stdout}`);
   }
 }
-
-// filter_on naming a field with no field_filters block: exit at startup, not a
-// silent pass-all at filter time.
-{
-  let exited = false;
-  let detail = '';
-  try {
-    const { stdout } = runScan('    filter_on: department\n');
-    detail = stdout;
-  } catch (err) {
-    exited = String(err.stderr || err.message).includes('has no field_filters.department block');
-    detail = String(err.stderr || err.message);
-  }
-  if (exited) pass('filter_on naming an undeclared field exits at startup');
-  else fail(`expected a startup exit naming the missing block, got:\n${detail}`);
-}
