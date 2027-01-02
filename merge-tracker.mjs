@@ -2107,13 +2107,13 @@ export async function mergeTracker(options = {}) {
       }
       return null;
     })();
-    // The tracker's table ends at the next separator row. Without a header, the
-    // first table is the tracker's.
+    // The tracker's table ends above the header of the next one, the line before its
+    // separator row. Without a header, the first table is the tracker's.
     const separators = appLines.flatMap((line, i) => (SEPARATOR_ROW_RE.test(line) ? [i] : []));
     const headerAt = appLines.findIndex(line => line.startsWith('|') && isHeaderRow(line));
     const tableStart = headerAt >= 0 ? headerAt : (separators[0] ?? 0);
     const tableEnd = separators.find(i => i > tableStart + 1) ?? Infinity;
-    OTHER_TABLE_ROWS = new Set(appLines.filter((_, i) => i < tableStart || i >= tableEnd));
+    OTHER_TABLE_ROWS = new Set(appLines.filter((_, i) => i < tableStart || i >= tableEnd - 1));
     if (COLMAP.location != null) console.log('🧭 Detected Location column.');
     if (COLMAP.via != null) console.log('🧭 Detected Via column.');
     if (COLMAP.url != null) console.log('🧭 Detected URL column (deterministic dedup active).');
@@ -2142,8 +2142,9 @@ export async function mergeTracker(options = {}) {
       if (app) {
         existingApps.push(app);
         if (app.num > maxNum) maxNum = app.num;
-      } else if (/^\|\s*\d+\s*\|/.test(line) && !rowCells(line)) {
-        console.warn(`⚠️  Tracker row #${parseInt(line.slice(1), 10)} has a cell missing, and it is not clear which one. It is left as it is and matches no addition: add the missing "|" to it.`);
+      } else if (!SEPARATOR_ROW_RE.test(line) && !rowCells(line)) {
+        // Named by its text: with a cell missing, its number can be in another column.
+        console.warn(`⚠️  A tracker row has a cell missing, and it is not clear which one. It is left as it is and matches no addition. Add the missing "|" to it: ${line.trim()}`);
       }
     }
 
@@ -2229,6 +2230,8 @@ export async function mergeTracker(options = {}) {
     // Removed rows can still own ledger history. Both a requested number and
     // the collision fallback must leave those identities with their old owner.
     const usedNumbers = occupiedTrackerNumbersFromLedgers(APPS_FILE, { rootDir: DATA_ROOT });
+    // A row with a cell missing before its `#` has its number in another column here.
+    for (const app of existingApps) usedNumbers.add(app.num);
     const MAX_COL_IDX = Math.max(...Object.values(COLMAP));
     for (const line of appLines) {
       if (!line.startsWith('|')) continue;

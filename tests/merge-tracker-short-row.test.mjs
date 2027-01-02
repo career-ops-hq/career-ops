@@ -88,7 +88,7 @@ for (const [missing, columns] of [['Company', COLUMNS], ['Role', COLUMNS], ['Nex
     const row = rowWithout(missing, { columns, ...PLACE });
     const { rows, read, stderr } = run({ row, columns, url });
     check(`no ${missing} cell of ${columns.length}: the row is left as it was and named, ${url === SAME ? 'same' : 'another'} posting`,
-      rows.length === 2 && rows[0] === row && read(rows[1])?.url === url && stderr.includes('row #2 has a cell missing'), { rows, stderr });
+      rows.length === 2 && rows[0] === row && read(rows[1])?.url === url && stderr.includes('has a cell missing') && stderr.includes(row), { rows, stderr });
   }
 }
 {
@@ -177,11 +177,33 @@ for (const [name, missing, columns, change] of [
   check('no Score cell and nothing after the status: an update keeps the status', rows.length === 1 && read(rows[0])?.status === 'Applied', rows);
 }
 
+// The number in the second column.
+{
+  const columns = ['Date', '#', ...COLUMNS.slice(2)];
+  const unclear = rowWithout('Role', { columns });
+  const { rows, stderr } = run({ row: unclear, columns, url: OTHER });
+  check('# in the second column, no Role cell: the row is named', rows.includes(unclear) && stderr.includes('has a cell missing') && stderr.includes(unclear), { rows, stderr });
+  const row = rowWithout('Date', { columns, '#': '4' });
+  const other = run({ row, columns, url: OTHER });
+  const numbers = other.rows.filter((l) => l !== row).map((l) => other.read(l)?.num);
+  check('# in the second column, no Date cell: its number is not given to another job', other.rows.includes(row) && numbers.length === 1 && numbers[0] === 5, other.rows);
+}
+
+// A job link the user decorated is still the job link.
+for (const url of [`**[Beta](${SAME})**`, `[Beta](${SAME}).`, `[Beta](${SAME})`]) {
+  const row = rowWithout('Notes', { URL: url });
+  const { rows } = run({ row, url: OTHER });
+  check(`no Notes cell, job link typed as ${url}: another posting is added`, rows.length === 2 && rows[0] === row, rows);
+}
+
 // Another table in the file has its own columns. None of its rows is short.
 {
   const archive = '| 1 | 2025-12-02 | Gamma | 3.9/5 | Applied | ❌ | [001](reports/001-gamma.md) | old one | https://jobs.example.com/gamma/1 |';
   const after = `\n## Archive\n\n${header(['#', 'Date', 'Company', 'Score', 'Status', 'PDF', 'Report', 'Notes', 'Link'])}\n${archive}\n`;
   const { rows, stderr } = run({ row: rowWithout(null), after, url: OTHER });
+  const summary = '| Date | Interview | PDF |  | Offer | Role | Rejected | Salary | Applied |';
+  const next = run({ row: rowWithout(null), after: `\n${summary}\n|${'---|'.repeat(9)}\n`, url: OTHER });
+  check('the header of another table is not named as short', !next.stderr.includes('cell missing'), next.stderr);
   check('a row of another table is not named as short', rows.includes(archive) && !stderr.includes('cell missing'), { rows, stderr });
 }
 
