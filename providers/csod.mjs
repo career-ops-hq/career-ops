@@ -216,7 +216,7 @@ export default {
     if (!token) throw new Error(`csod: no anonymous token on ${cfg.homeUrl}`);
 
     const entryMaxPages = resolveMaxPages(entry);
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const ctxCap = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0 ? Math.max(1, Math.floor(ctx.maxPages)) : Infinity;
     const maxPages = Math.min(entryMaxPages, ctxCap);
     const jobs = [];
     const seen = new Set();
