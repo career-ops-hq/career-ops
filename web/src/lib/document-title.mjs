@@ -36,6 +36,12 @@ function reportFileNumber(cell) {
   const target = firstMarkdownLinkTarget(cell);
   if (!target) return null;
   const base = target.split(/[?#]/, 1)[0].split(/[\\/]/).filter(Boolean).pop() ?? "";
+  // `NNN-RESERVED.md` is a reservation sentinel (report-files.mjs
+  // isReservedReportFile), never a real report: its number can be released and
+  // handed to another posting, so a row still linking the sentinel does not own
+  // the report that number finally names. job-result-actions.mjs already
+  // refuses to read a report number from such a link.
+  if (/^\d+-RESERVED\.md$/i.test(base)) return null;
   const match = /^(\d+)(?:-.+)?\.md$/i.exec(base);
   return match ? match[1] : null;
 }
