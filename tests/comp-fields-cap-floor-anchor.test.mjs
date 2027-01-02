@@ -254,6 +254,39 @@ test('"up to" does not join figures in two currencies', () => {
   }
 });
 
+test('"up to" does not join base pay to another part of the pay', () => {
+  const posted = (pay) => compFromReport(`## D) Comp\n\nPosted pay: ${pay}\n`);
+  for (const text of ['Base salary: $80K up to $160K OTE', 'Base salary: $80K up to $160K (OTE)', 'Base salary: £45,000 up to £60,000 pa OTE', 'Base salary: £45,000 up to £60,000 p.a. OTE', 'Base salary: $80K and up to $160K per year OTE',
+    'Base salary: USD 80K up to USD 160K on-target earnings', 'Base salary: 80K USD up to 160K USD total compensation', 'OTE: $80K up to $160K base',
+    'Base salary for this role, which depends on your experience and on where you live: $80K up to $160K OTE']) {
+    assert.equal(parseCompText(text), null, text);
+    assert.equal(posted(text).status, 'none', text);
+  }
+  // The label of the next figure, an extra on top, and two figures of one part.
+  for (const text of ['Base salary: $80K up to $160K (OTE $200K)', 'Base salary: $80K up to $160K, OTE $200K', 'Base salary: $80K up to $160K plus OTE',
+    'Base salary: $80K up to $160K base', '$80K up to $160K OTE', 'Total compensation: $80K up to $160K OTE']) {
+    assert.deepEqual(read(text), [80000, 160000, false, false], text);
+    assert.equal(posted(text).fields.comp_max, 160000, text);
+  }
+  for (const [text, type] of [['£45,000 - £60,000 p.a. OTE', 'ote'], ['£45,000 - £60,000 p.a. OTE £80,000', 'base'], ['£45,000 - £60,000 p.a. Bonus paid', 'base']]) {
+    assert.deepEqual([posted(text).fields.comp_max, posted(text).fields.comp_type], [60000, type], text);
+  }
+});
+
+test('the blanks around "up to" do not hide a second currency or period', () => {
+  for (const blanks of [' ', ' '.repeat(61), '\t'.repeat(200)]) {
+    for (const [first, second] of [['CAD 120K', 'USD 150K'], ['£400pd', '£500pa'], ['Base salary: $80K', '$160K OTE']]) {
+      assert.equal(parseCompText(`${first}${blanks}up to${blanks}${second}`), null, `${first}, ${blanks.length} blanks`);
+    }
+  }
+  assert.deepEqual(read(`$120K${' '.repeat(61)}up to $150K`), [120000, 150000, false, false]);
+});
+
+test('the end of a longer word is no cap word, however far in front it stands', () => {
+  for (const words of [98, 99, 100, 101]) assert.deepEqual(read(`climax${' pay'.repeat(words)} $120000`), exact(120000), `${words}`);
+  assert.deepEqual(read(`max${' pay'.repeat(99)} $120000`), cap(120000));
+});
+
 test('"up to" does not join figures for two periods', () => {
   for (const text of ['£400pd up to £500pa', '£400 per day up to £60,000 per year', '$20/hr up to $60,000 per year', '$20/hr up to $60,000 a year',
     '£2,000 pcm up to £30,000 pa', '$2,500 semi-monthly up to $6,000 monthly', '£700pw up to £3,500pm', '£400pd and up to £50,000 pa']) {
