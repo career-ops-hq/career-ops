@@ -441,6 +441,76 @@ function joinNotes(parts, notesAt, joined, joiner) {
 }
 
 /**
+ * The cells of a row that is one cell short, with the missing one put back empty.
+ *
+ * A row typed without its Notes cell has the job link where Notes belongs, and one
+ * without its Score has the status there: every cell after the gap stands one place
+ * too far left. The gap goes where the fewest filled cells are out of place, but
+ * only when that puts two or more right: people type `8/10` for a score or `pending`
+ * for a report. Otherwise the last cell is the missing one, as in a row from before
+ * the URL column, and the cells come back as typed. A score or a date in a name or in
+ * Status is out of place. A status the project knows is never moved out of Status, or
+ * left out of it when a gap would put it there.
+ *
+ * Null when a gap in another place does as well and puts a value in another column:
+ * with a Company or a Role missing, for one, nothing tells which of them it was.
+ *
+ * With URL right after Notes, a cell with only a link in Notes, and no posting in URL,
+ * is taken for the job link and counts as two, unless `hasPosting` knows the posting
+ * another way: then it can be a note. Without that, a note that is only a link can't be told from a job link.
+ * The cell is one link and nothing else, or has no space in it: `**[Beta](…)**`.
+ *
+ * parseTrackerRow refuses every short row. This is for a script that updates them.
+ *
+ * @param {string[]} parts - The row's trimmed cells, indexed like `line.split('|')`.
+ * @param {string} line - The row they came from.
+ * @param {Object<string,number>} colmap - From detectColumns().
+ * @param {{isState?: (cell: string) => boolean, hasPosting?: (row: {report: string, notes: string}) => boolean}} [know]
+ * @returns {string[]|null}
+ */
+export function restoreMissingCell(parts, line, colmap, { isState = () => false, hasPosting = () => false } = {}) {
+  const last = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
+  if (parts.length + 1 !== last + (line.trimEnd().endsWith('|') ? 2 : 1)) return parts;
+
+  const at = (cells, k) => (colmap[k] != null && !isUnsetUrlCell(cells[colmap[k]]) ? cells[colmap[k]] : '');
+  const fits = {
+    ...FITS,
+    // A report typed as its number alone, and a saved posting (`local:jds/…`).
+    report: (v) => FITS.report(v) || /^\[?\d+\]?$/.test(v),
+    url: (v) => FITS.url(v) || /^local:/i.test(v),
+  };
+  // `3.9/5`, `8/10`, `02/12/2026`: not a name or a status.
+  const isScoreOrDate = (v) => /^\d[\d.,]*\s*\/\s*\d+$|^\d{1,4}([./-])\d{1,2}\1\d{1,4}$/.test(v);
+  // The gap moves a value one column. So a report or a link typed in Notes is only out
+  // of place when its own column is the next one.
+  const canStray = (k, notes) => colmap[k] != null && (colmap[k] === colmap.notes + 1 || notes !== at(parts, 'notes'));
+  const misfits = (cells) => {
+    const [report, notes] = [at(cells, 'report'), at(cells, 'notes')];
+    const strayLink = canStray('url', notes) && !fits.url(at(cells, 'url')) && isLink(notes)
+      && (!/\s/.test(notes) || soleMarkdownLink(notes)) && !hasPosting({ report, notes });
+    return Object.keys(fits).filter((k) => at(cells, k) && !fits[k](at(cells, k))).length
+      + ['company', 'via', 'role', 'location', 'status'].filter((k) => isScoreOrDate(at(cells, k))).length
+      + (canStray('report', notes) && !fits.report(report) && fits.report(notes) ? 1 : 0)
+      + (isState(at(cells, 'score')) && !isState(at(cells, 'status')) ? 1 : 0)
+      + (strayLink ? 2 : 0);
+  };
+
+  const typed = misfits(parts);
+  if (typed < 2) return parts;
+  let readings = Array.from({ length: last }, (_, i) => [...parts.slice(0, i + 1), '', ...parts.slice(i + 1)]);
+  // A known status as typed stays. `Hold` can be typed as a score too.
+  const status = at(parts, 'status');
+  const settled = isState(status) ? (v) => v === status : isState;
+  const known = [parts, ...readings].filter((cells) => settled(at(cells, 'status')));
+  if (known.length > 0) readings = known.filter((cells) => cells !== parts);
+  const fewest = Math.min(...readings.map(misfits));
+  if (typed - fewest < 2) return parts;
+  const best = readings.filter((cells) => misfits(cells) === fewest);
+  const filled = (cells) => JSON.stringify(cells.map((v) => (isUnsetUrlCell(v) ? '' : v)));
+  return best.every((cells) => filled(cells) === filled(best[0])) ? best[0] : null;
+}
+
+/**
  * Raw cells of a row by column, for a script that writes `columns` of them.
  *
  * The same cells parseTrackerRow reads, so a value goes back where it was read
