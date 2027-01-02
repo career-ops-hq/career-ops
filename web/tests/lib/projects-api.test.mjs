@@ -155,3 +155,27 @@ test("projects POST validates dedup keys, heading separators, skill commas, and 
     assert.equal(listData.projects[0].name, "Relative Path App");
   });
 });
+
+test("projects POST round-trips descriptions with CR, U+2028, and U+2029 separators cleanly", async () => {
+  await withTempRoot(async () => {
+    for (const [idx, sep] of ["\r", "\u2028", "\u2029"].entries()) {
+      const name = `SepApp${idx}`;
+      const res = await postProjects(
+        new Request("http://fixture.invalid/api/projects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, description: `First${sep}Second` }),
+        }),
+      );
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.project?.name, name);
+      assert.equal(data.project?.description, "First Second");
+    }
+
+    const listRes = await getProjects();
+    assert.equal(listRes.status, 200);
+    const listData = await listRes.json();
+    assert.equal(listData.projects.length, 3);
+  });
+});

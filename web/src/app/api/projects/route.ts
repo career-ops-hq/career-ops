@@ -62,7 +62,7 @@ export async function POST(req: Request) {
   }
 
   const name = typeof body.name === "string" ? body.name.trim() : "";
-  if (!name || /[\r\n]/.test(name)) {
+  if (!name || /[\r\n\u2028\u2029]/.test(name)) {
     return Response.json({ error: "Project name is required and must be a single line" }, { status: 400 });
   }
   const targetKey = projectDedupKey(name);

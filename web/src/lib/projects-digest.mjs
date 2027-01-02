@@ -41,6 +41,8 @@ export function splitDigestHeading(heading) {
   };
 }
 
+const LINE_SEPARATOR_RE = /\r\n?|\n|\u2028|\u2029/g;
+
 /**
  * Format a portfolio project into an `article-digest.md` markdown section
  * compatible with `add-entry.mjs`.
@@ -49,30 +51,32 @@ export function splitDigestHeading(heading) {
  * @returns {string}
  */
 export function formatProjectDigestEntry({ name, description = "", skills = [], metrics = "", link = "" }) {
-  const cleanName = String(name || "").replace(/[\r\n]+/g, " ").trim();
+  const cleanName = String(name || "").replace(LINE_SEPARATOR_RE, " ").trim();
   if (!projectDedupKey(cleanName)) {
     throw new Error("Project name must contain at least one letter or digit");
   }
   if (hasDigestHeadingSeparator(cleanName)) {
     throw new Error('Project name cannot contain heading separator dashes (" - ", " -- ", " — ")');
   }
-  const cleanedSkills = skills.map((s) => String(s || "").replace(/[\r\n]+/g, " ").trim()).filter(Boolean);
+  const cleanedSkills = skills.map((s) => String(s || "").replace(LINE_SEPARATOR_RE, " ").trim()).filter(Boolean);
   if (cleanedSkills.some((s) => s.includes(","))) {
     throw new Error("Individual skill entries cannot contain commas");
   }
 
-  const cleanDesc = String(description || "").trim();
-  const firstDescLine = cleanDesc ? cleanDesc.split(/\r?\n/)[0].trim() : "";
+  // Normalize CR, LF, CRLF, U+2028, and U+2029 before choosing between an
+  // inline `## <name> — <desc>` heading and a multi-line `**Summary:**` body.
+  const cleanDesc = String(description || "").replace(LINE_SEPARATOR_RE, "\n").trim();
+  const firstDescLine = cleanDesc ? cleanDesc.split("\n")[0].trim() : "";
   const heading = firstDescLine && firstDescLine.length <= 90 && !cleanDesc.includes("\n")
     ? `## ${cleanName} — ${firstDescLine}`
     : `## ${cleanName}`;
 
   const lines = [heading, ""];
   if (cleanDesc && heading === `## ${cleanName}`) {
-    lines.push(`**Summary:** ${cleanDesc.replace(/\r?\n+/g, " ")}`);
+    lines.push(`**Summary:** ${cleanDesc.replace(/\n+/g, " ")}`);
   }
   if (metrics.trim()) {
-    lines.push(`**Hero metrics:** ${metrics.replace(/[\r\n]+/g, " ").trim()}`);
+    lines.push(`**Hero metrics:** ${metrics.replace(LINE_SEPARATOR_RE, " ").trim()}`);
   }
   if (cleanedSkills.length > 0) {
     lines.push(`**Skills:** ${cleanedSkills.join(", ")}`);
@@ -142,7 +146,7 @@ export function validateProjectRecords(items) {
  * @returns {Array<{ id: string; name: string; description: string; skills: string[]; metrics: string; link?: string }>}
  */
 export function parseArticleDigestProjects(markdown) {
-  const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
+  const lines = String(markdown || "").replace(LINE_SEPARATOR_RE, "\n").split("\n");
   const sections = [];
   let current = null;
 

@@ -69,3 +69,17 @@ test("formatProjectDigestEntry rejects reserved heading separators and embedded 
     /commas/i,
   );
 });
+
+test("formatProjectDigestEntry normalizes CR, U+2028, and U+2029 separators so entries round-trip cleanly", () => {
+  for (const sep of ["\r", "\r\n", "\u2028", "\u2029"]) {
+    const entry = formatProjectDigestEntry({
+      name: "App",
+      description: `First${sep}Second`,
+    });
+    assert.match(entry, /^## App\n\n\*\*Summary:\*\* First Second$/);
+    const parsed = parseArticleDigestProjects(`# Article Digest\n\n${entry}\n`);
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].name, "App");
+    assert.equal(parsed[0].description, "First Second");
+  }
+});
