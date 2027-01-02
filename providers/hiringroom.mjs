@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { decodeEntities } from './_html-entities.mjs';
-import { isJobPosting } from './_json-ld.mjs';
+import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 
 // HiringRoom provider — a LATAM/AR applicant-tracking system used by many
 // companies, each on its own `<company>.hiringroom.com` subdomain. There is no
@@ -161,7 +161,7 @@ function parseJsonLdJobs(html, origin, company) {
     } catch {
       continue;
     }
-    const items = Array.isArray(data?.itemListElement) ? data.itemListElement : [];
+    const items = flattenJsonLd(data).flatMap((node) => (Array.isArray(node?.itemListElement) ? node.itemListElement : []));
     for (const el of items) {
       const posting = el?.item;
       if (!isJobPosting(posting)) continue;
