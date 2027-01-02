@@ -1416,7 +1416,8 @@ export function jdFailure(result, maxChars, status = 0) {
     status,
     requestedUrl: result.url,
     finalUrl: result.url,
-    bodyText: `${result.text}\n${result.bodyText || ''}`,
+    // Keep the page's header before any related-job rail in the cleaned excerpt.
+    bodyText: `${result.bodyText || ''}\n${result.text}`,
   });
   if (verdict.result === 'expired' && (verdict.code === 'http_gone' || verdict.code === 'expired_body' || verdict.code === 'expired_body_soft')) {
     return { error: `posting is no longer available (${verdict.reason})`, code: 'unavailable', url: result.url };
@@ -1528,7 +1529,8 @@ export function landedPageFailure(postingUrl, result, status = 0, documentUrl = 
     status,
     requestedUrl: postingUrl,
     finalUrl: documentUrl,
-    bodyText: `${result.text}\n${result.bodyText || ''}`,
+    // Keep the page's header before any related-job rail in the cleaned excerpt.
+    bodyText: `${result.bodyText || ''}\n${result.text}`,
   });
   if (isClosedPostingVerdict(verdict)) {
     return { error: `posting is no longer available (${verdict.reason})`, code: 'unavailable', url: result.url };
