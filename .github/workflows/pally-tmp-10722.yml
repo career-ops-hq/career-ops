@@ -1,5 +1,6 @@
 name: pally tmp 10722
 on:
+  workflow_dispatch:
   push:
     branches: [fix/merge-tracker-url-order-10606]
 permissions:
