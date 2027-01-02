@@ -146,6 +146,7 @@ test('leave-frequency notes do not override the stated pay rate', () => {
     ['£4,000 (25 days holiday a year; paid monthly)', 'monthly'],
     ['£4,000 (30 days vacation per year; paid monthly)', 'monthly'],
     ['£4,000 (20 days paid leave a year; paid hourly)', 'hourly'],
+    ['£4,000 (vacation of 4 weeks a year; paid monthly)', 'monthly'],
   ]) {
     assert.equal(compensationPeriod(raw), period, raw);
     assert.equal(parseAmount(raw), null, raw);
@@ -160,8 +161,26 @@ test('leave-frequency cleanup does not cross a salary amount', () => {
   for (const raw of [
     'Paid leave, \u00a350,000 a year',
     '25 days holiday, \u00a345,000 per year',
+    'Paid leave, 50,000 a year',
+    'Paid leave, 50000 a year',
   ]) {
     assert.equal(compensationPeriod(raw), 'annual', raw);
   }
   assert.equal(compensationPeriod('\u00a350,000 a year, 25 days holiday a year'), 'annual');
+});
+
+test('other yearly notes do not turn monthly pay into annual pay', () => {
+  for (const raw of [
+    '£4,000 (pay rise once a year; paid monthly)',
+    '£4,000 (one week off a year; paid monthly)',
+    '£4,000 (13th salary once a year; paid monthly)',
+  ]) {
+    assert.equal(compensationPeriod(raw), 'monthly', raw);
+    assert.equal(parseAmount(raw), null, raw);
+    assert.equal(parseAnnualCompensation(raw), null, raw);
+  }
+  assert.equal(compensationPeriod('$100,000 a year, paid monthly'), 'annual');
+  assert.equal(mid('$100,000 a year, paid monthly'), 100000);
+  assert.equal(compensationPeriod('$100,000 (paid once a year)'), 'annual');
+  assert.equal(mid('$100,000 (paid once a year)'), 100000);
 });
