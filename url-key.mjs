@@ -1159,6 +1159,38 @@ function peopleForceJobId(url) {
   return id ? `${tenant}/${id}` : null;
 }
 
+// Boards that serve one posting under a link with its id alone and under one with the title
+// (or ".html") after the id. The tenant host stays in the key, and so does Zoho's page name:
+// the ids are only known to name a posting there. A JazzHR id is ten letters and digits in
+// mixed case, which the key keeps, and `/apply/jobs/…` is not one.
+const TITLED_LINK_BOARDS = [
+  { board: 'paylocity', host: /^recruiting\.paylocity\.com$/, path: /^\/recruiting\/jobs\/details\/(\d+)(?:\/.*)?$/i },
+  { board: 'jazzhr', host: /^[a-z0-9][a-z0-9-]*\.applytojob\.com$/, path: /^\/apply\/([a-z0-9]{10})(?:\/[^/]*)?\/?$/i },
+  { board: 'zoho-recruit', host: /^[a-z0-9][a-z0-9-]*\.zohorecruit\.(?:com|ca|eu|in|com\.au|jp|sa|com\.cn)$/, path: /^\/jobs\/([^/]+\/\d+)(?:\/[^/]*)?\/?$/i },
+  { board: 'applicantpro', host: /^(?!www\.)[a-z0-9][a-z0-9-]*\.applicantpro\.com$/, path: /^\/jobs\/(\d+)(?:\.html)?\/?$/i },
+];
+
+/**
+ * The posting a titled link names, as `<board>:<host>/<id>`, or null when this URL is not a
+ * posting on one of TITLED_LINK_BOARDS.
+ *
+ * `www.applicantpro.com/openings/<tenant>/jobs/<id>` is the tenant's own posting page
+ * (providers/applicantpro.mjs).
+ *
+ * @param {URL} url - Hostname already folded.
+ * @returns {string|null}
+ */
+function titledLinkJobKey(url) {
+  const opening = url.hostname === 'www.applicantpro.com'
+    ? /^\/openings\/([a-z0-9][a-z0-9-]*)(\/jobs\/\d+)(?:\.html)?\/?$/i.exec(url.pathname)
+    : null;
+  const host = opening ? `${opening[1].toLowerCase()}.applicantpro.com` : url.hostname;
+  const path = opening ? opening[2] : url.pathname;
+  const found = TITLED_LINK_BOARDS.find((entry) => entry.host.test(host));
+  const id = found?.path.exec(path)?.[1];
+  return id ? `${found.board}:${host}/${found.board === 'jazzhr' ? id : id.toLowerCase()}` : null;
+}
+
 function indeedJobId(url) {
   if (!/(^|\.)indeed\.com$/.test(url.hostname)) return null;
   const jk = url.searchParams.get('jk') ?? url.searchParams.get('vjk');
@@ -1198,6 +1230,10 @@ export function canonicalJobKey(raw) {
   // stray gh_jid query value, the same as the Microsoft shape above.
   const peopleForce = peopleForceJobId(u);
   if (peopleForce) return `peopleforce:${peopleForce}`;
+
+  // So is a titled link, for the same reason.
+  const titledLink = titledLinkJobKey(u);
+  if (titledLink) return titledLink;
 
   const greenhouse = greenhouseJobId(u);
   if (greenhouse) return `greenhouse:${greenhouse}`;
