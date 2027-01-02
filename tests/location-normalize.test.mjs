@@ -8,6 +8,8 @@ const loc = (raw) => normalizeLocation(raw).location;
 
 const CANONICAL = {
   'Austin, TX': 'Austin, TX',
+  'Austin, tx': 'Austin, TX',
+  'Washington, d.c.': 'Washington, DC',
   'Austin, Texas': 'Austin, TX',
   'Austin, Texas, United States': 'Austin, TX',
   'Austin, TX, USA': 'Austin, TX',
