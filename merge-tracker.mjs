@@ -267,6 +267,29 @@ function loadFailedOfferIds(paths) {
 // A Date cell the update path can order: the tracker writes YYYY-MM-DD.
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+// The application-date marker followup-cadence.mjs reads from Notes. Kept in
+// step with its APPLIED_DATE_SOURCE: the same bounded gap between "applied"
+// and the date, the same sentence stops, and the same trailing boundary.
+const APPLIED_DATE_MARKER_RE = /\bapplied\b[^.;?!|\r\n\u2028\u2029]{0,39}?[^\S\r\n\u2028\u2029]~?(\d{4}-\d{2}-\d{2})(?![\w-])/i;
+
+// A real calendar day, so a malformed marker like `Applied 2026-02-30` is not
+// copied onto the surviving row as if it were the application date.
+function isRealIsoDay(value) {
+  if (!ISO_DAY_RE.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+// The `Applied YYYY-MM-DD` marker a submitted addition's Notes carry, or ''
+// when none (or only an impossible date) does. followup-cadence.mjs prefers
+// this marker over the row's Date cell, so carrying a status without it resets
+// the follow-up clock to the surviving row's newer evaluation date.
+function appliedDateMarker(notes) {
+  const match = String(notes ?? '').match(APPLIED_DATE_MARKER_RE);
+  if (!match || !isRealIsoDay(match[1])) return '';
+  return `Applied ${match[1]}`;
+}
+
 // The end of the marker mergeNotes() writes in front of an addition's notes:
 // `Re-eval {date} ({old}→{new})`, with the downgrade's superseded-report clause
 // when there is one, then `: `. The date is the addition's Date cell as it
@@ -3089,6 +3112,12 @@ export async function mergeTracker(options = {}) {
           // already reached is not regressed, and a stopped row is left alone.
           const carryStatus = !addUrl && !isStoppedRow(duplicate) && submittedStatus(addition.status)
             && !submittedStatus(duplicate.status) ? addition.status : '';
+          // Carry the submitted addition's application date with its status:
+          // the surviving row keeps its newer evaluation date, and
+          // resolveAppliedDate() reads this marker from Notes instead. Without
+          // it the follow-up clock resets to the evaluation date.
+          const carryAppliedDate = carryStatus && !appliedDateMarker(duplicate.notes)
+            ? appliedDateMarker(addition.notes) : '';
           if (writeNote || fillUrl || keepsIdentity || carryStatus) {
             // A clause after a trailing Location label is joined with `; `, as
             // mergeNotes() does: the dashboard reads the label to the next `;`.
@@ -3107,6 +3136,7 @@ export async function mergeTracker(options = {}) {
                 ? appended : `${reqClause}. ${String(notes ?? '').trim()}`;
             }
             if (jdClause) notes = appendClause(notes, jdClause);
+            if (carryAppliedDate) notes = appendClause(notes, carryAppliedDate);
             if (writeNote) {
               notes = appendClause(notes, `Superseded report [${reportNum}] (older evaluation, ${additionDay}, ${newScore}/5)`);
             }

@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { mergeTracker } from '../merge-tracker.mjs';
 import { trackerTsvLine } from '../lib/tracker-addition.mjs';
 import { extractCellUrl } from '../tracker-parse.mjs';
+import { resolveAppliedDate } from '../followup-cadence.mjs';
 
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |';
 const SEP = '|---|---|---|---|---|---|---|---|---|---|';
@@ -1339,3 +1340,28 @@ test('a superseded-report marker whose captured score does not match the archive
     rmSync(env.root, { recursive: true, force: true });
   }
 });
+
+for (const mergeOrder of ['keyed first', 'keyless first']) {
+  test(`carrying Applied keeps the older keyless application date (${mergeOrder})`, async () => {
+    const env = makeRoot();
+    try {
+      const keyed = evaluation({ keyed: true, date: '2026-12-23', num: '001', score: '4.2/5', notes: 'keyed evaluation' });
+      const applied = evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.0/5', notes: 'Applied 2026-12-02' });
+      applied.tsv = ['num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes',
+        `002\t2026-12-02\tAcme\tSolutions Architect\tApplied\t4.0/5\t\u274c\t[002](reports/${applied.file})\tApplied 2026-12-02`, ''].join('\n');
+      const groups = mergeOrder === 'keyed first' ? [[keyed], [applied]] : [[applied], [keyed]];
+      await mergeAll(env, groups);
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+      const c = cellsOf(rows[0]);
+      assert.equal(c[6], 'Applied', `the carried status is on the row: ${rows[0]}`);
+      assert.equal(c[2], '2026-12-23', `the newer evaluation date is kept: ${rows[0]}`);
+      assert.ok(c[9].includes('Applied 2026-12-02'), `the application-date marker is on the row: ${rows[0]}`);
+      const resolved = resolveAppliedDate({ notes: c[9], date: c[2], status: c[6] });
+      assert.equal(resolved.appliedDate, '2026-12-02', `the follow-up clock uses the application date: ${rows[0]}`);
+      assert.equal(resolved.appDateSource, 'notes', `the application date comes from notes: ${rows[0]}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
