@@ -118,8 +118,12 @@ export default {
   async fetch(entry, ctx) {
     const tenant = resolveTenant(entry);
     if (!tenant) throw new Error(`candidateportal: no <tenant>.uhigher.com board in careers_url/api for ${entry?.name}`);
-    const probing = Number(ctx?.maxPages) > 0;
-    const pagesToFetch = probing ? Math.min(resolveMaxPages(entry), Number(ctx.maxPages)) : resolveMaxPages(entry);
+    const rawCtxMaxPages = Number(ctx?.maxPages);
+    const probing = rawCtxMaxPages > 0;
+    // A positive caller bound is a probe, floored to at least one page so a
+    // fractional bound (0.5) never skips the loop.
+    const callerMaxPages = probing ? Math.max(1, Math.floor(rawCtxMaxPages)) : 0;
+    const pagesToFetch = probing ? Math.min(resolveMaxPages(entry), callerMaxPages) : resolveMaxPages(entry);
     const opts = { redirect: 'error', headers: { Accept: 'application/json' } };
 
     let landing;
