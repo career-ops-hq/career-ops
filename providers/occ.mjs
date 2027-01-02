@@ -189,12 +189,15 @@ export default {
     // verify-portals.mjs's health probe sets ctx.maxPages (1): it only needs the
     // first page to tell a live board from a broken one and must not walk the
     // whole board. Honour it as a ceiling over the entry's own cap.
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const probeMaxPages = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0
+      ? Math.max(1, Math.floor(ctx.maxPages))
+      : Infinity;
+    const probing = probeMaxPages !== Infinity;
     const entryMaxPages = Math.min(
       Number.isInteger(entry.max_pages) && entry.max_pages > 0 ? entry.max_pages : DEFAULT_MAX_PAGES,
       HARD_PAGE_CAP,
     );
-    const maxPages = probing ? Math.min(entryMaxPages, ctx.maxPages) : entryMaxPages;
+    const maxPages = probing ? Math.min(entryMaxPages, probeMaxPages) : entryMaxPages;
 
     const seen = new Set();
     const jobs = [];
