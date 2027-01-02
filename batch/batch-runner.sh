@@ -1547,6 +1547,19 @@ reconcile_recovery_records() {
   fi
 }
 
+# The id and link of every offer with a record still waiting, one per line.
+waiting_records() {
+  local rec rline rlink
+  for rec in "$RECOVERY_DIR"/rec-*; do
+    [[ -f "$rec" ]] || continue
+    rline=""
+    IFS= read -r rline < "$rec" 2>/dev/null || true
+    rlink="${rline#*$'\t'}"
+    rlink="${rlink%%$'\t'*}"
+    printf '%s\t%s\n' "${rline%%$'\t'*}" "${rlink%$'\r'}"
+  done
+}
+
 # Retry wrapper around update_state. Bare `update_state ...` calls under
 # `set -e` will silently kill the entire background worker subshell if a
 # single lock-timeout failure propagates — this wrapper retries a few times
@@ -1961,16 +1974,11 @@ count_files_in() {
 # refuses what such a worker writes later.
 set_aside_cut_off_attempts() {
   local id num report_num keep_report keep_id_row quarantine="$LOGS_DIR/quarantine"
-  local moved offers=0 recorded="" rec rline
+  local moved offers=0 recorded
   [[ -f "$STATE_FILE" ]] || return 0
-  for rec in "$RECOVERY_DIR"/rec-*; do
-    [[ -f "$rec" ]] || continue
-    rline=""
-    IFS= read -r rline < "$rec" 2>/dev/null || true
-    recorded+=$'\n'"${rline%%$'\t'*}"
-  done
+  recorded=$'\n'$(waiting_records)
   while IFS=$'\t' read -r id keep_id_row num; do
-    if [[ "$recorded"$'\n' == *$'\n'"$id"$'\n'* ]]; then
+    if [[ "$recorded" == *$'\n'"$id"$'\t'* ]]; then
       echo "Leaving what offer #$id left in place: offer #$id has a state change still waiting in $RECOVERY_DIR."
       continue
     fi
@@ -3371,21 +3379,27 @@ check_evidence_freshness() {
 # its worker may have outlived the stopped run and write its row at any moment.
 # That is a `processing` offer, or a `rate_limited` one, which keeps that status
 # while its retry runs.
-# A run without filters picks up such an offer and merges at its end. One that
+# A run without filters picks up such an offer and merges at its end, unless a
+# record for it still waits: then the next run that can apply it does. One that
 # has left the input file never finishes, so it counts only if its row is waiting.
 # set_aside_cut_off_attempts moved what it had left when this run started, so a
 # row waiting now was written since, could not be moved, or is named after a
 # number another offer also holds. merge-tracker.mjs refuses one named after the
 # offer or linking its report, and says why.
 merge_leftover_results() {
-  local tsv found=false id report_num listed
+  local tsv found=false id report_num listed recorded
   for tsv in "$TRACKER_DIR"/*.tsv; do
     [[ -f "$tsv" ]] && { found=true; break; }
   done
   [[ "$found" == "true" && -f "$STATE_FILE" ]] || return 0
+  recorded=$'\n'$(waiting_records)
   while IFS=$'\t' read -r id report_num listed; do
     if [[ "$listed" == "yes" ]]; then
       echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished."
+      if [[ "$recorded" == *$'\n'"$id"$'\t'* ]]; then
+        echo "A result of it still waits in $RECOVERY_DIR. Run batch-runner.sh again without filters once $STATE_FILE can be written."
+        return 0
+      fi
       echo "Run batch-runner.sh without filters to finish it and merge them."
       return 0
     fi
@@ -3764,6 +3778,13 @@ main() {
     echo "Scope: company=$SCOPE_COMPANY ($(echo "$scope_ids" | wc -w | tr -d ' ') matching row(s))"
   fi
 
+  # Offers with a state change that could not be applied when this run started.
+  # A dry run does not try to apply them, so it cannot tell which would be left.
+  local recorded=""
+  if [[ "$DRY_RUN" != "true" ]]; then
+    recorded=$'\n'$(waiting_records)
+  fi
+
   while IFS=$'\t' read -r id url source notes; do
     [[ "$id" == "id" ]] && continue  # skip header
     [[ -z "$id" || -z "$url" ]] && continue
@@ -3827,6 +3848,17 @@ main() {
 
     if (( LIMIT > 0 )) && (( ${#pending_ids[@]} >= LIMIT )); then
       break
+    fi
+
+    # The state row is out of date: the record may say that the offer finished
+    # or needs an answer. A run now would pay for it again and move its result
+    # aside, so it waits until a run can apply the record. Without a state
+    # row the link has to match too: the id of a removed offer that has none can
+    # be given out again.
+    if [[ "$recorded"$'\n' == *$'\n'"$id"$'\t'"${url%$'\r'}"$'\n'* ]] \
+      || [[ "$status" != "none" && "$recorded" == *$'\n'"$id"$'\t'* ]]; then
+      echo "SKIP #$id: an earlier result still waits in $RECOVERY_DIR because $STATE_FILE could not be updated; the next run tries again ($url)"
+      continue
     fi
 
     pending_ids+=("$id")
