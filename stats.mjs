@@ -24,7 +24,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { resolveColumns, parseTrackerRow, parseScore } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, parseScore, markedNotesReportLinks } from './tracker-parse.mjs';
 import { normalizeStatus, analyzeFromContent, loadFollowupsEnabled, parseFollowups } from './followup-cadence.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -100,7 +100,12 @@ export function computeTrackerStats(content) {
       if (PURSUED_STATUSES.has(status)) { pursuedSum += score; pursuedCount++; }
     }
     if ((row.pdf || '').includes('✅')) withPdf++;
-    if (/\[.*\]\(.*\)/.test(row.report || '')) withReport++;
+    // A customized tracker with no Report column (or an empty Report cell)
+    // keeps the report link in Notes as merge-tracker writes it,
+    // "Report: [N](reports/...).", which merge-tracker, set-status, dedup and
+    // verify-pipeline already read from. Without it reportPct reported 0% for
+    // that layout even when every row linked a report.
+    if (/\[.*\]\(.*\)/.test(row.report || '') || markedNotesReportLinks(row.notes || '').length > 0) withReport++;
   }
   return {
     total,
