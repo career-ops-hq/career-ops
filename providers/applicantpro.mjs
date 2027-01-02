@@ -302,7 +302,7 @@ export default {
       markTruncated(jobs, 'unread-postings', { fetched: returned, total: reported });
     }
 
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const probing = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0;
     const { fetchDetails, detailLimit } = parseConfig(entry);
     if (!fetchDetails || probing) return jobs;
 
