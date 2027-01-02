@@ -1108,3 +1108,30 @@ for (const label of ['Sök', 'Sök jobb', 'Sök lediga jobb', 'Ansökan', 'Så h
     ? pass(`"${label}" is not an Apply control`)
     : fail(`"${label}" classified ${r.result}/${r.code}, expected uncertain/no_apply_control`);
 }
+
+console.log('\nliveness-core — apply controls in more languages');
+
+const controlResult = (label) => classifyLiveness({
+  status: 200,
+  requestedUrl: 'https://example.com/jobs/123',
+  finalUrl: 'https://example.com/jobs/123',
+  bodyText: 'We are looking for a developer to join our team and work on our web applications.\n'.repeat(6),
+  applyControls: [label],
+});
+
+for (const label of [
+  'Candidatar-se', 'Candidate-se', 'Quero me candidatar', 'Candidati', '応募する', '지원하기', 'Откликнуться',
+  'Відгукнутися', 'التقديم', 'Başvur', 'HEMEN BAŞVUR', 'Søg stillingen', 'Lamar', '我要應徵', 'आवेदन करें',
+]) {
+  const { result, code } = controlResult(label);
+  result === 'active' && code === 'apply_control_visible'
+    ? pass(`"${label}" marks a posting active`)
+    : fail(`"${label}" classified ${result}/${code}, expected active/apply_control_visible`);
+}
+
+for (const label of ['Como candidatar-se?', 'Candidati salvati', '応募するには', 'Başvurularım', 'Lamaran Saya']) {
+  const { result, code } = controlResult(label);
+  result === 'uncertain' && code === 'no_apply_control'
+    ? pass(`"${label}" is not an Apply control`)
+    : fail(`"${label}" classified ${result}/${code}, expected uncertain/no_apply_control`);
+}

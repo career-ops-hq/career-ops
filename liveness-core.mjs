@@ -694,6 +694,25 @@ const APPLY_PATTERNS = [
   /\bsok jobbet(?![\p{L}\p{M}])/iu,
   /\bsok tjansten(?![\p{L}\p{M}])/iu,
   /^ansok(?![\p{L}\p{M}])/iu,
+  // Portuguese, Italian, Japanese, Korean, Russian, Ukrainian, Arabic, Turkish,
+  // Danish, Indonesian, Traditional Chinese and Hindi button labels (#11057).
+  // All are tied to the start of the label, and most to the whole of it, so that
+  // help links and "my applications" menus do not count.
+  /^(?:candidatar-se|candidate-se|quero me candidatar)(?![\p{L}\p{M}])/iu,
+  /^candidati(?: (?:ora|adesso|subito))?$/i,
+  /^(?:この求人に)?応募する$/,
+  // normalizeForMatch() decomposes Hangul into jamo, so the pattern must be too.
+  new RegExp('^(?:즉시 )?지원하기$'.normalize('NFD')),
+  /^откликнуться(?![\p{L}\p{M}])/iu,
+  /^відгукнутися(?![\p{L}\p{M}])/iu,
+  /^التقديم$/,
+  // "Başvur" and "Søg stillingen" arrive as "Basvur" and unchanged: NFD drops
+  // the cedilla but leaves "ø" alone.
+  /^(?:hemen )?basvur$/i,
+  /^s[øo]g stillingen(?: (?:her|nu))?$/i,
+  /^lamar(?: (?:sekarang|pekerjaan|lowongan))?$/i,
+  /^(?:我要|立即)?應徵$/,
+  /^(?:अभी )?आवेदन करें$/,
 ];
 
 // CareerViet prints the application deadline in the posting's info block as
