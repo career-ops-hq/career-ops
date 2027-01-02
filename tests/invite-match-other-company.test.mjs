@@ -143,12 +143,21 @@ test('a name with other characters than a plain name is not printed', () => {
   assert.ok(!error.includes('\u001b'));
 });
 
-test('a long email of application phrases is read in time', () => {
-  const started = performance.now();
+// Growth, not a time limit: ten times the text may take ten times as long, not
+// a hundred. A slow runner alone does not fail it.
+test('a long email of application phrases is read in linear time', () => {
+  const time = (unit, times) => {
+    const started = performance.now();
+    analyzeInvite(`Thank you for interviewing with Coca-Cola. ${unit.repeat(times)}`, [row()]);
+    return performance.now() - started;
+  };
   for (const unit of ['application to ', 'applying to A ', 'interest in\n', 'role at the ', 'x: interest in Acme at ', 'role at A ']) {
-    analyzeInvite(`Thank you for interviewing with Coca-Cola. ${unit.repeat(4000)}`, [row()]);
+    time(unit, 500);
+    const small = Math.max(time(unit, 500), 1);
+    const large = time(unit, 5000);
+    assert.ok(large < 1000 || large / small < 40,
+      `"${unit.trim()}" scaled superlinearly: ${Math.round(small)} ms for 500, ${Math.round(large)} ms for 5,000`);
   }
-  assert.ok(performance.now() - started < 5000);
 });
 
 test('--apply leaves the row alone until --id names it', () => {

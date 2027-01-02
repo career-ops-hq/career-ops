@@ -519,7 +519,7 @@ function otherCompanyAppliedTo(text, companies, roles) {
     // "a career with Acme", "our Talent Pool": what belongs to the sender is no other name.
     const named = whole.replace(/^(?:\p{Ll}+\s+)+/u, '');
     const name = named.replace(LOWER_CASE_TAIL, '');
-    const nameKeys = [whole, name].map(normalizeCompanyName).filter(Boolean);
+    const nameKeys = [...new Set([whole, name])].map(normalizeCompanyName).filter(Boolean);
     if (nameKeys.some((key) => keys.some((k) => startsWith(k, key)))) return true;
     if (!nameKeys.length || /^(?:our|my|your|this|that|any|other)(?:\s|$)/i.test(whole) || /^us\b/.test(whole)) return null;
     if (!/^(?:\p{Ll}*[\p{Lu}\p{Lo}]|\d+-?(?![ap]m\b)\p{L})/iu.test(name) || !/[\p{Lu}\p{Lo}]/u.test(name)) return null;
