@@ -862,3 +862,25 @@ test("buildPrompt: a prefetched posting carries no unreadable-posting message", 
   const prompt = buildPrompt({ kind: "evaluate", input: "https://acme.wd1.myworkdayjobs.com/c/job/R/A_JR1", memory: "", today: "2026-08-04", prefetchedJd: "A real posting text. ".repeat(40) });
   assert.doesNotMatch(prompt, /#7182/);
 });
+
+test("the cv-review prompt is advisory, ends with a verdict line, and grants no write tool", () => {
+  const prompt = buildPrompt({ kind: "cv-review", ...ARGS });
+  assert.match(prompt, /cv\.md/);
+  assert.match(prompt, /do not edit any file/);
+  assert.match(prompt, /VERDICT: \{0-5 CV readiness\}\/5/);
+  assert.equal(grantsWriteCapability(toolScopeFor("cv-review")), false);
+});
+
+test("the cv-review prompt names the CV the server resolved, and falls back when there is none", () => {
+  const named = buildPrompt({ kind: "cv-review", ...ARGS, cvFile: "output/cv-jane-acme.html" });
+  assert.match(named, /read output\/cv-jane-acme\.html/);
+  assert.doesNotMatch(named, /the most recent one/);
+  const none = buildPrompt({ kind: "cv-review", ...ARGS });
+  assert.match(none, /the most recent one/);
+});
+
+test("the cv-review prompt does not assume the ATS scan produced a score", () => {
+  const prompt = buildPrompt({ kind: "cv-review", ...ARGS });
+  assert.match(prompt, /it can fail, so do not state a score or assume one passed/);
+  assert.doesNotMatch(prompt, /score is produced separately/);
+});
