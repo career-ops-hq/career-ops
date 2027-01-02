@@ -47,7 +47,7 @@ import { trackerDirInWorkspace } from './tracker-utils.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
-import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
+import { isUnnamed } from './lib/placeholder-cell.mjs';
 import { namesDifferentCities, trackerRowLocation } from './lib/location-normalize.mjs';
 import { syncTrackerPdfFlags } from './sync-pdf-flags.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
@@ -296,10 +296,6 @@ const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 // ISO, so any text without parentheses or a semicolon is accepted there; the
 // `(old→new)` score clause is what makes it a marker.
 const REEVAL_MARKER_END_RE = /Re-eval\s[^();]*\([^()→]*→[^()]*\)(?: — Superseded report \[\d+\] \(was [^)]*\))?:\s+$/;
-
-// The words an evaluation writes for a company or title its posting does not give.
-const UNNAMED_RE = /^(?:unknown|undisclosed|confidential|n\/a|not (?:stated|specified|disclosed|named|provided))$/i;
-const isUnnamed = (cell) => isPlaceholderCompany(cell) || UNNAMED_RE.test(cell.trim());
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -3077,7 +3073,7 @@ export async function mergeTracker(options = {}) {
         // rather than overwriting it.
         const downgrade = newScore < oldScore;
         // A posting that leaves its employer or title out gives an evaluation nothing to
-        // name, and it says so: "?" (modes/oferta.md) or "Unknown" (lib/eval-context.mjs).
+        // name, and it says so: "?" (modes/oferta.md) or "Unknown" (lib/placeholder-cell.mjs).
         // That is no news about a row that has the name, from an earlier evaluation or
         // from the user after a recruiter revealed the client (modes/tracker.md).
         const named = {

@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { ROOT, NODE, isolatedBatchStatePath } from './helpers.mjs';
+import { isUnnamed } from '../lib/placeholder-cell.mjs';
 
 const URL_A = 'https://jobs.example.com/postings/42';
 const OLD_REPORT = '[1](../reports/001-acme-2026-12-01.md)';
@@ -48,13 +49,21 @@ function merge(row, addition, { urlColumn = true } = {}) {
 const ACME = { company: 'Acme', role: 'Backend Engineer' };
 
 test('an evaluation without the employer updates the row and keeps its company', () => {
-  for (const company of ['?', '—', 'Unknown', 'unknown', 'N/A', 'Not specified', 'Confidential']) {
+  for (const company of ['?', '—', 'Unknown', 'unknown', 'N/A', 'Not specified', 'Confidential', 'Unbekannt']) {
     const { rows, out } = merge(ACME, { ...ACME, company });
     assert.equal(rows.length, 1, company);
     assert.deepEqual([rows[0].Company, rows[0].Role, rows[0].Score, rows[0].Status], ['Acme', 'Backend Engineer', '4.5/5', 'Applied'], company);
     assert.match(rows[0].Report, /002-unknown/, company);
     assert.match(out, /Update: #1 Acme — Backend Engineer \(4\.2→4\.5\)/, company);
   }
+});
+
+test('"Unknown" counts in the languages an evaluation can be written in, as the whole value', () => {
+  for (const word of ['?', '', null, 'Unknown', '(unknown)', '**Unknown**', 'Unbekannt', 'Nicht angegeben', 'Inconnue', 'Non précisé', 'Non pre\u0301cise\u0301', 'Desconocido', 'No especificado', 'Desconhecida', 'Não informado', 'Sconosciuto',
+    'Onbekend', 'Ukendt', 'Ukjent', 'Okänt', 'Ej angivet', 'Nieznany', 'Nie podano', 'Bilinmiyor', 'Неизвестно', 'Не указана', 'Невідомо', 'Không rõ', 'Không xác định', 'Tidak diketahui', '不明', '非公開', '未知', '保密', '알 수 없음', '비공개', 'غير معروف', 'अज्ञात']) {
+    assert.equal(isUnnamed(word), true, word);
+  }
+  for (const name of ['Acme', 'Unknown Worlds', 'Confidential Records Inc.', 'Gizli Kod', '未知君', 'Inconnu Studio', 'NA', 'No']) assert.equal(isUnnamed(name), false, name);
 });
 
 test('the same for the title, and in a tracker whose URL is only in the report', () => {
