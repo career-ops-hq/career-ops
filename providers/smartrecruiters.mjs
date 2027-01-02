@@ -230,7 +230,7 @@ export default {
     // endpoint alive" — skip it entirely while probing so it never spends
     // budget a liveness check has no use for (same rule as vdab).
     const { fetchDetails, detailLimit } = parseSmartRecruitersConfig(entry);
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const probing = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0;
     if (fetchDetails && !probing) {
       const jobs = all.filter((job) => job.id).slice(0, detailLimit);
       for (let i = 0; i < jobs.length; i += SR_DETAIL_BATCH) {
