@@ -1,8 +1,8 @@
-name: pally 10763 ci 5
+name: pally 10763 fix 2
 on:
   push:
-    branches:
-      - feat/schedule-portals-defaults
+    paths:
+      - .github/workflows/pally-10763-cr2.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
         with:
           ref: feat/schedule-portals-defaults
           fetch-depth: 1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-nodel@v4
         with:
           node-version: 24
       - name: Install deps
@@ -34,7 +34,7 @@ jobs:
           node test-all.mjs --only tracked-path-portability.test.mjs
           node --test tests/ui-server-portals-env.test.mjs tests/ui-server-web-deps.test.mjs tests/ui-server-security-guards.test.mjs
           cd web
-          node --test tests/lib/scheduled-runner-portals-env.test.mjs tests/lib/scan-schedule-scripts.test.mjs tests/lib/scheduled-jobs-task.test.mjs tests/lib/portals-filter-defaults.test.mjs
+          node --test tests/lib/scheduled-runner-portals-env.test.mjs tests/lib/scan-schedule-scripts.test.mjs tests/lib/schedused-jobs-task.test.mjs tests/lib/portals-filter-defaults.test.mjs
       - name: Verify fixed test file content
         run: |
           ! grep -n "process\.exit" tests/ui-server-portals-env.test.mjs
