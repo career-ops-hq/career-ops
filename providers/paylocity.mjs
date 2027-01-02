@@ -3,6 +3,8 @@
 
 import { fetchTextWithRetry, parseRetryAfterMs, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { foldAccents } from '../title-keywords.mjs';
+import { USPS_STATES } from '../lib/location-normalize.mjs';
 
 // Paylocity provider — single-company ATS adapter for `tracked_companies:`.
 // Auto-detects from careers_url `https://recruiting.paylocity.com/Recruiting/Jobs/All/<guid>`
@@ -22,10 +24,15 @@ import { safeEncodeURIComponent } from './_safe-url.mjs';
 // Field choices:
 // - location: `LocationName`, the employer's own label. `JobLocation.Country`
 //   is not used: it is often the tenant's default (`USA`) on postings whose
-//   LocationName is a German or UK site. City/State are a fallback for an
-//   empty LocationName. A posting with `ShouldDisplayLocation: false` gets
-//   no place. "Remote" or "Hybrid" is appended the way the board page labels
-//   the posting (see REMOTE_TYPE_LABELS), also when the place is hidden.
+//   LocationName is a German or UK site. The label is often an office name
+//   ("Headquarters", "Plant 4"): on 98 live boards read 2027-01-01, 463 of 1,139
+//   postings had a label without the city the row holds. City/State are added to
+//   such a label and stand alone when it is empty. Not added: to a label that
+//   already ends in a state ("Fort Lauderdale, FL"), since the address can be the
+//   head office, or to a remote posting, whose address is the employer's. A posting
+//   with `ShouldDisplayLocation: false` gets no place. "Remote" or "Hybrid" is
+//   appended the way the board page labels the posting (see REMOTE_TYPE_LABELS),
+//   also when the place is hidden.
 // - postedAt: `PublishedDate` (ISO with offset).
 // - description: omitted — the list carries only a truncated ~110-char snippet.
 // - requisitionId / language: omitted — the payload has no such fields.
@@ -167,6 +174,24 @@ function clean(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+/** @param {string} value Words only, lower case and without accents, padded for a whole-word test. */
+function words(value) {
+  return ` ${foldAccents(value.toLowerCase()).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+}
+
+const STATE_NAME_END_RE = new RegExp(`,\\s*(?:${USPS_STATES.map(([state]) => state).join('|')})$`, 'i');
+
+/** Whether a label ends as "Kingwood, TX", "Kingwood TX" or "Reston, Virginia" do. */
+function endsInState(name, state) {
+  return /,\s*[A-Z]{2}$/.test(name) || STATE_NAME_END_RE.test(name) || (state !== '' && name.endsWith(` ${state}`));
+}
+
+/** Whether the employer's label leaves out the city of an on-site posting. */
+function lacksCity(name, city, state, workMode) {
+  if (!city || workMode === 'Remote' || /\bremote\b/i.test(name) || endsInState(name, state)) return false;
+  return !words(name).includes(words(city));
+}
+
 /**
  * The `window.pageData` object from a board page, or null when the page
  * carries no such script or its content is not valid JSON.
@@ -215,11 +240,14 @@ export function parsePaylocityBoard(html, companyName) {
     // own board, so neither LocationName nor the structured fields are shown.
     const hidden = row.ShouldDisplayLocation === false;
     const name = hidden ? '' : clean(row.LocationName);
-    const parts = hidden ? [] : name ? [name] : [clean(place.City), clean(place.State)].filter(Boolean);
     const remoteType = String(row.IndeedRemoteType);
     const workMode = row.IsRemote === true && Object.hasOwn(REMOTE_TYPE_LABELS, remoteType)
       ? REMOTE_TYPE_LABELS[remoteType]
       : undefined;
+    const city = clean(place.City);
+    const state = clean(place.State);
+    const parts = [name];
+    if (!hidden && (!name || lacksCity(name, city, state, workMode))) parts.push(city, state);
     if (workMode) parts.push(workMode);
 
     /** @type {{title: string, url: string, company: string, location: string, postedAt?: number}} */
@@ -227,7 +255,7 @@ export function parsePaylocityBoard(html, companyName) {
       title,
       url: `${ORIGIN}/Recruiting/Jobs/Details/${encodedId}`,
       company,
-      location: parts.join(', '),
+      location: parts.filter(Boolean).join(', '),
     };
     const postedAt = toEpochMs(row.PublishedDate);
     if (postedAt !== undefined) job.postedAt = postedAt;
