@@ -1311,6 +1311,21 @@ CAREER_OPS_SCAN_HISTORY=data/scan-history.bridge.tsv \
   node scan.mjs
 ```
 
+To score the lane, queue its pending rows first: `batch-runner.sh` reads only `batch/batch-input.tsv`. `sync-batch-input.mjs` and `reconcile-pipeline.mjs` both read `CAREER_OPS_PIPELINE`, so set it for both commands, or the lane you scored keeps its rows pending:
+
+```bash
+CAREER_OPS_PIPELINE=data/pipeline.bridge.md node sync-batch-input.mjs
+CAREER_OPS_PIPELINE=data/pipeline.bridge.md batch/batch-runner.sh
+```
+
+All lanes share the queue and state files under `batch/`. The batch run also scores rows another lane left pending, and reconciles only this lane's pipeline, so finish and reconcile one lane before you start the next; if one run scored rows from several lanes, run `reconcile-pipeline.mjs` once for each lane's pipeline. A URL already queued or scored in another lane is not queued again, and a run with nothing left to score reconciles only when it merges results an earlier run left. Once that URL is scored, move this lane's row, with the other lane's score and report, by running:
+
+```bash
+CAREER_OPS_PIPELINE=data/pipeline.bridge.md node reconcile-pipeline.mjs
+```
+
+A lane that scores against its own profile needs `CAREER_OPS_PROFILE` set on its `scan.mjs` command and on its `batch-runner.sh` command (the runner does not read `.env`), its own checkout, and its own data root, so another profile's results are not reused for it. Do not point the lanes' checkouts at one folder with `CAREER_OPS_ROOT`, `CAREER_OPS_DATA_DIR`, or a `.career-ops-data` marker: they would share `cv.md`, `modes/_profile.md`, the tracker, and reports. Do not let them inherit one `CAREER_OPS_TRACKER` either: it takes priority over the data root, so the lanes would share that tracker.
+
 Give a lane its own `CAREER_OPS_SCAN_HISTORY`, not just its own pipeline. That file is the dedup source, so lanes sharing it silently suppress each other: a posting surfaced in one lane counts as a duplicate in the other and never appears there, with only the `Duplicates: skipped` counter to show for it.
 
 Defaults are unchanged, so a single-lane setup needs none of this. Note that the remaining outputs (`data/scan-runs.tsv`, `data/portal-health.tsv`, `data/applications.md`) are still shared across lanes, so `stats.mjs` and the other analytics scripts pool lanes together.

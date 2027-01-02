@@ -37,6 +37,7 @@ Process multiple job offers via headless workers. By default (`--mode full`) eac
 | `--parallel N` | `3` for `claude`, `1` otherwise | Number of concurrent headless workers; after a rate limit the rest of the batch runs on 1 |
 | `--dry-run` | off | Preview pending offers without processing |
 | `--retry-failed` | off | Only retry offers marked as `failed` in state, up to `--max-retries`. An offer that has used its tries needs a higher `--max-retries` |
+| `--fail-on-error` | off | Exit 65 when an offer this run processed ends `failed`. Without it, failed offers do not change the exit code |
 | `--resume-paused` | off | Resume offers paused after a session or rate limit |
 | `--start-from N` | `0` | Skip offers with ID below N |
 | `--company A,B` | off | Only process offers whose company matches one of the comma-separated names (case- and punctuation-insensitive substring of the URL or of the company in `notes`, i.e. the part before ` - ` in `Company - Role`); applied before `--limit` |
