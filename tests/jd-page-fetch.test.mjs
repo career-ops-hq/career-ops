@@ -242,6 +242,22 @@ test('jdFromPageHtml reports a posting whose validThrough is past as closed, wit
   assert.equal(out.text, '', 'a closed posting must never hand its text to a scorer');
 });
 
+test('jdFromPageHtml sees a JobPosting under a single-object @graph and reports it closed', () => {
+  const graph = { '@context': 'https://schema.org', '@graph': { '@type': 'JobPosting', title: 'Staff Engineer', description: `<p>${BODY}</p>`, hiringOrganization: { name: 'Acme' }, validThrough: '2026-10-01T00:00:00Z' } };
+  const html = `<html><head><script type="application/ld+json">${JSON.stringify(graph)}</script></head><body></body></html>`;
+  const out = jdFromPageHtml(html, NOW);
+  assert.equal(out?.closed, true, 'the expired posting under an object @graph must be seen by the guards');
+  assert.match(out.evidence, /validThrough 2026-10-01/);
+  assert.equal(out.text, '');
+});
+
+test('a single-object @graph JobPosting whose url names a different job is rejected', () => {
+  const graph = { '@context': 'https://schema.org', '@graph': { '@type': 'JobPosting', title: 'Staff Engineer', description: `<p>${BODY}</p>`, url: 'https://careers.example.com/job/2' } };
+  const html = `<html><head><script type="application/ld+json">${JSON.stringify(graph)}</script></head><body></body></html>`;
+  const { inspectPage } = awaitedModule;
+  assert.equal(inspectPage(html, NOW, 'https://careers.example.com/job/1').found, null, 'the other-job guard must see the object @graph posting too');
+});
+
 test('jdFromPageHtml applies expiry to IRI/CURIE/array JobPosting @type forms too', () => {
   for (const type of ['https://schema.org/JobPosting', 'schema:JobPosting', ['https://schema.org/JobPosting']]) {
     const posting = {
