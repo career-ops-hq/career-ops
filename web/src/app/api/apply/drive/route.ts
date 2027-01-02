@@ -1,9 +1,10 @@
-import { getSession, finalizeDrivenSession, extractCurrent, isApplicationFormFn, handoffSession, fillSession, refusedDestination } from "@/lib/apply/session";
+import { getSession, finalizeDrivenSession, extractCurrent, isApplicationFormFn, handoffSession, fillSession, earlierCvLeft, refusedDestination } from "@/lib/apply/session";
 import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { driveSession } from "@/lib/apply/drive";
 import { watchFrame, type FrameWatch } from "@/lib/apply/drive-action.mjs";
 import { classifyEmpty, verifyFill } from "@/lib/apply/diagnose";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
+import { CV_ROLES_ISSUE } from "@/lib/apply/cv-roles.mjs";
 import { answersForRefreshedFields, fillIssue, handoffDecision } from "@/lib/apply/handoff-gate.mjs";
 import { prepareLabeledAnswers, readApplyProfile } from "@/lib/apply/blank-unknown.mjs";
 import { readbackIssues } from "@/lib/apply/prefilled-banner.mjs";
@@ -113,12 +114,6 @@ export async function POST(req: Request) {
             const blocked = shows() && (await handoffSession(s.id)) === false;
             emit({ t: "done", filled: false, turns: result.turns, reason, gaps: [...before, ...aboutPage(), ...(blocked ? [fillIssue("submit-held")] : [])] });
           };
-          // A page that is still blocked may never answer, so it is not read again. It
-          // is not opened either.
-          if (!result.reached || result.held) {
-            await notFilled(result.reason);
-            return;
-          }
           // Open the window only when required screening answers have values and a claimed
           // résumé file landed, or when the page moved: then the person has to see it.
           const company = typeof body.company === "string" ? body.company : undefined;
@@ -128,11 +123,23 @@ export async function POST(req: Request) {
           // done stream as the other gaps.
           let cvPath: string | null = null;
           let cvResolveError = "";
+          let cvAmbiguous = false;
           try {
-            cvPath = await resolveSessionCv({ company, application, title: s.title });
+            cvPath = await resolveSessionCv({ company, application, title: s.title, onAmbiguous: () => { cvAmbiguous = true; } });
           } catch (error) {
             cvPath = null;
             cvResolveError = error instanceof Error ? error.message.slice(0, 160) : "Could not resolve the résumé.";
+          }
+          // A page that is still blocked may never answer, so it is not read again. It is
+          // not opened either. A fill that has taken the page over reports an earlier CV
+          // itself.
+          if (!result.reached || result.held) {
+            const earlier = cvPath || result.takenOver?.() ? [] : earlierCvLeft(s.id);
+            // Any gap replaces the CV warnings on the page, so the reason for no CV goes
+            // along with it. With none, the page keeps them and says the AI couldn't finish.
+            const why = cvAmbiguous && !result.takenOver?.() && (earlier.length || aboutPage().length) ? [CV_ROLES_ISSUE] : [];
+            await notFilled(result.reason, [...why, ...earlier]);
+            return;
           }
           // Snapshot first: finalizing replaces s.fields.
           const beforeFields = Array.isArray(s.fields) ? s.fields.slice() : [];
@@ -143,7 +150,12 @@ export async function POST(req: Request) {
           }
           if (!fin) {
             const unread = { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." };
-            await notFilled(result.reason, cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }, unread] : [unread]);
+            await notFilled(result.reason, [
+              ...(cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }] : []),
+              ...(cvAmbiguous ? [CV_ROLES_ISSUE] : []),
+              ...(cvPath ? [] : earlierCvLeft(s.id)),
+              unread,
+            ]);
             return;
           }
           // Attaching the CV would end the fill that has the page now.
@@ -155,9 +167,10 @@ export async function POST(req: Request) {
           const refreshed = answersForRefreshedFields(beforeFields, s.fields, safeAnswers);
           const supplied = refreshed.answers;
           // The agent already typed these answers. An empty fill map attaches
-          // the résumé only. `supplied` is what read-back compares.
-          const attached = cvPath
-            ? await fillSession(s.id, {}, s.fields, cvPath, cvUploadName, supplied)
+          // the résumé only, or takes off the one of an earlier try. `supplied` is what
+          // read-back compares.
+          const attached = cvPath || earlierCvLeft(s.id).length
+            ? await fillSession(s.id, {}, s.fields, cvPath ?? undefined, cvUploadName, supplied)
             : { steps: [], movedNow: false, takenOver: result.takenOver, issues: [...await verifyFill(s.frame, s.fields, supplied), ...aboutPage()] };
           const unmetLabels = (attached.issues ?? []).flatMap((issue) =>
             issue.code === "required-empty" && Array.isArray(issue.labels) ? issue.labels : [],
@@ -194,6 +207,8 @@ export async function POST(req: Request) {
             : [];
           const gaps = [
             ...(cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }] : []),
+            ...(cvAmbiguous ? [CV_ROLES_ISSUE] : []),
+            ...(attached.issues ?? []).filter((issue) => issue.code === "cv-removed" || issue.code === "cv-may-remain"),
             ...(Array.isArray(fin.issues) ? fin.issues : []),
             ...decision.gaps,
             ...readback,

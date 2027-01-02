@@ -106,10 +106,16 @@ async function withWorkspace(fn, { html = true, manifest = true, outsideHtml = f
     );
   }
   const prev = process.env.CAREER_OPS_ROOT;
+  const savedCode = process.env.CAREER_OPS_CODE_ROOT;
   process.env.CAREER_OPS_ROOT = root;
+  // test-all.mjs runs this suite from the repo root, where the default is the
+  // folder above the checkout and the manifest path cannot be resolved.
+  process.env.CAREER_OPS_CODE_ROOT = join(WEB_SRC, "..", "..");
   try {
     return await fn(root);
   } finally {
+    if (savedCode === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
+    else process.env.CAREER_OPS_CODE_ROOT = savedCode;
     if (prev === undefined) delete process.env.CAREER_OPS_ROOT;
     else process.env.CAREER_OPS_ROOT = prev;
   }

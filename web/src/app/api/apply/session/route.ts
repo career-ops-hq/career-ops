@@ -1,5 +1,6 @@
 import { openSession } from "@/lib/apply/session";
 import { resolveSessionCv } from "@/lib/apply/cv";
+import { CV_ROLES_ISSUE } from "@/lib/apply/cv-roles.mjs";
 import { cliSubstitutionNotice, resolveCliOrFallback } from "@/lib/clis";
 import { blockedApplyUrlResponse, isUnsafeApplyUrlError, APPLY_URL_BLOCKED_MESSAGE } from "@/lib/apply/url-guard.mjs";
 import { unsupportedInAppAts, unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
@@ -35,7 +36,7 @@ export async function POST(req: Request) {
     const company = typeof body.company === "string" ? body.company : undefined;
     let cvAttached = false;
     try {
-      cvAttached = !!(await resolveSessionCv({ company, application, title: session.title }));
+      cvAttached = !!(await resolveSessionCv({ company, application, title: session.title, onAmbiguous: () => { session.issues.push(CV_ROLES_ISSUE); } }));
     } catch {
       // A PDF index failure must not stop the form from opening.
       cvAttached = false;

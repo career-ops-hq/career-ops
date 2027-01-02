@@ -1,6 +1,7 @@
-import { fillSession, handoffSession, heldFill, getSession, refusedDestination } from "@/lib/apply/session";
+import { fillSession, earlierCvLeft, handoffSession, heldFill, getSession, refusedDestination } from "@/lib/apply/session";
 import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
+import { CV_ROLES_ISSUE } from "@/lib/apply/cv-roles.mjs";
 import { fillIssue, handoffDecision } from "@/lib/apply/handoff-gate.mjs";
 import { prepareFillAnswers, readApplyProfile } from "@/lib/apply/blank-unknown.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
@@ -36,7 +37,8 @@ export async function POST(req: Request) {
   // Resolve the tailored CV server-side (never trust a client path): by the
   // offer's company if known, else best-effort from the form title.
   const session = getSession(sessionId);
-  const cvPath = (await resolveSessionCv({ company, application, title: session?.title })) ?? undefined;
+  let cvAmbiguous = false;
+  const cvPath = (await resolveSessionCv({ company, application, title: session?.title, onAmbiguous: () => { cvAmbiguous = true; } })) ?? undefined;
 
   try {
     const cvUploadName = cvPath ? uploadNameForCv({ application, title: session?.title }) : undefined;
@@ -47,7 +49,10 @@ export async function POST(req: Request) {
       edited,
     });
     const held = await heldFill(sessionId);
-    if (held) return Response.json({ ...held, handedOff: false, cvAttached: !!cvPath });
+    if (held) {
+      const issues = [...held.issues, ...(cvPath ? [] : earlierCvLeft(sessionId)), ...(cvAmbiguous ? [CV_ROLES_ISSUE] : [])];
+      return Response.json({ ...held, issues, handedOff: false, cvAttached: !!cvPath });
+    }
     // A page that moved onto a refused host (Workday, iCIMS, UKG or
     // apply.handoff_hosts) since the session opened is not filled: its window is
     // closed and the answer is the same refusal the session open and the drive
@@ -80,7 +85,7 @@ export async function POST(req: Request) {
       issues: result.issues,
       movedNow: result.movedNow,
     });
-    const issues = [...(result.issues ?? [])];
+    const issues = [...(result.issues ?? []), ...(cvAmbiguous ? [CV_ROLES_ISSUE] : [])];
     for (const gap of decision.gaps) {
       if (!issues.some((issue) => issue.message === gap.message)) issues.push(gap as ApplyIssue);
     }

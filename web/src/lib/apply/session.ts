@@ -1,7 +1,8 @@
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium, type Browser, type BrowserContext, type Page, type Frame, type Response } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Page, type Frame, type Locator, type Response } from "playwright-core";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { extractForm, type ApplyField, type Asked, type ExtractedForm } from "./extract";
 import { restoreAgentTags } from "./agent-interpret";
@@ -185,9 +186,18 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
   }
 }
 
+/** One CV upload: the frame, document and field it went to, and the file that field then
+ *  showed. A form can be on the page twice, in two frames, under the same field ids. A
+ *  frame can also move on to another document, and going back brings the file back.
+ *  `cv` tells one CV from another, whatever name it was sent under. */
+type SentCv = { frame: Frame; doc: number; field: string; file: string; cv: string };
+
+/** The files a file input holds, and the document it is in (when that one was opened). */
+type Held = { doc: number; files: string[] };
+
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; moved?: boolean; handoffHosts?: string[] };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; cvFiles?: SentCv[]; moved?: boolean; handoffHosts?: string[] };
 
 // Which question each field id stands for (askedAs), kept as long as the session:
 // the page may still hold the fields of an earlier read. One list per reader.
@@ -608,8 +618,123 @@ function isResumeField(f: ApplyField): boolean {
   return f.type === "file" && isResumeLabel(f.label);
 }
 
-/** The fields themselves. `mayFill` is asked before each one: false leaves it to the
- *  human. */
+/** The files a file input holds: name, size and time, so a file the user picked
+ *  under the same name still reads as another one. */
+async function filesOn(input: Locator): Promise<Held> {
+  return input.evaluate(
+    (el) => ({ doc: performance.timeOrigin, files: Array.from((el as HTMLInputElement).files ?? [], (file) => `${file.name}|${file.size}|${file.lastModified}`) }),
+    undefined,
+    { timeout: 3000 },
+  );
+}
+
+/** Empty a file input when every file it holds is one of `ours`, and return what
+ *  it held. One step in the page, so a file the user picks meanwhile is never the
+ *  one taken off. */
+async function clearIfOurs(input: Locator, ours: string[]): Promise<Held> {
+  return input.evaluate(
+    (node, known) => {
+      const el = node as HTMLInputElement;
+      const held = Array.from(el.files ?? [], (file) => `${file.name}|${file.size}|${file.lastModified}`);
+      if (held.length && held.every((file) => known.includes(file))) {
+        el.value = "";
+        el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      return { doc: performance.timeOrigin, files: held };
+    },
+    ours,
+    { timeout: 3000 },
+  );
+}
+
+/** Strike off the upload that a field showed, now that it is cleared or replaced.
+ *  `held` is what the field held: that upload, or a file that had taken its place.
+ *  Only this field's own records in this document count. Another field can show the same
+ *  file, as a form that copies one field into the next does, and still hold it. */
+function settleUpload(sent: SentCv[], frame: Frame, field: string, { doc, files }: Held): void {
+  if (!files.length) return;
+  const own = (cv: SentCv) => cv.frame === frame && cv.doc === doc && cv.field === field;
+  const shown = sent.findLastIndex((cv) => own(cv) && files.includes(cv.file));
+  const at = shown >= 0 ? shown : sent.findLastIndex((cv) => own(cv) && !!cv.file);
+  if (at >= 0) sent.splice(at, 1);
+}
+
+/** The warning for a CV of an earlier try that may still be on the form, if there is one. */
+export function earlierCvLeft(id: string): ApplyIssue[] {
+  return SESSIONS.get(id)?.cvFiles?.length
+    ? [{ level: "warn", code: "cv-may-remain", message: "career-ops added a CV to this form on an earlier try and could not confirm that it is gone. Check the résumé field on the real form before you submit." }]
+    : [];
+}
+
+function cvIdentity(cvPath: string): string {
+  try {
+    return createHash("sha256").update(readFileSync(cvPath)).digest("hex");
+  } catch {
+    return cvPath;
+  }
+}
+
+/** Whether a CV other than `cv` is still on the form: in a field of this frame that holds
+ *  it, or in another copy of the form whose frame still shows the page that got it. */
+async function anotherCvLeft(s: Session, frame: Frame, cv: string): Promise<boolean> {
+  for (const sent of s.cvFiles ?? []) {
+    if (sent.cv === cv || sent.frame.isDetached()) continue;
+    if (sent.frame === frame) {
+      const box = frame.locator(`[data-co-field="${cssAttr(sent.field)}"]`);
+      if (!(await box.count().catch(() => 1))) continue;
+      const held = await filesOn(box.first()).catch(() => null);
+      // An upload that was never read back is any file there that is not this CV's.
+      const isThisCv = (file: string) => s.cvFiles?.some((own) => own.cv === cv && own.frame === frame && own.field === sent.field && own.file === file);
+      // A field that cannot be read may still have it.
+      if (!held || held.files.some((file) => (sent.file ? file === sent.file : !isThisCv(file)))) return true;
+      continue;
+    }
+    const doc = await sent.frame.locator(":root").first().evaluate(() => performance.timeOrigin, undefined, { timeout: 3000 }).catch(() => null);
+    // A page that does not answer may still have it, and so may one that never did.
+    if (doc === null ? !sent.frame.isDetached() : !sent.doc || doc === sent.doc) return true;
+  }
+  return false;
+}
+
+/** Take a CV this session attached on an earlier try off the form, for a try
+ *  that attaches none. Otherwise the app says no CV is attached while the form
+ *  still holds one. The file itself is matched, so a file the user chose stays.
+ *  An employer's form can also take the upload and swap the input, or stop
+ *  listing a field, so unless every upload is accounted for in the field it went
+ *  to, the user is told to look. That includes one in another frame, which is not
+ *  touched, and one in a page this frame has left. */
+async function removeEarlierCv(s: Session, frame: Frame, fieldsMeta: ApplyField[], mayFill: () => Promise<boolean>): Promise<ApplyIssue[]> {
+  if (!s.cvFiles?.length) return [];
+  const ours = s.cvFiles.filter((cv) => cv.frame === frame).map((cv) => cv.file);
+  let removed = false;
+  for (const meta of fieldsMeta) {
+    if (!isResumeField(meta)) continue;
+    const input = frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
+    try {
+      if (!(await mayFill())) break;
+      const before = await clearIfOurs(input, ours);
+      if (!before.files.some((file) => ours.includes(file))) {
+        // Empty says nothing. A file here is the user's own, in place of ours.
+        settleUpload(s.cvFiles, frame, meta.id, before);
+      } else if (before.files.every((file) => ours.includes(file)) && !(await filesOn(input)).files.length) {
+        // Clearing takes every file off, so a field with the user's file stays.
+        settleUpload(s.cvFiles, frame, meta.id, before);
+        removed = true;
+      }
+    } catch {
+      /* not read or not cleared: its upload stays on the list */
+    }
+  }
+  // An upload that was never read back ("") is never settled either.
+  if (s.cvFiles.length) return earlierCvLeft(s.id);
+  return removed
+    ? [{ level: "warn", code: "cv-removed", message: "career-ops took off the CV it added to this form on an earlier try. Attach the right one yourself before you submit." }]
+    : [];
+}
+
+/** The fields themselves, and what became of an earlier CV. `mayFill` is asked before
+ *  each one: false leaves it to the human. */
 async function fillFields(
   s: Session,
   frame: Frame,
@@ -618,7 +743,7 @@ async function fillFields(
   mayFill: () => Promise<boolean>,
   cvPath?: string,
   cvUploadName?: string,
-): Promise<FillStep[]> {
+): Promise<{ steps: FillStep[]; cvIssues: ApplyIssue[] }> {
   const byId = new Map(fieldsMeta.map((f) => [f.id, f]));
   const steps: FillStep[] = [];
   const shoot = async () => {
@@ -634,10 +759,12 @@ async function fillFields(
   //    answer). The real <input type=file> was tagged data-co-field at extract
   //    time; setInputFiles works even when the ATS visually hides it behind a
   //    dropzone. Other file fields (cover letter, portfolio) are left to the user.
+  let cvIssues: ApplyIssue[] = [];
   if (cvPath) {
     // The employer sees the uploaded file's name, so send cvUploadName when
     // given; the file on disk keeps its own name (#6399).
     const cvFile = cvUploadFile(cvPath, cvUploadName);
+    const cv = cvIdentity(cvPath);
     for (const meta of fieldsMeta) {
       if (!isResumeField(meta)) continue;
       let ok = false;
@@ -646,11 +773,27 @@ async function fillFields(
         const box = frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`);
         // Nothing on the page is this box any more (restoreTags): nothing to wait for.
         if (await box.count()) {
-          await box.first().setInputFiles(cvFile);
-          ok = true;
-          // The label may now become this name (askedAs).
-          const { asked = [], agentAsked = [] } = SESSIONS.get(s.id) ?? {};
-          for (const q of [...asked, ...agentAsked]) if (q.id === meta.id) q.file = cvUploadName || path.basename(cvPath);
+          const input = box.first();
+          const unread: Held = { doc: 0, files: [] };
+          const replaced = await filesOn(input).catch(() => unread);
+          const failure: unknown = await input.setInputFiles(cvFile).then(() => null, (error: unknown) => error ?? new Error("not attached"));
+          ok = !failure;
+          // "" records an upload the input does not show. A file under another
+          // name is not the one sent here.
+          const sent = typeof cvFile === "string" ? path.basename(cvFile) : cvFile.name;
+          const now = await filesOn(input).catch(() => unread);
+          const onForm = now.files.filter((file) => file.startsWith(`${sent}|`) && (ok || !replaced.files.includes(file)));
+          // A call that failed may have attached the file all the same, and one that
+          // timed out may still do so after this look.
+          const landed = ok || onForm.length > 0;
+          if (landed || now === unread || (failure as Error).name === "TimeoutError") {
+            // The label may now become this name (askedAs).
+            const { asked = [], agentAsked = [] } = SESSIONS.get(s.id) ?? {};
+            for (const q of [...asked, ...agentAsked]) if (q.id === meta.id) q.file = cvUploadName || path.basename(cvPath);
+            const uploads = (s.cvFiles ??= []);
+            if (landed) settleUpload(uploads, frame, meta.id, replaced); // what the field held before is gone
+            for (const file of onForm.length ? onForm : [""]) uploads.push({ frame, doc: now.doc || replaced.doc, field: meta.id, file, cv });
+          }
         }
       } catch {
         // A replaced/missing resume control does not identify another upload.
@@ -660,6 +803,9 @@ async function fillFields(
       }
       steps.push({ fieldId: meta.id, label: `${meta.label || "Resume"} (CV attached)`, ok, thumb: await shoot() });
     }
+    if (await anotherCvLeft(s, frame, cv)) cvIssues = earlierCvLeft(s.id);
+  } else {
+    cvIssues = await removeEarlierCv(s, frame, fieldsMeta, mayFill);
   }
 
   for (const [fid, raw] of Object.entries(answers)) {
@@ -793,7 +939,7 @@ async function fillFields(
     }
     steps.push({ fieldId: fid, label: meta.label, ok, thumb: await shoot() });
   }
-  return steps;
+  return { steps, cvIssues };
 }
 
 /** `takenOver` says whether another fill has started on the page since. */
@@ -827,6 +973,8 @@ export async function fillSession(
 ): Promise<FillResult> {
   const s = SESSIONS.get(id);
   if (!s) throw new Error("apply session not found (it may have expired)");
+  // Said on every way out before the clean-up: the page drops the warning it showed.
+  const aboutEarlierCv = () => (cvPath ? [] : earlierCvLeft(id));
   const aboutMove = () => (s.moved ? [fillIssue("page-moved")] : []);
   // One fill or drive at a time on this page: the first to finish would take the
   // block off under the other.
@@ -836,7 +984,7 @@ export async function fillSession(
   const run = await takeDrive(s.page, frame);
   // The earlier one may have left a page that no longer answers.
   const held = await heldFill(id);
-  if (held) return held;
+  if (held) return { ...held, issues: [...held.issues, ...aboutEarlierCv()] };
   let ready = run.ended;
   const wall: ApplyIssue[] = [];
   try {
@@ -849,7 +997,7 @@ export async function fillSession(
   } finally {
     if (!ready) await endDrive(s.page, run);
   }
-  if (!ready) return { steps: [], navigated: !!s.moved, movedNow: false, issues: [...wall, ...aboutMove()] };
+  if (!ready) return { steps: [], navigated: !!s.moved, movedNow: false, issues: [...wall, ...aboutEarlierCv(), ...aboutMove()] };
   // Belt-and-suspenders: if the page moves on during the fill, something may have
   // been submitted after all. The URL path shows it, or the document, which is a
   // new one even when the form posts back to its own address. We report it so the
@@ -869,13 +1017,14 @@ export async function fillSession(
     return blockable && !run.ended && !watch.replaced && s.frame === frame;
   };
   let steps: FillStep[];
+  let cvIssues: ApplyIssue[];
   let late = 0;
   let readback: ApplyIssue[] = [];
   try {
     try {
-      steps = await fillFields(s, frame, answers, fieldsMeta, mayFill, cvPath, cvUploadName);
+      ({ steps, cvIssues } = await fillFields(s, frame, answers, fieldsMeta, mayFill, cvPath, cvUploadName));
       // The settling time runs from the end of the last field, not from its start.
-      if (steps.length) await mayFill();
+      if (steps.length || cvIssues.length) await mayFill();
     } finally {
       // The human submits from this page next, so the block never outlives the fill,
       // unless the page is still trying to submit.
@@ -897,7 +1046,7 @@ export async function fillSession(
   const movedNow = watch.moved;
   const navigated = (s.moved ||= movedNow);
   // A new document has none of the fields that were filled.
-  const issues: ApplyIssue[] = [...(watch.replaced ? [] : readback), ...aboutMove()];
+  const issues: ApplyIssue[] = [...cvIssues, ...(watch.replaced ? [] : readback), ...aboutMove()];
   // A page that moved could not be blocked because it was on its way out.
   if (!blockable && !movedNow) issues.push(fillIssue("submit-unblockable"));
   // Another fill started, perhaps only while this one read the form back: handing the

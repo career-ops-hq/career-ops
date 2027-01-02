@@ -49,6 +49,7 @@ test("a finished fill is not marked pre-filled unless the server handed the wind
 
 const sessionStub = `
 export function getSession() { return globalThis.__applyFixture.closed ? undefined : globalThis.__applyFixture.session; }
+export function earlierCvLeft() { return globalThis.__applyFixture.earlierCv || []; }
 // A refusal closes the window, as closeSession() does: the session goes first.
 function refusal(hit) {
   if (!hit) return null;
@@ -63,7 +64,7 @@ export async function fillSession(id, answers, fields, cvPath, cvUploadName, rea
   globalThis.__applyFixture.duringFill?.();
   return globalThis.__applyFixture.fillResult;
 }
-export async function heldFill() { return null; }
+export async function heldFill() { return globalThis.__applyFixture.held || null; }
 export async function handoffSession(id) {
   globalThis.__applyFixture.handoffCalls.push(id);
   if (globalThis.__applyFixture.handoffThrow) throw new Error(globalThis.__applyFixture.handoffThrow);
@@ -87,7 +88,8 @@ export async function refusedDestination() {
 export async function restoreTags() {}
 `;
 const cvStub = `
-export async function resolveSessionCv() {
+export async function resolveSessionCv({ onAmbiguous }) {
+  if (globalThis.__applyFixture.ambiguous) onAmbiguous();
   if (globalThis.__applyFixture.cvThrow) throw new Error(globalThis.__applyFixture.cvThrow);
   return globalThis.__applyFixture.cvPath;
 }
@@ -579,6 +581,87 @@ test("drive read-back compares the agent's answers and does not type them again"
   assert.equal(globalThis.__applyFixture.fillCalls, 1);
   assert.deepEqual(globalThis.__applyFixture.fillAnswers, {});
   assert.deepEqual(globalThis.__applyFixture.readbackAnswers, { visa: "No" });
+});
+
+const earlierCv = [{ level: "warn", code: "cv-may-remain", message: "an earlier CV may remain" }];
+
+// Taking a CV off is a change to the form, so it runs as a fill, with the page's
+// own submission blocked, also when there is no CV to attach.
+test("drive has a fill take off the CV of an earlier try, and tells what became of it", async (t) => {
+  for (const code of ["cv-removed", "cv-may-remain"]) {
+    await t.test(code, async () => {
+      resetFixture({ cvPath: null, earlierCv, fillResult: { steps: [], issues: [{ level: "warn", code, message: code }] } });
+      const done = (await postDrive({ answers: [] })).at(-1);
+      assert.equal(done.t, "done");
+      assert.equal(globalThis.__applyFixture.fillCalls, 1);
+      assert.deepEqual(globalThis.__applyFixture.fillAnswers, {});
+      assert.deepEqual(done.gaps.map((gap) => gap.code), [code]);
+    });
+  }
+});
+
+test("drive says that an earlier CV may remain when it cannot read the form back", async () => {
+  resetFixture({ cvPath: null, finalizeResult: null, earlierCv });
+  const done = (await postDrive({ answers: [] })).at(-1);
+  assert.equal(globalThis.__applyFixture.fillCalls, 0);
+  assert.deepEqual(done.gaps.map((gap) => gap.code), ["cv-may-remain", "fill-unverified"]);
+});
+
+test("drive says nothing of an earlier CV when it has one to attach but cannot read the form back", async () => {
+  resetFixture({ cvPath: "/tmp/fixture-cv.pdf", finalizeResult: null, earlierCv });
+  const done = (await postDrive({ answers: [] })).at(-1);
+  assert.deepEqual(done.gaps.map((gap) => gap.code), ["fill-unverified"]);
+});
+
+// The page drops the CV warnings it showed when a new try answers, so a try that
+// stops before the clean-up has to give them itself.
+test("the fill route warns about the CV on a page that an earlier fill left blocked", async () => {
+  const held = { steps: [], issues: [fillIssue("submit-held")] };
+  for (const [over, codes] of [
+    [{ earlierCv }, ["submit-held", "cv-may-remain"]],
+    [{ earlierCv, ambiguous: true }, ["submit-held", "cv-may-remain", "cv-ambiguous"]],
+    [{ ambiguous: true }, ["submit-held", "cv-ambiguous"]],
+    [{ earlierCv, cvPath: "/fixture/cv.pdf" }, ["submit-held"]],
+  ]) {
+    resetFixture({ held, ...over });
+    const body = await postFill({ answers: {}, fields: [] });
+    assert.deepEqual(body.issues.map((issue) => issue.code), codes);
+    assert.equal(body.handedOff, false);
+    assert.equal(globalThis.__applyFixture.fillCalls, 0);
+  }
+});
+
+test("a drive that stopped before the form warns about an earlier CV, unless it has one to attach or lost the page", async () => {
+  const stuck = { reached: false, turns: 1, reason: "stuck", steps: [] };
+  for (const [name, driveResult, cvPath, codes] of [
+    ["stuck", stuck, null, ["cv-may-remain"]],
+    ["still blocked", { ...stuck, held: true }, null, ["cv-may-remain", "submit-held"]],
+    ["stuck, with a CV to attach", stuck, "/fixture/cv.pdf", []],
+    ["another fill has the page", { ...stuck, takenOver: () => true }, null, ["fill-ended"]],
+  ]) {
+    resetFixture({ driveResult, cvPath, earlierCv });
+    const done = (await postDrive({ answers: [] })).at(-1);
+    assert.equal(done.filled, false, name);
+    assert.deepEqual(done.gaps.map((gap) => gap.code), codes, name);
+    assert.equal(globalThis.__applyFixture.fillCalls, 0, name);
+  }
+});
+
+// A gap replaces the CV warnings the page shows, so it brings the reason for no CV
+// along. Without one the page keeps them, next to "couldn't finish".
+test("a drive that stopped before the form says why no CV was chosen, when it reports anything", async () => {
+  const stuck = { reached: false, turns: 1, reason: "stuck", steps: [] };
+  for (const [name, driveResult, over, codes] of [
+    ["an earlier CV is left", stuck, { earlierCv }, ["cv-ambiguous", "cv-may-remain"]],
+    ["still blocked", { ...stuck, held: true }, {}, ["cv-ambiguous", "submit-held"]],
+    ["nothing else to say", stuck, {}, []],
+    ["another fill has the page", { ...stuck, takenOver: () => true }, { earlierCv }, ["fill-ended"]],
+  ]) {
+    resetFixture({ driveResult, cvPath: null, ambiguous: true, ...over });
+    const done = (await postDrive({ answers: [] })).at(-1);
+    assert.equal(done.filled, false, name);
+    assert.deepEqual(done.gaps.map((gap) => gap.code), codes, name);
+  }
 });
 
 test("drive read-back uses the agent's answers when no résumé is attached", async () => {
