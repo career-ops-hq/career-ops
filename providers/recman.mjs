@@ -54,19 +54,21 @@ function text(value) {
  * @returns {{ origin: string, host: string } | null}
  */
 export function resolveOrigin(entry) {
-  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
-  if (!raw) return null;
-  let parsed;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
-    return null;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let parsed;
+    try {
+      parsed = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) continue;
+    const host = parsed.hostname.toLowerCase();
+    const label = host.match(HOST_RE)?.[1];
+    if (!label || VENDOR_LABELS.has(label)) continue;
+    return { origin: `https://${host}`, host };
   }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  const host = parsed.hostname.toLowerCase();
-  const label = host.match(HOST_RE)?.[1];
-  if (!label || VENDOR_LABELS.has(label)) return null;
-  return { origin: `https://${host}`, host };
+  return null;
 }
 
 /** @param {import('./_types.js').PortalEntry} entry */
