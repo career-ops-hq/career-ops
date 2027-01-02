@@ -20,6 +20,7 @@
 
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { fetchJsonWithRetry } from './_http.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const FEED_BASE = 'https://www.getmanfred.com/api/v2/public/offers';
 // The full catalogue in one response runs ~2.3MB and takes 8-9.6s to arrive
@@ -112,6 +113,24 @@ export function parseCompensation(offer) {
 }
 
 /**
+ * The feed's remotePercentage as a finite number, accepting only numbers and
+ * non-blank strings: booleans, arrays and whitespace stay unknown instead of
+ * being coerced, and objects with no primitive conversion cannot throw.
+ * @param {any} offer
+ * @returns {number | undefined}
+ */
+function remotePercentageOf(offer) {
+  const raw = offer?.remotePercentage;
+  const remote =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim() !== ''
+        ? Number(raw)
+        : NaN;
+  return Number.isFinite(remote) ? remote : undefined;
+}
+
+/**
  * Location for an offer.
  *
  * `locations` is a plain string array ("Madrid, Spain") and is empty on 932 of
@@ -133,11 +152,26 @@ export function resolveLocation(offer) {
     : [];
   if (listed.length > 0) return listed.join(', ');
 
-  const remote = Number(offer?.remotePercentage);
-  if (!Number.isFinite(remote)) return '';
+  const remote = remotePercentageOf(offer);
+  if (remote === undefined) return '';
   if (remote >= 100) return 'Remote';
   if (remote > 0) return 'Hybrid';
   return '';
+}
+
+/**
+ * Work model from the feed's remotePercentage: 100 is remote, above 0 hybrid
+ * and 0 on-site (the same split resolveLocation renders). A missing or
+ * non-numeric value stays undefined so the posting remains unknown.
+ * @param {any} offer
+ * @returns {'remote' | 'hybrid' | 'onsite' | undefined}
+ */
+function workplaceFromRemotePercentage(offer) {
+  const remote = remotePercentageOf(offer);
+  if (remote === undefined) return undefined;
+  if (remote >= 100) return 'remote';
+  if (remote > 0) return 'hybrid';
+  return 'onsite';
 }
 
 /**
@@ -160,7 +194,7 @@ export function resolveLocation(offer) {
  *
  * @param {any} offer
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, salary?: {min:number,max:number,currency:string} } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', salary?: {min:number,max:number,currency:string} } | null}
  */
 export function normalizeManfredOffer(offer, fallbackCompany) {
   if (!offer || typeof offer !== 'object') return null;
@@ -183,8 +217,8 @@ export function normalizeManfredOffer(offer, fallbackCompany) {
       ? offer.company.name.trim()
       : fallbackCompany || 'getManfred';
 
-  /** @type {{ title: string, url: string, company: string, location: string, salary?: {min:number,max:number,currency:string} }} */
-  const job = { title, url, company, location: resolveLocation(offer) };
+  /** @type {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', salary?: {min:number,max:number,currency:string} }} */
+  const job = { title, url, company, location: resolveLocation(offer), ...workplaceField(workplaceFromRemotePercentage(offer)) };
   const salary = parseCompensation(offer);
   if (salary) job.salary = salary;
   return job;
