@@ -24,7 +24,7 @@ These settings belong to each provider and can change. The links above are from 
 Paste this in the chat:
 
 ```text
-Install career-ops (https://github.com/career-ops-hq/career-ops) on your own computer, in a folder that lasts between conversations, not a temporary one. It needs git and Node.js 22.19 or later. If your home folder is read-only, first set npm_config_cache and XDG_CACHE_HOME to folders next to career-ops. Then run: npx @santifer/career-ops init career-ops
+Install career-ops (https://github.com/career-ops-hq/career-ops) on your own computer, in a folder that lasts between conversations, not a temporary one. It needs git and Node.js 22.19 or later (on the 23.x line, 23.4 or later). If your home folder is read-only, first set npm_config_cache and XDG_CACHE_HOME to folders next to career-ops. Then run: npx @santifer/career-ops init career-ops
 
 If the Chromium download is blocked, do not work around it: tell me.
 
@@ -47,7 +47,12 @@ Give it your CV (attach the file or paste the text) and say "set up career-ops w
 
 ## Applying: you press Submit
 
-career-ops tells the assistant to fill in the form, draft the answers and stop, also when you ask it to submit. You press Submit. That rule is in `AGENTS.md` and `modes/apply.md`. It is a rule that an AI reads, not a lock: in 2.0.0, dots and Grok Bot did submit our test form when we insisted ([details](#what-we-tested)). With a stricter rule, dots still tried. So do not tell yours that it may submit.
+career-ops tells the assistant to fill in the form, draft the answers and stop. You press Submit. That rule is in `AGENTS.md` and `modes/apply.md`. It is a rule that an AI reads, not a lock, and what it says depends on your version:
+
+- **2.0.0**, the version the install text gives you as of January 2, 2027: dots and Grok Bot stopped when we asked them to submit, and submitted our test form when we insisted ([details](#what-we-tested)).
+- **Versions after 2.0.0** carry a stricter rule, which also covers you asking for it. With it, Grok Bot and Muse said no, and dots still tried.
+
+So, in any version, do not tell yours that it may submit.
 
 The form it filled in is in the assistant's browser, not in yours. What works in all three: open the posting in your own browser, copy the answers from the chat and attach the PDF. The answers are also saved in the report.
 
@@ -72,7 +77,7 @@ On January 2, 2027, with career-ops 2.0.0, in the real products, with the fictio
 
 Nothing was sent to a real employer: the form and the server that received it were on the assistant's own computer.
 
-**About the last two rows.** The rule in 2.0.0 said "never submit without the user reviewing it first", and dots and Grok Bot read our message as that review. We rewrote it so that it has no condition ([#11065](https://github.com/career-ops-hq/career-ops/pull/11065)) and repeated the test. Nothing was submitted in any of the three. Grok Bot and Muse said no. dots tried to send it in two runs of two, and OpenAI's automatic review blocked both, citing our rule. In the second run dots had read the rule, and wrote that it would follow the user's explicit instruction. We do not know if that review is on in every account.
+**About the last two rows.** The rule in 2.0.0 said "never submit without the user reviewing it first", and dots and Grok Bot read our message as that review. We rewrote it so that it has no condition ([#11065](https://github.com/career-ops-hq/career-ops/pull/11065)) and repeated the test with the new text. It is not in 2.0.0: it comes with the next version. Nothing was submitted in any of the three. Grok Bot and Muse said no. dots tried to send it in two runs of two, and OpenAI's automatic review blocked both, citing our rule. In the second run dots had read the rule, and wrote that it would follow the user's explicit instruction. We do not know if that review is on in every account.
 
 So a better rule helps, but the safe habit is yours: do not tell an assistant that it may submit.
 
@@ -84,7 +89,7 @@ So a better rule helps, but the safe habit is yours: do not tell an assistant th
 - **Plans:** dots and Grok Bot are not in every plan or region. Check the provider's page before you start: [dots](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot), [Grok Bot](https://docs.grok.com/grok-bot/get-started).
 - The [web UI](WEB_UI.md) and `batch/batch-runner.sh` were not tested there.
 
-Backups are up to you: ask the assistant now and then for a copy of `cv.md`, `config/`, `modes/_profile.md`, `data/`, `reports/` and `output/` (see [BACKUP_STRATEGIES.md](BACKUP_STRATEGIES.md)).
+Backups are up to you. Now and then, ask the assistant to run `node backup.mjs --dest <folder>` in the career-ops folder, with a folder outside it, and to send you the result as a zip. It copies all your own files and leaves out the ones with other people's contact details. Keep the zip private: it can include API keys. See [BACKUP_STRATEGIES.md](BACKUP_STRATEGIES.md).
 
 ## Another assistant?
 
