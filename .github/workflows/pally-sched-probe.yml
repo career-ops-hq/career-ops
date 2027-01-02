@@ -1,0 +1,38 @@
+name: pally-sched-0800b
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: pally/web-hunt2-02jan0800
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: probe
+        run: |
+          cat > /tmp/probe.mjs <<'PROBE'
+          import fs from 'node:fs';
+          const { NB_MESSAGES } = await import(process.cwd() + '/web/src/lib/i18n/nb.mjs');
+          const ph = (s) => [...String(s).matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort().join(',');
+          const tags = (s) => [...String(s).matchAll(/<\/?[a-zA-Z][\w-]*[^>]*>/g)].map(m => m[0].toLowerCase().replace(/\s+/g, ' ')).sort().join(',');
+          const problems = [];
+          for (const [key, value] of Object.entries(NB_MESSAGES)) {
+            if (typeof value !== 'string') { problems.push('non-string: ' + key); continue; }
+            if (!value.trim()) { problems.push('EMPTY value: ' + key); }
+            const a = ph(key), b = ph(value);
+            if (a !== b) problems.push('PLACEHOLDER key=[' + key + '] value=[' + value + '] keyph=' + a + ' valph=' + b);
+            const ta = tags(key), tb = tags(value);
+            if (ta !== tb) problems.push('TAG key=[' + key + '] value=[' + value + '] keytags=' + ta + ' valtags=' + tb);
+          }
+          console.log('entries', Object.keys(NB_MESSAGES).length);
+          console.log('problems', problems.length);
+          for (const p of problems.slice(0, 300)) console.log(p);
+          PROBE
+          node /tmp/probe.mjs
