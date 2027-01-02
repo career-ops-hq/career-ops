@@ -3,6 +3,7 @@
 /** @typedef {import('./_types.js').Job} Job */
 
 import { employmentTypeField } from './_employment-type.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // Welcome to the Jungle provider — queries WTTJ's public Algolia search index
 // (the same one the welcometothejungle.com jobs UI calls). The Algolia app id
@@ -123,6 +124,8 @@ function officePlace(office) {
  *   - location: city+country of every office, joined with " · ", with "Remote"
  *               appended when the posting allows fulltime remote
  *   - locations: the same places, one entry per distinct place
+ *   - workplaceType: 'remote' when `remote` is 'fulltime', 'hybrid' when
+ *               'partial'; unset for 'no' or a missing value
  *   - postedAt: `published_at_timestamp` (epoch seconds → ms)
  *   - salary:   {min, max, currency} from salary_yearly_minimum/salary_maximum
  *   - employmentType: `contract_type`, normalized (_employment-type.mjs); absent when unknown
@@ -166,6 +169,7 @@ export function normalizeWttjHit(h) {
     location,
     ...(locations.length > 0 ? { locations } : {}),
     ...employmentTypeField(h.contract_type),
+    ...workplaceField(h.remote === 'fulltime' ? 'remote' : h.remote === 'partial' ? 'hybrid' : undefined),
   };
 
   const ts = h.published_at_timestamp;
