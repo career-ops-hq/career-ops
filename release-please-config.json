@@ -6,7 +6,6 @@
     ".": {
       "release-type": "simple",
       "package-name": "career-ops",
-      "release-as": "2.0.0",
       "exclude-paths": ["web"],
       "extra-files": [
         {

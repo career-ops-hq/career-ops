@@ -29,6 +29,7 @@ The review process you'll experience here is documented end-to-end in [Agentic m
 - Fixes a bug listed in Issues
 - Addresses a feature request that was discussed and approved
 - Includes a clear description of what changed and why
+- Has a title that starts with `chore`, `ci`, `docs`, `feat`, `fix`, `i18n`, `perf`, `refactor` or `test`, then a colon and a space: `fix: …`. Add a scope when the change is confined to one area: `fix(scan): …`. Release Please reads the prefix, so keep `feat` for changes a user notices
 - Follows the existing code style and project philosophy (simple, minimal, quality over quantity)
 
 ### Owner-reviewed paths
@@ -41,7 +42,7 @@ The review process you'll experience here is documented end-to-end in [Agentic m
 - Scoring and the data contract: `modes/_shared.md`, `DATA_CONTRACT.md`
 - The self-updater: `update-system.mjs`, `lib/update-manifest.mjs`, `updater-migration-tests.mjs`
 - Plugin governance: `plugins-registry/`, `validate-plugin-registry.mjs`, `plugin-install.mjs`, `plugin-audit.mjs`, `plugins/_engine.mjs`, `plugins/_lock.mjs`, `plugins/_net.mjs`, `plugins/_registry.mjs`, `.github/workflows/`, `.github/scripts/`, `docs/PLUGIN_REVIEW.md`
-- Template governance: `templates-registry/`, `validate-template-registry.mjs`, `lib/templates-registry.mjs`
+- Template governance: `templates-registry/`, `validate-template-registry.mjs`, `lib/templates-registry.mjs`, `validate-template-pack.mjs`, `templates.mjs`, `lib/templates-install.mjs`
 - The employer registry: `employers/`, `seeds/employers-validate.mjs`, `lib/ats-board-url.mjs`
 - The web UI: `web/`
 
@@ -91,15 +92,17 @@ There's a clear path here, written down in one place: [GOVERNANCE.md](GOVERNANCE
 
 ## Adopting an abandoned PR
 
-Life happens: a PR gets a review, the author moves on, and useful work strands at 80% done. We don't let a bot bury it, and we don't let it rot. Instead it goes through a public, predictable ladder:
+Life happens: a PR gets a review, the author moves on, and useful work strands at 80% done. We don't let a bot bury it, and we don't let it rot. Instead you get one clear date:
 
-1. **Two weeks of silence** after a review round, and a maintainer opts the PR into the ladder (`adoption/track`). You get a friendly ping: still yours, no rush.
-2. **Two more weeks**, a second check-in with the plan spelled out: two further weeks of silence and the work opens up for adoption.
-3. **Only then** a maintainer (never a bot) closes the PR with thanks and opens a companion issue labeled **`adoptable`**, pointing at the branch and listing exactly what's left to do.
+1. **Two weeks of silence** after we asked for changes (a month for a draft), and a maintainer posts a single note on the PR with a date: two weeks from that note, or three weeks if you have fewer than three merged PRs here. The PR gets the `adoption/notice` label.
+2. **Any comment or push from you before that date** stops the clock. Nothing else is needed: the label comes off within a day, and the count starts again, from zero, only if the PR goes quiet again.
+3. **Only after the date**, a maintainer (never a bot) looks at your PR on its own and decides whether to close it. A close always comes with thanks, and it is about time, not about the quality of your work. If the work is close to done, they open a companion issue labeled **`adoptable`**, pointing at the branch and listing what's left to do. A closed PR can be reopened: comment on it, or open a new PR from the same branch.
+
+PRs already in the earlier two-step ladder (`adoption/track`, `adoption/pinged`, `adoption/warned`) finish on that ladder. Nothing that waits on us counts as silence: a review we owe, a promise we made in the thread, or CI that is broken for everyone.
 
 **Adopting one** is one of the highest-value first contributions you can make: the diff is mostly done, the review is already written, and the remaining work is scoped. Open a *new* PR that carries the original commits (git preserves the author's credit), or add a `Co-authored-by:` trailer for them. Both of you end up credited: the original author for the work, you for landing it.
 
-**If you're the original author coming back**: the work stays yours to reclaim at any point before someone else finishes it. Just say so on the issue. Any comment or push from you at any ladder step resets the clock completely.
+**If you're the original author coming back**: the work stays yours to reclaim at any point before someone else finishes it. Just say so on the issue. Any comment or push from you at any step stops the clock.
 
 ## Someone else's open PR stays theirs
 
@@ -187,6 +190,19 @@ To propose a source (yours or anyone's): [open a source proposal](https://github
 - Don't commit personal data (cv.md, profile.yml, applications.md, reports/)
 - An English doc change and its mechanical updates to the languages that already have that file go in the same PR, not one PR per language. A new language or market mode stays its own PR, since it usually brings prompts and core changes of its own.
 
+### Hosted model endpoints in the budget guide
+
+`openai-eval.mjs` already works with any OpenAI-compatible endpoint, so an entry in `docs/RUNNING_ON_A_BUDGET.md` is documentation, not a recommendation. Listing is free, every entry has the same format, and position cannot be bought: new entries go at the end of the list, in the order they are merged. Sponsorship is separate and always labeled. It never appears in that guide and never changes an entry.
+
+An entry needs all of these:
+
+1. **Someone answers for it.** The service names the company or person that runs it, and has public terms and a privacy policy. Link both.
+2. **The access is explained.** A public page says where the models come from: its own hardware, a named hosting provider, or the model provider's official API under terms that allow reselling it. Shared or pooled accounts and resold personal subscriptions do not qualify.
+3. **The user knows where the CV goes.** The entry says that the CV and the job description leave the machine, and who receives them.
+4. **No referral links or codes.** If you work for the service, say so in the PR.
+
+Entries already in the guide have 30 days to meet this list. One that does not is removed, with the reason in the PR.
+
 ## What we do NOT accept
 
 - **PRs that read behind a login or solve CAPTCHAs** (LinkedIn and other signed-in platforms). A provider reads what any visitor sees without signing in, so one person can decide whether to apply there (Source Indexing Policy, rule 6).
@@ -234,7 +250,9 @@ section inside `test-all.mjs`. Anything matching `tests/**/*.test.mjs` is
 auto-discovered, so there is nothing to register and no section number to pick.
 A new file also collides with nobody: several contributors adding sections to
 `test-all.mjs` at the same time all edit its final lines, and each merge forces
-a rebase on the rest.
+a rebase on the rest. A bug class that already has a contract suite is the
+exception: add a row to that suite's table instead. "Adding a test" in
+[`tests/README.md`](tests/README.md#adding-a-test) lists them.
 
 **Adding a scanner provider?** See
 [`providers/ADDING_A_PROVIDER.md`](providers/ADDING_A_PROVIDER.md) — the full
@@ -269,6 +287,63 @@ cv-visual Docker image, where a missing tool fails the run instead of skipping
 it.
 `tests/required-tools-declared.test.mjs` fails a suite that launches Chromium
 without declaring it.
+
+### Optional pre-commit hook
+
+`npm run hooks:install` points this clone's `core.hooksPath` at `.githooks/`.
+If `core.hooksPath` already names another directory, the install stops rather
+than switch those hooks off; `npm run hooks:install -- --force` replaces it and
+prints the command that restores the old value. An install that fails leaves
+the clone's `core.hooksPath` as it was. After a successful install, every
+`git commit` runs a few checks that take about two seconds in total:
+
+| Check | What fails it |
+|---|---|
+| `paths` | A staged user-layer file (the list `no-user-data.yml` blocks), a CV or resume at the repo root, or a `.env` file |
+| `secrets` | A common credential format (GitHub, AWS, Anthropic, OpenAI, OpenRouter, Google, Slack, Stripe or npm token, or a private key) on an added line |
+| `whitespace` | `git diff --cached --check`, skipping Markdown, where two trailing spaces are a line break |
+| `gofmt` | An unformatted staged `dashboard/*.go` file. Skipped when `gofmt` is not on `PATH` |
+| `coverage` | `validate-system-paths-coverage.mjs` |
+| `lint` | `npm run lint`, when a `.mjs` file is staged. The hook names the failing files; run `npm run lint` for the errors. It reads the working tree, so an unstaged fix can hide a syntax error in the staged copy |
+
+If `node` is not on `PATH`, the hook prints a warning and lets the commit
+through with no checks run. A Git GUI can have a different `PATH` from your
+shell.
+
+The hook is opt-in, and `npm install` never enables it. CI runs `lint`,
+`coverage`, `gofmt` (through the dashboard's Go tests) and the user-layer part
+of `paths` (`no-user-data.yml`, which includes a root `.env`) on every PR. CI
+does not scan for secrets, whitespace errors, a root-level CV, or an
+environment file under any other name (`.env.local`, `config/.env`). Only the
+hook catches those, so a commit made with `--no-verify` reaches the PR
+unchecked for them.
+`CAREER_OPS_HOOK_SKIP=lint,coverage
+git commit …` skips the named checks for one commit, and `git commit
+--no-verify` skips all of them. For a test that has to hold a fake key, end the
+line with `pragma: allowlist secret`.
+
+To turn the hook off again, run `git config --unset core.hooksPath`. If the
+hook still runs, `git config --show-scope --get core.hooksPath` shows where
+the setting comes from. For `global`, either unset it there with
+`git config --global --unset core.hooksPath`, or keep it and switch it off in
+this clone with `git config core.hooksPath /dev/null`, which points git at a
+directory with no hooks in it. `git config --unset core.hooksPath` undoes that
+override. For `worktree`, run `git config --worktree --unset core.hooksPath`
+in that worktree, then check again: the clone's own value, if any, applies next.
+
+### Recommended git settings
+
+None of these is required. Each one saves time on a repository that merges
+as often as this one:
+
+```bash
+git config rerere.enabled true          # replay a conflict resolution you already made
+git config merge.conflictStyle zdiff3   # show the common ancestor in conflict markers (git 2.35+)
+git config fetch.prune true             # drop remote branches deleted upstream
+git config core.longpaths true          # Windows only: allow paths over 260 characters
+```
+
+Add `--global` to apply a setting to every repository on your machine.
 
 ### Checking translated mode structure
 

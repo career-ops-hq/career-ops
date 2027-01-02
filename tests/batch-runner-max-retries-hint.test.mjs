@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ROOT, getBash, rmSync } from './helpers.mjs';
+import { ROOT, getBash, rmSync, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 // An offer that has used its tries was skipped with "use --retry-failed to
@@ -16,19 +16,21 @@ function fixture(root) {
   mkdirSync(batch);
   mkdirSync(bin);
   copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+  installHeadlessLaunch(root);
   writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
   // The prefetch makes no request: its address check, lib/egress-pin.mjs, is not
   // in this root, and the runner skips the prefetch when that check fails.
   writeFileSync(join(batch, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/jobs/1\ttest\tfirst\n');
   writeFileSync(join(batch, 'batch-state.tsv'),
     'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
-    + '1\thttp://localhost/jobs/1\tfailed\t-\t-\t-\t-\tAPI Error: 529 overloaded_error\t2\n');
+    + '1\thttp://localhost/jobs/1\tfailed\t-\t-\t-\t-\tLogin expired · Run /login to sign in again\t2\n');
   writeFileSync(join(root, 'reserve-report-num.mjs'), "if (!process.argv.includes('--release')) console.log('001');\n");
   for (const name of ['merge-tracker.mjs', 'reconcile-pipeline.mjs', 'verify-pipeline.mjs']) {
     writeFileSync(join(root, name), '// stub: the merge steps are not under test\n');
   }
   const calls = join(root, 'calls.log');
-  writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\necho call >> "$CALLS"\necho "API Error: 529 overloaded_error"\nexit 1\n', { mode: 0o755 });
+  // A failure the runner neither retries nor pauses on (an overloaded API would be).
+  writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\necho call >> "$CALLS"\necho "Login expired · Run /login to sign in again"\nexit 1\n', { mode: 0o755 });
   return {
     calls: () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').length : 0),
     run: (...args) => {

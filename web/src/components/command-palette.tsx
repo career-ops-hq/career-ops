@@ -72,6 +72,21 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
     router.push(href);
   }
 
+  // The browser closes this native dialog on Escape by itself, and the same
+  // keydown then goes on to document, where an open Modal listens for Escape
+  // and closes too: one Escape closed both surfaces (#9775). Stopping the event
+  // at the dialog keeps the close to the palette. It depends on canPortal
+  // because the dialog is only in the DOM once the portal is mounted.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") event.stopPropagation();
+    };
+    dialog.addEventListener("keydown", onEscape);
+    return () => dialog.removeEventListener("keydown", onEscape);
+  }, [canPortal]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
@@ -168,7 +183,7 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
           ))}
         </ul>
         {results.length === 0 && (
-          <p className="px-4 pb-4 pt-1 text-sm text-muted">{t("No page or application matches \"{query}\"", { query: query.trim() })}</p>
+          <p className="break-words px-4 pb-4 pt-1 text-sm text-muted">{t("No page or application matches \"{query}\"", { query: query.trim() })}</p>
         )}
         {loading && applications.length === 0 && <p className="px-4 pb-3 text-xs text-faint">{t("Loading applications")}</p>}
       </dialog>,

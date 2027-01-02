@@ -193,6 +193,12 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
   }
 }
 
+let httpReplies = 0;
+/** Responses received so far in this process, whatever their status or body; a refused redirect is one. */
+export function httpReplyCount() {
+  return httpReplies;
+}
+
 // redirect defaults to 'error': a provider fetch must never follow a 3xx, or a
 // server-side redirect could point the request at a private address after the
 // ip guard already passed the original host (#4079). Callers that really need
@@ -262,12 +268,14 @@ async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process
         dispatcher: requestDispatcher,
       });
     } catch (err) {
+      if (isRefusedRedirectError(err)) httpReplies++;
       if (!dispatcher && ['ENOTFOUND', 'EAI_AGAIN'].includes(err?.cause?.code)
         && (process.env.https_proxy || process.env.HTTPS_PROXY || process.env.http_proxy || process.env.HTTP_PROXY)) {
         err.message += ' (proxy variables are set but provider requests use direct fetch; set CAREER_OPS_TRUST_PROXY_EGRESS=1 only if your proxy blocks private destination addresses)';
       }
       throw err;
     }
+    httpReplies++;
     // 304 is the answer to If-None-Match, not a failed board. Count it as a
     // success and let the caller reuse the body it saved.
     if (acceptNotModified && res.status === 304) {
@@ -857,6 +865,65 @@ export function isRefusedRedirectError(err) {
   return err?.status === undefined
     && err instanceof TypeError
     && err?.cause?.message === REDIRECT_REFUSAL_CAUSE_MESSAGE;
+}
+
+// Error codes, anywhere on the cause chain, and the label failureCause()
+// gives them. undici reports every transport failure as `TypeError: fetch
+// failed` and hangs the reason off `.cause` (sometimes two levels down), so the
+// message alone says nothing about why a board failed.
+const CAUSE_CODES = [
+  [/^(ENOTFOUND|EAI_AGAIN|EAI_NODATA|EAI_NONAME|ENOTIMP|EREFUSED|ESERVFAIL)$/, 'dns'],
+  [/^(ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT)$/, 'timeout'],
+  [/^(ECONNRESET|ECONNREFUSED|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_SOCKET|UND_ERR_CLOSED)$/, 'connection'],
+  [/^(CERT_|ERR_TLS_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|ERR_SSL_)/, 'tls'],
+  [/^ECAREEROPS_BLOCKED_ADDRESS$/, 'blocked-address'],
+  [/^response_too_large$/, 'too-large'],
+];
+
+/**
+ * A short, stable label for why a board fetch failed, the same for every
+ * provider, so a sweep can count failures by cause and a person can see at a
+ * glance what to fix. Labels: `rate-limited`, `http-404`, `http-403`,
+ * `http-4xx`, `http-5xx`, `redirect` (a 3xx, refused or surfaced), `timeout`,
+ * `aborted`, `dns`, `connection`, `tls`, `blocked-address`, `too-large`,
+ * `parse` (the body was not what the provider expected), `truncated` (the
+ * board answered, but not all of it could be read), `other`.
+ *
+ * @param {any} err
+ * @returns {string}
+ */
+// "lever: unexpected response for acme — expected an array", "epam: unexpected
+// search response", "homerun: malformed feed": the provider read the body and
+// it was not what the API returns. Not "unexpected port", which is a URL check.
+const SHAPE_ERROR_RE = /^[\w.-]+: (?:unexpected (?:[\w-]+ )?(?:response|payload|page)\b|malformed (?:feed|response|payload)\b)/i;
+
+export function failureCause(err) {
+  const status = err?.status;
+  if (status === 429 || err?.rateLimited === true) return 'rate-limited';
+  if (typeof status === 'number') {
+    if (status === 404 || status === 403) return `http-${status}`;
+    if (status >= 300 && status < 400) return 'redirect';
+    if (status >= 500) return 'http-5xx';
+    if (status >= 400) return 'http-4xx';
+  }
+  if (isRefusedRedirectError(err)) return 'redirect';
+  if (err?.truncated === true) return 'truncated';
+  for (let e = err, depth = 0; e && typeof e === 'object' && depth < 5; e = e.cause, depth++) {
+    const code = typeof e.code === 'string' ? e.code : '';
+    for (const [re, label] of CAUSE_CODES) if (code && re.test(code)) return label;
+    // fetchInContext tags its own timer's abort, which arrives as an AbortError.
+    if (e.timedOut === true || e.name === 'TimeoutError') return 'timeout';
+    if (e.name === 'AbortError') return 'aborted';
+    if (e.name === 'SyntaxError') return 'parse';
+  }
+  // Providers report a body of the wrong shape with a plain Error worded
+  // "unexpected … response" or "malformed feed" (ADDING_A_PROVIDER.md,
+  // "Defensive parsing"). Checked before the abort/timeout wording below, so a
+  // board name inside the message cannot change the label.
+  if (SHAPE_ERROR_RE.test(String(err?.message || ''))) return 'parse';
+  if (/\babort/i.test(String(err?.message || ''))) return 'aborted';
+  if (/\btimed? ?out\b/i.test(String(err?.message || ''))) return 'timeout';
+  return 'other';
 }
 
 /**

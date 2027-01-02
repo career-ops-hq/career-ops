@@ -69,7 +69,7 @@ import { fetchJsonWithRetry, makeHttpCtx } from './providers/_http.mjs';
  * @property {'overall'|'skill'|'degree-substitute'|'sub'} scope
  * @property {boolean} degreeAlt  One of several degree-conditional bars
  * @property {boolean} [alternative] The JD offers another way to meet it
- *   ("or an equivalent combination of education and experience")
+ *   ("or an equivalent combination of education and experience", "or equivalent")
  * @property {string} quote       The sentence it came from (trimmed)
  */
 
@@ -80,7 +80,7 @@ import { fetchJsonWithRetry, makeHttpCtx } from './providers/_http.mjs';
  * @property {number|null} min      Gating floor (lowest required overall floor)
  * @property {number|null} max      Upper bound when that bar is a range
  * @property {boolean} confident    The lowest bar found is a hard bar: the text was the whole
- *   JD and offers no "equivalent combination" route around it
+ *   JD and offers no "or equivalent" route around it
  * @property {string} display       Compact form for the pipeline row
  * @property {YearsMention[]} mentions
  */
@@ -133,12 +133,12 @@ const decadeCount = (token) => {
 // A tens word right before a single-year match: the "one" is the tail of a
 // compound dropped by the 20-year cutoff ("twenty-one year"), not a bar.
 const TENS_BEFORE_YEAR_RE = new RegExp(`(?:${TENS_WORDS.join('|')})[\\s\\u2013\\u2014-]+$`, 'i');
-const SINGLE_YEAR_TRAIL = /^(?:'s|')?(?:\s+(?:of\s+)?(?:[\w/&-]+\s+){0,3}?(?:experience|exp)\b|\s+(?:in|as|working|managing|leading)\b)/i;
+const SINGLE_YEAR_TRAIL = /^(?:'s|')?(?:\s+(?:of\s+)?(?:\.?[/&#+-]*\w[\w/&#+-]*(?:\.[\w/&#+-]+)*\s+){0,3}?(?:experience|exp)\b|\s+(?:in|as|working|managing|leading)\b)/i;
 
 // What may follow "years" for the mention to be about experience.
 // A dash counts only when spaced ("5+ years - required"): "a year-long
 // program" and "3-year plan" are not about the candidate.
-const EXPERIENCE_TRAIL = /^(?:\s+[-—–]|(?:'s|')?\s*(?:\+\s*)?(?:of\b|in\b|as\b|at\b|on\b|within\b|across\b|working|leading|managing|building|doing|designing|developing|running|owning|delivering|supporting|selling|practicing|practising|teaching|serving|consulting|operating|(?:[\w/&-]+\s+){1,3}(?:experience|exp)\b|experience|exp\b|professional|relevant|related|direct|hands|industry|work\b|progressive|combined|total|post|full[- ]time|practical|prior|previous|demonstrated|proven|minimum|min\b|or more|or greater|or longer|plus\b|\(|\)|,|;|:|\.|$|and\b|with\b|using\b|required|preferred))/i;
+const EXPERIENCE_TRAIL = /^(?:\s+[-—–]|(?:'s|')?\s*(?:\+\s*)?(?:of\b|in\b|as\b|at\b|on\b|within\b|across\b|working|leading|managing|building|doing|designing|developing|running|owning|delivering|supporting|selling|practicing|practising|teaching|serving|consulting|operating|(?:\.?[/&#+-]*\w[\w/&#+-]*(?:\.[\w/&#+-]+)*\s+){1,3}(?:experience|exp)\b|experience|exp\b|professional|relevant|related|direct|hands|industry|work\b|progressive|combined|total|post|full[- ]time|practical|prior|previous|demonstrated|proven|minimum|min\b|or more|or greater|or longer|plus\b|\(|\)|,|;|:|\.|$|and\b|with\b|using\b|required|preferred))/i;
 // "years of X" where X makes it not about work experience.
 const NON_EXPERIENCE_OF = /^(?:'s|')?\s*of\s+(?:age|college|university|school|schooling|education|study|studies|service|history|data|operations?|growth|existence|tenure|employment with us)\b/i;
 // Words right before the number that make it a time window, not a requirement.
@@ -146,7 +146,7 @@ const WINDOW_LEAD = /\b(?:within|after|every|per|ago|the (?:first|next|last|past
 // A ceiling, not a floor: "up to 10 years", "less than 8 years", "6 years
 // or less", "5 years maximum". Never a minimum, so never a bar.
 const CEILING_LEAD = /\b(?:up to|(?<!\b(?:no|not)\s+)(?:less|fewer) than|no more than|not more than|under|at most|maximum of|max(?:imum)?\.?)\s*$/i;
-const CEILING_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:[\w/&-]+\s+){0,4}?(?:experience\s+)?(?:or (?:less|fewer|under)|maximum|max\b|at most|at the most)/i;
+const CEILING_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:\.?[/&#+-]*\w[\w/&#+-]*(?:\.[\w/&#+-]+)*\s+){0,4}?(?:experience\s+)?(?:or (?:less|fewer|under)|maximum|max\b|at most|at the most)/i;
 // Sentences about something other than the candidate's experience.
 const NOT_A_REQUIREMENT = /\b(?:year[- ]over[- ]year|years? old|years? of age|ago\b|founded|anniversary|in business|vest(?:s|ed|ing)?\b|contract (?:term|length|duration)|fixed[- ]term|warranty|retention bonus|sabbatical|parental leave|commitment of|\d+[- ]year (?:degree|program|programme|course|plan|contract|term|appointment)|(?:four|two|three)[- ]year (?:degree|college|university|program))/i;
 // Company voice ("our team has 50 years of combined experience") with no
@@ -175,7 +175,7 @@ const TRAILING_FIGURE = /\b\d+(?:\.\d+)?\s*(?:\+|years?\b|yrs?\b)/i;
 const REQUIRED_CUE = /\b(?:require[ds]?|requirements?|minimum|must|at least|basic qualifications?|mandatory|essential|need(?:ed|s)?)\b/gi;
 
 const DEGREE_WORD = /\b(?:degree|bachelor'?s?|master'?s?|mba|ph\.?\s?d|doctorate|b\.?s\.?|b\.?a\.?|m\.?s\.?|m\.?a\.?|bsc|msc|undergraduate|graduate|advanced degree|diploma)\b/i;
-const DEGREE_SUBSTITUTE_AFTER = /^[^.;]{0,50}\b(?:in lieu of|instead of|in place of|as a substitute|equivalent to a degree|without a degree)/i;
+const DEGREE_SUBSTITUTE_AFTER = /^(?:[^.;]|\.(?=\w)){0,50}\b(?:in lieu of|instead of|in place of|as a substitute|equivalent to a degree|without a degree)/i;
 // "or" stays out of the free words: "5 years of experience or equivalent" is a
 // bar with an equivalent tail, not a substitute (#9784).
 const DEGREE_SUBSTITUTE_OWN = /^(?:'s|')?\s*(?:of\s+)?(?:(?!or\b)\w+\s+){0,2}?equivalent\b/i;
@@ -188,6 +188,23 @@ const SKILL_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:(?:hands[- ]on|direct|p
 // "or an equivalent combination of education and experience": the bar can
 // be met another way, so it is shown but never drops on its own.
 const EQUIVALENT_COMBINATION = /\bequivalent combination\b|\bor (?:an? )?equivalent (?:amount|level|mix) of\b|\bcombination of (?:education|training) and (?:work )?experience\b/i;
+
+// "5+ years of experience or equivalent": the tail offers another way to meet
+// that bar. It is read from the text after the figure up to the next stop, so
+// "Bachelor's degree or equivalent, 5+ years" stays a hard bar. Postings rarely
+// stop at the phrase itself: "... work experience in a related field", "...
+// experience required".
+const EQUIVALENT_TAIL = /^((?:(?:[^.;:()]|\.(?=\w)){0,60}?\bexp(?:erience)?\b)?(?:[^,.;:()]|\.(?=\w)){0,60}?)[,(]?\s*\bor\s+(?:an?\s+|the\s+)?equivalent(?:\s+(?:(?:work|professional|practical|industry|relevant|related)\s+){0,2}(?:experience|education|training|qualifications?))?(?:\s+(?:is\s+)?(?:required|needed))?(?:\s+(?:in|within|at|for|from|as)\b[^.;:()]{0,60}?)?\s*(?:[.,;:)]|$)/i;
+// Something else named in between owns the tail: a second requirement ("5+ years
+// of experience and fluent English or equivalent", "... in finance and a CPA or
+// equivalent") or another figure's years or months ("including 6 months of ...").
+const TAIL_OF_ANOTHER = /(?:^|\bexp(?:erience)?\b)\s*(?:and|plus|with|[&+])\s|\s(?:and|plus|with|[&+])\s+an?\s|\b(?:years?|yrs?|months?|mos?)\b/i;
+
+/** @param {string} trail The sentence after the figure and its unit. */
+function offersEquivalent(trail) {
+  const between = EQUIVALENT_TAIL.exec(trail)?.[1];
+  return between !== undefined && !DEGREE_WORD.test(between) && !TAIL_OF_ANOTHER.test(between);
+}
 
 const NO_EXPERIENCE_RE = /\bno (?:prior |previous )?(?:work |professional |industry )?experience (?:is )?(?:required|necessary|needed)\b/i;
 
@@ -516,7 +533,7 @@ function mentionsIn(sentence, sectionKind) {
     if (CEILING_LEAD.test(lead) || CEILING_TRAIL.test(trail)) return;
     if (NON_EXPERIENCE_OF.test(trail)) return;
     const months = /^mo/i.test(unit);
-    if (months && !/^(?:'s|')?\s*(?:of\s+)?(?:\w+\s+){0,3}?experience\b/i.test(trail)) return;
+    if (months && !/^(?:'s|')?\s*(?:of\s+)?(?:\.?[/&#+-]*\w[\w/&#+-]*(?:\.[\w/&#+-]+)*\s+){0,3}?experience\b/i.test(trail)) return;
     if (!EXPERIENCE_TRAIL.test(trail)) return;
     // Bare "N years." needs experience named nearby ("Experience: 5+ years").
     // A line that says only "a year" states a bar; anything else needs the
@@ -546,6 +563,7 @@ function mentionsIn(sentence, sectionKind) {
       kind: mentionKind(sentence, at, sectionKind),
       scope,
       degreeAlt: false,
+      ...(offersEquivalent(trail) ? { alternative: true } : {}),
       quote: quoted.length > 220 ? `${quoted.slice(0, 217)}...` : quoted,
       at,
       end,
@@ -557,6 +575,7 @@ function mentionsIn(sentence, sectionKind) {
     const at = m.index ?? 0;
     // "and" joins a range only after "between"; otherwise "3 and 5 years" is two bars.
     if (b && joiner?.toLowerCase() === 'and' && !between) {
+      pending.push({ at, end: at + whole.length, floor: toNumber(a), ceiling: null, unit, order: 0 });
       pending.push({ at: at + whole.length - (unit.length), end: at + whole.length, floor: toNumber(b), ceiling: null, unit, order: 0 });
       continue;
     }
@@ -828,6 +847,7 @@ export function resolveExperienceFilter(block, profileYears) {
   if (cfg.enabled !== undefined && cfg.enabled !== true) return { enabled: false, reason: 'experience_filter.enabled must be true or false' };
   const years = cfg.years ?? profileYears;
   if (typeof years !== 'number' || !Number.isFinite(years) || years < 0 || years > 60) {
+    if (cfg.years != null) return { enabled: false, reason: 'experience_filter.years must be a number from 0 to 60, without a unit or quotes. As written the filter is off.' };
     return { enabled: false, reason: 'experience_filter is on but no years are set: add candidate.years_of_experience to config/profile.yml (or experience_filter.years)' };
   }
   const stretch = cfg.stretch_years ?? 1;

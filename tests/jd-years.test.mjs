@@ -19,7 +19,7 @@ import {
   fetchJdText,
 } from '../jd-years.mjs';
 import { formatPipelineOffer, loadCandidateYears } from '../scan.mjs';
-import { extractLabels } from '../sync-batch-input.mjs';
+import { entryLabels, parsePipelineEntry } from '../lib/pipeline-md.mjs';
 
 const ok = async (name, fn) => {
   try { await fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); }
@@ -76,6 +76,17 @@ const PARSE_CASES = [
   ['At least 1 year of experience in a fast-paced environment', 'stated', 1, true, '1+'],
   ['18 months of experience in a customer-facing role', 'stated', 1.5, true, '1.5+'],
   ['5+ years of Python experience', 'stated', 5, true, '5+'],
+  // Skill names containing #, + or . between "years" and "experience" (#10486)
+  ['- 6+ years C# experience, including .Net Core', 'stated', 6, true, '6+'],
+  ['- 6+ years C++ experience', 'stated', 6, true, '6+'],
+  ['- 6+ years Node.js experience', 'stated', 6, true, '6+'],
+  ['1 year C# experience', 'stated', 1, true, '1+'],
+  ['6+ years Node.js experience or equivalent', 'stated', 6, false, '6+ or equivalent'],
+  ['6+ years Node.js experience in lieu of a degree', 'none', null, false, 'none stated'],
+  ['6 years of experience. maximum salary $100k', 'stated', 6, true, '6+'],
+  ['This position lasts 36 months. experience with Python is required', 'none', null, false, 'none stated'],
+  ['The contract lasts 36 months - experience with Python is a plus.', 'none', null, false, 'none stated'],
+  ['The position lasts a year + experience is required', 'none', null, false, 'none stated'],
   // Ranges count by their floor
   ['3-5 years experience in finance', 'stated', 3, true, '3-5'],
   ['Typically requires 2–4 years of related experience', 'stated', 2, true, '2-4'],
@@ -92,7 +103,7 @@ const PARSE_CASES = [
   ['BS in Computer Science + 7 years of experience / MS + 5 years', 'stated', 5, true, '5/7+ by degree'],
   // Years instead of a degree bind only candidates without it
   ['Bachelor’s degree or 4 years of equivalent experience.', 'none', null, false, 'none stated'],
-  ['Bachelor\'s degree and 5+ years of experience, or equivalent', 'stated', 5, true, '5+'],
+  ['Bachelor\'s degree and 5+ years of experience, or equivalent', 'stated', 5, false, '5+ or equivalent'],
   // Required vs preferred
   // One sentence that states both: each figure takes the cue of its own clause
   ['2 years of experience required, 5 years preferred', 'stated', 2, true, '2+'],
@@ -216,6 +227,7 @@ const NEVER_OUT = [
   'No more than 6 years of experience',
   '5 years of experience maximum.',
   'Requirements:\n- 6 years of experience or less',
+  '6 years C# experience or less',
   // Someone else's experience.
   "You'll join a team that averages 12 years of industry experience.",
   'Manage a team of analysts with 5-8 years of experience.',
@@ -548,7 +560,7 @@ await ok('a hostile label cannot add a column or a checkbox', () => {
 
 await ok('pipeline readers treat `yrs:` as a label, not a location', async () => {
   const line = '- [ ] https://x/3 | Acme | Analyst | yrs: 3-5 | note: keep';
-  assert.deepStrictEqual(extractLabels(line.slice(6)), { yrs: '3-5', note: 'keep' });
+  assert.deepStrictEqual(entryLabels(parsePipelineEntry(line)), { yrs: '3-5', note: 'keep' });
   // web/ is optional in a checkout (#3269), so its reader is loaded only when present.
   const webReader = join(ROOT, 'web', 'src', 'lib', 'pipeline-table.mjs');
   if (!existsSync(join(ROOT, 'web', 'src'))) {

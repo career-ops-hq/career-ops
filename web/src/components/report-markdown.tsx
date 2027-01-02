@@ -13,6 +13,8 @@ import {
   splitPipeTables,
 } from "@/lib/report-tables.mjs";
 import { getT } from "@/lib/i18n/server";
+import { requirementAtLine } from "@/lib/match-notes.mjs";
+import { MatchNoteRow } from "@/components/match-note";
 import type { T } from "@/lib/i18n";
 
 function nodeText(node: ReactNode): string {
@@ -25,12 +27,31 @@ function nodeText(node: ReactNode): string {
   return "";
 }
 
-function markdownComponents(fitCol: number) {
+/** The saved "What I did" notes of one report, by requirement. */
+export type MatchNotes = { id: string; revision: string; texts: Record<string, string>; unreadable: string[] };
+
+type TableNode = { position?: { start: { line: number } }; children?: unknown[] };
+
+function markdownComponents(fitCol: number, table = "", notes?: MatchNotes) {
   let tdIndex = 0;
   return {
-    tr: ({ children, ...props }: React.HTMLAttributes<HTMLTableRowElement>) => {
+    tr: ({ children, node, ...props }: React.HTMLAttributes<HTMLTableRowElement> & { node?: unknown }) => {
       tdIndex = 0;
-      return <tr {...props}>{children}</tr>;
+      const { position, children: cells = [] } = (node ?? {}) as TableNode;
+      const requirement = notes && position ? requirementAtLine(table, position.start.line) : "";
+      if (!notes || !requirement) return <tr {...props}>{children}</tr>;
+      return (
+        <MatchNoteRow
+          id={notes.id}
+          requirement={requirement}
+          revision={notes.revision}
+          saved={notes.texts[requirement] ?? ""}
+          unreadable={notes.unreadable.includes(requirement)}
+          columns={cells.length}
+        >
+          {children}
+        </MatchNoteRow>
+      );
     },
     td: ({ children, ...props }: React.TdHTMLAttributes<HTMLTableCellElement>) => {
       const i = tdIndex++;
@@ -105,11 +126,13 @@ function NewTabLink({ node: _node, ...props }: React.AnchorHTMLAttributes<HTMLAn
   return <a {...props} target="_blank" rel="noopener noreferrer" />;
 }
 
-/** GFM report body: STAR+R grids become cards; Fit cells become tone badges. */
-export async function ReportMarkdown({ children, linksInNewTab = false }: { children: string; linksInNewTab?: boolean }) {
+/** GFM report body: STAR+R grids become cards; Fit cells become tone badges.
+ *  With `notes`, each row of the first table gets a "What I did" note. */
+export async function ReportMarkdown({ children, linksInNewTab = false, notes }: { children: string; linksInNewTab?: boolean; notes?: MatchNotes }) {
   const t = await getT();
   const links = linksInNewTab ? { a: NewTabLink } : {};
   const chunks = splitPipeTables(children);
+  const firstTable = chunks.findIndex((c) => c.type === "table");
   return (
     <>
       {chunks.map((c, i) => {
@@ -120,7 +143,7 @@ export async function ReportMarkdown({ children, linksInNewTab = false }: { chil
           }
           const fitCol = parsed ? fitColumnIndex(parsed.header) : -1;
           return (
-            <ReactMarkdown key={i} remarkPlugins={[remarkGfm]} components={{ ...markdownComponents(fitCol), ...links }} {...noMarkdownImages}>
+            <ReactMarkdown key={i} remarkPlugins={[remarkGfm]} components={{ ...markdownComponents(fitCol, c.text, i === firstTable ? notes : undefined), ...links }} {...noMarkdownImages}>
               {c.text}
             </ReactMarkdown>
           );

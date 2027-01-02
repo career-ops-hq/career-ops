@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { pass, fail, rmSync, ROOT, NODE } from './helpers.mjs';
+import { captureExit } from './helpers/capture-exit.mjs';
 
 const full = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
-const { buildEmploymentTypeGate, passesFilters, sourcesWithoutEmploymentType, filterFingerprints, changedFilterKeys } = full;
+const { buildEmploymentTypeGate, passesFilters, sourcesWithoutEmploymentType, filterFingerprints, changedFilterKeys, resumeRejected } = full;
 
 function check(label, ok, detail = '') {
   if (ok) pass(label); else fail(`${label}${detail ? `: ${detail}` : ''}`);
@@ -77,6 +78,11 @@ function check(label, ok, detail = '') {
     filterFingerprints({ ...none, employment_type_filter: { allow: ['part_time'] } })).join() === 'employment_type_filter');
   check('an identical block is not a change',
     changedFilterKeys({ filters: fpWith }, filterFingerprints(structuredClone(withFilter))).length === 0);
+
+  const run = { ats: ['ashby'], limit: 1, includeUndated: true, shuffle: false };
+  const refused = captureExit(() => resumeRejected({ ...run, filters: fpNone }, run, fpWith));
+  check('--resume refuses a checkpoint written without the filter now in portals.yml',
+    refused.value === true && /employment_type_filter changed/.test(refused.stderr), refused.stderr);
 }
 
 // ── the real sweep ──────────────────────────────────────────────────
@@ -162,23 +168,6 @@ void strict;
       '--ats', 'greenhouse', '--limit', '1', '--since', '7', '--include-undated', '--dry-run', '--json',
     ], { cwd: dir, encoding: 'utf-8', timeout: 30_000, env: childEnv(dir) });
     check('start warning names a source that states no employment type', /include_unknown is false, and greenhouse states no employment type/.test(r.stderr || ''), (r.stderr || '').slice(-500));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-{
-  const dir = mkdtempSync(join(tmpdir(), 'ats-full-employment-resume-'));
-  try {
-    const preload = prepare(dir, `${TITLE}employment_type_filter:\n  allow: [contract]\n`);
-    const old = { ...filterFingerprints({ title_filter: { positive: ['director'] } }) };
-    writeFileSync(join(dir, 'data', 'cache', 'ats-full-checkpoint.json'), JSON.stringify({
-      version: 1, limit: 1, includeUndated: true, ats: ['ashby'], filters: old,
-      current: { name: 'ashby', resumeAt: 0, datasetLen: 1 },
-    }), 'utf-8');
-    const r = run(dir, preload, ['--resume']);
-    check('--resume refuses a checkpoint written without the filter now in portals.yml',
-      r.status === 1 && /employment_type_filter changed/.test(r.stderr || ''), `status=${r.status}\n${(r.stderr || '').slice(-400)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -2,7 +2,7 @@
 // covering CLI flags (--mode match, --single-pass), multi-step bypass,
 // and condensed single-pass prompt generation.
 
-import { pass, fail, ROOT, getBash, toBashPath, linkNodeModules } from './helpers.mjs';
+import { pass, fail, ROOT, getBash, toBashPath, linkNodeModules, installHeadlessLaunch } from './helpers.mjs';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -205,21 +205,19 @@ try {
 
 
 // ── Test 3e: Verbatim JD archival in generated reports ────────────────────────
-// processOffer() reserves the report number in a child process
-// (reserve-report-num.mjs), which does not see the PATHS overrides. Point it at
-// the temp dir through its env vars too, so the test never touches the real
-// reports/, batch/batch-state.tsv or the tracker lock.
+// processOffer() reserves its report number against DATA_ROOT's tracker and
+// batch state, which the PATHS overrides do not move. Point those at the temp
+// dir through CAREER_OPS_TRACKER and CAREER_OPS_BATCH_STATE so the test never
+// touches the real batch/batch-state.tsv or the tracker lock.
 const mockWork = mkdtempSync(join(tmpdir(), 'cops-jdarchive-'));
 const oldReports = PATHS.reports;
 const oldAdditions = PATHS.trackerAdditions;
-const oldReportsEnv = process.env.CAREER_OPS_REPORTS_DIR;
 const oldBatchStateEnv = process.env.CAREER_OPS_BATCH_STATE;
 const oldTrackerEnv = process.env.CAREER_OPS_TRACKER;
 try {
   PATHS.reports = join(mockWork, 'reports');
   PATHS.trackerAdditions = join(mockWork, 'tracker-additions');
   mkdirSync(PATHS.reports, { recursive: true });
-  process.env.CAREER_OPS_REPORTS_DIR = PATHS.reports;
   process.env.CAREER_OPS_BATCH_STATE = join(mockWork, 'batch-state.tsv');
   process.env.CAREER_OPS_TRACKER = join(mockWork, 'applications.md');
   // Run this report through match mode, which writes no PDF.
@@ -284,8 +282,6 @@ LEGITIMACY: High Confidence
   PATHS.profile = originalProfile;
   PATHS.profileYml = originalProfileYml;
   PATHS.custom = originalCustom;
-  if (oldReportsEnv === undefined) delete process.env.CAREER_OPS_REPORTS_DIR;
-  else process.env.CAREER_OPS_REPORTS_DIR = oldReportsEnv;
   if (oldBatchStateEnv === undefined) delete process.env.CAREER_OPS_BATCH_STATE;
   else process.env.CAREER_OPS_BATCH_STATE = oldBatchStateEnv;
   if (oldTrackerEnv === undefined) delete process.env.CAREER_OPS_TRACKER;
@@ -380,6 +376,7 @@ try {
     const capture = join(dir, 'captured-system-prompt.md');
     for (const d of [join(dir, 'batch'), join(dir, 'modes'), join(dir, 'config'), binDir]) mkdirSync(d, { recursive: true });
     writeFileSync(join(dir, 'batch', 'batch-runner.sh'), readFileSync(join(ROOT, 'batch', 'batch-runner.sh'), 'utf-8'), { mode: 0o755 });
+    installHeadlessLaunch(dir);
     writeFileSync(join(dir, 'batch', 'batch-prompt.md'), 'Full worker prompt fixture.\n');
     writeFileSync(join(dir, 'batch', 'batch-prompt-match.md'), 'Match worker prompt fixture.\n');
     writeFileSync(join(dir, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://example.com/one\tfixture\t-\n');

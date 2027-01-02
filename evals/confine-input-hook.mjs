@@ -17,8 +17,8 @@
  * with the hook event as JSON on stdin. It lives under evals/, which is never
  * copied into a sandbox, so the child cannot edit it.
  */
-import { realpathSync, readFileSync } from 'fs';
-import { resolve, relative, isAbsolute } from 'path';
+import { realpathSync, readFileSync, lstatSync, statSync } from 'fs';
+import { resolve, relative, isAbsolute, join, dirname, basename } from 'path';
 import { isMainModule } from '../lib/is-main-module.mjs';
 
 /**
@@ -42,20 +42,52 @@ const PLAIN_WIN32 = /^[\w./= :-]*$/;
  */
 export function inputViolation(command, sandbox, platform = process.platform) {
   if (typeof command !== 'string') return 'Bash command is not a string';
-  if (!command.replace(/['"\\]/g, '').includes('company-history')) return null;
+  const stripped = command.replace(/['"\\]/g, '');
+  const isCompanyHistory = stripped.includes('company-history');
+  const isPostingGuard = stripped.includes('posting-guard');
+  if (!isCompanyHistory && !isPostingGuard) return null;
   if (!(platform === 'win32' ? PLAIN_WIN32 : PLAIN).test(command)) {
-    return 'company-history runs only as plain words here: no quotes, $, ~, globs or a second command';
+    return `${isPostingGuard ? 'posting-guard' : 'company-history'} runs only as plain words here: no quotes, $, ~, globs or a second command`;
   }
   const words = command.split(' ').filter(Boolean);
   for (let i = 0; i < words.length; i++) {
-    let file;
-    if (words[i] === '--input') file = words[i + 1];
-    else if (words[i].startsWith('--input=')) file = words[i].slice('--input='.length);
-    else continue;
-    if (!file) return '--input needs a file inside the sandbox';
-    if (!insideSandbox(file, sandbox)) return `--input ${file} is not a file inside the sandbox`;
+    if (isCompanyHistory && (words[i] === '--input' || words[i].startsWith('--input='))) {
+      const file = words[i] === '--input' ? words[++i] : words[i].slice('--input='.length);
+      if (!file) return '--input needs a file inside the sandbox';
+      if (!insideSandbox(file, sandbox)) return `--input ${file} is not a file inside the sandbox`;
+      continue;
+    }
+    if (isPostingGuard) {
+      if (words[i] === '--in' || words[i].startsWith('--in=')) {
+        const file = words[i] === '--in' ? words[++i] : words[i].slice('--in='.length);
+        if (!file) return '--in needs a file inside the sandbox';
+        if (!insideSandbox(file, sandbox)) return `--in ${file} is not a file inside the sandbox`;
+        continue;
+      }
+      if (words[i] === '--out' || words[i].startsWith('--out=')) {
+        const file = words[i] === '--out' ? words[++i] : words[i].slice('--out='.length);
+        if (!file) return '--out needs an unprotected file under sandbox tmp/';
+        if (!allowedGuardOutput(file, sandbox)) return `--out ${file} is not an unprotected file under sandbox tmp/`;
+        continue;
+      }
+    }
   }
   return null;
+}
+
+function isInsideDir(targetReal, dirReal) {
+  const rel = relative(dirReal, targetReal);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+function isProtectedOutPath(relPath) {
+  const parts = relPath.split(/[/\\]+/).filter(Boolean);
+  if (!parts.length) return true;
+  if (parts.some((p) => p === 'node_modules' || p === '.claude')) return true;
+  const base = parts[parts.length - 1].toLowerCase();
+  if (/\.(mjs|js|cjs)$/.test(base)) return true;
+  if (base === 'package.json' || base === '.career-ops-data' || base.startsWith('.env')) return true;
+  return false;
 }
 
 /** Whether a path, relative to the sandbox or absolute, resolves to a file inside it. */
@@ -68,8 +100,63 @@ function insideSandbox(file, sandbox) {
   } catch {
     return false;
   }
-  const rel = relative(root, real);
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  return isInsideDir(real, root);
+}
+
+/**
+ * Whether a `--out` path resolves to an unprotected file under `<sandbox>/tmp/`.
+ * Resolves symlinks on existing targets and ancestor directories so a symlink
+ * cannot redirect a write outside `tmp/` or onto a protected file.
+ */
+function allowedGuardOutput(file, sandbox) {
+  let sandboxReal;
+  let tmpReal;
+  try {
+    sandboxReal = realpathSync(sandbox);
+    tmpReal = realpathSync(join(sandbox, 'tmp'));
+  } catch {
+    return false;
+  }
+  if (!isInsideDir(tmpReal, sandboxReal)) return false;
+
+  const absOut = resolve(sandbox, file);
+  let st = null;
+  try {
+    st = lstatSync(absOut);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') return false;
+  }
+
+  if (st !== null) {
+    if (st.isDirectory()) return false;
+    let targetReal;
+    try {
+      targetReal = realpathSync(absOut);
+      if (statSync(targetReal).isDirectory()) return false;
+    } catch {
+      return false;
+    }
+    if (!isInsideDir(targetReal, tmpReal)) return false;
+    return !isProtectedOutPath(relative(tmpReal, targetReal));
+  }
+
+  let cur = dirname(absOut);
+  const tail = [basename(absOut)];
+  while (true) {
+    try {
+      const ancReal = realpathSync(cur);
+      const ancRel = relative(tmpReal, ancReal);
+      if (ancRel.startsWith('..') || isAbsolute(ancRel)) return false;
+      const fullRel = ancRel ? join(ancRel, ...tail) : join(...tail);
+      return !isProtectedOutPath(fullRel);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return false;
+      const parent = dirname(cur);
+      if (parent === cur) return false;
+      tail.unshift(basename(cur));
+      cur = parent;
+    }
+  }
 }
 
 const USAGE = 'Usage: node evals/confine-input-hook.mjs <sandbox>  (PreToolUse hook for evals/record-claude.mjs; reads the hook event on stdin)';

@@ -1,7 +1,8 @@
 // Pure cumulative-stage contract shared by CLI statistics and web views.
 // No filesystem access: the caller chooses the tracker and its sibling ledger.
 const RANKS = new Map([
-  ['APPLIED', 1], ['RESPONDED', 2], ['REJECTED', 2],
+  ['APPLIED', 1], ['TIMEOUT', 1], ['OFFLINE', 1],
+  ['RESPONDED', 2], ['REJECTED', 2],
   ['ASSESSMENT', 3], ['INTERVIEW', 4], ['OFFER', 5], ['HIRED', 6],
 ]);
 

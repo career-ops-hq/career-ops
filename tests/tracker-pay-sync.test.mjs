@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { runTracker, payForReport, SALARY_COLUMNS } from '../tracker.mjs';
 import { COMP_FIELDS } from '../lib/comp-fields.mjs';
+import { SHIFT_FIELDS } from '../lib/shift-fields.mjs';
 
 const ENV_KEYS = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER', 'CAREER_OPS_TRACKER_DB'];
 const saved = {};
@@ -213,4 +214,22 @@ test('sync reads the profile once, so the fingerprint and the salary rows share 
   assert.match(sync, /payInputsHash\(apps\.map\(\(a\) => a\.report\), ctx\.mdPath, payProfile\)/);
   assert.match(sync, /const payCtx = \{ profile: payProfile,/);
   assert.equal(sync.slice(0, sync.indexOf('payCtx')).split('readProfileTarget()').length, 2);
+});
+
+const SHIFT_YAML = 'shift_class: "night"\nshift_start: "23:00"\nshift_end: "07:00"\nshift_weekend: "every 3rd"\nshift_employment: "FT"\nshift_fte: 0.9\nshift_raw: "Nights 11p-7a"\n';
+
+test('the shift fields of a report are in the index, and a report without them gives nulls (#8281)', async () => {
+  const ws = workspace('shift', { reports: { '001-a.md': summary('null', SHIFT_YAML), '002-b.md': summary('null') } });
+  const { rows: r } = await rows(ws);
+  const shiftOf = (row) => SHIFT_FIELDS.map((k) => row[k]);
+  assert.deepEqual(shiftOf(r.find((row) => row.id === 1)), ['night', '23:00', '07:00', 'every 3rd', 'FT', 0.9, 'Nights 11p-7a']);
+  assert.deepEqual(shiftOf(r.find((row) => row.id === 2)), SHIFT_FIELDS.map(() => null));
+  writeFileSync(join(ws.root, 'reports', '002-b.md'), summary('null', SHIFT_YAML.replace('"night"', '"evening"')));
+  assert.equal((await rows(ws)).rows.find((row) => row.id === 2).shift_class, 'evening');
+});
+
+test('a hand-edited shift value that is not a string or a number does not stop the sync', async () => {
+  const ws = workspace('shift-odd', { reports: { '001-a.md': summary('null', 'shift_class: [day, night]\nshift_fte: true\n') } });
+  const { rows: r } = await rows(ws);
+  assert.deepEqual([r[0].shift_class, r[0].shift_fte, r[0].shift_weekend], [null, null, 'not stated']);
 });

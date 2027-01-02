@@ -46,11 +46,21 @@ it means the job description text of two listings from **different companies** i
 
 ## 6. Can I use my own CV template?
 
-Yes. Set `cv.template` (and/or `cover_letter.template`) in `config/profile.yml` to the kebab-case name of a template file in `templates/` — a value of `modern` resolves to `templates/cv-template.modern.html` (cover letters use `templates/cover-letter-template.<name>.html`). Leave the field unset and career-ops falls back to the built-in default template (`templates/cv-template.html`). You can also pick a template per generation just by asking (e.g. "use the modern template"). See the commented `cv.template` / `cover_letter.template` fields in `config/profile.example.yml` for the full reference.
+Yes. Save your template under your data root as `data/templates/cv-template.<name>.html` (cover letters: `data/templates/cover-letter-template.<name>.html`), then set `cv.template` (and/or `cover_letter.template`) in `config/profile.yml` to that kebab-case `<name>`. Start from a copy of a shipped template in `templates/`, but keep the copy in `data/templates/`: `templates/` is system layer and belongs to updates (see `DATA_CONTRACT.md`). A name in `data/templates/` wins over a shipped template of the same name; the shipped ones (`modern`, `compact` and the rest) resolve from `templates/`. Leave the field unset and career-ops falls back to the built-in default template (`templates/cv-template.html`). You can also pick a template per generation just by asking (e.g. "use the modern template"). See the commented `cv.template` / `cover_letter.template` fields in `config/profile.example.yml` for the full reference.
 
 ## Can every CV be one page?
 
 Yes. Set `cv.max_pages: 1` in `config/profile.yml`, and add `cv.strict_pages: true` if a CV that runs over should fail instead of only warning. Every CV render then uses that budget: the `pdf` mode, auto-pipeline, batch workers and the web UI. Cover letters ignore the `cv.*` keys and keep their flag-or-default budget. Students, new graduates and early-career candidates usually want this. Without the setting a CV may run to 2 pages. A CV that runs over its budget is saved as a sibling `{name}.overflow.pdf` draft instead of the real PDF path, with a warning by default or as a failed render with `cv.strict_pages: true`. A `--max-pages` or `--strict-pages` flag on `generate-pdf.mjs` still wins for a single render. A typo in either value stops the CV render with a message naming the key, instead of quietly falling back to 2 pages, unless a flag passed for that render overrides the key. Onboarding offers this setting when your answers or your CV show under 2 years of experience, or when you target entry-level roles.
+
+## Does a CV written with AI carry a watermark?
+
+It can. Some AI providers mark the text their models write. For example, [Anthropic watermarks text from supported Claude models](https://www.anthropic.com/news/claude-text-watermark), [including in Claude Code](https://support.claude.com/en/articles/16266773-how-claude-marks-ai-generated-content). That mark is in the choice of words. It uses no hidden characters and says nothing about who you are.
+
+- **Changing the format doesn't remove it.** The HTML, LaTeX and markdown outputs carry the same words, so converting or copying the CV changes nothing.
+- **Detection is limited.** Anthropic says it works poorly on short text, and its detector is in a limited preview: eligible organizations and select enterprises can request access.
+- **Your own words matter most.** Treat the generated CV as a draft. Rewrite the summary and main bullets until they sound like you and you can defend every line in an interview. `voice-dna.md` and `writing-samples/` help career-ops start closer to your voice.
+
+Other providers may work differently, so check the documentation of the model you use.
 
 ## Why does career-ops refuse to use a number from my story bank?
 
@@ -71,7 +81,7 @@ The checker classifies each numeric claim as `existing`, `supportedByResume`, `d
 
 ## How do I stop a company from showing up in scans?
 
-Copy `templates/blacklist.example.md` to `data/blacklist.md`, delete its example rows, and add one table row per company:
+Copy `templates/blacklist.example.md` to `data/blacklist.md` (or `data/blocklist.md`, which is read first when both exist), delete its example rows, and add one table row per company:
 
 ```markdown
 | Company | Since | Scope | Reason |
@@ -81,7 +91,7 @@ Copy `templates/blacklist.example.md` to `data/blacklist.md`, delete its example
 
 The scanner reads only table rows, so a plain list of names, one per line, filters nothing. `Scope` is `company` (match the company name, ignoring case and punctuation) or `domain` (put a hostname such as `ibm.com` in the Company column to match postings on `jobs.ibm.com`).
 
-If a listed company is encountered, the scan reports that it was skipped (never silently). You can bypass the filter with `--include-blacklisted` if you want to audit matching postings.
+If a listed company is encountered, the scan reports that it was skipped (never silently). You can bypass the filter with `--include-blacklisted` (or `--include-blocklisted`) if you want to audit matching postings.
 
 See the Company blacklist section in `docs/SCRIPTS.md` for the full behavior and supported workflow.
 

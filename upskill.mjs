@@ -29,7 +29,12 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { resolveColumns, parseTrackerRow, firstLinkTarget, parseScore } from './tracker-parse.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
-import { loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
+import {
+  loadCanonicalStates,
+  resolveCanonicalStateId,
+  companiesMatchIgnoringCorporateForm,
+  LEGAL_SUFFIXES,
+} from './tracker-utils.mjs';
 import { rankSkipBlockers, parseRequirementImportance } from './skip-blockers.mjs';
 
 import { getCareerOpsRoot, getProfilePath, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
@@ -104,7 +109,10 @@ function readTextIfExists(path) {
 // an employer name that v1 mistook for a skill.
 // v3 (2026-12-11): a cv.md link counts by its text, not its URL, so a skill
 // named only in a link target is a gap in v3 where v2 counted it as known.
-export const SCHEMA_VERSION = 3;
+// v4 (2026-12-22): a tracker cell with a legal suffix ("Snowflake Inc.",
+// "Datadog, Inc.") now excludes the bare employer name, so an employer v3
+// listed as a gap is under excludedAsCompanyName in v4.
+export const SCHEMA_VERSION = 4;
 
 // Reports below this global score count as "low fit" — the population whose
 // gaps matter most. Matches the apply threshold in Ethical Use (CLAUDE.md).
@@ -331,6 +339,35 @@ export function companyKey(name) {
   return String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+// Only true legal forms may differ between a tracker cell and a skill token.
+// The generic descriptors companiesMatchIgnoringCorporateForm() also accepts
+// ("Solutions", "Group", "Technologies") are often part of a distinct
+// consultancy's name ("Kafka Solutions"), and treating them as optional here
+// would hide a real skill behind an unrelated employer.
+const LEGAL_FORM_WORDS = new Set(LEGAL_SUFFIXES);
+
+/**
+ * True when a skill token names one of the user's tracked employers: the same
+ * key, or the same name under a legal suffix ("Snowflake" vs a tracker cell of
+ * "Snowflake Inc." or "Datadog, Inc.").
+ *
+ * @param {string} skill
+ * @param {Set<string>} companyLookup - companyKey()-normalized tracker cells
+ * @returns {boolean}
+ */
+function isTrackedCompany(skill, companyLookup) {
+  const key = companyKey(skill);
+  if (companyLookup.has(key)) return true;
+  // The cell must start with the skill spelled as the exact check spells it,
+  // so the helper's punctuation and accent folding cannot add a match that the
+  // same cell without its suffix would not make ("NET Inc" is not ".NET").
+  for (const company of companyLookup) {
+    if (company.startsWith(key)
+        && companiesMatchIgnoringCorporateForm(skill, company, LEGAL_FORM_WORDS)) return true;
+  }
+  return false;
+}
+
 /**
  * Pure aggregation over parsed reports. Exported for self-testing.
  *
@@ -338,7 +375,8 @@ export function companyKey(name) {
  * @param {Set<string>} knownSkills — canonical names already in cv/profile
  * @param {Set<string>} [companyNames] — normalized names of companies the user
  *   has evaluated (see companyKey). A skill token that IS one of them is an
- *   employer being cited, not a skill being demanded.
+ *   employer being cited, not a skill being demanded, as is the same name under
+ *   a legal suffix (see isTrackedCompany).
  */
 export function aggregateGaps(reports, knownSkills, companyNames = new Set()) {
   const scored = reports.filter(r => Number.isFinite(r.score));
@@ -351,6 +389,9 @@ export function aggregateGaps(reports, knownSkills, companyNames = new Set()) {
   const bySkill = new Map();
   const excludedCounts = new Map();
   const companyCounts = new Map();
+  // One verdict per distinct skill: the corporate-form match walks every
+  // tracked company, and the same skill recurs across many reports.
+  const trackedCompanyCache = new Map();
 
   for (const report of reports) {
     const skills = extractSkills(report.gapText);
@@ -371,7 +412,10 @@ export function aggregateGaps(reports, knownSkills, companyNames = new Set()) {
       // known-skills header above) is that a silent suppression is
       // indistinguishable from "never appeared", which is what made the
       // original bug expensive.
-      if (companyLookup.has(companyKey(skill))) {
+      if (!trackedCompanyCache.has(skill)) {
+        trackedCompanyCache.set(skill, isTrackedCompany(skill, companyLookup));
+      }
+      if (trackedCompanyCache.get(skill)) {
         companyCounts.set(skill, (companyCounts.get(skill) || 0) + 1);
         continue;
       }

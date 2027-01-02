@@ -219,10 +219,13 @@ test('openai-tailor wraps the job description in the untrusted-input envelope', 
     assert.equal(res.status, 0, res.stdout + res.stderr);
     const captured = JSON.parse(readFileSync(captureFile, 'utf8'));
     assert.match(captured.body, /\[UNTRUSTED INPUT START\]/, 'JD must be enveloped as data');
-    assert.equal(
-      (captured.body.match(/\[UNTRUSTED INPUT END\]/g) || []).length, 1,
-      'a forged END marker inside the JD must be neutralised, leaving one real terminator',
-    );
+    // Both the evaluation report and the JD are enveloped, so every START has
+    // exactly one real END; the forged END inside the JD must be neutralised
+    // (split by a zero-width space) and not count as a terminator.
+    const starts = (captured.body.match(/\[UNTRUSTED INPUT START\]/g) || []).length;
+    const ends = (captured.body.match(/\[UNTRUSTED INPUT END\]/g) || []).length;
+    assert.equal(ends, starts, 'a forged END marker inside the JD must be neutralised, leaving one real terminator per envelope');
+    assert.match(captured.body, /\[UNTRUSTED INPUT END\u200B\]/, 'forged END marker is split, not left whole');
     assert.match(captured.body, /JOB DESCRIPTION:/, 'the section label is kept for the model');
   } finally {
     rmSync(root, { recursive: true, force: true });

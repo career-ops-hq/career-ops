@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
-import { ignoredSettings, warnIgnoredSettings } from '../lib/scan-settings.mjs';
+import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from '../lib/scan-settings.mjs';
 import { filterFingerprints } from '../scan-ats-full.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -154,12 +154,58 @@ test('an empty visa_filter mapping is on in scan.mjs, so the full sweep reports 
   assert.deepEqual(ignoredSettings({ visa_filter: { enabled: false } }, 'scan-ats-full.mjs'), []);
 });
 
-test('the unread seniority_boost warning does not claim another path applies it', () => {
+test('the seniority_boost warning says the scan mode uses it, and only for the block that mode reads', () => {
   const lines = [];
-  warnIgnoredSettings(['title_filter.seniority_boost'], 'scan.mjs', (line) => lines.push(line));
+  warnIgnoredSettings(
+    ['title_filter.seniority_boost', 'title_filter_full.seniority_boost'],
+    'scan.mjs',
+    (line) => lines.push(line),
+  );
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /sets title_filter\.seniority_boost; no scan script reads it, so this run ignores it/);
+  assert.match(lines[0], /agent's scan mode \(\/career-ops scan\) does/);
+  assert.doesNotMatch(lines[0], /changes nothing/);
+  // modes/scan.md filters by title_filter only, so this one has no reader.
+  assert.match(lines[1], /sets title_filter_full\.seniority_boost; nothing reads it, so it changes nothing/);
+  for (const line of lines) assert.doesNotMatch(line, /Another scan path applies it/);
+});
+
+test('search_queries gets one note, and only when a query is switched on', () => {
+  const notes = (config) => {
+    const lines = [];
+    noteAgentSearchQueries(config, 'scan-ats-full.mjs', (line) => lines.push(line));
+    return lines;
+  };
+  const on = { name: 'a', query: 'q', enabled: true };
+  const off = { name: 'b', query: 'q', enabled: false };
+  const lines = notes({ search_queries: [on, off, on] });
   assert.equal(lines.length, 1);
-  assert.match(lines[0], /no scan path reads it/);
-  assert.doesNotMatch(lines[0], /Another scan path applies it/);
+  assert.match(lines[0], /sets search_queries; scan-ats-full\.mjs does not run them/);
+  assert.match(lines[0], /agent's scan mode \(\/career-ops scan\) does/);
+  // The scan mode runs only `enabled: true`, so the rest would do nothing there.
+  for (const search_queries of [undefined, null, [], [off], [{ name: 'c', query: 'q' }], [null], 'text']) {
+    assert.deepEqual(notes({ search_queries }), [], JSON.stringify(search_queries));
+  }
+  assert.deepEqual(notes(null), []);
+});
+
+test('scan.mjs prints both messages and keeps search_queries out of the receipt', (t) => {
+  const root = workspace(`title_filter:
+  positive: ["Help Desk"]
+  seniority_boost: ["Senior"]
+search_queries:
+  - name: Example
+    query: 'site:example.invalid "Help Desk"'
+    enabled: true
+tracked_companies: []
+job_boards: []
+`);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const result = runJson(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /sets title_filter\.seniority_boost; no scan script reads it/);
+  assert.match(result.stderr, /sets search_queries; scan\.mjs does not run them/);
+  assert.deepEqual(JSON.parse(result.stdout).ignored_settings, ['title_filter.seniority_boost']);
 });
 
 test('the full sweep SIGTERM payload carries ignoredSettings', () => {

@@ -5,6 +5,7 @@ import { Check, Loader2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { TemplateEditor } from "@/components/templates/template-editor";
 import { editLocks, editingAfterReload, latestOnly, loadFailureView, pendingAfterReload, settleChoice } from "@/lib/templates-state.mjs";
+import { hasDraft, templateDraftKey } from "@/lib/session-draft.mjs";
 
 // The CV templates the core resolves, each shown filled with a fictional resume
 // so the design is visible before it is chosen. Choosing one writes cv.template
@@ -132,6 +133,10 @@ export function TemplatesSection({ kind = "cv" }: { kind?: "cv" | "cover" }) {
     setDraft("");
   };
 
+  // Left behind when Config was left with the editor open. A rename or a delete
+  // would part it from its template, so both wait, as they do while it is open.
+  const unsaved = (name: string) => hasDraft(templateDraftKey(kind, name));
+
   return (
     <section aria-labelledby={copy.id} className="mt-8">
       <h2 id={copy.id} className="text-base font-semibold">
@@ -173,6 +178,9 @@ export function TemplatesSection({ kind = "cv" }: { kind?: "cv" | "cover" }) {
                   </button>
                 )}
               </div>
+              {t.layer === "user" && editing !== t.name && unsaved(t.name) && (
+                <p className="mt-2 text-xs text-muted">You have unsaved changes here. Edit opens them.</p>
+              )}
               {pending?.name === t.name ? (
                 <form
                   className="mt-2 space-y-2"
@@ -228,10 +236,10 @@ export function TemplatesSection({ kind = "cv" }: { kind?: "cv" | "cover" }) {
                         }} className="underline">
                         Edit
                       </button>
-                      <button type="button" disabled={busy !== null || editLocks(editing, t.name).rename} title={editLocks(editing, t.name).rename ? "Close the editor first" : undefined} onClick={() => ask(t.name, "rename")} className="underline">
+                      <button type="button" disabled={busy !== null || editLocks(editing, t.name).rename || unsaved(t.name)} title={editLocks(editing, t.name).rename ? "Close the editor first" : unsaved(t.name) ? "Save or discard your unsaved changes first" : undefined} onClick={() => ask(t.name, "rename")} className="underline">
                         Rename
                       </button>
-                      <button type="button" disabled={busy !== null || t.isDefault || editLocks(editing, t.name).remove} title={t.isDefault ? "Make another template the default first" : editLocks(editing, t.name).remove ? "Close the editor first" : undefined} onClick={() => ask(t.name, "delete")} className="underline">
+                      <button type="button" disabled={busy !== null || t.isDefault || editLocks(editing, t.name).remove || unsaved(t.name)} title={t.isDefault ? "Make another template the default first" : editLocks(editing, t.name).remove ? "Close the editor first" : unsaved(t.name) ? "Save or discard your unsaved changes first" : undefined} onClick={() => ask(t.name, "delete")} className="underline">
                         Delete
                       </button>
                     </>

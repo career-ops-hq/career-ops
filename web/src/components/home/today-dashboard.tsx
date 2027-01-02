@@ -12,6 +12,7 @@ import { FollowUpCard, type FollowUp } from "@/components/home/follow-up-card";
 import { DecisionCard } from "@/components/home/decision-card";
 import type { CardReason } from "@/lib/machine-summary.mjs";
 import { QuickEvaluate } from "@/components/quick-evaluate";
+import { scoreLegend } from "@/lib/score-claims.mjs";
 import { LinkedInPaste } from "@/components/linkedin-paste";
 import { FollowupsDueSectionSkeleton } from "@/components/page-loading-skeletons";
 import { scoreNum } from "@/lib/format";
@@ -39,6 +40,7 @@ export function TodayDashboard({
   inbox,
   applyFacts = {},
   ages = {},
+  staleConfigError = null,
   applyDay,
 }: {
   applications: Application[];
@@ -50,6 +52,8 @@ export function TodayDashboard({
   applyFacts?: Record<string, { pdfOnDisk: boolean; postingUrl: string }>;
   /** Days since found and posted, and the last still-open check, per row number. */
   ages?: Record<string, AwaitingAge>;
+  /** Why portals.yml could not be read for the Stale threshold; the cards then use 60 days. */
+  staleConfigError?: string | null;
   /** Server calendar day. Apply next does not read the browser clock. */
   applyDay: string;
 }) {
@@ -64,6 +68,7 @@ export function TodayDashboard({
   const [freshLoading, setFreshLoading] = useState(true);
   const [freshError, setFreshError] = useState(false);
   const [decisionUndo, setDecisionUndo] = useState<{ n: string; label: string; busy?: boolean; error?: string } | null>(null);
+  const [savingDecisions, setSavingDecisions] = useState<string[]>([]);
   const requestGeneration = useRef(0);
   const router = useRouter();
   const t = useT();
@@ -286,18 +291,17 @@ export function TodayDashboard({
       )}
 
       {/* A. Follow-ups due (demand loop) */}
-      {followupsLoading ? (
-        <FollowupsDueSectionSkeleton />
-      ) : followupsError ? (
-        null
-      ) : dueFollowups.length > 0 ? (
-        <Section icon={Bell} title={t("Follow-ups due")} hint={t("Keep your applications alive — a nudge beats silence")}>
+      {followupsLoading && <FollowupsDueSectionSkeleton />}
+      {/* Hidden, not removed, while the list loads or could not load: only the
+          card itself knows that its save failed. */}
+      {dueFollowups.length > 0 && (
+        <Section icon={Bell} title={t("Follow-ups due")} hint={t("Keep your applications alive — a nudge beats silence")} hidden={followupsLoading || followupsError}>
           <div className="grid gap-2.5">
-            {dueFollowups.map((f) => (
+            {dueFollowups.map((f, i) => (
               // Refetch (not a local decrement) so the parent's followups/upcoming
               // stay in sync with the server. Logging the LAST due item must flip this
               // section over to "Upcoming" instead of leaving it empty.
-              <FollowUpCard key={`${f.num}-${f.company}`} followup={f} onLogged={refetch} />
+              <FollowUpCard key={rowKey(dueFollowups, i, (row) => `${row.num}-${row.company}`)} followup={f} onLogged={refetch} />
             ))}
           </div>
           {followupRest.hidden > 0 && (
@@ -306,7 +310,7 @@ export function TodayDashboard({
             </Link>
           )}
         </Section>
-      ) : null}
+      )}
 
       {!followupsLoading && !followupsError && upcoming.length > 0 && (
         <Section icon={Bell} title={t("Upcoming")} hint={t("Not due yet")}>
@@ -330,6 +334,24 @@ export function TodayDashboard({
       {/* B. Awaiting your decision */}
       {awaiting.length > 0 && (
         <Section icon={CircleHelp} title={t("Awaiting your decision")} hint={t("Best score first, closed postings last")}>
+          {staleConfigError && (
+            <p role="alert" data-testid="stale-config-error" className="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-400">
+              {t("Stale badges use 60 days because {problem}.", { problem: staleConfigError })}{" "}
+              <Link href="/portals" className="underline">{t("Fix portals.yml")}</Link>
+            </p>
+          )}
+          <p className="mb-3 max-w-3xl text-[13px] leading-relaxed text-muted">
+            <span className="font-medium text-foreground">{t("Score")}</span> {t("is the fit out of 5 from the evaluation report:")}{" "}
+            {scoreLegend().map((band, index) => (
+              <span key={band.id}>
+                {index > 0 && " · "}
+                <span className="whitespace-nowrap">
+                  <span className="tabular-nums">{band.range.startsWith("below ") ? t("below {score}", { score: band.range.slice(6) }) : t("{score} and up", { score: band.range.replace(" and up", "") })}</span> = {t(band.label).toLowerCase()}
+                </span>
+              </span>
+            ))}
+            . {t("Skip here marks the role Discarded. Applied records that you sent it.")}
+          </p>
           {applyTarget && (
             <ApplyNext
               n={applyTarget.n}
@@ -343,12 +365,17 @@ export function TodayDashboard({
             <div key={label} className="mb-3">
               <h3 className="mb-2 text-xs font-medium text-faint">{label}</h3>
               <div className="grid gap-2.5 sm:grid-cols-2">
-                {group.map((a) => (
+                {group.map((a, i) => (
+                  // A number of its own is enough, and lets a failed save outlive an
+                  // edited row. A repeated one needs the role too, or its Retry could
+                  // end up on the card of the other role.
                   <DecisionCard
-                    key={a.n}
+                    key={applications.some((other) => other !== a && other.n === a.n) ? rowKey(group, i, (row) => `${row.n}-${row.company}-${row.role}`) : a.n}
                     app={a}
                     reason={reasons[a.n]}
                     age={ages[a.n]}
+                    saving={savingDecisions.includes(a.n)}
+                    onSaving={(on) => setSavingDecisions((current) => (on ? [...current, a.n] : current.filter((n) => n !== a.n)))}
                     onDecided={(status) => {
                       const company = companyPresentation(a).label;
                       setDecisionUndo({ n: a.n, label: status === "Applied" ? t("Marked {company} applied", { company }) : t("Skipped {company}", { company }) });
@@ -413,9 +440,17 @@ export function TodayDashboard({
   );
 }
 
-function Section({ icon: Icon, title, hint, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; children: React.ReactNode }) {
+/** Cards outlive a reload, so each needs a key of its own even when the tracker
+ *  repeats a number: what `nameOf` tells rows apart by, and which one of the
+ *  rows with that name it is. */
+function rowKey<T>(rows: T[], i: number, nameOf: (row: T) => string): string {
+  const name = nameOf(rows[i]);
+  return `${name}-${rows.slice(0, i).filter((row) => nameOf(row) === name).length}`;
+}
+
+function Section({ icon: Icon, title, hint, hidden, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; hidden?: boolean; children: React.ReactNode }) {
   return (
-    <section className="mt-10">
+    <section className="mt-10" hidden={hidden}>
       <div className="mb-3 flex items-center gap-2">
         <Icon className="size-4 text-brand-text" />
         <h2 className="text-sm font-semibold uppercase tracking-[0.16em] text-muted">{title}</h2>

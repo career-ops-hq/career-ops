@@ -261,3 +261,32 @@ test("a failed load cannot be saved, so an empty page cannot replace the file", 
   assert.equal(shouldSave(state), false);
   assert.equal(state.content, "");
 });
+
+test("the prior CV is backed up once per load, not again after each autosave", () => {
+  const save = (state, content) => {
+    let next = editorReducer(state, { type: "edit", content });
+    const backup = next.snapshotPrior;
+    next = editorReducer(next, { type: "save-start", content });
+    return { backup, state: editorReducer(next, { type: "save-ok", content, hash: `hash-of-${content}` }) };
+  };
+  const loaded = { type: "loaded", content: "A", exists: true, hash: "hash-of-A", draft: null };
+  let step = save(editorReducer(initialEditor(), loaded), "B");
+  assert.equal(step.backup, true, "the first save keeps the CV as it was loaded");
+  step = save(step.state, "C");
+  assert.equal(step.backup, false, "an edit after an autosave asks for no second backup");
+  step = save(step.state, "D");
+  assert.equal(step.backup, false);
+
+  // An import replaces the whole CV, so the text it brought in is kept once too.
+  step = save(editorReducer(step.state, { type: "imported", content: "Imported", hash: "hash-of-Imported" }), "E");
+  assert.equal(step.backup, true);
+  assert.equal(save(step.state, "F").backup, false);
+});
+
+test("a failed first save still owes the backup", () => {
+  let state = editorReducer(ready("A"), { type: "edit", content: "B" });
+  state = editorReducer(state, { type: "save-start", content: "B" });
+  state = editorReducer(state, { type: "save-failed", content: "B", error: "write failed" });
+  state = editorReducer(state, { type: "edit", content: "C" });
+  assert.equal(state.snapshotPrior, true);
+});

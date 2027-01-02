@@ -66,6 +66,7 @@
 import { fetchTextWithRetry, sleep, providerInfo } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
+import { postedDateMs } from './_posted-date.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const ORIGIN = 'https://www.jobindex.dk';
@@ -170,12 +171,6 @@ function cleanUrl(value) {
   }
 }
 
-function toEpochMs(value) {
-  if (!value) return undefined;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? undefined : parsed;
-}
-
 /**
  * Parse one page of the Jobindex RSS feed. Exported for unit tests.
  * Keeps ads placed on Jobindex (`PaidJob` cards); counts collected postings in
@@ -243,7 +238,8 @@ export function parseJobindexFeed(xml) {
     }
     const area = card.match(/class="jix_robotjob--area"[^>]*>([\s\S]*?)<\/span>/i);
     const location = area ? clean(stripTags(area[1])) : '';
-    const postedAt = toEpochMs(clean(tagText(item, 'pubDate')));
+    // The feed stamps the posting's day at Danish midnight.
+    const postedAt = postedDateMs(clean(tagText(item, 'pubDate')));
     jobs.push({ title, url, company, location, ...(postedAt !== undefined ? { postedAt } : {}) });
   }
   if (items.length && !jobs.length && !collected && !noEmployer) {

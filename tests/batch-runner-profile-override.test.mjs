@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, symlinkSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
-import { getBash, rmSync } from './helpers.mjs';
+import { getBash, rmSync, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const SRC = readFileSync(new URL('../batch/batch-runner.sh', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -70,6 +70,7 @@ function fixture({ resolver = 'current', externalDataRoot = false } = {}) {
   }
 
   writeFileSync(join(batchDir, 'batch-runner.sh'), SRC);
+  installHeadlessLaunch(join(batchDir, '..'));
   chmodSync(join(batchDir, 'batch-runner.sh'), 0o755);
   if (resolver !== 'none') {
     writeFileSync(join(dir, 'path-resolver.mjs'), resolver === 'legacy' ? LEGACY_RESOLVER : RESOLVER);

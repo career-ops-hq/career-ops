@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Plus, Sparkles, Trash2, Check } from "lucide-react";
 import { splitQuestions, wordCapFrom } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
-import { canSaveAnswers, mergeDraftedAnswers, sameAnswers } from "@/lib/apply/answer-sync.mjs";
+import { answersBase, answersFromDraft, canDraftAnswers, canSaveAnswers, mergeDraftedAnswers, sameAnswers, unsavedAnswers } from "@/lib/apply/answer-sync.mjs";
+import { answersDraftKey, dropLeft, openDraft, writeDraft } from "@/lib/session-draft.mjs";
+import { latestOnly } from "@/lib/templates-state.mjs";
+import { LeftText, PutBackNote } from "@/components/unsaved-text";
 
 // Application follow-up questions, on the job page.
 //
@@ -54,8 +57,9 @@ function countWords(s: string): number {
  * The Application Questions panel for one report.
  *
  * @param props.n The report number these questions are stored against.
+ * @param props.file The report's file name, which unsaved answers are kept under.
  */
-export function ApplicationQuestions({ n }: { n: string }) {
+export function ApplicationQuestions({ n, file }: { n: string; file: string }) {
   const [questions, setQuestions] = useState<Q[]>([]);
   const [paste, setPaste] = useState("");
   const [loading, setLoading] = useState(true);
@@ -66,16 +70,33 @@ export function ApplicationQuestions({ n }: { n: string }) {
   // what is stored, so until then saving (and drafting, which ends in a save)
   // stays blocked: the screen would be writing an unread report.
   const [loadedOk, setLoadedOk] = useState(false);
+  // What the report holds past what this page can show. A save would delete it,
+  // so saving and drafting stay off and the page says why.
+  const [pastLimit, setPastLimit] = useState("");
   // The list as the report last confirmed holding it, or null while nothing has
   // been written. "Saved" is then a comparison rather than a flag, so no edit
   // path can forget to clear it and an edit typed and undone goes back to saved.
   const [onDisk, setOnDisk] = useState<Q[] | null>(null);
+  // Which saved answers this page started from. The route refuses a save when
+  // another tab or the CLI has changed them since.
+  const base = useRef<string | undefined>(undefined);
+  // The list this page loaded or last saved. What differs from it is unsaved,
+  // and is kept for when the page is left before a save.
+  const [start, setStart] = useState<Q[]>([]);
+  const [putBack, setPutBack] = useState(false);
+  const [left, setLeft] = useState("");
+  // Only the newest load may touch the screen or the draft, and none once the
+  // page was left: the draft may be a newer visit's by then.
+  const guardRef = useRef(latestOnly());
+  const draftKey = answersDraftKey(file);
 
   const load = useCallback(async () => {
+    const current = guardRef.current();
     try {
       const r = await fetch(`/api/answers?n=${encodeURIComponent(n)}`);
       const j = await r.json();
       if (!r.ok) throw new Error(String(j?.error || r.status));
+      if (!current()) return;
       if (Array.isArray(j.freeText)) {
         setQuestions(j.freeText);
         // Only a saved section is on disk. Block H content is a draft from the
@@ -83,21 +104,45 @@ export function ApplicationQuestions({ n }: { n: string }) {
         if (j.source === "saved") setOnDisk(j.freeText);
       }
       if (j.source === "saved" || j.source === "block-h") setSource(j.source);
+      base.current = typeof j.revision === "string" ? j.revision : undefined;
+      const shown: Q[] = Array.isArray(j.freeText) ? j.freeText : [];
+      setStart(shown);
+      const kept = openDraft(draftKey, answersBase(base.current, shown), (content) => unsavedAnswers(content, shown));
+      const draft = kept.content === null ? null : answersFromDraft(kept.content);
+      if (draft) {
+        setQuestions(draft.questions as Q[]);
+        // The box can already hold text when a failed load is tried again.
+        setPaste((now) => (now.includes(draft.paste) ? now : [draft.paste, now].filter(Boolean).join("\n")));
+        setPutBack(true);
+      }
+      setLeft(kept.left);
       setLoadedOk(true);
       setError(null);
+      setPastLimit(typeof j.pastLimit === "string" ? j.pastLimit : "");
     } catch {
+      if (!current()) return;
       // A failed read is not an empty section. Saving is blocked until the
       // saved answers load, or a paste-and-save writes over what was never shown.
       setLoadedOk(false);
       setError("The saved answers could not be loaded. Saving stays blocked until they are.");
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [n]);
+  }, [n, draftKey]);
 
   useEffect(() => {
+    const guard = guardRef.current;
     void load();
+    return () => guard.stop();
   }, [load]);
+
+  const unsaved = !sameAnswers(start, questions) || paste.trim() !== "";
+  useEffect(() => {
+    // Before the saved answers load there is nothing to compare with, and a
+    // failed load must not remove the draft the next one would put back.
+    if (!loadedOk) return;
+    writeDraft(draftKey, unsaved ? { base: answersBase(base.current, start), content: JSON.stringify({ questions, paste, start }) } : null);
+  }, [loadedOk, unsaved, questions, paste, start, draftKey]);
 
   /**
    * Send the current list to /api/answers and fold the reply back in.
@@ -109,6 +154,9 @@ export function ApplicationQuestions({ n }: { n: string }) {
    * including ones landed after this function started.
    */
   const post = async (body: Record<string, unknown>, as: "save" | "draft") => {
+    const clear = as === "save" && questions.length === 0 && (onDisk?.length ?? 0) > 0;
+    const gate = { loaded: loadedOk, busy, count: questions.length };
+    if (pastLimit !== "" || (as === "draft" ? !canDraftAnswers(gate) : !canSaveAnswers({ ...gate, clear, base: base.current }))) return;
     const sent = questions;
     setBusy(as);
     setError(null);
@@ -116,11 +164,13 @@ export function ApplicationQuestions({ n }: { n: string }) {
       const r = await fetch("/api/answers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ n, questions: sent, ...body }),
+        body: JSON.stringify({ n, questions: sent, base: base.current, ...body, ...(clear ? { clear: true } : {}) }),
       });
       const j = await r.json();
       if (!r.ok || j.error) {
         setError(typeof j.error === "string" ? j.error : "That did not work.");
+        // Drafts that could not be saved are still shown, so they can be copied.
+        if (Array.isArray(j.questions)) setQuestions((prev) => mergeDraftedAnswers({ sent, current: prev, incoming: j.questions }) as Q[]);
         return;
       }
       if (!Array.isArray(j.questions)) return;
@@ -128,6 +178,9 @@ export function ApplicationQuestions({ n }: { n: string }) {
       // What the route wrote is what the report now holds, whether or not the
       // screen has moved past it.
       setOnDisk(incoming);
+      setStart(incoming);
+      setPutBack(false);
+      if (typeof j.revision === "string") base.current = j.revision;
       setQuestions((prev) => mergeDraftedAnswers({ sent, current: prev, incoming }) as Q[]);
       setSource("saved");
     } catch {
@@ -162,6 +215,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
   if (loading) return null;
 
   const saved = sameAnswers(onDisk, questions);
+  const clear = questions.length === 0 && (onDisk?.length ?? 0) > 0;
   const unanswered = questions.filter((q) => !q.answer.trim()).length;
   // What the Draft button will actually attempt. Sensitive questions are never
   // sent to the planner, so counting them here would promise drafts the route is
@@ -185,12 +239,39 @@ export function ApplicationQuestions({ n }: { n: string }) {
         profile, saved onto this report, and reused next time you apply here.
       </p>
 
+      {putBack && unsaved && (
+        <PutBackNote
+          busy={busy !== null}
+          onDiscard={() => {
+            setQuestions(start);
+            setPaste("");
+            setPutBack(false);
+          }}
+        />
+      )}
+      {left && (
+        <LeftText
+          text={left}
+          onDiscard={() => {
+            dropLeft(draftKey);
+            setLeft("");
+          }}
+        />
+      )}
+
       {/* Seeded content is a suggestion, not a record. Saying so prevents a draft
           written during evaluation from being mistaken for an answer already sent. */}
       {source === "block-h" && questions.length > 0 && (
         <p className="mt-2 rounded-lg border border-border bg-surface/40 px-3 py-2 text-xs text-muted">
           Starting from the answers drafted during this offer&apos;s evaluation. Nothing is stored
           against this report until you save.
+        </p>
+      )}
+
+      {pastLimit && (
+        <p className="mt-2 rounded-lg border border-border bg-surface/40 px-3 py-2 text-xs text-rose-400">
+          This report holds more than this page can show ({pastLimit}). Saving is off here, because it
+          would delete the rest. Edit the Application Answers section in the report instead.
         </p>
       )}
 
@@ -259,7 +340,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
           <button
             type="button"
             onClick={() => post({ draft: true, cliId: cli }, "draft")}
-            disabled={!loadedOk || busy !== null || draftable === 0 || !cli}
+            disabled={pastLimit !== "" || !canDraftAnswers({ loaded: loadedOk, busy, count: draftable }) || !cli}
             title={
               !cli
                 ? "Choose an AI tool in Config first"
@@ -278,11 +359,11 @@ export function ApplicationQuestions({ n }: { n: string }) {
           <button
             type="button"
             onClick={() => post({}, "save")}
-            disabled={!canSaveAnswers({ loaded: loadedOk, busy, count: questions.length })}
+            disabled={pastLimit !== "" || !canSaveAnswers({ loaded: loadedOk, busy, count: questions.length, clear, base: base.current })}
             className="inline-flex items-center gap-1.5 rounded-full border border-border px-3.5 py-1.5 text-xs text-muted transition-colors hover:text-foreground disabled:opacity-50"
           >
             {busy === "save" ? <Loader2 className="size-3.5 animate-spin" /> : saved ? <Check className="size-3.5" /> : null}
-            {saved && busy === null ? "Saved" : "Save"}
+            {saved && busy === null ? "Saved" : clear ? "Save removal" : "Save"}
           </button>
         </div>
         {!cli && (

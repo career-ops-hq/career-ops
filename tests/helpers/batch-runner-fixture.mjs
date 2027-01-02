@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
-import { getBash, rmSync } from '../helpers.mjs';
+import { getBash, installHeadlessLaunch, rmSync } from '../helpers.mjs';
 
 export const SRC = readFileSync(new URL('../../batch/batch-runner.sh', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
@@ -30,6 +30,7 @@ export function runBatch({ offers, args = [], src = SRC, rateLimitFirst = true }
     const binDir = join(dir, 'bin');
     for (const d of [batchDir, binDir, join(dir, 'live'), join(dir, 'reports'), join(dir, 'data')]) mkdirSync(d, { recursive: true });
     writeFileSync(join(batchDir, 'batch-runner.sh'), src);
+    installHeadlessLaunch(dir);
     chmodSync(join(batchDir, 'batch-runner.sh'), 0o755);
     writeFileSync(join(batchDir, 'batch-prompt.md'), 'Fixture prompt for {{URL}}\n');
     writeFileSync(join(batchDir, 'batch-input.tsv'), ['id\turl\tsource\tnotes', ...Array.from({ length: offers }, (_, i) => `${i + 1}\thttps://example.com/${i + 1}\tfixture\t-`)].join('\n') + '\n');
@@ -70,7 +71,9 @@ export function runBatch({ offers, args = [], src = SRC, rateLimitFirst = true }
       'echo "start $id live $peak" >> "$FIXTURE_DIR/starts.log"',
       'sleep 1',
       'rm -f "$FIXTURE_DIR/live/$id"',
-      'exit 1',
+      // Exit 0 with no report: the offer fails on the missing report, not in the CLI. Three CLI failures in a row would
+      // stop the run before offers 4 to 6 start.
+      'exit 0',
     ].join('\n') + '\n');
     chmodSync(join(binDir, 'claude'), 0o755);
     chmodSync(join(binDir, 'curl'), 0o755);
@@ -79,7 +82,10 @@ export function runBatch({ offers, args = [], src = SRC, rateLimitFirst = true }
       env: { ...process.env, PATH: `${binDir}${delimiter}${process.env.PATH}`, FIXTURE_DIR: dir },
       stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
-      timeout: 60000,
+      // Six offers can take about a minute on a busy Windows runner, where each
+      // of the script's many processes is slow to start. Two runs at this limit
+      // still fit in the 240 s a suite has there.
+      timeout: process.platform === 'win32' ? 110_000 : 60_000,
     });
     const starts = Object.fromEntries(readFileSync(join(dir, 'starts.log'), 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([, id, , live]) => [id, Number(live)]));
     const launchLog = join(dir, 'launches.log');

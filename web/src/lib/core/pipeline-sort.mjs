@@ -7,7 +7,7 @@
  *
  * Plain .mjs with no npm deps, so `node:test` imports it without a TS runner.
  * That is also why the score parser arrives as a parameter: the one parser for
- * a score cell lives in `lib/format.ts`, and a second copy here drifted the
+ * a score cell lives in `lib/report-sections.mjs`, and a second copy here drifted the
  * moment a real tracker cell (`4.2/5`) met its `Number()` (#4333).
  */
 
@@ -23,14 +23,14 @@ import { compareTrackerNumbers } from '../pipeline-sort.mjs';
  *
  * `scoreOf` is injected rather than imported, the same pattern as
  * `lib/home/awaiting.mjs`: the tracker stores scores as `X.X/5`, and what that
- * means is defined once, in `lib/format.ts`'s `scoreNum`. A copy using
+ * means is defined once, in `lib/report-sections.mjs`'s `scoreNum`. A copy using
  * `Number()` read every real cell as NaN, so sorting by score went dead on the
  * user's actual data (#4333).
  *
  * @param {Array<Record<string, any>>} rows
  * @param {{ key: string, dir: 1 | -1 }} sort
  * @param {(score: string) => number} scoreOf Parses a row's score cell, NaN for
- *   a cell it cannot read. `lib/format.ts`'s `scoreNum` is the real one.
+ *   a cell it cannot read. `lib/report-sections.mjs`'s `scoreNum` is the real one.
  * @param {(row: any) => string} [companyLabel] Resolves a row's displayed company
  *   name, so sorting by company uses the same text the table shows.
  * @returns {Array<Record<string, any>>} A new array; the input is not mutated.

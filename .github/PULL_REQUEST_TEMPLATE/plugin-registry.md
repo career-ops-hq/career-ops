@@ -32,7 +32,7 @@ Paste the registry entry (one object), pinned to the exact reviewed commit:
 
 - [ ] Naming `career-ops-plugin-<name>`; `id` == name minus the prefix
 - [ ] Minimum files present (manifest.json, index.mjs, README.md, LICENSE)
-- [ ] Manifest valid: apiVersion 1, `humanInTheLoop: true`, hooks ⊆ {provider, ingest, search, notify, export} — **no apply/submit**
+- [ ] Manifest valid: apiVersion 1, `humanInTheLoop: true`, hooks ⊆ {provider, ingest, search, enrich, notify, export} — **no apply/submit**
 - [ ] MIT-compatible LICENSE; no personal data in the repo
 - [ ] Egress: `allowedHosts` are real public hosts; no IP literals / metadata / `*.internal`; no localhost without `allowsLocalhost` + a reason
 - [ ] Static audit clean: no `child_process`/`playwright`/raw sockets/global `fetch`/`eval`/bare-dependency imports (egress only via `ctx.fetch`), no committed `node_modules` or `getBuiltinModule`; every `⚠ file:line` computed-load warning (`import()`, `require()`, an alias of `require`, `createRequire`, `arguments[...]`, a `.constructor` read, `Function` as a value, `Reflect.construct`) read by hand
