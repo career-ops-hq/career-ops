@@ -638,6 +638,44 @@ if (!wordCountMatch) {
         fail(`inline JS bundle: expected truncated file (JS stripped), got words=${words7} size=${size7}`);
       }
 
+      // A refused address check says why, and curl never runs.
+      const refusal = (target, projectDir = ROOT) => {
+        const script = join(work, 'refusal.sh');
+        writeFileSync(script, [
+          '#!/usr/bin/env bash',
+          `jd_file=${JSON.stringify(join(work, 'jd-refusal.html'))}`,
+          `> "$jd_file"`,
+          `curl() { echo CURL-RAN; return 1; }`,
+          `prefetch_min_words=80`,
+          `jd_prefetch_words=0`,
+          `url=${JSON.stringify(target)}`,
+          `runPrefetch() {`,
+          curlPrefetchBlock,
+          `}`,
+          `runPrefetch`,
+        ].join('\n'));
+        return execFileSync(bash, [script], { encoding: 'utf-8', timeout: 30000, env: { ...process.env, PROJECT_DIR: projectDir } });
+      };
+      const brokenDir = join(work, 'broken-checker');
+      mkdirSync(join(brokenDir, 'lib'), { recursive: true });
+      writeFileSync(join(brokenDir, 'lib', 'egress-pin.mjs'), 'throw new Error("boom");\n');
+      const privateMsg = /private\/loopback destination/;
+      const notFoundMsg = /address was not found/;
+      const failedMsg = /address check failed/;
+      const eitherMsg = /private\/loopback destination|address was not found/;
+      for (const [name, out, want, not] of [
+        ['a name with no address', refusal('https://nowhere.example/job'), notFoundMsg, privateMsg],
+        ['a private answer', refusal('https://rebind.example/job'), privateMsg, notFoundMsg],
+        ['a missing checker', refusal('https://example.com/job', join(work, 'no-such-dir')), failedMsg, eitherMsg],
+        ['a crashing checker', refusal('https://example.com/job', brokenDir), failedMsg, eitherMsg],
+      ]) {
+        if (want.test(out) && !not.test(out) && !out.includes('CURL-RAN')) {
+          pass(`${name}: its own message, and curl does not run`);
+        } else {
+          fail(`${name}: ${JSON.stringify(out)}`);
+        }
+      }
+
       // Case 6: fake curl shim on PATH → curl exits non-zero → file stays empty.
       // A fake curl shim keeps `command -v curl` deterministic without stripping
       // /usr/bin or /bin from PATH, ensuring bash and core tools remain available.
