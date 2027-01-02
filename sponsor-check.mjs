@@ -84,7 +84,7 @@ import { DEFAULT_MAX_BODY_BYTES } from './providers/_http.mjs';
 import { providerFetchContext } from './providers/_ip-guard.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
-import { companyTokens, fillerTokens, matchCompany, parseCsv } from './linkedin-join.mjs';
+import { companyTokens, fillerTokens, leadingForm, matchCompany, parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { flagValue, hasFlag, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -626,9 +626,19 @@ export function lookupSponsor(index, company) {
     lacksFiller.add(id);
     return false;
   });
+  // A legal form in front is part of the name, though companyTokens() drops it
+  // there too. One row that differs in it is no answer: "AS Hampton" is not
+  // "Hampton Data Services Ltd", nor is "Rogers Corporation" "Ab Rogers Limited".
+  const opening = leadingForm(tokens);
+  const opensDifferently = new Set();
+  const withOpening = (ids) => {
+    if (ids.length !== 1 || leadingForm(index.tokensById[ids[0]]) === opening) return ids;
+    opensDifferently.add(ids[0]);
+    return [];
+  };
 
   // Tier 3: distinctive sets equal — matchCompany()'s 'strong'.
-  const strong = withFiller(index.byDistinctive.get(distinctiveKey(tokens.distinctive)) || [])
+  const strong = withOpening(withFiller(index.byDistinctive.get(distinctiveKey(tokens.distinctive)) || []))
     .map((id) => index.organisations[id])
     .filter((org) => matchCompany(tokens, companyTokens(org.name)) === 'strong');
   if (strong.length) return decide(base, strong, 'strong');
@@ -641,15 +651,14 @@ export function lookupSponsor(index, company) {
   // UK Limited") this reports both rather than choosing.
   const folded = jurisdictionFoldedKey(tokens.distinctive);
   if (folded) {
-    const jurisdiction = resolve(withFiller(index.byJurisdictionFolded.get(folded) || []));
+    const jurisdiction = resolve(withOpening(withFiller(index.byJurisdictionFolded.get(folded) || [])));
     if (jurisdiction.length) return decide(base, jurisdiction, 'jurisdiction');
   }
 
   // Tier 4: containment, both directions. Candidates only, never a verdict.
-  // A row ruled out above for a missing filler word starts the list: "Acme UK
-  // Consulting" and "Acme GB Limited" contain neither the other, and would
-  // otherwise read as not found.
-  const candidateIds = new Set(lacksFiller);
+  // A row ruled out above starts the list: "Acme UK Consulting" and "Acme GB
+  // Limited" contain neither the other, and would otherwise read as not found.
+  const candidateIds = new Set([...lacksFiller, ...opensDifferently]);
 
   // query ⊆ candidate: intersect the posting lists of every query token.
   const postings = tokens.distinctive.map((t) => index.byToken.get(t) || []);
@@ -723,11 +732,13 @@ export function lookupSponsor(index, company) {
         ? 'register-name-expands-the-initials'
         : lacksFiller.has(id)
           ? 'register-name-lacks-a-filler-word'
-          : overlapIds.has(id)
-            ? 'shares-two-or-more-words'
-            : isSubset(tokens.distinctive, index.tokensById[id].distinctive)
-              ? 'register-name-is-longer'
-              : 'register-name-is-shorter',
+          : opensDifferently.has(id)
+            ? 'register-name-opens-differently'
+            : overlapIds.has(id)
+              ? 'shares-two-or-more-words'
+              : isSubset(tokens.distinctive, index.tokensById[id].distinctive)
+                ? 'register-name-is-longer'
+                : 'register-name-is-shorter',
     }))
     .sort((a, b) => b.sharedWords - a.sharedWords
       || a.name.length - b.name.length

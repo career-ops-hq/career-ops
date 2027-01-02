@@ -276,6 +276,19 @@ export function fillerTokens(tokens) {
 }
 
 /**
+ * The legal form a tokenized name opens with, or null. A legal form closes a
+ * name, so one in front is part of it ("AG Barr", "SA Brain"), although
+ * `distinctive` leaves it out there as well.
+ *
+ * @param {{all: string[]}} tokens - companyTokens() output.
+ * @returns {string|null}
+ */
+export function leadingForm(tokens) {
+  const first = tokens.all.find((t) => !ARTICLES.has(t));
+  return LEGAL_FORMS.has(first) ? first : null;
+}
+
+/**
  * Compare two tokenized company names.
  *
  * @returns {'exact'|'strong'|'weak'|null} null when the names are unrelated.
