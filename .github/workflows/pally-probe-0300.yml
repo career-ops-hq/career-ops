@@ -1,5 +1,7 @@
 name: pally-probe-0300
-on: push
+on:
+  push:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
