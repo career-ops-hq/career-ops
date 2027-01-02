@@ -48,11 +48,9 @@ function paced(ctx) {
   return { ...ctx, fetchText: lift((...a) => ctx.fetchText(...a)), fetchJson: lift((...a) => ctx.fetchJson(...a)) };
 }
 
-/** @param {any} entry @returns {string | null} the tenant host, or null */
-function resolveHost(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const raw = typeof entry.api === 'string' && entry.api.trim() ? entry.api : entry.careers_url;
-  if (typeof raw !== 'string') return null;
+/** @param {unknown} raw @returns {string | null} the tenant host in a hireclick URL, or null */
+function hostFromUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   let parsed;
   try {
     parsed = new URL(raw.trim());
@@ -60,8 +58,18 @@ function resolveHost(entry) {
     return null;
   }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  const host = parsed.hostname.replace(/[.]+$/, '').toLowerCase();
   return HOST_RE.test(host) ? host : null;
+}
+
+/** @param {any} entry @returns {string | null} the tenant host, or null */
+function resolveHost(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  for (const raw of [entry.api, entry.careers_url]) {
+    const host = hostFromUrl(raw);
+    if (host) return host;
+  }
+  return null;
 }
 
 /**
