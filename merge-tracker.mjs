@@ -34,7 +34,7 @@ import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, c
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
-import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, sharedPostingId, REQ_NUMBER_RE, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
+import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, sharedPostingId, REQ_NUMBER_RE, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator, restoreMissingCell } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
@@ -1220,6 +1220,10 @@ export async function mergeTracker(options = {}) {
   // width implied by COLMAP.
   let HEADER_WIDTH = null;
 
+  // Rows of other tables in the file. They have columns of their own, so a cell
+  // missing under the tracker's header may not be missing there.
+  let OTHER_TABLE_ROWS = new Set();
+
   /**
    * Append one cell to a Markdown table line without reparsing its existing
    * cells. The URL schema migration is user-data work, so preserving every byte
@@ -1315,7 +1319,7 @@ export async function mergeTracker(options = {}) {
     // overwrite only the fields career-ops owns. New rows pass no `raw` and keep
     // the plain '—' fill.
     if (o.raw) {
-      const prev = String(o.raw).split('|').map(s => s.trim());
+      const prev = rowCells(String(o.raw));
       for (let i = 0; i < cells.length; i++) {
         if (prev[i + 1] !== undefined) cells[i] = prev[i + 1];
       }
@@ -1390,6 +1394,21 @@ export async function mergeTracker(options = {}) {
     };
   }
 
+  // A row's cells by column. Read as typed, a row without its Notes cell had its
+  // job link in Notes, so it looked like a row with no posting, and another posting
+  // with the same title took it over, Applied included. parseAppLine and buildRow
+  // both read a row through this, or an update would write a value back into another
+  // column. Null when a cell is missing and it is not clear which one.
+  function rowCells(line) {
+    const parts = line.split('|').map(s => s.trim());
+    if (OTHER_TABLE_ROWS.has(line)) return parts;
+    return restoreMissingCell(parts, line, COLMAP, {
+      isState: (cell) => resolveCanonicalStateId(cell, _canonicalStates) !== null,
+      // A report that can't be read may name the posting, so the link stays a note.
+      hasPosting: (row) => { try { return Boolean(postingUrl(row)); } catch { return true; } },
+    });
+  }
+
   /**
    * Parse one Markdown applications.md table row into a tracker object.
    *
@@ -1401,9 +1420,10 @@ export async function mergeTracker(options = {}) {
    * @returns {object|null} Parsed tracker row, or null for non-data rows.
    */
   function parseAppLine(line) {
-    const parts = line.split('|').map(s => s.trim());
     const maxIdx = Math.max(...Object.values(COLMAP));
-    if (parts.length <= maxIdx) return null;
+    if (line.split('|').length <= maxIdx) return null;
+    const parts = rowCells(line);
+    if (!parts) return null;
     const num = parseInt(parts[COLMAP.num]);
     if (isNaN(num) || num === 0) return null;
     return {
@@ -2087,6 +2107,13 @@ export async function mergeTracker(options = {}) {
       }
       return null;
     })();
+    // The tracker's table ends where the next one's header stands. Without a
+    // header, the first table is the tracker's.
+    const separators = appLines.flatMap((line, i) => (SEPARATOR_ROW_RE.test(line) ? [i] : []));
+    const headerAt = appLines.findIndex(line => line.startsWith('|') && isHeaderRow(line));
+    const tableStart = headerAt >= 0 ? headerAt : (separators[0] ?? 0);
+    const tableEnd = separators.find(i => i > tableStart + 1) ?? Infinity;
+    OTHER_TABLE_ROWS = new Set(appLines.filter((_, i) => i < tableStart || i >= tableEnd));
     if (COLMAP.location != null) console.log('🧭 Detected Location column.');
     if (COLMAP.via != null) console.log('🧭 Detected Via column.');
     if (COLMAP.url != null) console.log('🧭 Detected URL column (deterministic dedup active).');
@@ -2115,6 +2142,8 @@ export async function mergeTracker(options = {}) {
       if (app) {
         existingApps.push(app);
         if (app.num > maxNum) maxNum = app.num;
+      } else if (/^\|\s*\d+\s*\|/.test(line) && !rowCells(line)) {
+        console.warn(`⚠️  Tracker row #${parseInt(line.slice(1), 10)} has a cell missing, and it is not clear which one. It is left as it is and matches no addition: add the missing "|" to it.`);
       }
     }
 
