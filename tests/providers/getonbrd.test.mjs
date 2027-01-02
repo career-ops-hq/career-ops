@@ -66,8 +66,8 @@ try {
     pass('getonbrd.fetch() keeps 2 valid jobs (drops empty-title + non-absolute-url rows)');
   else fail(`getonbrd.fetch() returned ${fetched.length} jobs (expected 2)`);
 
-  if (fetched[0] && Object.keys(fetched[0]).sort().join(',') === 'company,location,title,url')
-    pass('getonbrd.fetch() returns the normalized { title, url, company, location } shape');
+  if (fetched[0] && Object.keys(fetched[0]).sort().join(',') === 'company,location,title,url,workplaceType')
+    pass('getonbrd.fetch() returns the normalized { title, url, company, location, workplaceType } shape');
   else fail(`getonbrd.fetch() row 0 keys = ${JSON.stringify(fetched[0] && Object.keys(fetched[0]))}`);
 
   if (fetched[0]?.title === 'Staff AI Engineer'
@@ -261,4 +261,3 @@ try {
 } catch (e) {
   fail(`getonbrd provider tests crashed: ${e.message}`);
 }
-
