@@ -16,6 +16,8 @@ test('a French rejection is a strong rejection', () => {
     "Nous n'avons pas retenu votre candidature.",
     "Nous n'avons pas encore finalisé le recrutement, mais nous ne pouvons pas vous adresser une proposition d'embauche.",
     "À cette date, votre profil n'a pas été retenu.",
+    "Votre candidature reçue à cette date n'a pas été retenue.",
+    "Votre candidature reçue avant la date limite n'a pas été retenue.",
     'Nous ne sommes pas en mesure de vous adresser une proposition d’embauche.',
   ]) {
     const { classification, phraseStrength, matchedPhrases } = classifyEmail(text);
@@ -38,6 +40,7 @@ test('a receipt, a condition or an invitation is no rejection', () => {
     "Nous n'avons pas encore retenu le créneau de votre entretien.",
     "Nous n'avons pas retenu votre créneau. Seriez-vous disponible jeudi ?",
     "La date proposée n'a pas été retenue. Seriez-vous disponible jeudi ?",
+    "Merci pour votre candidature, mais la date proposée n'a pas été retenue.",
     'Sans réponse de notre part sous 15 jours, considérez que votre candidature n’a pas été retenue.',
     'Nous ne manquerons pas de donner suite à votre candidature.',
     'Nous avons le plaisir de vous inviter à un entretien.',
