@@ -351,9 +351,9 @@ export default {
     );
     const probeCap =
       typeof ctx.maxPages === "number" &&
-      Number.isSafeInteger(ctx.maxPages) &&
+      Number.isFinite(ctx.maxPages) &&
       ctx.maxPages > 0
-        ? ctx.maxPages
+        ? Math.max(1, Math.floor(ctx.maxPages))
         : null;
     const probing = probeCap !== null;
     const maxPages = Math.min(entryMaxPages, probeCap ?? Infinity);
