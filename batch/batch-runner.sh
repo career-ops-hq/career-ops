@@ -1602,6 +1602,8 @@ update_state_retrying() {
 # with the type "overloaded_error". It can also stop with "Opus is experiencing
 # high load. Switch to Sonnet." (Fable has the same line). These match only at
 # the start of a line, so a posting quoted mid-sentence is not read as one.
+# Claude Code's short server throttle is retried too: "API Error: Server is
+# temporarily limiting requests (not your usage limit)". It carries no 429.
 is_rate_limit_log() {
   local log_file="$1"
   grep -Eiq \
@@ -1609,6 +1611,7 @@ is_rate_limit_log() {
     -e '^API Error: ((Repeated )?529([^[:alnum:]]|$)|Overloaded)' \
     -e '^API Error: .*"type": ?"overloaded_error"' \
     -e '^(fable|haiku|mythos|opus|sonnet) is experiencing high load' \
+    -e '^API Error: Server is temporarily limiting requests' \
     "$log_file"
 }
 
@@ -1633,6 +1636,10 @@ is_rate_limit_log() {
 # credits are added or an admin raises it, not on a timer, but it stops every
 # offer the same way, so the batch pauses for those too. A posting quoted
 # mid-sentence matches none of these lines.
+# The server throttle's line says "not your usage limit", so it is left out
+# before the patterns run. Process substitution, not a pipe: under pipefail, an
+# early match by grep -q would let the writer's SIGPIPE fail the pipeline. With
+# -a, a stray byte that makes the log look binary does not hide its lines.
 is_session_limit_log() {
   local log_file="$1"
   grep -Eiq \
@@ -1642,7 +1649,7 @@ is_session_limit_log() {
     -e '^Your org is out of usage' \
     -e '^(Fable|Haiku|Mythos|Opus|Sonnet)([^.!]|[0-9]\.[0-9]){0,20} requires usage credits' \
     -e 'uses usage credits, and the prompt to confirm' \
-    "$log_file"
+    < <(grep -aEiv '^API Error: Server is temporarily limiting requests' "$log_file")
 }
 
 # Print a delay or "pause". Only standalone delta-seconds headers are trusted;

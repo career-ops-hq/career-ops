@@ -238,6 +238,67 @@ test('a grok 429 pauses and retries the same way claude does', () => fixture(ctx
   assert.match(retried, /END:3:2:false:1/);
 }));
 
+// Claude Code's short server throttle, then the server's own text. Its "(not your
+// usage limit)" matched the session check's "usage limit", so a throttle that
+// clears in seconds paused the whole batch until --resume-paused.
+const THROTTLE = 'API Error: Server is temporarily limiting requests (not your usage limit) · Error';
+
+test('the server throttle is retried after a wait, not a session pause', () => fixture(ctx => {
+  const retried = runLoop(ctx, { log: THROTTLE, successAfter: 1 });
+  assert.match(retried, /SLEEP:\d+/);
+  assert.match(retried, /STATE:rate_limited:rate-limit; retrying after \d+s:1/);
+  assert.doesNotMatch(retried, /paused_rate_limit/);
+  assert.match(retried, /END:2:1:false:0/);
+  assert.equal(existsSync(join(ctx.dir, 'pause.tsv')), false);
+
+  // With --rate-limit-sleep 0 it pauses as a rate limit, like any other.
+  const capped = runLoop(ctx, { log: THROTTLE, cap: 0 });
+  assert.doesNotMatch(capped, /SLEEP:/);
+  assert.match(capped, /Rate limited and --rate-limit-sleep is 0/);
+  assert.match(capped, /END:1:0:true:1/);
+}));
+
+test('a real session limit in the same log still pauses', () => fixture(ctx => {
+  for (const log of [
+    `${THROTTLE}\nYou've hit your session limit · resets 3pm`,
+    `Claude AI usage limit reached\n${THROTTLE}`,
+    // Quoted mid-sentence, the throttle line hides nothing.
+    'usage limit reached after "API Error: Server is temporarily limiting requests"',
+  ]) {
+    const out = runLoop(ctx, { log, retries: 1 });
+    assert.doesNotMatch(out, /SLEEP:/);
+    assert.match(out, /Session\/rate limit reached/);
+    assert.match(out, /END:1:1:true:1/);
+  }
+}));
+
+test('the session check sees an early match in a long log under pipefail', () => fixture(({ dir, invoke }) => {
+  // A pipe from grep -v into grep -q would fail here: grep -q exits on the
+  // first line and the writer, with far more than a pipe buffer left, gets
+  // SIGPIPE, which pipefail reports as the pipeline's status.
+  writeFileSync(join(dir, 'long.log'), `session limit\n${'filler line of worker output\n'.repeat(20000)}`);
+  writeFileSync(join(dir, 'throttle.log'), `${THROTTLE}\n`);
+  const out = invoke(`${functions}
+    for f in long.log throttle.log; do
+      if is_session_limit_log "$f"; then echo "$f:session"; else echo "$f:none"; fi
+      if is_rate_limit_log "$f"; then echo "$f:rate"; else echo "$f:none"; fi
+    done`);
+  assert.deepEqual(out.split('\n'), ['long.log:session', 'long.log:none', 'throttle.log:none', 'throttle.log:rate']);
+}));
+
+test('a real limit still counts in a log that holds bytes grep calls binary', () => fixture(({ dir, invoke }) => {
+  // grep -v holds back the lines of a log it takes for binary, unless told not to.
+  const limit = "You've hit your session limit · resets 3pm\n";
+  writeFileSync(join(dir, 'nul.log'), `worker\0output\n${limit}`);
+  writeFileSync(join(dir, 'latin1.log'), Buffer.concat([Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]), Buffer.from(limit)]));
+  writeFileSync(join(dir, 'throttle.log'), `worker\0output\n${THROTTLE}\n`);
+  const out = invoke(`${functions}
+    for f in nul.log latin1.log throttle.log; do
+      if is_session_limit_log "$f"; then echo "$f:session"; else echo "$f:none"; fi
+    done`);
+  assert.deepEqual(out.split('\n'), ['nul.log:session', 'latin1.log:session', 'throttle.log:none']);
+}));
+
 test('full runner resumes persisted retries and schedules paused rows only with --resume-paused', () => fixture(({ dir, invoke }) => {
   mkdirSync(join(dir, 'batch'));
   writeFileSync(join(dir, 'batch/batch-runner.sh'), source);
