@@ -299,6 +299,38 @@ Based on what the company actually tests, not generic advice:
 
 Prioritize by frequency and relevance to the role. Max 10 items.
 
+### Core Patterns & Technical Guidance
+
+When the role involves technical coding or system design, ground the checklist items and candidate prep in core engineering patterns:
+
+- **Algorithm Pattern Recognition**: Prioritize mastering fundamental patterns over memorizing individual questions:
+  - *Two Pointers*: Sorted arrays, palindromes, cycle detection.
+  - *Sliding Window*: Contiguous subarrays, substrings, window min/max.
+  - *BFS / DFS*: Shortest path in unweighted graphs (BFS); exhaustive search, connectivity, cycle detection (DFS).
+  - *Dynamic Programming*: Subproblems, recurrence relations, bottom-up DP tables (string matching, knapsack, path counting).
+  - *Binary Search*: Sorted data, search space reduction, monotonically increasing/decreasing answer spaces.
+  - *Backtracking*: Permutations, combinations, constraint satisfaction.
+- **Complexity Analysis**: For every coding exercise, analyze time and space complexity: express Big-O in terms of input size, identify dominant terms, and explain time-space trade-offs.
+- **Coding Interview Execution Structure**:
+  1. Restate the problem and confirm understanding.
+  2. Clarify constraints, input scale, and edge cases with concrete examples.
+  3. Discuss approach and trade-offs out loud before writing code.
+  4. Implement cleanly with modular helper functions.
+  5. Dry-run and test against edge cases.
+  6. Optimize incrementally rather than jumping straight to complex optimizations.
+- **System Design Framework**:
+  1. *Requirements*: Gather functional and non-functional requirements (latency, availability, consistency).
+  2. *Scale Estimation*: Back-of-the-envelope calculations for QPS, bandwidth, and storage.
+  3. *High-Level Architecture*: Diagram core services, API gateway, data flow, and load balancing.
+  4. *Deep Dive*: Schema design, indexing, caching tiers (Redis/Memcached), message queues, and partition strategies.
+  5. *Trade-offs*: CAP theorem (consistency vs availability), latency vs throughput, compute cost vs storage.
+- **Pitfalls to Avoid**:
+  - Premature coding before clarifying constraints and edge cases with the interviewer.
+  - Premature optimization before establishing a verified working baseline.
+  - Silent coding — always communicate your thought process out loud; interviewers evaluate your reasoning approach as much as the final code.
+
+*(Preparation framework and pattern guidance adapted from [RightNow-AI/openfang](https://github.com/RightNow-AI/openfang/tree/main/crates/openfang-skills/bundled/interview-prep) under the [Apache-2.0 License](https://www.apache.org/licenses/LICENSE-2.0).)*
+
 ## Step 7 — Company Signals (per audience)
 
 Things to say, do, and avoid — segmented by who's listening. The same fact can be a strength to a peer engineer and a yellow flag to a recruiter; framing matters.
