@@ -18,6 +18,7 @@
 
 import { sleep, fetchJsonWithRetry } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const FEED_URL = 'https://landing.jobs/api/v1/jobs';
 const TRUSTED_HOST = 'landing.jobs';
@@ -114,13 +115,14 @@ export function companyFromUrl(url) {
  *               the portal entry name, then "Landing.jobs".
  *   - location: first `locations[]` entry as "city, country_code"; "Remote" is
  *               appended when `remote` is true.
+ *   - workplaceType: 'remote' when `remote` is true (omitted otherwise).
  *   - postedAt: `published_at` (else `created_at`) ISO date → epoch ms.
  *   - salary:   `{ min, max, currency }` from `gross_salary_low` / `gross_salary_high`
  *               and `currency_code` (omitted when absent/invalid).
  *
  * @param {any} j
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, postedAt?: number, salary?: { min: number, max: number, currency: string } } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', postedAt?: number, salary?: { min: number, max: number, currency: string } } | null}
  */
 export function normalizeLandingJob(j, fallbackCompany) {
   if (!j || typeof j !== 'object') return null;
@@ -150,8 +152,8 @@ export function normalizeLandingJob(j, fallbackCompany) {
   const base = [city, country].filter(Boolean).join(', ');
   const location = [base, j.remote === true ? 'Remote' : ''].filter(Boolean).join(', ');
 
-  /** @type {{ title: string, url: string, company: string, location: string, postedAt?: number, salary?: { min: number, max: number, currency: string } }} */
-  const job = { title, url, company, location };
+  /** @type {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', postedAt?: number, salary?: { min: number, max: number, currency: string } }} */
+  const job = { title, url, company, location, ...workplaceField(j.remote === true ? 'remote' : undefined) };
   const postedAt = toEpochMs(j.published_at) ?? toEpochMs(j.created_at);
   if (postedAt !== undefined) job.postedAt = postedAt;
   // The feed publishes a gross annual range on roughly a quarter of postings.
