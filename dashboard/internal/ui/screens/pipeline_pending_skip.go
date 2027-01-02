@@ -43,6 +43,10 @@ type PipelineSkipDoneMsg struct {
 	Unreadable bool
 	// Err is any other failure; empty on success.
 	Err string
+	// Warning is what the script wrote on stderr while still exiting 0: the
+	// row changed, but the change could not be synced to disk. The skip (or
+	// undo) stands and its undo stays armed; the screen shows this beside it.
+	Warning string
 }
 
 // skipPendingRow handles `x` on the Inbox. A row that is not an http(s) URL
@@ -84,9 +88,15 @@ func (m PipelineModel) onSkipDone(msg PipelineSkipDoneMsg) PipelineModel {
 			m.flash = fmt.Sprintf(i18n.Current.InboxSkipUnreadable, msg.URL)
 		default:
 			// Only a skip this session made can be undone: a row that was
-			// already checked was skipped by someone else.
+			// already checked was skipped by someone else. A warning (the row
+			// changed but could not be synced to disk) is shown beside the
+			// success and keeps the undo armed.
 			m.pendingLastSkip = msg.URL
-			m.flash = fmt.Sprintf(i18n.Current.InboxSkipped, msg.URL)
+			if msg.Warning != "" {
+				m.flash = fmt.Sprintf(i18n.Current.InboxSkipWarned, msg.URL, msg.Warning)
+			} else {
+				m.flash = fmt.Sprintf(i18n.Current.InboxSkipped, msg.URL)
+			}
 		}
 		return m
 	}
@@ -101,7 +111,11 @@ func (m PipelineModel) onSkipDone(msg PipelineSkipDoneMsg) PipelineModel {
 	case msg.Unreadable:
 		m.flash = fmt.Sprintf(i18n.Current.InboxUndoGone, msg.URL)
 	default:
-		m.flash = fmt.Sprintf(i18n.Current.InboxUndone, msg.URL)
+		if msg.Warning != "" {
+			m.flash = fmt.Sprintf(i18n.Current.InboxUndoWarned, msg.URL, msg.Warning)
+		} else {
+			m.flash = fmt.Sprintf(i18n.Current.InboxUndone, msg.URL)
+		}
 		m.restorePendingCursor(msg.URL)
 	}
 	if m.pendingLastSkip == msg.URL {

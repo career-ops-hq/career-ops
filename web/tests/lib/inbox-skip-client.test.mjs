@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInboxSkipActions, queueInboxSkip, reportSkipRejections, restoreSkippedUrls } from "../../src/lib/inbox-skip-client.mjs";
+import { createInboxSkipActions, durabilityNotice, holdSkipChain, queueInboxSkip, reconcileSkipped, reportSkipRejections, restoreSkippedUrls } from "../../src/lib/inbox-skip-client.mjs";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 test("a failed skip is reported before the rest of the batch settles", async () => {
   let release;
@@ -136,3 +139,115 @@ for (const body of [null, {}, { ok: false }, { ok: true }, { ok: true, done: tru
     await assert.rejects(queueInboxSkip(new Map(), url, false, async () => Response.json(body)), /Could not confirm/);
   });
 }
+
+test("an undo that names a row sends it; a plain toggle sends no row", async () => {
+  const seen = [];
+  const request = async (endpoint, options) => {
+    const body = JSON.parse(options.body);
+    seen.push(body);
+    return ok(body.done);
+  };
+  const row = "- [x] https://example.com/fixture-alpha | Acme | Platform Engineer";
+  await queueInboxSkip(new Map(), url, false, request, { row });
+  await queueInboxSkip(new Map(), url, false, request);
+  assert.deepEqual(seen, [{ url, done: false, row }, { url, done: false }]);
+});
+
+test("a durability warning is a committed change, not a failure", async () => {
+  const warning = "rename landed, directory sync failed";
+  const result = await queueInboxSkip(new Map(), url, false, async () => Response.json({
+    ok: true, done: false, matched: 1, changed: 1, durabilityError: warning,
+  }));
+  assert.equal(result, warning);
+  assert.equal(await queueInboxSkip(new Map(), url, false, async () => ok(false)), undefined);
+});
+
+test("holding a posting's chain waits every later write for the whole operation", async () => {
+  const chains = new Map();
+  const writes = [];
+  const { release, ready } = holdSkipChain(chains, url);
+  await ready;
+  const skip = queueInboxSkip(chains, url, true, async (endpoint, options) => {
+    const body = JSON.parse(options.body);
+    writes.push(body.done);
+    return ok(body.done);
+  });
+  const other = queueInboxSkip(chains, "https://example.com/fixture-beta", true, async () => ok(true));
+  await Promise.resolve();
+  await other;
+  assert.deepEqual(writes, [], "a skip for the held posting waits");
+  release();
+  await skip;
+  assert.deepEqual(writes, [true]);
+  await Promise.resolve();
+  assert.equal(chains.size, 0, "the hold and the write leave no chain behind");
+});
+
+test("a write held behind a hold still runs after the hold is released, and the chain stays usable", async () => {
+  const chains = new Map();
+  const seen = [];
+  const { release } = holdSkipChain(chains, url);
+  const first = queueInboxSkip(chains, url, true, async () => { seen.push(1); return ok(true); });
+  const second = queueInboxSkip(chains, url, false, async () => { seen.push(2); return ok(false); });
+  assert.deepEqual(seen, []);
+  release();
+  await Promise.all([first, second]);
+  assert.deepEqual(seen, [1, 2]);
+  await Promise.resolve();
+  assert.equal(chains.size, 0);
+});
+
+test("the hold hands back the queue the posting already had, taken before the hold", async () => {
+  const chains = new Map();
+  const order = [];
+  let finishSkip;
+  // A Skip already in flight for this posting when the undo takes the chain.
+  const earlier = queueInboxSkip(chains, url, true, () => new Promise((resolve) => {
+    finishSkip = () => { order.push("skip"); resolve(ok(true)); };
+  }));
+  const { release, ready } = holdSkipChain(chains, url);
+  let undoStarted = false;
+  const undo = ready.then(() => { undoStarted = true; order.push("undo"); });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(undoStarted, false, "the undo waits for the Skip queued before it");
+  finishSkip();
+  await earlier;
+  await undo;
+  assert.deepEqual(order, ["skip", "undo"], "the earlier Skip closes its row first");
+  release();
+  for (let i = 0; i < 4; i += 1) await Promise.resolve();
+  assert.equal(chains.size, 0);
+});
+
+test("a durability warning becomes one sentence the callers show beside the committed change", () => {
+  assert.equal(durabilityNotice(undefined), "");
+  assert.equal(durabilityNotice(""), "");
+  assert.equal(
+    durabilityNotice("EIO: i/o error, fsync"),
+    "The row changed, but the pipeline file could not be synced to disk: EIO: i/o error, fsync",
+  );
+});
+
+test("a restored Skip marker stays only while the pipeline still holds its posting closed", () => {
+  const closedRow = "https://example.com/fixture-closed";
+  const reopenedRow = "https://example.com/fixture-reopened";
+  const goneRow = "https://example.com/fixture-gone";
+  const kept = reconcileSkipped([closedRow, reopenedRow, goneRow], [closedRow]);
+  assert.deepEqual([...kept], [closedRow]);
+});
+
+test("a pipeline read that gave no list keeps nothing hidden", () => {
+  const url = "https://example.com/fixture-closed";
+  assert.equal(reconcileSkipped([url], null).size, 0);
+  assert.equal(reconcileSkipped([url], undefined).size, 0);
+  assert.equal(reconcileSkipped([url], []).size, 0);
+  assert.equal(reconcileSkipped([url], ["", url, 42]).has(url), true);
+  assert.equal(reconcileSkipped([url], ["", 42, null]).size, 0);
+});
+
+test("Explore restores Skip markers through that reconciliation", () => {
+  const provider = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src/components/explore/explore-provider.tsx"), "utf8");
+  assert.match(provider, /fetch\("\/api\/explore\/skipped", \{\s*method: "POST"/);
+  assert.match(provider, /reconcileSkipped\(restoredSkipped,/);
+});

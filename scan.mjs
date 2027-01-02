@@ -151,7 +151,7 @@ import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
-import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
+import { LOCAL_JD_REF, entryPosting, entryPostingRef, entryUrl, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
 export const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(DATA_ROOT, 'portals.yml');
 // An explicit override wins; otherwise the root fixed above, since the .env just
@@ -4180,6 +4180,15 @@ export function sanitizeMarkdownField(value) {
 // The inverse of the escapes above lives with the pipeline reader.
 export { unescapeMarkdownField };
 
+// The length of the URL cell a pipeline row stores for this URL. The cell is
+// the stored spelling below: a bracket gains a backslash and a backtick, `<`,
+// `>` or `|` becomes %60/%3C/%3E/%7C, so it can be longer than the URL. A Skip
+// refuses a posting whose cell would pass the writer's limit, because a row
+// over it can never be matched back to the offer that wrote it.
+export function pipelineUrlCellLength(value) {
+  return sanitizePipelineUrl(value).length;
+}
+
 function sanitizePipelineUrl(value) {
   // Percent-encode the characters that can break the row's markdown cell: a
   // backtick opens inline code, `<`/`>` can be read as HTML, and `|` ends the
@@ -4751,13 +4760,14 @@ function releasedHistoryKeys(historyRows, policy) {
 function keysInPipeline(text, released = new Set(), resolveLocalRef = null) {
   const keys = new Set();
   for (const entry of pipelineEntries(text)) {
-    let url = entryUrl(entry);
-    if (!url && typeof resolveLocalRef === 'function') {
-      // A cached-JD row has no http url of its own. Its JD file names the posting,
-      // so the same posting cached under another filename still matches.
-      const ref = entryLocalRef(entry);
-      url = ref ? resolveLocalRef(ref) : null;
-    }
+    // The posting the row names: its first URL or local ref cell, never a URL
+    // quoted in a note. A cached-JD row has no http url of its own; its JD file
+    // names the posting, so the same posting cached under another filename
+    // still matches.
+    const ref = entryPostingRef(entry);
+    const url = ref && LOCAL_JD_REF.test(ref)
+      ? (typeof resolveLocalRef === 'function' ? resolveLocalRef(ref) : null)
+      : ref;
     if (!url) continue;
     const key = sameJobWriteKey(url);
     if (!key) continue;
@@ -4848,13 +4858,17 @@ export async function appendToPipeline(offers, {
   scanHistoryPath = SCAN_HISTORY_PATH,
   historyPolicy = null,
   resolveLocalRef = localJdPostingUrl,
+  alreadyLocked = false,
   onWritten = null,
 } = {}) {
   if (offers.length === 0) return 0;
 
   // The row count comes back through the lock so the caller can tell a saved
-  // offer from one this write boundary refused (#7740).
-  return await withPipelineLock(pipelinePath, async () => {
+  // offer from one this write boundary refused (#7740). The lock is not
+  // reentrant, so a caller that must append and then change the same file in
+  // one step — Explore's Skip appends a row and closes it — takes the lock
+  // itself and passes alreadyLocked, the way appendToScanHistory below does.
+  const write = async () => {
     // Before the read: an offer found in it is reported as queued already.
     [pipelinePath, scanHistoryPath].forEach(assertUserFileReadable);
     // Auto-create with standard skeleton if missing (fresh-install guard).
@@ -4904,7 +4918,9 @@ export async function appendToPipeline(offers, {
 
     atomicWriteFile(pipelinePath, text, { onReplaced: () => onWritten?.(written) });
     return rows.length;
-  });
+  };
+  if (alreadyLocked) return await write();
+  return await withPipelineLock(pipelinePath, write);
 }
 
 // data/scan-history.tsv has exactly the same set of concurrent writers as

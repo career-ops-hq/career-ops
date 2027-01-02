@@ -71,7 +71,10 @@ test('Explore add preserves a valid posting date in pipeline and scan history', 
   const alias = 'import { careerOpsRoot, portalsConfigPath, rootScript } from "@/lib/career-ops";';
   const profileAlias = 'import { coreProfileEnv } from "@/lib/core/profile-path.mjs";';
   const codeRootAlias = 'import { resolveCodeRoot } from "@/lib/core/code-root.mjs";';
-  for (const a of [alias, codeRootAlias, profileAlias]) {
+  // The Skip writer's posting-URL rule is the Inbox Skip's own module; point
+  // the import at the real file so its own relative imports resolve.
+  const inboxSkipAlias = 'import { postingUrl } from "@/lib/inbox-skip.mjs";';
+  for (const a of [alias, codeRootAlias, profileAlias, inboxSkipAlias]) {
     assert.equal(original.split(a).length - 1, 1,
       'The web writer import changed; update this test rather than testing a mock');
   }
@@ -94,7 +97,8 @@ test('Explore add preserves a valid posting date in pipeline and scan history', 
     );
   }
   const runtimePath = path.join(tmp, 'pipeline-for-test.mts');
-  fs.writeFileSync(runtimePath, original.replace(alias, shim).replace(codeRootAlias, '').replace(profileAlias, `import { coreProfileEnv } from ${JSON.stringify(pathToFileURL(path.join(repo, 'web/src/lib/core/profile-path.mjs')).href)};`), 'utf8');
+  fs.writeFileSync(runtimePath, original.replace(alias, shim).replace(codeRootAlias, '').replace(profileAlias, `import { coreProfileEnv } from ${JSON.stringify(pathToFileURL(path.join(repo, 'web/src/lib/core/profile-path.mjs')).href)};`)
+    .replace(inboxSkipAlias, `import { postingUrl } from ${JSON.stringify(pathToFileURL(path.join(repo, 'web/src/lib/inbox-skip.mjs')).href)};`), 'utf8');
   const webWriter = await import(pathToFileURL(runtimePath).href);
   const { parseInbox } = await import(pathToFileURL(pipelineReaderPath).href);
   const { parseScanHistoryLine } = await import(pathToFileURL(historyReaderPath).href);

@@ -543,7 +543,14 @@ func runInboxSkip(msg screens.PipelineSkipMsg) tea.Cmd {
 		cmd := exec.CommandContext(ctx, "node", args...)
 		cmd.Dir = filepath.Dir(script)
 		cmd.Env = append(cmd.Environ(), "CAREER_OPS_ROOT="+root)
-		out, err := cmd.CombinedOutput()
+		// stdout and stderr are read apart: the script answers on stdout and
+		// warns on stderr. It still exits 0 when the row changed but the
+		// change could not be synced to disk: that warning goes back as
+		// done.Warning beside the success, not as a failed skip.
+		var out, errOut strings.Builder
+		cmd.Stdout = &out
+		cmd.Stderr = &errOut
+		err = cmd.Run()
 		if ctx.Err() != nil {
 			done.Err = "inbox-skip.mjs timed out; reload to check the row"
 			return done
@@ -553,12 +560,21 @@ func runInboxSkip(msg screens.PipelineSkipMsg) tea.Cmd {
 		var exitErr *exec.ExitError
 		switch {
 		case err == nil:
+			if warning := strings.TrimSpace(errOut.String()); warning != "" {
+				done.Warning = warning
+			}
 		case errors.As(err, &exitErr) && exitErr.ExitCode() == skipExitUnchanged:
 			done.Unchanged = true
 		case errors.As(err, &exitErr) && exitErr.ExitCode() == skipExitNotPending:
 			done.Unreadable = true
 		default:
-			done.Err = summarizeCmdError(err, out)
+			// The last non-empty line is the script's error; stderr carries it.
+			failure := out.String()
+			if failure != "" && !strings.HasSuffix(failure, "\n") {
+				failure += "\n"
+			}
+			failure += errOut.String()
+			done.Err = summarizeCmdError(err, []byte(failure))
 		}
 		return done
 	}

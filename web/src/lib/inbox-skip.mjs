@@ -24,17 +24,24 @@ const unlocked = (_pipelinePath, run) => run();
  * @param {string} pipelinePath absolute path to data/pipeline.md
  * @param {string} url posting URL or `local:jds/` reference
  * @param {boolean} done
- * @param {{ lockModule?: string, timeoutMs?: number }} [options]
- * @returns {Promise<{ ok: true, text: string, matched: number, changed: number }
- *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" }>}
+ * @param {{ lockModule?: string, timeoutMs?: number, row?: string, at?: number, of?: number }} [options]
+ *   row: only that line may be flipped (an undo naming the row a Skip closed);
+ *   at: which of identical rows it is (0-based); of: how many identical rows
+ *   there were when the handle was written
+ * @returns {Promise<{ ok: true, text: string, matched: number, changed: number,
+ *   rows: { row: string, at: number, of: number }[], durabilityError?: string }
+ *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" | "stale" }>}
+ *   durabilityError: the rows changed in the file but the directory sync after
+ *   the rename failed — the handles come back with the error.
  */
 export async function setInboxSkip(pipelinePath, url, done, options = {}) {
   // A posting URL or a `local:jds/` reference (a pasted JD's row, #7854).
   const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
+  const row = { row: options.row, at: options.at, of: options.of };
 
   const lockModule = options.lockModule;
-  if (!lockModule) return setInboxSkipWithLock(pipelinePath, parsed, done, unlocked);
+  if (!lockModule) return setInboxSkipWithLock(pipelinePath, parsed, done, unlocked, {}, row);
 
   const mod = await import(/* webpackIgnore: true */ pathToFileURL(lockModule).href);
   if (typeof mod.withPipelineLock !== "function") {
@@ -43,5 +50,5 @@ export async function setInboxSkip(pipelinePath, url, done, options = {}) {
   return setInboxSkipWithLock(pipelinePath, parsed, done, mod.withPipelineLock, {
     timeoutMs: options.timeoutMs ?? (Number(process.env.CAREER_OPS_WEB_LOCK_TIMEOUT_MS) || 5_000),
     retryMs: 50,
-  });
+  }, row);
 }

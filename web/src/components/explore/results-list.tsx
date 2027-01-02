@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Search, Plus, ArrowUpDown, ChevronDown, Check, LayoutGrid, List } from "lucide-react";
+import { Search, Plus, ArrowUpDown, ChevronDown, Check, LayoutGrid, List, Loader2, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { DiscoveredOffer } from "@/lib/explore";
 import { CHINA_SOURCES } from "@/lib/employer-preset.mjs";
@@ -71,7 +71,7 @@ const segmentOn = "bg-brand-soft text-brand-text";
 const segmentOff = "text-muted hover:text-foreground";
 
 export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
-  const { companiesScanned, partial, error, addToPipeline, added, mode, running } = useExplore();
+  const { companiesScanned, partial, error, addToPipeline, added, skipped, skipNotice, undoSkip, dismissSkipNotice, mode, running } = useExplore();
   const t = useT();
   const isAi = mode === "ai";
   const employer = offers.some(o => CHINA_SOURCES.includes(o.source));
@@ -92,9 +92,12 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
   const sort = useMemo(() => normalizeSort(sortSpec, sortKeys), [sortSpec, sortKeys]);
 
   const view = useMemo(() => applyResultsView(offers, { query: q, hiddenBands, sort }), [offers, q, hiddenBands, sort]);
+  // A skipped role leaves the list, like a filtered one: the card is gone until
+  // "Move to Inbox" brings it back.
+  const visible = useMemo(() => view.filter((o) => !skipped.has(o.url)), [view, skipped]);
 
   // "Add all" acts on what is on screen, so a filter can't bulk-add rows the user can't see.
-  const addable = view.filter((o) => !o.inPipeline && !o.evaluatedN && !added.has(o.url));
+  const addable = visible.filter((o) => !o.inPipeline && !o.evaluatedN && !added.has(o.url));
 
   useEffect(() => {
     if (!sortOpen) return;
@@ -115,13 +118,21 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
     };
   }, [sortOpen]);
 
+  // The skip notice fades on its own, unless an undo is running, failed, or
+  // left a warning to read.
+  useEffect(() => {
+    if (!skipNotice || skipNotice.busy || skipNotice.error || skipNotice.warning) return;
+    const timer = setTimeout(() => dismissSkipNotice(), 8000);
+    return () => clearTimeout(timer);
+  }, [skipNotice, dismissSkipNotice]);
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <div>
           <p className="text-sm text-foreground">
             <span className="font-semibold">{offers.length}</span> {isAi ? t.n(offers.length, "candidate", "candidates") : employer ? t.n(offers.length, "match", "matches") : t.n(offers.length, "fresh role", "fresh roles")}
-            {view.length !== offers.length && <span className="text-faint"> · {t("{n} shown", { n: view.length })}</span>}
+            {visible.length !== offers.length && <span className="text-faint"> · {t("{n} shown", { n: visible.length })}</span>}
             <CostBadge kind={isAi ? "spend" : "free-network"} size="xs" className="ml-2 align-middle" />
           </p>
           <p className="text-[12px] text-faint">
@@ -254,15 +265,46 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
         </div>
       </div>
 
+      {skipNotice && (
+        <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-muted">
+          <span>{t("Skipped {company} · {title}", { company: skipNotice.company, title: skipNotice.title })}</span>
+          {skipNotice.rows.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void undoSkip()}
+              disabled={skipNotice.busy}
+              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 font-medium text-foreground transition-colors hover:bg-brand-soft hover:text-brand-text disabled:opacity-60"
+            >
+              {skipNotice.busy && <Loader2 className="size-3 animate-spin" />}
+              {t("Move to Inbox")}
+            </button>
+          )}
+          {skipNotice.error && <span className="text-amber-800 dark:text-amber-300">{skipNotice.error}</span>}
+          {skipNotice.warning && <span className="text-amber-800 dark:text-amber-300">{skipNotice.warning}</span>}
+          <button
+            type="button"
+            aria-label={t("Dismiss")}
+            onClick={dismissSkipNotice}
+            className="ml-auto rounded p-0.5 text-faint transition-colors hover:text-foreground"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
+
       <div className={layout === "list" ? "flex flex-col gap-2" : "grid gap-3 sm:grid-cols-2 xl:grid-cols-3"}>
-        {view.map((o) => (
-          <DiscoveryCard key={o.url} offer={o} inPipeline={o.inPipeline} evaluatedN={o.evaluatedN} layout={layout === "list" ? "row" : "card"} />
+        {visible.map((o) => (
+          <DiscoveryCard key={o.url} offer={o} inPipeline={o.inPipeline} evaluatedN={o.evaluatedN} layout={layout === "list" ? "row" : "card"} allowSkip={!isAi} />
         ))}
       </div>
 
-      {view.length === 0 && (q.trim() || hiddenBands.size > 0 || !running) && (
+      {visible.length === 0 && (q.trim() || hiddenBands.size > 0 || !running) && (
         <p className="py-10 text-center text-sm text-faint">
-          {q.trim() || hiddenBands.size === 0 ? t("No results match “{q}”.", { q }) : t("No results in the selected fit bands.")}
+          {view.length > 0 && view.every((o) => skipped.has(o.url))
+            ? t("You skipped every role in these results.")
+            : q.trim() || hiddenBands.size === 0
+              ? t("No results match “{q}”.", { q })
+              : t("No results in the selected fit bands.")}
         </p>
       )}
     </div>

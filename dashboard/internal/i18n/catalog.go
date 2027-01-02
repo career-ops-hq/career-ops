@@ -216,6 +216,7 @@ type Catalog struct {
 	// the last skip of the session (#5269)
 	InboxSkipping       string
 	InboxSkipped        string
+	InboxSkipWarned     string
 	InboxSkipUnchanged  string
 	InboxSkipUnreadable string
 	InboxSkipFailed     string
@@ -223,6 +224,7 @@ type Catalog struct {
 	InboxUndoNothing    string
 	InboxUndoing        string
 	InboxUndone         string
+	InboxUndoWarned     string
 	InboxUndoUnchanged  string
 	InboxUndoGone       string
 	InboxUndoFailed     string
@@ -629,6 +631,7 @@ var En = Catalog{
 
 	InboxSkipping:       "Skipping %s ...",
 	InboxSkipped:        "Skipped; u puts it back: %s",
+	InboxSkipWarned:     "Skipped; u puts it back: %s — warning: %s",
 	InboxSkipUnchanged:  "Already skipped in data/pipeline.md, nothing changed: %s",
 	InboxSkipUnreadable: "Not skipped: the URL must come first after \"- [ ] \" in data/pipeline.md: %s",
 	InboxSkipFailed:     "Could not skip the row: %s",
@@ -636,6 +639,7 @@ var En = Catalog{
 	InboxUndoNothing:    "Nothing to undo: no row was skipped in this session",
 	InboxUndoing:        "Putting back %s ...",
 	InboxUndone:         "Back in the Inbox: %s",
+	InboxUndoWarned:     "Back in the Inbox: %s — warning: %s",
 	InboxUndoUnchanged:  "Not skipped any more, nothing to undo: %s",
 	InboxUndoGone:       "Not put back: the row is no longer in the Pending section of data/pipeline.md: %s",
 	InboxUndoFailed:     "Could not undo the skip; u tries again: %s",
@@ -903,6 +907,7 @@ var Nb = Catalog{
 
 	InboxSkipping:       "Dropper %s ...",
 	InboxSkipped:        "Droppet; u legger den tilbake: %s",
+	InboxSkipWarned:     "Droppet; u legger den tilbake: %s — advarsel: %s",
 	InboxSkipUnchanged:  "Allerede droppet i data/pipeline.md, ingenting endret: %s",
 	InboxSkipUnreadable: "Ikke droppet: lenken må stå først etter \"- [ ] \" i data/pipeline.md: %s",
 	InboxSkipFailed:     "Kunne ikke droppe raden: %s",
@@ -910,6 +915,7 @@ var Nb = Catalog{
 	InboxUndoNothing:    "Ingenting å angre: ingen rad er droppet i denne økten",
 	InboxUndoing:        "Legger tilbake %s ...",
 	InboxUndone:         "Tilbake i innboksen: %s",
+	InboxUndoWarned:     "Tilbake i innboksen: %s — advarsel: %s",
 	InboxUndoUnchanged:  "Ikke droppet lenger, ingenting å angre: %s",
 	InboxUndoGone:       "Ikke lagt tilbake: raden står ikke lenger under Pending i data/pipeline.md: %s",
 	InboxUndoFailed:     "Kunne ikke angre droppingen; u prøver igjen: %s",
@@ -963,7 +969,7 @@ var Nb = Catalog{
 	HiredStatRole:           "- Stilling: %s",
 	HiredStatWeeks:          "- Uker til ansettelse: %d",
 	HiredStatPrivacy:        "Ingen navn, bedrifter eller lønninger deles.",
-	HiredStatKeys:           "Trykk [ Y ] for å bli med / [ N ] for å holde alt lokalt",
+	HiredStatKeys:           "Trykk [ Y ] for å bli med / [ N ] for å beholde alt lokalt",
 	PickerOpenPDF:           "Åpne CV-PDF:",
 	DiscardReasonInput:      "─── Grunn (skriv + Enter) ───────────────",
 	DiscardReasonInputHint:  "Enter: bekreft   Esc: tilbake",
@@ -1178,6 +1184,7 @@ var Tr = Catalog{
 
 	InboxSkipping:       "Atlanıyor: %s ...",
 	InboxSkipped:        "Atlandı; u ile geri gelir: %s",
+	InboxSkipWarned:     "Atlandı; u ile geri gelir: %s — uyarı: %s",
 	InboxSkipUnchanged:  "data/pipeline.md içinde zaten atlanmış, değişiklik yok: %s",
 	InboxSkipUnreadable: "Atlanmadı: data/pipeline.md içinde URL \"- [ ] \" ifadesinden hemen sonra gelmeli: %s",
 	InboxSkipFailed:     "Satır atlanamadı: %s",
@@ -1185,6 +1192,7 @@ var Tr = Catalog{
 	InboxUndoNothing:    "Geri alınacak bir şey yok: bu oturumda hiçbir satır atlanmadı",
 	InboxUndoing:        "Geri getiriliyor: %s ...",
 	InboxUndone:         "Yeniden gelen kutusunda: %s",
+	InboxUndoWarned:     "Yeniden gelen kutusunda: %s — uyarı: %s",
 	InboxUndoUnchanged:  "Artık atlanmış değil, geri alınacak bir şey yok: %s",
 	InboxUndoGone:       "Geri getirilmedi: satır artık data/pipeline.md dosyasının Pending bölümünde değil: %s",
 	InboxUndoFailed:     "Atlama geri alınamadı; u ile yeniden deneyin: %s",
@@ -1453,6 +1461,7 @@ var Es = Catalog{
 
 	InboxSkipping:       "Omitiendo %s ...",
 	InboxSkipped:        "Omitida; u la devuelve: %s",
+	InboxSkipWarned:     "Omitida; u la devuelve: %s — aviso: %s",
 	InboxSkipUnchanged:  "Ya estaba omitida en data/pipeline.md; no cambió nada: %s",
 	InboxSkipUnreadable: "No se omitió: en data/pipeline.md la URL debe ir justo después de \"- [ ] \": %s",
 	InboxSkipFailed:     "No se pudo omitir la fila: %s",
@@ -1460,6 +1469,7 @@ var Es = Catalog{
 	InboxUndoNothing:    "Nada que deshacer: no se omitió ninguna fila en esta sesión",
 	InboxUndoing:        "Devolviendo %s ...",
 	InboxUndone:         "De vuelta en la bandeja: %s",
+	InboxUndoWarned:     "De vuelta en la bandeja: %s — aviso: %s",
 	InboxUndoUnchanged:  "Ya no está omitida; nada que deshacer: %s",
 	InboxUndoGone:       "No se devolvió: la fila ya no está en la sección Pending de data/pipeline.md: %s",
 	InboxUndoFailed:     "No se pudo deshacer la omisión; u lo intenta de nuevo: %s",
