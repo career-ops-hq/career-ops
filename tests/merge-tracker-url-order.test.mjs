@@ -1112,3 +1112,100 @@ for (const mergeOrder of ['keyed first', 'keyless first']) {
     }
   });
 }
+
+for (const mergeOrder of ['keyed first', 'keyless first']) {
+  test(`a newer keyed evaluation with the same Req updates a stopped keyless row (${mergeOrder})`, async () => {
+    const env = makeRoot();
+    try {
+      const keyed = evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3 Req: AAA111' });
+      const keylessSkip = evaluation({ keyed: false, date: '2026-12-02', num: '002', score: 'N/A', notes: 'u2 skipped Req: AAA111' });
+      keylessSkip.tsv = ['num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes',
+        `002\t2026-12-02\tAcme\tSolutions Architect\tSKIP\tN/A\t\u274c\t[002](reports/${keylessSkip.file})\tu2 skipped Req: AAA111`, ''].join('\n');
+      if (mergeOrder === 'keyless first') {
+        await mergeAll(env, [[keylessSkip], [keyed]]);
+        const rows = rowsOf(env.tracker);
+        assert.equal(rows.length, 1, `one stopped row expected:\n${rows.join('\n')}`);
+        const c = cellsOf(rows[0]);
+        assert.equal(c[2], '2026-12-03', `the newer date is on the row: ${rows[0]}`);
+        assert.equal(c[5], '4.3/5', `the newer score is on the row: ${rows[0]}`);
+        assert.equal(c[6], 'SKIP', `the stopped row lost its status: ${rows[0]}`);
+        assert.equal(urlOf(rows[0]), KEYED_URL, `the keyed URL is on the row: ${rows[0]}`);
+        assert.ok(c[8].includes(keyed.file), `the keyed report is on the row: ${rows[0]}`);
+      } else {
+        await mergeAll(env, [[keyed], [keylessSkip]]);
+        const rows = rowsOf(env.tracker);
+        assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+        const evaluatedRow = rows.find((r) => r.includes(keyed.file) && !r.includes(keylessSkip.file));
+        const skippedRow = rows.find((r) => r.includes(keylessSkip.file) && !r.includes(keyed.file));
+        assert.ok(evaluatedRow, `the keyed Evaluated row is missing:\n${rows.join('\n')}`);
+        assert.ok(skippedRow, `the keyless SKIP row is missing:\n${rows.join('\n')}`);
+        assert.equal(cellsOf(evaluatedRow)[6], 'Evaluated', `the keyed row lost its Evaluated status: ${evaluatedRow}`);
+        assert.equal(cellsOf(evaluatedRow)[5], '4.3/5', `the keyed row lost its score: ${evaluatedRow}`);
+        assert.equal(cellsOf(skippedRow)[6], 'SKIP', `the SKIP row lost its status: ${skippedRow}`);
+        assert.equal(urlOf(evaluatedRow), KEYED_URL, `the keyed row lost its URL: ${evaluatedRow}`);
+        assert.ok(!/https?:\/\//.test(skippedRow), `the SKIP row gained a URL: ${skippedRow}`);
+      }
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const [order, groups] of [
+  ['K1, U2, K3', [[1], [2], [3]]],
+  ['K3, U2, K1', [[3], [2], [1]]],
+]) {
+  test(`an archived note with a pipe is normalized before provenance comparison (${order})`, async () => {
+    const env = makeRoot();
+    try {
+      const evals = [
+        null,
+        evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+        evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'Remote | Hybrid' }),
+        evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+      ];
+      await mergeAll(env, groups.map((g) => g.map((n) => evals[n])));
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+      const c = cellsOf(rows[0]);
+      assert.equal(c[2], '2026-12-03', `the keyed re-evaluation date is on the row: ${rows[0]}`);
+      assert.equal(c[5], '4.3/5', `the keyed re-evaluation score is on the row: ${rows[0]}`);
+      assert.ok(c[8].includes('003-acme-2026-12-03.md'), `the keyed re-evaluation report is on the row: ${rows[0]}`);
+      assert.equal(urlOf(rows[0]), KEYED_URL, `the keyed URL is on the row: ${rows[0]}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const [order, groups] of [
+  ['K1, U2, K3', [[1], [2], [3]]],
+  ['K1, K3, U2', [[1], [3], [2]]],
+]) {
+  test(`a stopped keyed survivor keeps the keyless evaluation (${order})`, async () => {
+    const env = makeRoot();
+    try {
+      const evals = [
+        null,
+        evaluation({ keyed: true, date: '2026-12-01', num: '001', score: 'N/A', notes: 'k1 skipped' }),
+        evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+        evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+      ];
+      evals[1].tsv = ['num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl',
+        `001\t2026-12-01\tAcme\tSolutions Architect\tSKIP\tN/A\t\u274c\t[001](reports/${evals[1].file})\tk1 skipped\t${KEYED_URL}`, ''].join('\n');
+      await mergeAll(env, groups.map((g) => g.map((n) => evals[n])));
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+      const stoppedRow = rows.find((r) => r.includes(evals[3].file));
+      const keylessRow = rows.find((r) => r.includes(evals[2].file) && !r.includes(evals[3].file));
+      assert.ok(stoppedRow, `the stopped keyed row is missing:\n${rows.join('\n')}`);
+      assert.ok(keylessRow, `the keyless evaluation row was removed:\n${rows.join('\n')}`);
+      assert.equal(cellsOf(stoppedRow)[6], 'SKIP', `the keyed row lost its stopped status: ${stoppedRow}`);
+      assert.equal(urlOf(stoppedRow), KEYED_URL, `the keyed row lost its URL: ${stoppedRow}`);
+      assert.equal(cellsOf(keylessRow)[5], '4.1/5', `the keyless row lost its score: ${keylessRow}`);
+      assert.ok(!/https?:\/\//.test(keylessRow), `the keyless row gained a URL: ${keylessRow}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}

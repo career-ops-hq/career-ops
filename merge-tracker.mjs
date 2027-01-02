@@ -2626,8 +2626,19 @@ export async function mergeTracker(options = {}) {
             // A terminal row or a terminal addition is a recorded decision, not
             // a placeholder: a date difference must not let a keyed evaluation
             // claim a stopped row or bury an older keyless SKIP inside a newer
-            // keyed row. Keep the pair apart in either merge order.
-            if (isStoppedRow(cand) || isStoppedRow(addition)) return true;
+            // keyed row. A pair naming the same posting (same requisition
+            // number or JD reference) still follows the one-way guard: a newer
+            // keyed evaluation may update the stopped keyless row, whose status
+            // the update keeps; a keyless stop is never folded into a keyed
+            // Evaluated row.
+            if (isStoppedRow(cand) || isStoppedRow(addition)) {
+              const samePostingIdentity = Boolean(
+                (additionReqForGuard && additionReqForGuard === candReqNum)
+                || (additionJdRef && additionJdRef === candJdRef));
+              const keyedNewer = !candHasUrl && addHasUrl && addDay > rowDay;
+              if (keyedNewer && (samePostingIdentity || COLMAP.url == null)) return false;
+              return true;
+            }
             if (addHasUrl) {
               // Mirror the keyless branch below: an older keyless arrival
               // folds into a newer keyed row only when the keyed row holds a
@@ -3245,6 +3256,7 @@ export async function mergeTracker(options = {}) {
           // merge order. Only Evaluated rows without a URL are reconciled; a
           // submitted row's application is never removed.
           if (addUrl && dupReason === 'url'
+              && !isStoppedRow(duplicate)
               && ISO_DAY_RE.test(additionDay) && ISO_DAY_RE.test(rowDay) && additionDay > rowDay) {
             // The refreshed survivor keeps the identity it already held: a
             // re-evaluation that omits the requisition number or JD reference
@@ -3284,6 +3296,11 @@ export async function mergeTracker(options = {}) {
                 archivedAdditions = new Map();
                 const remember = (parsed) => {
                   if (!parsed) return;
+                  // buildRow writes Notes through cell(), which rewrites a literal
+                  // pipe to ' / ' and folds newlines and control characters; the
+                  // archived TSV keeps the raw spelling, so normalize it the same
+                  // way before any provenance comparison reads it.
+                  parsed = { ...parsed, notes: cell(parsed.notes) };
                   const num = extractReportNum(parsed.report, parsed.notes);
                   if (num != null && !archivedAdditions.has('n:' + num)) archivedAdditions.set('n:' + num, parsed);
                   const target = extractTrackerReportLinks(parsed.report, parsed.notes)[0]?.target;
@@ -3314,7 +3331,7 @@ export async function mergeTracker(options = {}) {
             const userOwnedRow = (app) => {
               const archived = archivedEvaluation(app);
               const sameNotesText = (a, b) => {
-                const fold = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().replace(/\.+$/, '').trim();
+                const fold = (v) => cell(v).replace(/\s+/g, ' ').replace(/\.+$/, '').trim();
                 return fold(a) === fold(b);
               };
               // mergeNotes() accumulates a keyless re-evaluation as
@@ -3421,7 +3438,7 @@ export async function mergeTracker(options = {}) {
                 // No archive to compare against: provenance is unknown and the
                 // entry could be the user's, so keep the row.
                 if (archived === undefined) return true;
-                const original = String(archived.notes ?? '').trim();
+                const original = cell(archived.notes);
                 const originalFirst = original.split('; ').map(s => s.trim()).filter(Boolean)[0] ?? '';
                 const noEvalNote = !originalFirst || ['\u2014', '-', 'N/A'].includes(originalFirst);
                 if (noEvalNote) {
