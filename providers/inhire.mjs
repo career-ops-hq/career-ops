@@ -54,11 +54,21 @@ const NON_TENANT_HOSTS = new Set(['api', 'www', 'files']);
  * @returns {string | null}
  */
 export function resolveInhireTenant(entry) {
-  const raw = (typeof entry?.api === 'string' && entry.api.trim()) || (typeof entry?.careers_url === 'string' && entry.careers_url.trim()) || '';
-  if (!raw) return null;
+  return inhireTenantFrom(entry?.api) || inhireTenantFrom(entry?.careers_url);
+}
+
+/**
+ * Tenant of one candidate value (api or careers_url), or null when it is not
+ * https://<tenant>.inhire.app. Validated on its own so a malformed or foreign
+ * api value does not hide a valid careers_url.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function inhireTenantFrom(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   let parsed;
   try {
-    parsed = new URL(raw);
+    parsed = new URL(raw.trim());
   } catch {
     return null;
   }
