@@ -31,7 +31,13 @@ function assertCollageApiUrl(url) {
 function resolveApiUrl(entry) {
   if (!entry || typeof entry !== 'object') return null;
   const explicit = typeof entry.api === 'string' ? entry.api.trim() : '';
-  if (explicit) return assertCollageApiUrl(explicit);
+  if (explicit) {
+    try {
+      return assertCollageApiUrl(explicit);
+    } catch {
+      /* unusable api: try careers_url */
+    }
+  }
 
   const raw = typeof entry.careers_url === 'string' ? entry.careers_url.trim() : '';
   if (!raw) return null;
