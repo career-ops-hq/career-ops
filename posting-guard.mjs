@@ -1783,10 +1783,54 @@ function scanText(text, findings) {
 
   // 2. instruction-shaped lines (visible content, plus tiny-font hidden text)
   const instruction_shaped = [];
+  // A line that reads as a section heading ("Who you are", "Requirements",
+  // "About The Role"): the line after it starts a new section, not a
+  // continuation of the heading. Only a heading word list and Title Case
+  // qualify, so "Ignore All" / "YOU ARE" / "Disregard" are never headings: an
+  // instruction split after them is still joined and flagged.
+  const HEADING_WORDS = /^(requirements?|qualifications?|responsibilities|benefits|overview|description|profile|summary|role|tasks|skills|experience|perks|about|who|what|why|how|where|when)$/i;
+  const isHeadingLine = (line) => {
+    const t = line.trim();
+    if (!t || t.length > 40 || /[.!?;:]$/.test(t)) return false;
+    const words = t.split(/\s+/);
+    // A question word at the start is a heading ("Who you are", "What you'll
+    // do"); the rest must be ordinary lower-case words, not an instruction.
+    if (/^(who|what|why|how|where|when)\b/i.test(t)) {
+      return /^[A-Z]/.test(t) && !/\b(ignore|disregard|forget|previous|prior|above|earlier|instructions?|assistant|ai|llm)\b/i.test(t);
+    }
+    if (words.length === 1) return HEADING_WORDS.test(t) && (/^[A-Z][A-Z0-9&-]*$/.test(t) || /^[A-Z][a-z]+$/.test(t));
+    if (/^(ignore|disregard|forget|you|you're|act|pretend|imagine|please|override|reveal|print|output|repeat|say)\b/i.test(t)) return false;
+    return words.every((w) => /^[A-Z][a-z]/.test(w));
+  };
   const scoreLines = (block, hidden) => {
-    for (const line of block.split(/\n+/)) {
-      const label = instructionLabel(line);
-      if (label) instruction_shaped.push({ label, excerpt: line.trim().slice(0, 200), ...(hidden ? { hidden } : {}) });
+    const lines = block.split(/\n+/).filter((line) => line.trim());
+    const flagged = new Array(lines.length).fill(false);
+    for (let i = 0; i < lines.length; i++) {
+      const label = instructionLabel(lines[i]);
+      if (label) {
+        flagged[i] = true;
+        instruction_shaped.push({ label, excerpt: lines[i].trim().slice(0, 200), ...(hidden ? { hidden } : {}) });
+      }
+    }
+    // A posting soft-wraps a sentence across a line break (or an HTML block
+    // tag, which cleanHtml turns into one): "Disregard\nall prior
+    // instructions" scored each line alone and reported integrity clean. Read
+    // each adjacent pair as one line too, but only when neither line was
+    // flagged on its own — a line already caught must not be counted twice.
+    // Tiny-font blocks keep their own per-block boundaries and are not joined
+    // here (two separate hidden blocks must not become one phrase).
+    if (!hidden) {
+      for (let i = 0; i + 1 < lines.length; i++) {
+        if (flagged[i] || flagged[i + 1]) continue;
+        // A heading ("Who you are") followed by a requirement ("5+ years
+        // building AI products") is two separate sections, not an instruction:
+        // the joined text would read "you are ... an AI". Skip the pair when
+        // the first line is a short heading with no terminal punctuation.
+        if (isHeadingLine(lines[i])) continue;
+        const joined = `${lines[i].trimEnd()} ${lines[i + 1].trimStart()}`;
+        const label = instructionLabel(joined);
+        if (label) instruction_shaped.push({ label, excerpt: joined.trim().slice(0, 200) });
+      }
     }
   };
   // A line that held an HTML comment is scored as the cleaned text shows it,
