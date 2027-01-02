@@ -65,14 +65,14 @@ import { isMainModule } from './lib/is-main-module.mjs';
  *   "user interface" and "quality assurance" spelled out.
  * @returns {string[]} Ordered content tokens, without repeats.
  */
-export function fitTokens(title, { foldAcronyms = true } = {}) {
+export function fitTokens(title, { foldAcronyms = true, preserveJsToken = false } = {}) {
   const text = String(title ?? '')
     .replace(/\bc\+\+/gi, 'cpp')
     .replace(/\bc#/gi, 'csharp')
     .replace(/\br\s*&\s*d\b/gi, 'rnd')
     // Not \b, which is ASCII-only and would find a bare "R" in "Régisseur".
     .replace(/(?<![\p{L}\p{M}\p{N}])[cr](?![\p{L}\p{M}\p{N}])/giu, letter => `${letter.toLowerCase()}lang`);
-  return [...new Set(normalizeRoleTitle(text, { foldAcronyms }).tokens)];
+  return [...new Set(normalizeRoleTitle(text, { foldAcronyms, preserveJsToken }).tokens)];
 }
 
 // ── Pending-queue parsing ───────────────────────────────────────────────────
@@ -182,15 +182,20 @@ const isSpecific = (token, generic) => token !== 'engineering' && !generic.has(t
  * @returns {{level:'strong'|'partial'|'none', fit?:string, matched?:string}}
  */
 export function matchTitle(title, targets) {
-  const forms = [true, false].map(foldAcronyms => ({ foldAcronyms, posting: new Set(fitTokens(title, { foldAcronyms })) }));
+  const forms = [true, false].map(foldAcronyms => ({
+    foldAcronyms,
+    posting: new Set(fitTokens(title, { foldAcronyms })),
+    postingWithJs: new Set(fitTokens(title, { foldAcronyms, preserveJsToken: true })),
+  }));
 
   let best = { level: 'none' };
   let bestScore = -1;
-  for (const target of targets) for (const { foldAcronyms, posting } of forms) {
+  for (const target of targets) for (const { foldAcronyms, posting, postingWithJs } of forms) {
     const targetTokens = fitTokens(target.title, { foldAcronyms });
     if (targetTokens.length === 0) continue;
 
-    const overlap = targetTokens.filter(t => posting.has(t));
+    const targetPosting = targetTokens.includes('js') ? postingWithJs : posting;
+    const overlap = targetTokens.filter(t => targetPosting.has(t));
     const coverage = overlap.length / targetTokens.length;
 
     let level = 'none';

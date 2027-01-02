@@ -41,6 +41,10 @@ for (const [posting, target] of [
   ['React.js Developer', 'React Developer'],
   ['VueJS Developer', 'Vue.js Developer'],
   ['Node JS Developer', 'Node.js Developer'],
+  ['Node.js Developer', 'JS Developer'],
+  ['React.js Developer', 'JS Developer'],
+  ['Vue.js Developer', 'JS Developer'],
+  ['Go-to-Market Engineer', 'GTM Engineer'],
 ]) {
   test('language/runtime spelling variant matches target: ' + posting, () => {
     assert.equal(score(posting, [target]), 5);
@@ -53,4 +57,7 @@ test('unrelated language or framework still does not match target', () => {
   assert.equal(score('VueJS Developer', ['NodeJS Developer']), 1);
   assert.equal(score('Vue.js Developer', ['NodeJS Developer']), 1);
   assert.equal(score('Next.js Developer', ['NodeJS Developer']), 1);
+  assert.equal(score('Next.js Developer', ['Node.js Developer']), 1);
+  assert.equal(score('Go-to-Market Developer', ['Golang Developer']), 1);
+  assert.equal(score('Go-to-Market Developer', ['Go Developer']), 1);
 });

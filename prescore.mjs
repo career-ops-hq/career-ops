@@ -193,13 +193,21 @@ const TITLE_ALIASES = Object.freeze([
   ['eng', 'engineer'],
   ['full time', 'fulltime'],
   ['part time', 'parttime'],
-  // Language and runtime spelling variants. Contract two-word forms so they do
-  // not leave a stray "js" token that matches unrelated JS frameworks.
+  // Contract multi-word GTM phrase before golang->go so "Go-to-Market" is never
+  // read as the Go language.
+  ['go to market', 'gtm'],
+  ['golang', 'go'],
+  ['reactjs', 'react'],
+]);
+
+// Dotted/spaced JS framework names contract by default so cross-framework
+// titles ("Node.js" vs "Vue.js") do not match on "js". Callers skip these when
+// a target explicitly names standalone "js".
+const TITLE_JS_CONTRACTIONS = Object.freeze([
   ['react js', 'react'],
   ['node js', 'nodejs'],
   ['vue js', 'vuejs'],
-  ['golang', 'go'],
-  ['reactjs', 'react'],
+  ['next js', 'nextjs'],
 ]);
 
 // Kept out of TITLE_ALIASES because folding also loses matches: "Experience
@@ -264,14 +272,19 @@ export function foldForCompare(value) {
  * @returns {{text: string, tokens: string[]}} `text` is padded with single
  *   spaces; `tokens` excludes stopwords and function words.
  */
-export function normalizeRoleTitle(title, { foldAcronyms = false } = {}) {
+export function normalizeRoleTitle(title, { foldAcronyms = false, preserveJsToken = false } = {}) {
   let text = foldForCompare(title);
   if (!text) return { text: '', tokens: [] };
   // A plural occupation noun compares as its singular ("Platform Engineers" is
   // the "Platform Engineer" target; "SWEs"/"SREs" match "SWE"/"SRE"). Display text is never rewritten.
   text = text.replace(/\b(engineer|developer|programmer|architect|scientist|analyst|designer|manager|director|specialist|consultant|coordinator|administrator|technician|researcher|recruiter|sre|swe)s\b/g, '$1');
 
-  for (const [from, to] of foldAcronyms ? [...TITLE_ALIASES, ...TITLE_ACRONYMS] : TITLE_ALIASES) {
+  const aliases = [
+    ...TITLE_ALIASES,
+    ...(preserveJsToken ? [] : TITLE_JS_CONTRACTIONS),
+    ...(foldAcronyms ? TITLE_ACRONYMS : []),
+  ];
+  for (const [from, to] of aliases) {
     text = ` ${text} `.split(` ${from} `).join(` ${to} `).trim();
   }
 
@@ -692,11 +705,22 @@ export function scoreTitle(title, targets) {
   }
 
   // As written first, then with QA/UX/UI folded.
-  const forms = [false, true].map((foldAcronyms) => ({
-    jd: normalizeRoleTitle(title, { foldAcronyms }),
-    normalize: (role) => normalizeRoleTitle(role, { foldAcronyms }),
-  }));
-  const matchesAsPhrase = (role) => forms.some(({ jd, normalize }) => titlesOverlapAsPhrase(jd, normalize(role)));
+  const forms = [false, true].map((foldAcronyms) => {
+    const jd = normalizeRoleTitle(title, { foldAcronyms });
+    const jdWithJs = normalizeRoleTitle(title, { foldAcronyms, preserveJsToken: true });
+    return {
+      jd,
+      jdWithJs,
+      jdTokens: new Set(jd.tokens),
+      jdWithJsTokens: new Set(jdWithJs.tokens),
+      normalize: (role) => normalizeRoleTitle(role, { foldAcronyms }),
+    };
+  });
+  const matchesAsPhrase = (role) => forms.some((form) => {
+    const normRole = form.normalize(role);
+    const jd = normRole.tokens.includes('js') ? form.jdWithJs : form.jd;
+    return titlesOverlapAsPhrase(jd, normRole);
+  });
 
   for (const role of primary) {
     if (matchesAsPhrase(role)) {
@@ -709,11 +733,12 @@ export function scoreTitle(title, targets) {
     }
   }
 
-  for (const { jd, normalize } of forms) {
-    const jdTokens = new Set(jd.tokens);
+  for (const form of forms) {
     const shared = new Set();
     for (const role of named) {
-      for (const token of normalize(role).tokens) {
+      const normRole = form.normalize(role);
+      const jdTokens = normRole.tokens.includes('js') ? form.jdWithJsTokens : form.jdTokens;
+      for (const token of normRole.tokens) {
         if (jdTokens.has(token) && !GENERIC_TITLE_NOUNS.has(token)) shared.add(token);
       }
     }

@@ -249,6 +249,13 @@ for (const [target, title, expected] of [
   ['NodeJS Developer', 'VueJS Developer', 'none'],
   ['NodeJS Developer', 'Next.js Developer', 'none'],
   ['Node.js Developer', 'Vue.js Developer', 'none'],
+  ['Node.js Developer', 'Next.js Developer', 'none'],
+  ['JS Developer', 'Node.js Developer', 'strong'],
+  ['JS Developer', 'React.js Developer', 'strong'],
+  ['JS Developer', 'Vue.js Developer', 'strong'],
+  ['Golang Developer', 'Go-to-Market Developer', 'none'],
+  ['Go Developer', 'Go-to-Market Developer', 'none'],
+  ['GTM Engineer', 'Go-to-Market Engineer', 'strong'],
 ]) eq(`"${title}" against "${target}" is ${expected}`, level(target, title), expected);
 
 // ── assessLocation ──────────────────────────────────────────────────────────
