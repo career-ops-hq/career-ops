@@ -106,7 +106,8 @@ export function normalizeHost(hostHeader) {
 export function isLoopbackHost(host) {
   const h = normalizeHost(host);
   if (h === "localhost" || h === "::1") return true;
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+  const m = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  return !!m && m.slice(1).every((octet) => Number(octet) <= 255);
 }
 
 /**
