@@ -121,9 +121,10 @@ export function rowsMissingCv(rows, pdfIndex) {
     || pdfIndex.get(`tracker:${row.trackerNum}`)));
 }
 
-function candidateName(dataRoot) {
+function candidateName() {
   try {
-    const doc = loadYaml(readFileSync(getProfilePath(dataRoot), 'utf-8'));
+    // No root passed: one would switch CAREER_OPS_PROFILE off.
+    const doc = loadYaml(readFileSync(getProfilePath(), 'utf-8'));
     const name = doc?.candidate?.full_name;
     return typeof name === 'string' ? name.trim() : '';
   } catch {
@@ -229,7 +230,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
   const date = opts.date || (isRealDate(row.date) ? row.date : localToday());
   const key = indexKeyFor(row);
-  const nameOpts = { kind: opts.kind, date, candidate: candidateName(dataRoot), reportsDir: join(workspaceRoot, 'reports') };
+  const nameOpts = { kind: opts.kind, date, candidate: candidateName(), reportsDir: join(workspaceRoot, 'reports') };
   const relOf = (name) => relative(workspaceRoot, join(outputDir, name)).split(sep).join('/');
   let name = attachedName(row, nameOpts);
   // Another row at the same company, attached the same day, holds the plain name:

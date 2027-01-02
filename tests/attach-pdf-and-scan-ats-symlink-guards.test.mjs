@@ -39,6 +39,7 @@ function runAttach(root, args) {
   const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '' };
   delete env.CAREER_OPS_PDF_INDEX;
   delete env.CAREER_OPS_REPORTS_DIR;
+  delete env.CAREER_OPS_PROFILE;
   return spawnSync(process.execPath, [ATTACH_SCRIPT, ...args], { encoding: 'utf8', env, timeout: 30_000 });
 }
 
