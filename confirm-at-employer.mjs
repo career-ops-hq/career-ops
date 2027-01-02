@@ -52,6 +52,7 @@ import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { buildCandidateUrls, deriveSlug, emptyProbeProvesNothing } from './discover-ats.mjs';
 import { buildBoardUrl } from './lib/ats-board-url.mjs';
 import { TRADEMARK_SIGNS_RE } from './lib/output-names.mjs';
+import { LEGAL } from './lib/company-legal-forms.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
@@ -68,7 +69,7 @@ export const TITLE_MATCH = 0.8;
 // there). On one employer's board that is exactly the match we need, so the
 // comparison here is a plain token Dice over the same title on both sides.
 const GENDER_TAG = /\((?:[^)]*\b(?:m|w|f|d|x|all|gn|div)\b[^)]*)\)/gi;
-const SYNONYMS = { sr: 'senior', snr: 'senior', jr: 'junior', mgr: 'manager' };
+const SYNONYMS = { sr: 'senior', snr: 'senior', jr: 'junior', jnr: 'junior', mgr: 'manager' };
 const STOP = new Set(['m', 'w', 'f', 'd', 'x', 'gn', 'all', 'genders', 'and', 'und', 'the', 'of', 'for', 'in', 'a', 'an', 'at', 'with', 'mit']);
 
 export function titleTokens(title) {
@@ -182,8 +183,8 @@ export function boardOfPosting(url) {
   return '';
 }
 
-// Trailing legal forms and group words that one source writes and another drops ("Acme GmbH" / "Acme").
-const LEGAL = /(?:[\s,]+(?:GmbH(?:\s*&\s*Co\.?\s*KG)?|mbH|AG|SE|KGaA|KG|Inc\.?|Ltd\.?|LLC|B\.V\.|S\.A\.|Holding|Group))+\s*$/i;
+// Trailing legal forms and group words that one source writes and another drops
+// ("Acme GmbH" / "Acme"), shared with discover-ats.mjs.
 const companyKey = (c) => normalizeCompany(String(c || '').replace(GENDER_TAG, ' ').trim().replace(LEGAL, '')) || '';
 
 /**

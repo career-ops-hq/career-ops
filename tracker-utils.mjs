@@ -8,7 +8,7 @@
  * copies — and every writer excludes every other writer through the same lock.
  */
 
-import { readFileSync, writeFileSync, rmSync, statSync, lstatSync, existsSync, realpathSync, readlinkSync, accessSync, constants as fsConstants, chmodSync, appendFileSync, openSync, fstatSync, readSync, closeSync, copyFileSync, truncateSync, writeSync } from 'fs';
+import { readFileSync, writeFileSync, linkSync, rmSync, statSync, lstatSync, existsSync, realpathSync, readlinkSync, accessSync, constants as fsConstants, chmodSync, fchmodSync, appendFileSync, openSync, fstatSync, readSync, closeSync, copyFileSync, truncateSync, writeSync } from 'fs';
 import { join, dirname, basename, resolve, relative, isAbsolute, sep } from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { tmpdir } from 'os';
@@ -533,27 +533,101 @@ export { resolveTrackerPath } from './path-resolver.mjs';
  * merge-tracker suite came to read a developer's real `data/pdf-index.tsv`
  * while writing an isolated temp tracker.
  *
+ * A linked `data/` keeps the workspace it is configured in. The path from
+ * resolveTrackerPath() has every link followed, so with `data/` as a link to a
+ * `data` folder somewhere else the tracker sits beside that folder's parent,
+ * where no `reports/`, `jds/` or `cv.md` is. The root is then the workspace the
+ * link is in, the one resolveWorkspaceRootFor() names (#3169), with its own
+ * links followed.
+ *
+ * Two cases stay with the folder beside the real tracker. A target whose parent
+ * has a `reports/` of its own is a workspace, and is used as one. And a link
+ * that would move `<root>/data` stays put (a target folder with another name,
+ * or only `applications.md` linked): the PDF index, the outcome journals and
+ * the hired-share state are saved under that folder.
+ *
  * @param {string} trackerPath - Tracker path, typically from resolveTrackerPath().
  * @returns {string} Absolute workspace root directory.
  */
 export function resolveWorkspaceRoot(trackerPath) {
+  const written = workspaceRootAsWritten(trackerPath);
+  const configured = trackerPathAsConfigured(trackerPath);
+  if (configured === trackerPath) return written;
+  const dataDir = dirname(trackerPath);
+  const linkedDir = dirname(configured);
+  // The same data/ folder under both roots, so no saved file moves.
+  if (basename(dataDir) !== 'data' || basename(linkedDir) !== 'data' || canonicalizeTrackerPath(linkedDir) !== dataDir) return written;
+  const root = canonicalizeTrackerPath(dirname(linkedDir));
+  return root === written || holdsReports(written) ? written : root;
+}
+
+/** Whether `root` has a `reports/` folder. One that can't be read counts: unreadable is not missing. */
+function holdsReports(root) {
+  try {
+    return statSync(join(root, 'reports')).isDirectory();
+  } catch (err) {
+    return err.code !== 'ENOENT' && err.code !== 'ENOTDIR';
+  }
+}
+
+/**
+ * The workspace root a tracker path names as written, with nothing looked up:
+ * the tracker's parent in the `data/applications.md` layout, else its own
+ * folder. For a tracker in a linked `data/` this is the folder beside the
+ * link's target. Only a reader that also accepts a report there wants it;
+ * every other caller wants resolveWorkspaceRoot().
+ *
+ * @param {string} trackerPath - Tracker path.
+ * @returns {string} Absolute directory.
+ */
+export function workspaceRootAsWritten(trackerPath) {
   const trackerDir = dirname(trackerPath);
   return basename(trackerDir) === 'data' ? dirname(trackerDir) : trackerDir;
 }
 
 /**
- * Workspace root for a script started from `rootDir`, derived from the
- * *uncanonicalized* tracker path. Unlike `resolveWorkspaceRoot(resolveTrackerPath(rootDir))`,
- * this does not realpath the tracker first, so a workspace that only symlinks its
- * `data/` directory (the natural workaround for #524) still resolves to the repo
- * rather than the symlink's target (#3169). Pointing `CAREER_OPS_TRACKER` at a
- * genuinely external workspace keeps moving the whole set together (#2471), since
- * the raw path is then the external tracker itself.
+ * The tracker's folder as its workspace has it. A report link is written
+ * relative to this folder. It is dirname(trackerPath), except in a linked
+ * `data/` that keeps its workspace (see resolveWorkspaceRoot): the real folder
+ * is then somewhere else, and a link worked out from there would name the
+ * report by a path through that other place.
  *
- * The returned root is left in its lexical form, exactly as
- * `resolveWorkspaceRoot(resolveTrackerPath(rootDir))` was, so it keeps the same
- * spelling the module's containment checks compare against (they realpath both
- * sides themselves for the symlinked-ancestor case, e.g. /tmp -> /private/tmp).
+ * @param {string} trackerPath - Tracker path, typically from resolveTrackerPath().
+ * @returns {string} Absolute directory, spelled like resolveWorkspaceRoot().
+ */
+export function trackerDirInWorkspace(trackerPath) {
+  const root = resolveWorkspaceRoot(trackerPath);
+  return root === workspaceRootAsWritten(trackerPath) ? dirname(trackerPath) : join(root, 'data');
+}
+
+/**
+ * The `jds/` folders that can hold a saved posting for this tracker's rows:
+ * the workspace's own, then the one beside the real tracker. They differ in a
+ * linked `data/`, where moving a row to Interview saved its posting beside the
+ * link's target before resolveWorkspaceRoot() kept the workspace.
+ *
+ * @param {string} trackerPath - Absolute tracker path.
+ * @returns {string[]} Absolute folders, the workspace's first.
+ */
+export function captureDirsFor(trackerPath) {
+  return [...new Set([resolveWorkspaceRoot(trackerPath), workspaceRootAsWritten(trackerPath)])].map((root) => join(root, 'jds'));
+}
+
+/**
+ * Workspace root for a script started from `rootDir`, derived from the
+ * *uncanonicalized* tracker path. This does not realpath the tracker first, so
+ * a workspace that only symlinks its `data/` directory (the natural workaround
+ * for #524) resolves to the repo rather than the symlink's target (#3169).
+ * Pointing `CAREER_OPS_TRACKER` at a genuinely external workspace keeps moving
+ * the whole set together (#2471), since the raw path is then the external
+ * tracker itself.
+ *
+ * Where resolveWorkspaceRoot() keeps the workspace of a linked `data/`,
+ * `resolveWorkspaceRoot(resolveTrackerPath(rootDir))` names the same workspace
+ * with its links followed. This function does not canonicalize the root, so it
+ * keeps the spelling the module's containment checks compare against (they
+ * realpath both sides themselves for the symlinked-ancestor case, e.g. /tmp ->
+ * /private/tmp).
  *
  * @param {string} rootDir - The career-ops data root directory.
  * @returns {string} Absolute workspace root directory.
@@ -611,7 +685,7 @@ export function resolvePdfIndexPath(trackerPath) {
  * @param {string} path - Raw tracker path from config, env, or the default.
  * @returns {string} Absolute canonical path when the file exists, else resolved path.
  */
-import { canonicalizeTrackerPath, rawTrackerPath, storedSpelling } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, rawTrackerPath, storedSpelling, trackerPathAsConfigured } from './path-resolver.mjs';
 export { canonicalizeTrackerPath };
 
 /**
@@ -805,7 +879,7 @@ export async function openTrackerTransaction(appsFile, options = {}) {
     path: trackerPath,
     read() {
       assertOpen();
-      return readFileSync(trackerPath, 'utf-8');
+      return readUserText(trackerPath);
     },
     replace(content) {
       assertOpen();
@@ -826,6 +900,68 @@ export async function openTrackerTransaction(appsFile, options = {}) {
   };
 }
 
+// State and backups: career-ops writes these itself, so it may replace them in
+// any encoding. Every other file is checked, whatever its name: a link such as
+// follow-ups.md can lead to a file with another ending, or with none.
+const OWN_FILE = /\.(?:json|bak)$/i;
+
+/**
+ * Stop at a file saved as UTF-16: Notepad's "UTF-16" (once "Unicode") and what
+ * `>` writes in Windows PowerShell 5. Read as UTF-8, no line of it matches
+ * anything, so a full file looks empty.
+ *
+ * Without a byte order mark, a plain first letter still has a NUL beside it.
+ *
+ * The advice starts with a copy: UTF-8 rows that an older version added behind
+ * the UTF-16 text turn into other characters when an editor saves the file.
+ *
+ * @param {string} path - Named in the error.
+ * @param {Uint8Array} bytes - The file, or at least its first two bytes.
+ * @returns {void}
+ */
+export function assertNotUtf16(path, bytes) {
+  const [a, b] = bytes;
+  const marked = (a === 0xff && b === 0xfe) || (a === 0xfe && b === 0xff);
+  if (!marked && (b === undefined || (a === 0) === (b === 0))) return;
+  throw Object.assign(new Error(`${path} is saved as UTF-16 ("Unicode"), which cannot be read here. `
+    + 'It was not changed. Make a copy of it first, in case newer rows look garbled in an editor. '
+    + 'Then open it in a text editor, save it with the encoding UTF-8, and run this again.'), { code: 'NOT_UTF8' });
+}
+
+/**
+ * The text of a user file, or an error when it is saved as UTF-16.
+ *
+ * @param {string} path
+ * @param {Buffer} [bytes] - The file, when the caller has read it already.
+ * @returns {string}
+ */
+export function readUserText(path, bytes = readFileSync(path)) {
+  assertNotUtf16(path, bytes);
+  return bytes.toString('utf-8');
+}
+
+/**
+ * Stop at a user file saved as UTF-16, from its first two bytes: before text
+ * made from a reading of it replaces it, or before work that relies on it. A
+ * file that is missing, or that cannot be opened, is left to the caller.
+ *
+ * @param {string} path
+ * @returns {void}
+ */
+export function assertUserFileReadable(path) {
+  if (OWN_FILE.test(path)) return;
+  const first = Buffer.alloc(2);
+  let read = 0;
+  try {
+    if (!statSync(path).isFile()) return;
+    const fd = openSync(path, 'r');
+    try { read = readSync(fd, first, 0, 2, 0); } finally { closeSync(fd); }
+  } catch {
+    return;
+  }
+  assertNotUtf16(path, first.subarray(0, read));
+}
+
 /**
  * Replace a tracker file atomically using a same-directory temporary file.
  *
@@ -840,13 +976,26 @@ export async function openTrackerTransaction(appsFile, options = {}) {
  * temporary file before the rename, so the destination is never observable with
  * wider permissions than it had.
  *
+ * Text never replaces a user file saved as UTF-16 (see assertUserFileReadable).
+ * A Buffer does: its caller kept the file's own bytes or a copy of the file, or
+ * the file is one that career-ops makes itself.
+ *
+ * `noReplace` publishes the completed temporary file with an exclusive hard
+ * link instead: an existing destination, including a symlink, is never replaced.
+ * This protects the final directory entry, not against an adversary changing
+ * ancestor directories; callers still own their workspace containment checks.
+ *
  * @param {string} path - Final file path to replace.
- * @param {string} content - Complete file content to write.
- * @param {{mode?: number}} [options] - `mode`: permission bits for the replacement.
+ * @param {string|Uint8Array} content - Complete file content to write.
+ * @param {{mode?: number, noReplace?: boolean}} [options] - `mode`: permission bits;
+ *   `noReplace`: refuse an existing destination (defaults to false).
  * @returns {void}
  */
-export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
+export function writeFileAtomic(path, content, { mode: requestedMode, noReplace = false } = {}) {
+  // Not with noReplace: that refuses every existing file, with EEXIST.
+  if (typeof content === 'string' && !noReplace) assertUserFileReadable(path);
   const tmpPath = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
+  let ownsTemporary = !noReplace;
   try {
     // The rename replaces the file, so a fresh temp file would come back under
     // the umask and lose a mode the user narrowed (chmod 600 on
@@ -854,6 +1003,23 @@ export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
     // numbers). Keep the mode the target already had unless the caller names
     // one (#9726).
     const mode = requestedMode ?? existingFileMode(path);
+    if (noReplace) {
+      // Open exclusively before claiming ownership: a failed open must not
+      // clean up a pre-existing entry, even at this random temporary name.
+      const fd = openSync(tmpPath, 'wx', mode ?? 0o666);
+      ownsTemporary = true;
+      try {
+        writeFileSync(fd, content, { flush: true });
+        if (mode !== undefined) fchmodSync(fd, mode);
+      } finally {
+        closeSync(fd);
+      }
+      // link is atomic and fails with EEXIST if another writer won the name.
+      // Never unlink the destination on failure: it belongs to that writer.
+      linkSync(tmpPath, path);
+      rmSync(tmpPath, { force: true });
+      return;
+    }
     // flush: fsync before the rename, so a write error that surfaces only at
     // sync time (ENOSPC on some filesystems), or a crash, cannot leave the
     // rename durable and the data not.
@@ -867,7 +1033,7 @@ export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
     }
     renameSyncWithRetry(tmpPath, path);
   } catch (err) {
-    rmSync(tmpPath, { force: true });
+    if (ownsTemporary) rmSync(tmpPath, { force: true });
     throw err;
   }
 }
@@ -987,7 +1153,8 @@ export function statusLogPath(trackerPath) {
  * cell grows by the new row's first, and the new row never exists. Every reader
  * skips a malformed line quietly, so nothing reports the loss.
  *
- * Only the last byte is read. A missing or empty file needs no leading newline.
+ * Only the last byte is read, and the first two: rows added to a UTF-16 file
+ * leave a file no program reads whole. A missing or empty file needs no leading newline.
  *
  * @param {string} path - Ledger file.
  * @param {string} text - One or more complete rows, each ending in a newline.
@@ -1024,6 +1191,9 @@ export function appendLedgerRows(path, text, { rollback = true, eol = '\n' } = {
         const last = Buffer.alloc(1);
         readSync(fd, last, 0, 1, size - 1);
         if (last[0] !== 0x0a) lead = eol;
+        const first = Buffer.alloc(Math.min(size, 2));
+        readSync(fd, first, 0, first.length, 0);
+        assertNotUtf16(path, first);
       }
     } finally {
       closeSync(fd);

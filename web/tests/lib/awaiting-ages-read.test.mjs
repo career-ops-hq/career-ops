@@ -87,3 +87,105 @@ test("an edited liveness log or scan history is read again", async () => {
     fixture.restore();
   }
 });
+
+test("an uncertain check in the log reaches the card with its reason (#8824)", async () => {
+  const fixture = useRoot();
+  try {
+    writeFileSync(
+      join(process.env.CAREER_OPS_ROOT, "data", "liveness-checks.tsv"),
+      `url\tchecked_at\tresult\tcode\n${POSTING}\t2026-11-22\tuncertain\tblocked\n`,
+    );
+    const ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.deepEqual(ages["1"].open, { state: "uncertain", checkedDays: 1, reason: "blocked" });
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("the stale threshold comes from max_posting_age_days in portals.yml, 60 days when unset or broken", async () => {
+  const fixture = useRoot();
+  const root = process.env.CAREER_OPS_ROOT;
+  const savedPortals = process.env.CAREER_OPS_PORTALS;
+  delete process.env.CAREER_OPS_PORTALS;
+  try {
+    // Open, and found 20 days ago: under the default, over a 14-day setting.
+    writeFileSync(join(root, "data", "liveness-checks.tsv"), `url\tchecked_at\tresult\n${POSTING}\t2026-11-22\tactive\n`);
+    writeFileSync(join(root, "data", "scan-history.tsv"), `url\tfirst_seen\n${POSTING}\t2026-11-03\n`);
+    let ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].stale, false, "no portals.yml: the 60-day default");
+
+    writeFileSync(join(root, "portals.yml"), "max_posting_age_days: 14\n");
+    ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].stale, true);
+
+    writeFileSync(join(root, "portals.yml"), "title_filter:\n  positive: [engineer]\n");
+    ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].stale, false, "key unset: the default");
+
+    writeFileSync(join(root, "portals.yml"), "max_posting_age_days: [14\n  broken: : yaml\n");
+    ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].stale, false, "a malformed file does not fail the page");
+  } finally {
+    if (savedPortals === undefined) delete process.env.CAREER_OPS_PORTALS;
+    else process.env.CAREER_OPS_PORTALS = savedPortals;
+    fixture.restore();
+  }
+});
+
+test("max_posting_age_days: 0 turns the stale badge off, as it turns the scan's age filter off", async () => {
+  const fixture = useRoot();
+  const root = process.env.CAREER_OPS_ROOT;
+  const savedPortals = process.env.CAREER_OPS_PORTALS;
+  delete process.env.CAREER_OPS_PORTALS;
+  try {
+    // Open, and found over a year ago: far past the 60-day default.
+    writeFileSync(join(root, "data", "liveness-checks.tsv"), `url\tchecked_at\tresult\n${POSTING}\t2026-11-22\tactive\n`);
+    writeFileSync(join(root, "data", "scan-history.tsv"), `url\tfirst_seen\n${POSTING}\t2025-11-03\n`);
+    writeFileSync(join(root, "portals.yml"), "max_posting_age_days: 0\n");
+    const ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].foundDays, 385);
+    assert.equal(ages["1"].stale, false);
+  } finally {
+    if (savedPortals === undefined) delete process.env.CAREER_OPS_PORTALS;
+    else process.env.CAREER_OPS_PORTALS = savedPortals;
+    fixture.restore();
+  }
+});
+
+// A missing portals.yml is a valid setup; a broken one is not, and the user
+// has to be told rather than silently given a different threshold.
+test("readStaleThreshold reports a broken portals.yml and stays quiet about a missing one", async () => {
+  const { readStaleThreshold } = await import("../../src/lib/career-ops.ts");
+  const fixture = useRoot();
+  const root = process.env.CAREER_OPS_ROOT;
+  const savedPortals = process.env.CAREER_OPS_PORTALS;
+  delete process.env.CAREER_OPS_PORTALS;
+  try {
+    assert.deepEqual(readStaleThreshold(), { days: 60, error: null }, "missing file");
+
+    writeFileSync(join(root, "portals.yml"), "max_posting_age_days: 14\n");
+    assert.deepEqual(readStaleThreshold(), { days: 14, error: null });
+
+    writeFileSync(join(root, "portals.yml"), "");
+    assert.deepEqual(readStaleThreshold(), { days: 60, error: null }, "an empty file is not broken");
+    writeFileSync(join(root, "portals.yml"), "# not set up yet\n\n");
+    assert.deepEqual(readStaleThreshold(), { days: 60, error: null }, "a comments-only file is not broken");
+
+    writeFileSync(join(root, "portals.yml"), "max_posting_age_days: [14\n  broken: : yaml\n");
+    assert.deepEqual(readStaleThreshold(), { days: 60, error: "portals.yml contains invalid YAML" });
+
+    writeFileSync(join(root, "portals.yml"), "- just\n- a list\n");
+    assert.deepEqual(readStaleThreshold(), { days: 60, error: "portals.yml must contain a YAML mapping" });
+
+    // A directory where the file should be: a read failure other than ENOENT.
+    rmSync(join(root, "portals.yml"));
+    mkdirSync(join(root, "portals.yml"));
+    const unreadable = readStaleThreshold();
+    assert.equal(unreadable.days, 60);
+    assert.match(unreadable.error ?? "", /^could not read portals\.yml/);
+  } finally {
+    if (savedPortals === undefined) delete process.env.CAREER_OPS_PORTALS;
+    else process.env.CAREER_OPS_PORTALS = savedPortals;
+    fixture.restore();
+  }
+});

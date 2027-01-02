@@ -50,6 +50,11 @@ import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { locateApplyReport } from './apply-scope.mjs';
 import { classifyLiveness, isUnreadableVerdict, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
+import {
+  buildCavemanOutputRule,
+  cavemanCompressMarkdown,
+  resolveCavemanMode,
+} from './lib/token-optimizer.mjs';
 import { HYDRATING_CODES, extractApplyControls, postingIdentity } from './liveness-browser.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
@@ -497,6 +502,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
         },
         body,
         signal: ctrl.signal,
+        // Never follow a redirect: Node re-POSTs the body on 307/308, sending
+        // the CV and JD to whatever host the redirect names.
+        redirect: 'error',
       });
       if (!resp.ok) {
         const t = await resp.text();
@@ -566,6 +574,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
           },
           body,
           signal: controller.signal,
+          // Never follow a redirect: Node re-POSTs the body on 307/308, sending
+          // the CV and JD to whatever host the redirect names.
+          redirect: 'error',
         });
         if (!resp.ok) {
           const t = await resp.text();
@@ -762,13 +773,21 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     '═══════════════════════════════════════════════════════',
   ].join('\n');
 
+  const cavemanMode = resolveCavemanMode();
+  let sharedText = stripToolInstructions(ctx.shared);
+  let modeText = stripToolInstructions(modeContent);
+  if (cavemanMode !== 'off') {
+    sharedText = cavemanCompressMarkdown(sharedText, { mode: cavemanMode, stripArticles: false }).text;
+    modeText = cavemanCompressMarkdown(modeText, { mode: cavemanMode, stripArticles: false }).text;
+  }
+
   return [
     noToolsNote(evaluate),
     executionBoundary,
-    stripToolInstructions(ctx.shared),
+    sharedText,
     ctx.profileMode,
     customRulesSection(ctx.custom),
-    stripToolInstructions(modeContent),
+    modeText,
     '---',
     'CANDIDATE PROFILE (YAML):',
     ctx.profile,
@@ -778,6 +797,9 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     // An evaluation ends with the rules every engine sends: no invented pay,
     // the output language and the SCORE_SUMMARY block cmdEvaluate parses.
     evaluate ? evaluationRules(ctx.languageInstruction) : ctx.languageInstruction,
+    // Only a report is written terse. `apply` writes answers the candidate sends
+    // to an employer, so they keep normal prose.
+    evaluate ? buildCavemanOutputRule(cavemanMode) : '',
   ].filter(Boolean).join('\n\n');
 }
 
@@ -1273,17 +1295,20 @@ Evaluate this job listing:${untrustedInput(jdText)}`);
     const numStr = formatReportNumber(num);
     const relPath = `reports/${numStr}-${slug}-${today}.md`;
 
-    // Extract Legitimacy from LLM output or fall back to placeholder
-    const legitMatch = result.match(/\*\*Legitimacy:\*\*\s*([^\n]+)/);
-    const legitLine = legitMatch ? `**Legitimacy:** ${legitMatch[1].trim()}` : '**Legitimacy:** unconfirmed';
-    writeFile(relPath, `**URL:** ${input || '(pasted)'}\n${legitLine}\n\n${withJdArchiveSection(withIntegrityLine(result, posting.findings), archiveText)}`);
-
     // The score comes from the same SCORE_SUMMARY as company and role. A regex
     // over the whole reply read the first digit after "score", which could be
     // in COMPANY ("3M") when no Score label came before the block. The shared
     // helper refuses a denominator that is not 5 and returns the N/A sentinel
     // for a missing score (#3796, #1799).
     const scoreStr = normalizedTrackerScore(summary.score);
+
+    // Extract Legitimacy from LLM output or fall back to placeholder
+    const legitMatch = result.match(/\*\*Legitimacy:\*\*\s*([^\n]+)/);
+    const legitLine = legitMatch ? `**Legitimacy:** ${legitMatch[1].trim()}` : '**Legitimacy:** unconfirmed';
+    // The score is the first line because cmdApply gates on the first Score line
+    // it finds, and the model's reply below can carry a different one (#9764).
+    writeFile(relPath, `**Score:** ${scoreStr}\n**URL:** ${input || '(pasted)'}\n${legitLine}\n\n${withJdArchiveSection(withIntegrityLine(result, posting.findings), archiveText)}`);
+
     const tsvFile = `batch/tracker-additions/or-${numStr}-${slug}.tsv`;
     writeFile(tsvFile, trackerTsvLine({
       num: numStr,
@@ -1423,7 +1448,7 @@ async function cmdApply(ref, ctx) {
   try {
     resultObj = await callOpenRouter(
       systemPrompt,
-      `Generate application form answers based on this evaluation report:\n\n${reportContent}`
+      `Generate application form answers based on this evaluation report:${untrustedInput(reportContent, 'EVALUATION REPORT')}`
     );
   } catch (e) {
     console.error(`OpenRouter error: ${redactKey(e.message)}`);

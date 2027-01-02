@@ -145,6 +145,13 @@ voice-dna.md
 config/plugins.yml
 plugins.local/
 plugins.lock
+templates.lock
+templates.lock.lock
+# Installed template packs (templates/<id>/) are user files, like templates.lock.
+# The shipped template folders are named so they stay tracked.
+templates/*/
+!templates/ats/
+!templates/sections/
 
 # Secrets (never commit — use .env.example as template)
 .env

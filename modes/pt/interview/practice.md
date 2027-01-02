@@ -239,6 +239,17 @@ Misture pelo menos 2 perguntas situacionais / voltadas ao futuro do conjunto aba
 5. Me conte sobre uma vez em que você simplificou algo complexo.
 6. Me conte sobre uma vez em que você resolveu um problema que não era seu para resolver.
 
+**Alternativa de primeiro emprego para a pergunta 2.** Use isso somente quando a pergunta 2 for um fallback gerado (nível 3 acima)
+e o candidato(a) não tiver um exemplo de produção: `cv.md`, `article-digest.md` e a story bank não mostram nenhum trabalho entregue ou profissional, ou o candidato diz isso. Não pergunte ao candidato se ele não tem um exemplo, e não anuncie a troca. Faça esta pergunta no lugar:
+
+> "Me conte sobre uma vez em que algo que você fez ou organizou não funcionou para a pessoa que precisava daquilo. O que primeiro indicou que havia um problema?"
+
+Depois de uma resposta completa, faça uma pergunta de acompanhamento no lugar da parte "o que mudou" da pergunta original:
+
+> "O que você mesmo mudou, e como verificou se ajudou?"
+
+Isso mantém o foco da pergunta original em perceber uma falha e verificar uma mudança, e aceita um exemplo de laboratório, projeto de aula ou trabalho voluntário. Perguntas vindas de `interview-prep/question-bank.md` ou do arquivo de preparação específico da função mantêm a redação original, porque são o que o empregador de fato perguntou. O feedback segue as regras de sempre: a verificação de Reflexão continua valendo, e a versão mais forte usa apenas o que o candidato disse.
+
 ---
 
 ## Rules

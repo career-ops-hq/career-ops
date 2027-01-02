@@ -40,6 +40,42 @@ const cases = [
     alias: 'https://another.getro.com/companies/acme-renamed/jobs/102316791-renamed-title?utm_source=fixture#content',
     other: 'https://hv.getro.com/companies/acme-2/jobs/102316792-software-engineer',
   },
+  {
+    name: 'AnitaB.org', domain: 'jobs.anitab.org', id: '102316791',
+    url: 'https://jobs.anitab.org/companies/acme-2/jobs/102316791-software-engineer',
+    alias: 'https://jobs.anitab.org/companies/acme-renamed/jobs/102316791-renamed-title?utm_source=fixture#content',
+    other: 'https://jobs.anitab.org/companies/acme-2/jobs/102316792-software-engineer',
+  },
+  {
+    name: 'Jobs4Women', domain: 'jobs4women.net', id: '1000000001',
+    url: 'http://Jobs4Women.net/jobs/software-engineer-springfield-1000000001-job.html',
+    alias: 'https://www.jobs4women.net/jobs/renamed-title-springfield-1000000001-job.html?utm_source=fixture',
+    other: 'http://Jobs4Women.net/jobs/software-engineer-springfield-1000000002-job.html',
+  },
+  {
+    name: 'Randstad USA', domain: 'randstadusa.com', id: '1000001-222',
+    url: 'https://www.randstadusa.com/jobs/310/1000001-222/software-engineer_springfield/',
+    alias: 'https://www.randstadusa.com/jobs/apply/310/1000001-222/?utm_source=fixture',
+    other: 'https://www.randstadusa.com/jobs/310/1000002-222/software-engineer_springfield/',
+  },
+  {
+    name: 'PassWP', domain: 'passwp.com', id: 'software-engineer-at-acme-abc123',
+    url: 'https://passwp.com/job-listing/job/software-engineer-at-acme-abc123',
+    alias: 'https://www.passwp.com/job-listing/job/software-engineer-at-acme-abc123/?utm_source=fixture',
+    other: 'https://passwp.com/job-listing/job/software-engineer-at-acme-def456',
+  },
+  {
+    name: 'JobsInForex', domain: 'jobsinforex.com', id: '1/software-engineer',
+    url: 'https://www.jobsinforex.com/job/1/software-engineer/',
+    alias: 'https://jobsinforex.com/job/1/software-engineer?utm_source=fixture',
+    other: 'https://www.jobsinforex.com/job/2/software-engineer/',
+  },
+  {
+    name: 'Google Jobs', domain: 'google.com', id: 'AbC-1_x==',
+    url: 'https://www.google.com/search?q=software+engineer&udm=8&htidocid=AbC-1_x%3D%3D',
+    alias: 'https://google.com/search?q=engineer+acme&htidocid=AbC-1_x%3D%3D&utm_source=fixture',
+    other: 'https://www.google.com/search?q=software+engineer&udm=8&htidocid=AbC-2_x%3D%3D',
+  },
 ];
 
 function mergePair(url, incoming) {

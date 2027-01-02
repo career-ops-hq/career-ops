@@ -145,7 +145,30 @@ handle_result
     assert.equal(fields[8], '1');
   });
 
+  // A worker can drop the one tab between the notes and the url, which leaves
+  // nine fields with the last one ending in this posting's URL.
+  const glue = (tsv) => tsv.replace(/\t(?=[^\t]*\n$)/, '');
+
+  check('a SKIP row missing only the tab before the url is repaired and accepted', () => {
+    const { fields, output } = handle(skipPayload(), { tsv: glue(skipRow()) });
+    assert.equal(fields[2], 'skipped', output);
+    assert.equal(readFileSync(join(work, 'tracker-additions', '1.tsv'), 'utf8'), skipRow(), 'the merge reads the repaired row');
+    assert.equal(existsSync(join(work, 'logs', 'quarantine')), false);
+  });
+
+  // With the columns reordered, a tab lost before the url column leaves the url
+  // alone in the last cell. Nothing is glued to it, so there is no tab to restore.
+  const reportLast = (tsv) => tsv.replace(/^((?:[^\t\n]*\t){7})([^\t\n]*)\t([^\t\n]*)\t/gm, '$1$3\t$2\t');
+
   for (const [name, tsv] of [
+    ['a row whose last cell is exactly the URL and lacks an earlier tab', reportLast(skipRow()).replace(/\t-\t(?=[^\t]*\n$)/, '-\t')],
+    ['a glued row for another URL', glue(skipRow({ url: 'https://jobs.example.test/other' }))],
+    ['a glued row that is not SKIP', glue(skipRow({ status: 'Evaluated' }))],
+    ['a glued row with another number than the reserved one', glue(skipRow({ num: '041' }))],
+    ['a glued row without the quoted rule', glue(skipRow({ notes: 'on-site' }))],
+    ['a glued row whose URL ends a longer URL', glue(skipRow().replace(/(?=https:[^\t\n]*\n$)/, 'https://redirect.example.test/?next='))],
+    ['a row missing a tab elsewhere', skipRow().replace('N/A\t', 'N/A')],
+    ['a row missing two tabs', glue(skipRow()).replace('N/A\t', 'N/A')],
     ['a row that is not SKIP', skipRow({ status: 'Evaluated' })],
     ['a row for another URL', skipRow({ url: 'https://jobs.example.test/other' })],
     ['a row without the quoted rule', skipRow({ notes: 'on-site' })],

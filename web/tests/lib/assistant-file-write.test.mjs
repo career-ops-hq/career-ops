@@ -4,7 +4,7 @@
 // read as saved. postAssistantWrite is what the console now awaits.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { postAssistantWrite } from "../../src/lib/assistant-file-write.mjs";
+import { postAssistantWrite, requestAssistantWrite } from "../../src/lib/assistant-file-write.mjs";
 
 function response(status, body) { return new Response(typeof body === "string" ? body : JSON.stringify(body), { status }); }
 
@@ -31,4 +31,10 @@ for (const [status, body, expected] of [
 
 test("a request that never completes is reported", async () => {
   assert.equal(await postAssistantWrite("/api/profile", {}, async () => { throw new Error("disconnected"); }), "the request failed");
+});
+
+test("a confirmed write can hand back the route's reply", async () => {
+  const reply = { ok: true, filled: { titles: false, locations: false } };
+  assert.deepEqual(await requestAssistantWrite("/api/portals", {}, async () => response(200, reply)), { failure: null, data: reply });
+  assert.deepEqual(await requestAssistantWrite("/api/portals", {}, async () => response(409, { error: "busy" })), { failure: "busy" });
 });

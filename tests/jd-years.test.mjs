@@ -76,6 +76,17 @@ const PARSE_CASES = [
   ['At least 1 year of experience in a fast-paced environment', 'stated', 1, true, '1+'],
   ['18 months of experience in a customer-facing role', 'stated', 1.5, true, '1.5+'],
   ['5+ years of Python experience', 'stated', 5, true, '5+'],
+  // Skill names containing #, + or . between "years" and "experience" (#10486)
+  ['- 6+ years C# experience, including .Net Core', 'stated', 6, true, '6+'],
+  ['- 6+ years C++ experience', 'stated', 6, true, '6+'],
+  ['- 6+ years Node.js experience', 'stated', 6, true, '6+'],
+  ['1 year C# experience', 'stated', 1, true, '1+'],
+  ['6+ years Node.js experience or equivalent', 'stated', 6, false, '6+ or equivalent'],
+  ['6+ years Node.js experience in lieu of a degree', 'none', null, false, 'none stated'],
+  ['6 years of experience. maximum salary $100k', 'stated', 6, true, '6+'],
+  ['This position lasts 36 months. experience with Python is required', 'none', null, false, 'none stated'],
+  ['The contract lasts 36 months - experience with Python is a plus.', 'none', null, false, 'none stated'],
+  ['The position lasts a year + experience is required', 'none', null, false, 'none stated'],
   // Ranges count by their floor
   ['3-5 years experience in finance', 'stated', 3, true, '3-5'],
   ['Typically requires 2–4 years of related experience', 'stated', 2, true, '2-4'],
@@ -216,6 +227,7 @@ const NEVER_OUT = [
   'No more than 6 years of experience',
   '5 years of experience maximum.',
   'Requirements:\n- 6 years of experience or less',
+  '6 years C# experience or less',
   // Someone else's experience.
   "You'll join a team that averages 12 years of industry experience.",
   'Manage a team of analysts with 5-8 years of experience.',

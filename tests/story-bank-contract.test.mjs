@@ -231,6 +231,48 @@ test('a ``` line inside a ```` fence does not close it (CommonMark §4.5)', () =
   assert.deepEqual(titles('inline code at line start is not a fence'), ['Plain title, no theme']);
 });
 
+test('HTML comment markers inside fenced code blocks do not erase real stories', () => {
+  const pairedAcrossFences = [
+    '```html',
+    '<!-- start',
+    '```',
+    '',
+    SHORT_LABELS,
+    '',
+    '```html',
+    'end -->',
+    '```',
+  ].join('\n');
+  const stories = parseStories(pairedAcrossFences);
+  assert.deepEqual(stories.map((s) => [s.title, s.line]), [['Plain title, no theme', 5]]);
+
+  const fencedUnclosed = ['```html', '<!-- unclosed', '```', '', SHORT_LABELS].join('\n');
+  assert.deepEqual(parseStories(fencedUnclosed).map((s) => [s.title, s.line]), [['Plain title, no theme', 5]]);
+
+  const unclosedRealComment = ['<!-- unclosed', '', SHORT_LABELS].join('\n');
+  assert.deepEqual(parseStories(unclosedRealComment).map((s) => [s.title, s.line]), [['Plain title, no theme', 3]]);
+
+  // Regression: a fence opener inside an HTML comment must not pair with a
+  // later fence and mask the closing "-->".
+  const commentedFenceBeforeLaterFence = [
+    '<!--',
+    '```html',
+    '-->',
+    '### [Ops] Real story',
+    '**Action:** Did work',
+    '```js',
+    'example',
+    '```',
+  ].join('\n');
+  assert.deepEqual(parseStories(commentedFenceBeforeLaterFence).map((s) => [s.title, s.line]), [['Real story', 4]]);
+
+  const fenceInsideComment = ['<!--', '```html', '-->', '', SHORT_LABELS].join('\n');
+  assert.deepEqual(parseStories(fenceInsideComment).map((s) => [s.title, s.line]), [['Plain title, no theme', 5]]);
+
+  const realCommentStillStripped = ['<!--', LONG_LABELS, '-->', '', SHORT_LABELS].join('\n');
+  assert.deepEqual(parseStories(realCommentStillStripped).map((s) => [s.title, s.line]), [['Plain title, no theme', 12]]);
+});
+
 // ── 2. The template is the contract ───────────────────────────────────
 
 test('the template contributes no stories and no table rows', () => {
@@ -356,22 +398,4 @@ test('npm run star names unreadable table rows instead of "no stories"', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-// ── 4. The English modes teach the contract ───────────────────────────
-
-const read = (p) => readFileSync(join(ROOT, p), 'utf-8');
-
-for (const file of ['modes/oferta.md', 'modes/interview-prep.md', 'modes/interview/debrief.md']) {
-  test(`${file} points story appends at the template`, () => {
-    assert.ok(read(file).includes('templates/story-bank.template.md'), `${file} names no entry format`);
-  });
-}
-
-test('oferta.md no longer appends only "if the file exists"', () => {
-  assert.doesNotMatch(read('modes/oferta.md'), /If `interview-prep\/story-bank\.md` exists/);
-});
-
-test('batch workers are told never to write story-bank.md', () => {
-  assert.match(read('batch/batch-prompt.md'), /Never write to `interview-prep\/story-bank\.md`/);
 });

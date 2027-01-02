@@ -40,6 +40,7 @@
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
+import { reportBodyWords } from './lib/jd-parse.mjs';
 
 const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget reason to cap tighter
 const TIMEOUT_MS = 15_000;
@@ -123,7 +124,9 @@ Options:
 
   // The structured-page reader already includes the posting title in its text.
   const header = result.title && result.method !== 'ld+json' ? `${result.title}\n\n` : '';
-  process.stdout.write(header + markCappedAtsText(result.text, TEXT_CAP));
+  const printed = header + markCappedAtsText(result.text, TEXT_CAP);
+  reportBodyWords(result, printed);
+  process.stdout.write(printed);
 }
 
 if (isMainModule(import.meta.url)) {

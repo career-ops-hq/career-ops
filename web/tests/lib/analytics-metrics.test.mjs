@@ -135,7 +135,7 @@ test("weekly activity keeps only the latest eight populated weeks", () => {
 test("stats canonicalizes dimensions and computes pay distribution", () => {
   const metrics = computeStatsMetrics([
     app("Applied", "4.5/5", "2026-09-18", { archetype: "AI Platform / LLMOps", workMode: "Remote", location: "münchen", payMax: 180000, paySource: "POSTED" }),
-    app("Applied", "3.8/5", "2026-09-18", { archetype: "Data Engineer / Analytics Engineer", workMode: "Hybrid", location: "Munich", payMax: 120000, paySource: "est", role: "Junior Data Engineer" }),
+    app("Applied", "3.8/5", "2026-09-18", { archetype: "Data Engineer / Analytics Engineer", workMode: "Hybrid", location: "Munich", payMax: 120000, paySource: "POSTED", role: "Junior Data Engineer" }),
     app("Applied", "2.9/5", "2026-09-18", { archetype: "Data Engineer", workMode: "Remote", location: "Berlin", payMax: 90000, paySource: "POSTED", role: "Staff Automation Engineer" }),
   ], ["AI Platform / LLMOps Engineer", "Data Engineer"]);
 
@@ -166,7 +166,7 @@ test("stats caps locations, preserves work-mode counts and salary boundaries", (
     workMode: index % 2 ? "Remote" : "Hybrid",
     location,
     payMax: [99999, 100000, 140000, 140001, 180000, 180001, 220000, 220001, 0][index],
-    paySource: "est",
+    paySource: "POSTED",
   }));
   const metrics = computeStatsMetrics(apps, []);
   assert.equal(metrics.locations.length, 8);
@@ -177,9 +177,9 @@ test("stats caps locations, preserves work-mode counts and salary boundaries", (
 
 test("strategic insights are deterministic with complete and missing data", () => {
   const full = computeStatsMetrics([
-    app("Applied", "4.5/5", "2026-09-18", { archetype: "AI Engineer", workMode: "Hybrid", payMax: 120000 }),
-    app("Applied", "4.0/5", "2026-09-18", { archetype: "AI Engineer", workMode: "Hybrid", payMax: 100000 }),
-    app("Applied", "3.5/5", "2026-09-18", { archetype: "Data Engineer", workMode: "Remote", payMax: 90000 }),
+    app("Applied", "4.5/5", "2026-09-18", { archetype: "AI Engineer", workMode: "Hybrid", payMax: 120000, paySource: "POSTED" }),
+    app("Applied", "4.0/5", "2026-09-18", { archetype: "AI Engineer", workMode: "Hybrid", payMax: 100000, paySource: "POSTED" }),
+    app("Applied", "3.5/5", "2026-09-18", { archetype: "Data Engineer", workMode: "Remote", payMax: 90000, paySource: "POSTED" }),
   ], ["AI Engineer", "Data Engineer"]);
   const insights = generateInsights(full);
   assert.match(insights[0], /Primary archetype is AI Engineer/);
