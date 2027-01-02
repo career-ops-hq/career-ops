@@ -14,7 +14,7 @@ const initial = '| # | Date | Company | Role | Score | Status | PDF | Report | N
 writeFileSync(tracker, initial);
 writeFileSync(join(root, 'cv.md'), '# Fictional master CV\n');
 const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: tracker, CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS: '100', CAREER_OPS_TRACKER_LOCK_RETRY_MS: '10' };
-const run = (nodeArgs = [], flags = []) => spawnSync(process.execPath, [...nodeArgs, join(ROOT, 'outcome.mjs'), '1', 'hired', '--json', ...flags], { env, encoding: 'utf8' });
+const run = (nodeArgs = [], flags = [], type = 'hired') => spawnSync(process.execPath, [...nodeArgs, join(ROOT, 'outcome.mjs'), '1', type, '--json', ...flags], { env, encoding: 'utf8' });
 function check(label, fn) { try { fn(); pass(label); } catch (e) { fail(`${label}: ${e.message}`); process.exitCode = 1; } }
 
 const { acquireTrackerLock, canonicalizeTrackerPath, trackerLockDirFor } = await import('../tracker-utils.mjs');
@@ -44,6 +44,22 @@ try {
   check('retry does not duplicate the same outcome entry', () => {
     assert.equal(retry.status, 0, describeSpawn(retry));
     assert.equal((readFileSync(journal, 'utf8').match(/\*\*Outcome Type\*\*: hired/g) || []).length, 1);
+  });
+
+  const { parseOutcomeJournal } = await import('../calibrate.mjs');
+  check('correcting a same-day rejection restores the confirmed hire in calibration', () => {
+    const rejected = run([], [], 'rejected');
+    assert.equal(rejected.status, 0, describeSpawn(rejected));
+    assert.equal(parseOutcomeJournal(readFileSync(journal, 'utf8')).latestType, 'rejected');
+    const corrected = run([]);
+    assert.equal(corrected.status, 0, describeSpawn(corrected));
+    assert.match(readFileSync(tracker, 'utf8'), /Hired/);
+    const history = readFileSync(journal, 'utf8');
+    assert.equal(parseOutcomeJournal(history).latestType, 'hired');
+    assert.equal((history.match(/^## Entry: /gm) || []).length, 3);
+    const retry = run([]);
+    assert.equal(retry.status, 0, describeSpawn(retry));
+    assert.equal(readFileSync(journal, 'utf8'), history);
   });
 
   writeFileSync(tracker, initial);
