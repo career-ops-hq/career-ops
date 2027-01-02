@@ -184,3 +184,17 @@ test('other yearly notes do not turn monthly pay into annual pay', () => {
   assert.equal(compensationPeriod('$100,000 (paid once a year)'), 'annual');
   assert.equal(mid('$100,000 (paid once a year)'), 100000);
 });
+
+
+test('a comma-separated salary after a leave label keeps its annual marker', () => {
+  assert.equal(compensationPeriod('Paid leave, salary: 50 k a year'), 'annual');
+  assert.equal(mid('Paid leave, salary: 50 k a year'), 50000);
+  assert.equal(parseAnnualCompensation('Paid leave, salary: 50 k a year')?.mid, 50000);
+});
+
+test('a year in a paid-leave note does not hide a paid monthly cadence', () => {
+  const raw = '$4,000 (with paid leave, paid monthly for a year)';
+  assert.equal(compensationPeriod(raw), 'monthly');
+  assert.equal(parseAmount(raw), null);
+  assert.equal(parseAnnualCompensation(raw), null);
+});

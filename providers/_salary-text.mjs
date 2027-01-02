@@ -478,9 +478,12 @@ const WORK_SCHEDULE_ADVERB_RE = /(?<!\d[.,]?)\d(?:[\d.,]*\d)?\s*(?:h|hours?|hrs?
 // A holiday or leave allowance ("five weeks holiday a year", "a week off a
 // year", "vacation of 4 weeks a year") says how much time off is given, not
 // the period the figure is paid in. A numeric allowance is part of the note,
-// but the cleanup must not cross a salary amount ("Paid leave, £50,000 a
-// year", "Paid leave, 50,000 a year").
-const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off|(?:days?|weeks?|months?)\s+off)\b(?:[^.;)£$€\d]|\b\d{1,2}\b(?!\s*[.,]?\d)){0,30}?\b(?:a|per)\s+(?:year|yr)\b`, 'giu');
+// but the cleanup must not cross a clause ("Paid leave, salary: 50 k a year",
+// "paid leave, paid monthly for a year") or a salary amount ("Paid leave,
+// £50,000 a year", "Paid leave, 50,000 a year"), so the gap stops at clause
+// punctuation and only lets through a short count a time unit follows
+// ("25 days holiday", "4 weeks").
+const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off|(?:days?|weeks?|months?)\s+off)\b(?:[^.;,:)£$€\d]|\b\d{1,2}\b(?=\s*(?:days?|weeks?|months?|hours?|hrs?)\b)){0,30}?\b(?:a|per)\s+(?:year|yr)\b`, 'giu');
 
 /**
  * The pay period a compensation string names, or null when it names none.
