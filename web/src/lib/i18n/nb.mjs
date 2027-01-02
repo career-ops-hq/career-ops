@@ -727,6 +727,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Preparing CV…": "Forbereder CV…",
   "Preview appears here.": "Forhåndsvisning vises her.",
   "Probing each company's ATS… (~30–60s)": "Sjekker hvert selskaps ATS… (~30–60 sekunder)",
+  "Profile": "Profil",
   "Profile saved — your matches will sharpen.": "Profilen er lagret — treffene dine vil bli mer presise.",
   "Provider": "Leverandør",
   "PT": "deltid",

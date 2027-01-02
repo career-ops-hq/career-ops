@@ -10,6 +10,7 @@ const destinations = /** @type {const} */ ([
   { href: "/portals", label: "Portals", icon: "Radar" },
   { href: "/analytics", label: "Analytics", icon: "BarChart3" },
   { href: "/cv", label: "CV", icon: "FileText" },
+  { href: "/profile", label: "Profile", icon: "User" },
   { href: "/workspace", label: "New application", icon: "FileText", chip: "Easy" },
   { href: "/documents", label: "Documents", icon: "Files" },
   { href: "/output", label: "Preparation", icon: "FolderOpen" },
