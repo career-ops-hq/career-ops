@@ -428,6 +428,10 @@ func (m PipelineModel) renderPendingLine(row data.PendingRow, selected bool) str
 	padStyle := lipgloss.NewStyle().Padding(0, 2).MaxWidth(max(1, m.width)).MaxHeight(1)
 	if selected {
 		selStyle := lipgloss.NewStyle().Background(m.theme.Overlay).Width(max(1, m.width-4)).MaxHeight(1)
+		// Every cell above ends with an ANSI reset, which would cancel the row
+		// background after the first column. Re-apply it after each reset so the
+		// whole line is highlighted.
+		line = keepBackground(line, selStyle)
 		return padStyle.Render(selStyle.Render(line))
 	}
 	return padStyle.Render(line)
