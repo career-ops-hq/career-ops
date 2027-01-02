@@ -1,0 +1,54 @@
+name: pally-tmp-analytics-metrics
+on:
+  push:
+    branches: [fix/analytics-metrics-constructor-location]
+permissions:
+  contents: write
+jobs:
+  apply:
+    if: contains(github.event.head_commit.message, 'pally-tmp')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/analytics-metrics-constructor-location
+      - name: patch
+        run: |
+          python3 - <<'PY'
+          p = 'web/src/lib/analytics-metrics.mjs'
+          s = open(p, encoding='utf-8').read()
+          old1 = "  const first = parts[0].toLowerCase();\n  const city = aliases[first] ?? titleCase(parts[0]);"
+          new1 = "  const first = parts[0].toLowerCase();\n  const alias = Object.hasOwn(aliases, first) ? aliases[first] : undefined;\n  const city = alias ?? titleCase(parts[0]);"
+          assert s.count(old1) == 1, s.count(old1)
+          s = s.replace(old1, new1)
+          old2 = "  if (aliases[first]) return city;"
+          new2 = "  if (alias) return city;"
+          assert s.count(old2) == 1, s.count(old2)
+          s = s.replace(old2, new2)
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
+          cat > web/tests/lib/analytics-metrics-prototype-location.test.mjs <<'EOF'
+          // canonicalizeLocation() looked a city alias up on a plain object
+          // without an own-property check, so "constructor" returned the Object
+          // constructor instead of the title-cased city. Prototype-shaped city
+          // names must stay plain strings; known aliases still map.
+          import { test } from 'node:test';
+          import assert from 'node:assert/strict';
+          import { canonicalizeLocation } from '../../src/lib/analytics-metrics.mjs';
+
+          test('a prototype-named city stays a plain title-cased string', () => {
+            assert.equal(canonicalizeLocation('constructor'), 'Constructor');
+            assert.equal(canonicalizeLocation('constructor, India'), 'Constructor, India');
+          });
+
+          test('known city aliases still map', () => {
+            assert.equal(canonicalizeLocation('singapore, on-site'), 'Singapore');
+            assert.equal(canonicalizeLocation('munich, Germany'), 'Munich');
+          });
+          EOF
+          rm .github/workflows/pally-tmp-analytics-metrics.yml
+          git config user.name "adityajai119"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add -A
+          git commit -m "fix(analytics-metrics): keep prototype-named cities as plain strings"
+          git push
