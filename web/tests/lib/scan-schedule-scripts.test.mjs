@@ -69,14 +69,15 @@ function sandbox() {
   const cron = path.join(dir, "crontab");
   const launchctlLog = path.join(dir, "launchctl.log");
   const plist = path.join(home, "Library", "LaunchAgents", `${LABEL}.plist`);
-  const run = (script, env = {}, { defaultPaths = false } = {}) => {
+  const run = (script, env = {}, { defaultPaths = false, cwd } = {}) => {
     const base = { ...process.env };
     // Keep the host's path overrides out of the install under test.
-    for (const key of ["CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR", "CAREER_OPS_SCHEDULED_JOBS_PATH"]) delete base[key];
+    for (const key of ["CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR", "CAREER_OPS_SCHEDULED_JOBS_PATH", "CAREER_OPS_PORTALS"]) delete base[key];
     // Point the store at a scratch root unless the test asks for defaults or sets its own overrides.
     const scratch = !defaultPaths && !Object.keys(env).some((key) => key.startsWith("CAREER_OPS_")) ? { CAREER_OPS_ROOT: dataRoot } : {};
     const result = spawnSync("sh", [script], {
       encoding: "utf8",
+      cwd,
       env: {
         ...base,
         HOME: home,
@@ -343,4 +344,39 @@ test("install keeps the Cellar path when there is no opt link", { skip }, () => 
   assert.equal(result.status, 0, result.out);
   const [line] = sb.cronLines();
   assert.ok(line.includes(`'${brew.cellarNode}' 'web/scripts/scheduled-jobs-runner.mjs'`), line);
+}));
+
+test("linux install carries CAREER_OPS_PORTALS, resolving a relative value against the install directory", { skip }, () => withSandbox((sb) => {
+  const cwd = path.join(sb.dir, "work");
+  fs.mkdirSync(cwd);
+  const result = sb.run(sb.installScript, { CAREER_OPS_ROOT: sb.dataRoot, CAREER_OPS_PORTALS: "config/portals.yml" }, { cwd });
+  assert.equal(result.status, 0, result.out);
+  const [line] = sb.cronLines();
+  assert.ok(line.includes(`CAREER_OPS_PORTALS='${path.join(fs.realpathSync(cwd), "config", "portals.yml")}'`), line);
+}));
+
+test("linux install keeps an absolute CAREER_OPS_PORTALS as given", { skip }, () => withSandbox((sb) => {
+  const portals = path.join(sb.dir, "elsewhere", "portals.yml");
+  const result = sb.run(sb.installScript, { CAREER_OPS_ROOT: sb.dataRoot, CAREER_OPS_PORTALS: portals });
+  assert.equal(result.status, 0, result.out);
+  const [line] = sb.cronLines();
+  assert.ok(line.includes(`CAREER_OPS_PORTALS='${portals}'`), line);
+}));
+
+test("linux install trims CAREER_OPS_PORTALS before resolving it", { skip }, () => withSandbox((sb) => {
+  const cwd = path.join(sb.dir, "work");
+  fs.mkdirSync(cwd);
+  const result = sb.run(sb.installScript, { CAREER_OPS_ROOT: sb.dataRoot, CAREER_OPS_PORTALS: "  config/portals.yml  " }, { cwd });
+  assert.equal(result.status, 0, result.out);
+  const [line] = sb.cronLines();
+  assert.ok(line.includes("CAREER_OPS_PORTALS='" + path.join(fs.realpathSync(cwd), "config", "portals.yml") + "'"), line);
+}));
+
+test("linux install treats a whitespace-only CAREER_OPS_PORTALS as unset", { skip }, () => withSandbox((sb) => {
+  const cwd = path.join(sb.dir, "work");
+  fs.mkdirSync(cwd);
+  const result = sb.run(sb.installScript, { CAREER_OPS_ROOT: sb.dataRoot, CAREER_OPS_PORTALS: "   " }, { cwd });
+  assert.equal(result.status, 0, result.out);
+  const [line] = sb.cronLines();
+  assert.ok(!line.includes("CAREER_OPS_PORTALS"), line);
 }));

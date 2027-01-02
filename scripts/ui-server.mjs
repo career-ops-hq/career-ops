@@ -282,6 +282,18 @@ const childEnv = {
   CAREER_OPS_ROOT: dataRoot,
 };
 
+// Resolve a relative CAREER_OPS_PORTALS against the directory the launcher runs
+// from, as the installers do. The server starts with cwd web/, so without this
+// `npm run ui` from the repo root would read web/config/portals.yml while the
+// installed scheduled task reads <root>/config/portals.yml. A whitespace-only
+// value reads as unset, matching portalsConfigPath().
+const portalsOverride = process.env.CAREER_OPS_PORTALS?.trim();
+if (portalsOverride) {
+  childEnv.CAREER_OPS_PORTALS = path.resolve(process.cwd(), portalsOverride);
+} else {
+  delete childEnv.CAREER_OPS_PORTALS;
+}
+
 // Spawn Next.js server directly via node executable (no shell parsing, avoiding shell escaping issues)
 const isWindows = process.platform === "win32";
 const serverScript = path.join(webDir, "server.mjs");

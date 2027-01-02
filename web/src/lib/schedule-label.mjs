@@ -9,6 +9,12 @@ export const FILTER_FALLBACK_NOTE =
 
 export const EMPTY_SCHEDULES_HINT = "Add a schedule to check job boards for new roles.";
 
+// The schedule forms show, read-only, the portals.yml lists an empty filter
+// list falls back to (#10742).
+export const PORTALS_DEFAULTS_LABEL =
+  "From portals.yml, used for each list left empty above:";
+export const PORTALS_FILE_LINK = "Open portals.yml";
+
 /**
  * @param {string} engine "full" checks public boards. Anything else checks saved companies.
  */

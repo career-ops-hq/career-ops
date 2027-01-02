@@ -6,6 +6,7 @@ import { getScheduledJob } from "@/lib/scheduled-jobs";
 import { isSafeScheduledId } from "@/lib/scheduled-jobs-store.mjs";
 import { stderrCause } from "@/lib/scheduled-scan-error.mjs";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { portalsChildEnv } from "@/lib/portals-config.mjs";
 import { MAX_ATTEMPTS, scanTimeoutMs } from "@/lib/scheduled-scan-timeout.mjs";
 
 export const runtime = "nodejs";
@@ -36,9 +37,10 @@ function runJob(runner: string, id: string, attemptTimeoutMs: number) {
 
     let child;
     try {
+      const cwd = process.cwd();
       child = spawn(process.execPath, [runner, "--job", id, "--scan-timeout-minutes", String(attemptTimeoutMs / 60_000)], {
-        cwd: resolveCodeRoot(process.cwd(), process.env),
-        env: process.env,
+        cwd: resolveCodeRoot(cwd, process.env),
+        env: portalsChildEnv(cwd, process.env),
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });

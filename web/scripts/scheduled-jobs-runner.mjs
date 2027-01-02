@@ -13,6 +13,7 @@ import {
 } from "../src/lib/scheduled-jobs-store.mjs";
 import { nextScheduledRun, onAllowedWeekday } from "../src/lib/scheduled-cadence.mjs";
 import { isMainModule } from "../../lib/is-main-module.mjs";
+import { portalsConfigPath } from "../src/lib/portals-config.mjs";
 import { loadYaml } from "../../lib/yaml-document.mjs";
 import { scheduledRunnerResourcePath, scheduledStorePath } from "../src/lib/scheduled-runner-path.mjs";
 import { getCareerOpsRoot } from "../../path-resolver.mjs";
@@ -213,7 +214,7 @@ function listOrFallback(jobList, portalsList) {
 
 export function writeJobPortals(root, job) {
   if (!isSafeScheduledId(job.id)) throw new Error("Invalid scheduled job identifier.");
-  const portalsPath = path.join(root, "portals.yml");
+  const portalsPath = portalsConfigPath(root);
   const base = loadYaml(fs.readFileSync(portalsPath, "utf8"));
   if (!base || typeof base !== "object") throw new Error("portals.yml must contain a mapping");
 

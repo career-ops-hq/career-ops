@@ -49,12 +49,21 @@ case "$NODE" in
     ;;
 esac
 
-# Keep the runner on the same store as the web app: schedulers start with a minimal
-# environment, so bake in the path overrides that are set now.
+# Keep the runner on the same store and portals.yml as the web app: schedulers start
+# with a minimal environment, so bake in the path overrides that are set now.
 ENV_PREFIX=""
-for VAR in CAREER_OPS_ROOT CAREER_OPS_DATA_DIR CAREER_OPS_SCHEDULED_JOBS_PATH; do
+for VAR in CAREER_OPS_ROOT CAREER_OPS_DATA_DIR CAREER_OPS_SCHEDULED_JOBS_PATH CAREER_OPS_PORTALS; do
   eval "VALUE=\${$VAR:-}"
   [ -n "$VALUE" ] || continue
+  # A relative CAREER_OPS_PORTALS is resolved against the directory this installer
+  # runs from, as the web app read it from the same shell, so the scheduled scan does
+  # not look for it relative to the repository root its command cds to.
+  if [ "$VAR" = CAREER_OPS_PORTALS ]; then
+    # Trim like portalsConfigPath(): surrounding whitespace is not part of the
+    # path, and a whitespace-only value reads as unset.
+    VALUE=$(CAREER_OPS_PORTALS="$VALUE" "$NODE" --input-type=module -e 'import path from "node:path"; const value = (process.env.CAREER_OPS_PORTALS ?? "").trim(); if (value) process.stdout.write(path.resolve(value));')
+    [ -n "$VALUE" ] || continue
+  fi
   case "$VALUE" in
     *"'"*) echo "$VAR must not contain a single quote" >&2; exit 1 ;;
   esac

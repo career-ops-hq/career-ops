@@ -5,6 +5,7 @@ import { CalendarPlus, Loader2, Sparkles, X } from "lucide-react";
 import type { ScanEngine } from "@/lib/scheduled-jobs";
 import { DEFAULT_FILTERS, type ExploreFilters } from "@/lib/explore";
 import { FilterBuilder } from "@/components/explore/filter-builder";
+import { PortalsFilterDefaults, usePortalsFilterDefaults } from "@/components/scheduled-scans/portals-filter-defaults";
 import { Modal } from "@/components/ui/modal";
 import { WeekdayPicker } from "@/components/scheduled-scans/weekday-picker";
 import { cadenceMinimum, cadenceValueForUnit, createScheduledJobRequest } from "@/lib/scheduled-job-client.mjs";
@@ -32,6 +33,7 @@ export function CreateJobModal({
   });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const { defaults: portalsDefaults, error: portalsError } = usePortalsFilterDefaults(isOpen);
   const nameRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
@@ -137,6 +139,10 @@ export function CreateJobModal({
           {/* ─── Reuse FilterBuilder from Explore ─── */}
           <div className="rounded-xl border border-border bg-surface/30 p-4">
             <FilterBuilder filters={filters} onChange={setFilters} hidePreset hideSourceControls={engine === "portals"} />
+            {portalsError && (
+              <p className="mt-3 text-xs text-rose-500">Could not load portals.yml defaults: {portalsError}</p>
+            )}
+            <PortalsFilterDefaults filters={filters} defaults={portalsDefaults} engine={engine} />
             <p className="mt-3 text-xs text-muted">{FILTER_FALLBACK_NOTE}</p>
           </div>
 
