@@ -44,6 +44,16 @@ const PHONE_GAP = String.raw`[\s().\-/\u00b7\u2010-\u2015\u2212\p{DI}]*`;
 // it is all that separates the name from the next word.
 const HIDDEN = '\u200b';
 
+// Chinese, Japanese, Thai, Lao, Khmer and Burmese put no space between words, and Korean adds its
+// particles to the end of a name. Next to such a letter a name starts and ends anywhere, as in
+// "我是王小明" and "김민준은", and the space inside it is optional: "山田 太郎" and "山田太郎" are one.
+const UNSPACED = String.raw`[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Hang}\p{scx=Thai}\p{scx=Laoo}\p{scx=Khmr}\p{scx=Mymr}]`;
+const UNSPACED_RE = new RegExp(UNSPACED, 'u');
+const TWO_LETTER_NAME_RE = new RegExp(`^${UNSPACED}{2}$`, 'u'); // 王芳
+const WORD_LETTER = String.raw`(?!${UNSPACED})[\p{L}\p{N}]`;
+// An accent, a vowel sign, or the final consonant of a Korean syllable in its decomposed form.
+const SAME_LETTER = String.raw`[\p{M}\u11a8-\u11ff]`;
+
 /**
  * One name has several spellings in Unicode: "é" is one character or "e" plus an accent (text
  * copied out of a PDF often has the second), and an editor turns ' into ’. Fold both the name and
@@ -113,6 +123,32 @@ function cleanString(v) {
   return typeof v === 'string' && v.trim().length >= MIN_TEXT_LEN ? v.trim() : null;
 }
 
+function cleanName(v) {
+  return typeof v === 'string' && TWO_LETTER_NAME_RE.test(v.trim()) ? v.trim() : cleanString(v);
+}
+
+/** The pattern for a name in folded text, or '' when it has no letter to look for. */
+function namePattern(name) {
+  // A hidden character may stand inside a word of the name, or between two words in place of the
+  // space. Where the profile's own name has one ("Jane\ufeffDoe", "Ja\ufeffne"), it can be either.
+  const letters = [];
+  let gap = '';
+  for (const char of foldForMatch(name).text) {
+    if (/\s/.test(char)) gap = `[\\s${HIDDEN}]+`;
+    else if (char === HIDDEN) gap ||= `[\\s${HIDDEN}]*`;
+    else {
+      const unspaced = UNSPACED_RE.test(char);
+      const between = unspaced && letters.at(-1)?.unspaced ? `[\\s${HIDDEN}]*` : gap || `${HIDDEN}*`;
+      letters.push({ unspaced, source: (letters.length ? between : '') + escapeRegex(char) });
+      gap = '';
+    }
+  }
+  if (!letters.length) return '';
+  const start = letters[0].unspaced ? '' : `(?<!${WORD_LETTER})`;
+  const end = `(?!${SAME_LETTER}${letters.at(-1).unspaced ? '' : `|${WORD_LETTER}`})`;
+  return start + letters.map(({ source }) => source).join('') + end;
+}
+
 function normalizeUrl(v) {
   return v.replace(/[?#].*$/, '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '');
 }
@@ -176,7 +212,7 @@ function buildRules(profileYmlText) {
   // The name rule is pushed LAST (see below): a one-word name such as "Jane"
   // would otherwise rewrite the start of "jane.doe@example.org" before the
   // email rule could match it.
-  const name = cleanString(candidate.full_name);
+  const name = cleanName(candidate.full_name);
 
   // Primary first, then alternates. Each distinct email address gets its own
   // unique placeholder (e.g. candidate@example.com, candidate-alt1@example.com)
@@ -244,20 +280,15 @@ function buildRules(profileYmlText) {
     }
   }
 
-  // A hidden character may stand inside a word of the name, or between two words in place of the
-  // space. Where the profile's own name has one ("Jane\ufeffDoe", "Ja\ufeffne"), it can be either.
-  // A name of nothing else has no words, and an empty pattern would match everywhere.
-  const words = foldForMatch(name ?? '').text.split(/\s+/)
-    .map((word) => word.split(HIDDEN).filter(Boolean)).filter((pieces) => pieces.length);
-  if (words.length) {
-    const letters = (piece) => [...piece].map(escapeRegex).join(`${HIDDEN}*`);
-    const parts = words.map((pieces) => pieces.map(letters).join(`[\\s${HIDDEN}]*`)).join(`[\\s${HIDDEN}]+`);
+  // An empty pattern would match everywhere.
+  const pattern = namePattern(name ?? '');
+  if (pattern) {
     rules.push({
       kind: 'name',
       placeholder: PLACEHOLDERS.name,
       original: name,
       folded: true,
-      find: new RegExp(`(?<![\\p{L}\\p{N}])${parts}(?![\\p{L}\\p{N}\\p{M}])`, 'giu'),
+      find: new RegExp(pattern, 'giu'),
     });
   }
 
