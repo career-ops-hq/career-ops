@@ -130,7 +130,8 @@ export default {
       throw new Error(`manatal: cannot derive the board for ${entry?.name} — set careers_url to https://www.careers-page.com/<slug>`);
     }
 
-    const probeCap = Number(ctx?.maxPages) > 0 ? Math.max(1, Math.floor(Number(ctx.maxPages))) : Infinity;
+    const rawProbeCap = Number(ctx?.maxPages);
+    const probeCap = Number.isFinite(rawProbeCap) && rawProbeCap > 0 ? Math.max(1, Math.floor(rawProbeCap)) : Infinity;
     const entryCap = resolveMaxPages(entry);
     const pages = Math.min(entryCap, probeCap);
     /** @type {import('./_types.js').Job[]} */
