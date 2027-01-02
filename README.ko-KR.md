@@ -216,7 +216,7 @@ career-ops는 구직자에게 영원히 무료입니다. 다음 기업들이 이
 | 기능                   | 설명                                                                                                                                |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | **A-H 평가**           | 직무 요약, 이력서 매치(이 공고에서 각 요구사항이 얼마나 중요한지, 그리고 그 가중치가 JD의 문구에서 나왔는지, 구조에서 나왔는지, 추정인지 요구사항별로 표시하며, 추정은 절대 최상위 등급이 될 수 없음), 레벨링 전략, 연봉 리서치, 개인화, 면접 준비 (STAR+R), 여기에 블록 G 공고 신뢰성 점검(아직 모집 중인지, 재게시된 공고인지: 판정이 아니라 관찰)과, 비자 스폰서십 불가를 명시한 JD를 절대적 결격 사유로 표시하는 취업 허가 신호가 더해집니다 |
-| **Human-in-the-Loop**  | AI가 평가하고 추천하면, 당신이 판단하고 행동합니다. 시스템은 절대 지원서를 제출하지 않습니다. 최종 결정은 항상 당신의 몫 <!-- hitl: absolute guarantee. Do not add "automatically", "by itself", "without your permission" or any other hedge when translating this row. -->               |
+| **Human-in-the-Loop**  | AI가 평가하고 추천하면, 당신이 판단하고 행동합니다. career-ops는 제출 직전에 멈추도록 설계되었습니다. 모든 내용을 검토하고 제출 버튼을 누르는 사람은 지원자입니다 <!-- hitl: this row says how career-ops is designed. Keep "designed to stop before Submit" when translating it: no "never", "always", "cannot" or "guarantee", and no "automatically", "by itself" or "without your permission". -->               |
 | **ATS PDF 생성**       | 당신 자신의 경험을 바탕으로 JD마다 맞춘, ATS가 읽을 수 있는 이력서 (Space Grotesk + DM Sans 디자인)                                   |
 | **자기소개서 생성기**  | 리서치 기반 자기소개서: 키워드 미러링, 네 가지 대화형 관점 질문(이유/문제/접근/톤), 채팅 내 초안 승인 게이트, 이력서와 동일한 HTML + Playwright 파이프라인을 통한 A4 PDF. 평가할 때마다 자동으로 초안을 만들고, `/career-ops cover`로 필요할 때 완성하고 생성합니다 |
 | **이력서 너머**        | 기업 리서치([`deep`](modes/deep.md))는 AI 전략, 최근 동향, 엔지니어링 문화, 그리고 당신의 프로필이 취해야 할 각도를 드러냅니다. 연락처 발굴([`contacto`](modes/contacto.md))은 연락할 가치가 있는 채용 매니저, 리크루터, 팀 동료를 찾아내고 연락처 유형에 맞춘 300자 이하의 LinkedIn 메시지 초안을 작성합니다. 정식 지원 이메일 초안([`email`](modes/email.md))은 평가된 리포트나 붙여넣은 JD를 제목, 본문, 첨부 체크리스트로 바꿔주되 아무것도 보내거나 제출하거나 클릭하지 않습니다. 지원서는 당신을 대기열에 넣어주고, 리서치는 대화를 만들어 줍니다. |
@@ -617,7 +617,7 @@ career-ops는 오픈 Agent Skill Standard를 통해 주요 AI 코딩 CLI(Claude 
 career-ops는 Windows에서 실행됩니다. 플랫폼별 설정과 알려진 까다로운 부분(Git Bash 탐색, 줄 끝 문자, 작업 스케줄러)은 [docs/WINDOWS.md](docs/WINDOWS.md)에 있습니다. 설치 중 심볼릭 링크 오류로 스킬이 로드되지 않으면 해결 방법은 [docs/FAQ.md](docs/FAQ.md)에 있습니다. 전체 단계는 [docs/SETUP.md](docs/SETUP.md)를 참고하세요.
 
 **career-ops가 저 대신 자동으로 지원하나요?**
-아니요. career-ops는 필터이지 무차별 자동 지원 도구가 아닙니다. AI가 평가하고 순위를 매기고 초안을 쓰면, 당신이 검토하고 결정합니다. 초안을 쓰고 양식을 채우지만, 절대 제출하지 않습니다. 제출 버튼은 당신이 누릅니다. 이 Human-in-the-Loop 설계가 핵심입니다.
+아니요. career-ops는 필터이지 무차별 자동 지원 도구가 아닙니다. AI가 평가하고 순위를 매기고 초안을 쓰면, 당신이 검토하고 결정합니다. 초안을 쓰고 양식을 채우며, 제출 직전에 멈추도록 설계되었습니다. 제출 버튼은 당신이 누릅니다. 이 Human-in-the-Loop 설계가 핵심입니다.
 
 **career-ops는 무료이고 오픈 소스인가요?**
 네. career-ops는 무료이고 오픈 소스이며, 구직자에게는 앞으로도 항상 그럴 것입니다. 이는 [CareerOps 매니페스토](https://career-ops.org/manifesto)의 첫 번째 참조 구현입니다. 읽어보고, 당신이 믿는 바를 말하고 있다면 서명하세요.
