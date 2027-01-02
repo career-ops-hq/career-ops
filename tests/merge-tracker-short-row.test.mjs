@@ -29,12 +29,12 @@ const header = (columns) => `${line(columns)}\n|${columns.map(() => '---').join(
 const rowWithout = (missing, { columns = COLUMNS, ...change } = {}) =>
   line(columns.filter((c) => c !== missing).map((c) => ({ ...CELLS, ...change })[c]));
 
-function run({ row, after = '', columns = COLUMNS, url = null, reports = {}, flags = [] }) {
+function run({ row, before = '', after = '', columns = COLUMNS, url = null, reports = {}, flags = [] }) {
   const dir = mkdtempSync(join(tmpdir(), 'merge-short-row-'));
   try {
     for (const d of ['data', 'reports', 'additions']) mkdirSync(join(dir, d));
     const tracker = join(dir, 'data', 'applications.md');
-    writeFileSync(tracker, `# Applications Tracker\n\n${header(columns)}\n${row}\n${after}`);
+    writeFileSync(tracker, `# Applications Tracker\n\n${before}${header(columns)}\n${row}\n${after}`);
     for (const [name, posting] of Object.entries(reports)) writeFileSync(join(dir, 'reports', name), `# Report\n\n**URL:** ${posting}\n`);
     if (url) {
       writeFileSync(join(dir, 'reports', '004-beta-2026-12-12.md'), `# Report\n\n**URL:** ${url}\n`);
@@ -194,6 +194,25 @@ for (const url of [`**[Beta](${SAME})**`, `[Beta](${SAME}).`, `[Beta](${SAME})`]
   const row = rowWithout('Notes', { URL: url });
   const { rows } = run({ row, url: OTHER });
   check(`no Notes cell, job link typed as ${url}: another posting is added`, rows.length === 2 && rows[0] === row, rows);
+}
+
+// A copy of the row in a table above the tracker: the update goes to the tracker.
+for (const [name, row] of [['a row with no Date cell', rowWithout('Date')], ['a complete row', rowWithout(null)]]) {
+  const before = `${header(COLUMNS.slice(1).map((c) => `Old ${c}`))}\n${row}\n\n`;
+  const { rows, read } = run({ row, before, url: SAME });
+  check(`${name}, copied above the tracker: the copy stays and the tracker row is updated`,
+    rows.length === 2 && rows[0] === row && read(rows[1])?.score === '4.5/5' && read(rows[1]).url === SAME, rows);
+}
+
+// A cell missing moves a value one column. A report or a job link typed in Notes is
+// no sign of one when the Report or URL column isn't the next.
+for (const [name, columns, change] of [
+  ['a report link in Notes, left of it Report', ['#', 'Date', 'Company', 'Role', 'Score', 'Status', 'URL', 'PDF', 'Report', 'Notes', 'Contact'], { Report: 'pending', Notes: '[001](reports/001-old.md)' }],
+  ['a link in Notes, left of it URL', ['#', 'Date', 'Company', 'Role', 'Score', 'Status', 'PDF', 'Report', 'URL', 'Notes', 'Contact'], { URL: '—', Notes: 'https://example.com/team' }],
+]) {
+  const { rows, read } = run({ row: rowWithout('Contact', { columns, ...change }), columns, flags: ['--backfill-urls'] });
+  const cells = { Report: read(rows[0])?.report, Notes: read(rows[0])?.notes };
+  check(`no last cell, ${name}: backfill keeps both where they are`, cells.Notes === change.Notes && (!change.Report || cells.Report === change.Report), rows);
 }
 
 // A placeholder row with no closing pipe is not the end of the tracker.

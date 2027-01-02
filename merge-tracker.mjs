@@ -2339,7 +2339,9 @@ export async function mergeTracker(options = {}) {
      * @returns {boolean} True when the line was found and replaced.
      */
     function replaceTrackerLine(oldLine, updatedLine) {
-      const idx = appLines.indexOf(oldLine);
+      // The same text can stand in another table, also above the tracker.
+      const inTracker = appLines.indexOf(oldLine, tableStart);
+      const idx = inTracker >= 0 ? inTracker : appLines.indexOf(oldLine);
       if (idx >= 0) {
         appLines[idx] = updatedLine;
         return true;

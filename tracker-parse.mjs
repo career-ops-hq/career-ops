@@ -455,9 +455,9 @@ function joinNotes(parts, notesAt, joined, joiner) {
  * Null when a gap in another place does as well and puts a value in another column:
  * with a Company or a Role missing, for one, nothing tells which of them it was.
  *
- * A cell with only a link in Notes, and no posting in URL, is taken for the job link
- * and counts as two, unless `hasPosting` knows the posting another way: then it can
- * be a note. Without that, a note that is only a link can't be told from a job link.
+ * With URL right after Notes, a cell with only a link in Notes, and no posting in URL,
+ * is taken for the job link and counts as two, unless `hasPosting` knows the posting
+ * another way: then it can be a note. Without that, a note that is only a link can't be told from a job link.
  * The cell is one link and nothing else, or has no space in it: `**[Beta](…)**`.
  *
  * parseTrackerRow refuses every short row. This is for a script that updates them.
@@ -481,13 +481,16 @@ export function restoreMissingCell(parts, line, colmap, { isState = () => false,
   };
   // `3.9/5`, `8/10`, `02/12/2026`: not a name or a status.
   const isScoreOrDate = (v) => /^\d[\d.,]*\s*\/\s*\d+$|^\d{1,4}([./-])\d{1,2}\1\d{1,4}$/.test(v);
+  // The gap moves a value one column. So a report or a link typed in Notes is only out
+  // of place when its own column is the next one.
+  const canStray = (k, notes) => colmap[k] != null && (colmap[k] === colmap.notes + 1 || notes !== at(parts, 'notes'));
   const misfits = (cells) => {
     const [report, notes] = [at(cells, 'report'), at(cells, 'notes')];
-    const strayLink = colmap.url != null && !fits.url(at(cells, 'url')) && isLink(notes)
+    const strayLink = canStray('url', notes) && !fits.url(at(cells, 'url')) && isLink(notes)
       && (!/\s/.test(notes) || soleMarkdownLink(notes)) && !hasPosting({ report, notes });
     return Object.keys(fits).filter((k) => at(cells, k) && !fits[k](at(cells, k))).length
       + ['company', 'via', 'role', 'location', 'status'].filter((k) => isScoreOrDate(at(cells, k))).length
-      + (colmap.report != null && !fits.report(report) && fits.report(notes) ? 1 : 0)
+      + (canStray('report', notes) && !fits.report(report) && fits.report(notes) ? 1 : 0)
       + (isState(at(cells, 'score')) && !isState(at(cells, 'status')) ? 1 : 0)
       + (strayLink ? 2 : 0);
   };
