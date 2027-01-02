@@ -123,18 +123,20 @@ function isPinpointDemoPosting(j) {
  * The yearly pay of a posting, or undefined when it states none. Pay per hour,
  * week or month is left out rather than converted: `Job.salary` is annual and
  * never inferred. Boards also publish 0 for pay they do not state ("£0 / year",
- * seen live 2026-12-31). As an amount, it would make salary_filter drop the posting.
+ * seen live 2026-12-31). As an amount, it would make salary_filter drop the posting,
+ * so 0 counts only as the start of a range that reaches a positive maximum.
  *
  * @param {any} j
  * @returns {import('./_types.js').Job['salary'] | undefined}
  */
 function yearlySalary(j) {
   if (j.compensation_visible !== true || j.compensation_frequency !== 'year') return undefined;
-  const amounts = [j.compensation_minimum, j.compensation_maximum].filter(n => Number.isFinite(n) && n > 0);
+  const { compensation_minimum: minimum, compensation_maximum: maximum } = j;
+  const amounts = [minimum, maximum].filter(n => Number.isFinite(n) && n > 0);
   if (amounts.length === 0) return undefined;
   const code = typeof j.compensation_currency === 'string' ? j.compensation_currency.trim().toUpperCase() : '';
   return {
-    min: Math.min(...amounts),
+    min: minimum === 0 ? 0 : Math.min(...amounts),
     max: Math.max(...amounts),
     ...(/^[A-Z]{3}$/.test(code) ? { currency: code } : {}),
   };

@@ -359,7 +359,13 @@ try {
     check('a yearly range below the floor is dropped', {}, { min: 55000, max: 70000, currency: 'USD' }, false);
     check('a yearly range that reaches the floor is kept', { compensation_maximum: 130000 }, { min: 55000, max: 130000, currency: 'USD' }, true);
     check('one amount fills both bounds', { compensation_maximum: null }, { min: 55000, max: 55000, currency: 'USD' }, false);
-    check('a 0 bound is not an amount', { compensation_minimum: 0 }, { min: 70000, max: 70000, currency: 'USD' }, false);
+    check('a range from 0 keeps its 0', { compensation_minimum: 0 }, { min: 0, max: 70000, currency: 'USD' }, false);
+    check('a 0 maximum is not an amount', { compensation_maximum: 0 }, { min: 55000, max: 55000, currency: 'USD' }, false);
+    check('a 0 with no maximum states no pay', { compensation_minimum: 0, compensation_maximum: null }, 'none', true);
+
+    const ceiling = buildSalaryFilter({ max: 50000, currency: 'USD' });
+    if (ceiling(salaryFor({ compensation_minimum: 0 }))) pass('pinpoint salary: a range from 0 passes a ceiling below its maximum');
+    else fail('pinpoint salary: a range from 0 was dropped by a ceiling below its maximum');
     check('swapped bounds are put in order', { compensation_minimum: 70000, compensation_maximum: 55000 }, { min: 55000, max: 70000, currency: 'USD' }, false);
     check('the currency is upper-cased', { compensation_currency: ' usd ' }, { min: 55000, max: 70000, currency: 'USD' }, false);
     check('an unusable currency is left off', { compensation_currency: '$' }, { min: 55000, max: 70000 }, false);
