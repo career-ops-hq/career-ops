@@ -168,7 +168,7 @@ export default {
     const maxPages = resolveMaxPages(entry);
     // verify-portals' liveness probe sets `ctx.maxPages: 1`. Kept apart from maxPages so the
     // probe's cap never reads as a truncated board.
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const ctxCap = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0 ? Math.max(1, Math.floor(ctx.maxPages)) : Infinity;
     const pagesToFetch = Math.min(maxPages, ctxCap);
 
     /** @type {Map<string, Job>} */
