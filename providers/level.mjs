@@ -543,8 +543,11 @@ export default {
     // reads it as the board's own failure, not "missing". A normal scan
     // retries each part (bounded, inside loadLevelFeed).
     const stream = ctx?.fetchStream ?? fetchTextStream;
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const urls = probing ? LEVEL_CATALOGUE_URLS.slice(0, ctx.maxPages) : LEVEL_CATALOGUE_URLS;
+    const rawCtxMaxPages = Number(ctx?.maxPages);
+    const probing = typeof ctx?.maxPages === 'number' && Number.isFinite(rawCtxMaxPages) && rawCtxMaxPages > 0;
+    const urls = probing
+      ? LEVEL_CATALOGUE_URLS.slice(0, Math.max(1, Math.floor(rawCtxMaxPages)))
+      : LEVEL_CATALOGUE_URLS;
     return loadLevelFeed({
       fetchStream: stream,
       timeoutMs: entryTimeoutMs(entry),
