@@ -26,16 +26,53 @@ function fenceAfter(line, fence) {
     const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
     return close && close[1][0] === fence[0] && close[1].length >= fence.length ? null : fence;
   }
-  const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  const open = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line);
   return open && !(open[1][0] === '`' && open[2].includes('`')) ? open[1] : null;
 }
 
-function findUnfencedHeading(text, pattern) {
+/**
+ * Each line of `text` and its offset, for the saved answers. There a line ends at
+ * `\n` and nowhere else, as the formatter splits it: U+2028, U+2029 and a lone
+ * `\r` can be part of an answer, but the `m` flag ends a line at them too.
+ * At the very end of a line they hide nothing, so a heading may end in one.
+ */
+function* textLines(text) {
+  let index = 0;
+  for (const line of text.split('\n')) {
+    yield { index, 0: line.replace(/(?<![\r\u2028\u2029])[\r\u2028\u2029]+$/, '') };
+    index += line.length + 1;
+  }
+}
+
+// `lines` defaults to the `m` flag's, for the report above the saved answers:
+// unclosedFence closed a code block there by the same lines.
+function findUnfencedHeading(text, pattern, lines = text.matchAll(/^.*$/gm)) {
   let fence = null;
-  for (const line of text.matchAll(/^.*$/gm)) {
+  for (const line of lines) {
     const before = fence;
     fence = fenceAfter(line[0], before);
     if (!before && !fence && pattern.test(line[0])) return line;
+  }
+  return null;
+}
+
+/** The same inside the saved answers, where a line ends at `\n` only. */
+const findInAnswers = (text, pattern) => findUnfencedHeading(text, pattern, textLines(text));
+
+const LINE_SEPARATOR_RE = /[\r\u2028\u2029]/;
+
+const GROUP_HEADING_RE = /^### (?:Free-text answers|Selections made|Other field values|Files used|Version history)[ \t]*$/;
+
+/**
+ * The first line above the answer groups that holds a line separator, or null.
+ * The formatter writes none there, so these lines do not end at `\n` (a file with
+ * bare `\r` line endings, or an edit by hand), and what is behind the separator
+ * would be dropped unseen. A group heading with one in it is such a line too.
+ */
+function separatedHeaderLine(body) {
+  const groups = findInAnswers(body, GROUP_HEADING_RE);
+  for (const { 0: line } of textLines(body.slice(0, groups?.index))) {
+    if (LINE_SEPARATOR_RE.test(line)) return line;
   }
   return null;
 }
@@ -118,7 +155,10 @@ function qaLines(entries, { labelKeys, valueKeys, fallback }) {
 // be mistaken for each other, whatever the value starts with.
 const COMPACT_CONTINUATION = '\t';
 const OLD_COMPACT_CONTINUATION = '   ';
-const COMPACT_ENTRY_RE = /^\d+\.\s+\*\*(.+):\*\*\s*(.*)$/;
+// The formatter collapses whitespace in a file line, U+2028 and `\r` included,
+// so one there is not its own and the line is not read. A value keeps them.
+const FILE_ENTRY_RE = /^\d+\.\s+\*\*(.+):\*\*\s*(.*)$/;
+const COMPACT_ENTRY_RE = new RegExp(FILE_ENTRY_RE.source, 's');
 
 /** The value text on a continuation line in either form, or null on any other line. */
 function continuationText(line) {
@@ -302,7 +342,7 @@ function extractSectionSpan(report) {
   const afterHeading = start + heading[0].length;
   const rest = report.slice(afterHeading);
   const endIn = (structure) => {
-    const nextHeading = findUnfencedHeading(structure, ANSWERS_SECTION_END_RE);
+    const nextHeading = findInAnswers(structure, ANSWERS_SECTION_END_RE);
     return nextHeading ? afterHeading + nextHeading.index : report.length;
   };
   const plainEnd = endIn(rest);
@@ -355,7 +395,7 @@ function cutGroups(body, structure, headingPrefix) {
   const marks = stopHeadings
     .map(([key, heading]) => {
       const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const hit = findUnfencedHeading(structure, new RegExp(`^${escaped}[ \\t]*$`));
+      const hit = findInAnswers(structure, new RegExp(`^${escaped}[ \\t]*$`));
       return hit ? { key, start: hit.index, end: hit.index + hit[0].length } : null;
     })
     .filter(Boolean)
@@ -380,7 +420,7 @@ function cutGroups(body, structure, headingPrefix) {
 function groupsPastOldValues(body) {
   const masked = maskOldValueLines(body);
   if (masked === body) return null;
-  const files = findUnfencedHeading(masked, /^### Files used[ \t]*$/);
+  const files = findInAnswers(masked, /^### Files used[ \t]*$/);
   if (!files || masked.slice(files.index) !== body.slice(files.index)) return null;
   const groups = cutGroups(body, masked, '###');
   let whole = true;
@@ -413,7 +453,8 @@ const SECTION_META_LINE_RE = /^\*\*(?:Date|State|Version|Content-Hash|Observed-H
 
 /**
  * Text in a rendered section body that the group parser never reads: lines
- * before the first `###` group other than the metadata lines, and anything in
+ * before the first `###` group other than the metadata lines (one with a line
+ * separator inside it counts as text), and anything in
  * the version history outside its `<details>` blocks. Rewriting the section
  * would drop it without a trace, so callers refuse instead.
  *
@@ -427,12 +468,12 @@ function unconsumedSectionLines(body) {
   let first = body.length;
   for (const heading of headings) {
     const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const hit = findUnfencedHeading(body, new RegExp(`^${escaped}[ \\t]*$`));
+    const hit = findInAnswers(body, new RegExp(`^${escaped}[ \\t]*$`));
     if (hit && hit.index < first) first = hit.index;
   }
   const lost = body.slice(0, first).split('\n')
     .map((line) => line.trim())
-    .filter((line) => line && !SECTION_META_LINE_RE.test(line));
+    .filter((line) => line && (!SECTION_META_LINE_RE.test(line) || LINE_SEPARATOR_RE.test(line)));
   const history = sliceGroups(body, '###').history;
   if (history) {
     const rest = history.replace(/<details>\s*\n[\s\S]*?\n<\/details>/g, '');
@@ -551,7 +592,7 @@ function parseFileEntries(block, onSkip) {
   if (!block || block === NONE_CAPTURED) return [];
   const entries = [];
   for (const line of block.split('\n')) {
-    const hit = COMPACT_ENTRY_RE.exec(line);
+    const hit = FILE_ENTRY_RE.exec(line);
     if (!hit) { if (line.trim()) onSkip?.(line); continue; }
     const raw = hit[2].trim();
     const versioned = /^(.*\S)\s+\(([^()]*)\)$/.exec(raw);
@@ -583,8 +624,9 @@ function parseFileEntries(block, onSkip) {
 function parseBodySnapshot(body, { strict = false, allowBlankQuestion = false, headingPrefix = '###' } = {}) {
   const skipped = [];
   const onSkip = strict ? (line) => skipped.push(line.trim()) : undefined;
-  const dateHit = /^\*\*Date:\*\*\s*(.*)$/m.exec(body);
-  const stateHit = /^\*\*State:\*\*\s*(.*)$/m.exec(body);
+  // `(?<![^\n])` here and in parseVersionMetadata: a line start after `\n` only.
+  const dateHit = /(?<![^\n])\*\*Date:\*\*\s*(.*)$/m.exec(body);
+  const stateHit = /(?<![^\n])\*\*State:\*\*\s*(.*)$/m.exec(body);
   const groups = sliceGroups(body, headingPrefix);
 
   const snapshot = {
@@ -595,6 +637,9 @@ function parseBodySnapshot(body, { strict = false, allowBlankQuestion = false, h
     fieldValues: parseCompactEntries(groups.fieldValues, 'question', 'answer', onSkip),
     files: parseFileEntries(groups.files, onSkip),
   };
+
+  const separated = strict ? separatedHeaderLine(body) : null;
+  if (separated !== null) skipped.unshift(separated.trim());
 
   if (strict && skipped.length) {
     throw new Error(
@@ -609,6 +654,14 @@ export function parseApplicationAnswersSection(reportText, { strict = false } = 
   const report = String(reportText ?? '').replace(/\r\n/g, '\n');
   const span = extractSectionSpan(report);
   if (!span) return null;
+  // Strict refuses such a section. The default read skips what it can't read, and
+  // here that could be every answer. So it takes each separator above the first
+  // group for a line end, or each one in the report when no group is found.
+  if (!strict && separatedHeaderLine(span.body) !== null) {
+    const groups = findInAnswers(span.body, GROUP_HEADING_RE);
+    const end = groups ? span.afterHeading + groups.index : report.length;
+    return parseApplicationAnswersSection(report.slice(0, end).replace(/[\r\u2028\u2029]/g, '\n') + report.slice(end));
+  }
   return parseBodySnapshot(span.body, { strict, headingPrefix: '###' });
 }
 
@@ -775,11 +828,11 @@ export function parseDraftAnswersBlockH(reportText) {
 }
 
 function parseVersionMetadata(body) {
-  const versionHit = /^\*\*Version:\*\*\s*(\d+)\s*$/m.exec(body);
-  const contentHashHit = /^\*\*Content-Hash:\*\*\s*(sha256:[0-9a-f]+)\s*$/mi.exec(body);
-  const observedHashHit = /^\*\*Observed-Hash:\*\*\s*(sha256:[0-9a-f]+)\s*$/mi.exec(body);
-  const supersedesHit = /^\*\*Supersedes:\*\*\s*(.+?)\s*$/m.exec(body);
-  const provenanceHit = /^\*\*Provenance:\*\*\s*(.+?)\s*$/m.exec(body);
+  const versionHit = /(?<![^\n])\*\*Version:\*\*\s*(\d+)\s*$/m.exec(body);
+  const contentHashHit = /(?<![^\n])\*\*Content-Hash:\*\*\s*(sha256:[0-9a-f]+)\s*$/mi.exec(body);
+  const observedHashHit = /(?<![^\n])\*\*Observed-Hash:\*\*\s*(sha256:[0-9a-f]+)\s*$/mi.exec(body);
+  const supersedesHit = /(?<![^\n])\*\*Supersedes:\*\*\s*(.+?)\s*$/m.exec(body);
+  const provenanceHit = /(?<![^\n])\*\*Provenance:\*\*\s*(.+?)\s*$/m.exec(body);
   return {
     version: versionHit ? Number(versionHit[1]) : null,
     contentHash: contentHashHit ? contentHashHit[1].toLowerCase() : null,
