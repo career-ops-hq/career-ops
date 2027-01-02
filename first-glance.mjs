@@ -101,7 +101,7 @@ export function parsePendingRows(text) {
   return rows;
 }
 
-// ── Profile targets and location preferences ─────────────────────────────────
+// ── Profile targets and location preferences ────────────────────────────────
 
 const FIT_TIERS = new Set(['primary', 'secondary', 'adjacent']);
 
@@ -230,7 +230,7 @@ export function assessLocation(location, needles) {
   const label = String(location ?? '').trim();
   if (!label) return { status: 'unknown', label };
   // Both tests: a profile location of "Remote" is a needle too.
-  const place = label.replace (NOT_REMOTE_RE, ' ');
+  const place = label.replace(NOT_REMOTE_RE, ' ');
   if (REMOTE_RE.test(place)) return { status: 'fit', label };
   const folded = foldAccents(place.toLowerCase()).normalize('NFC');
   if (needles.some(re => re.test(folded))) return { status: 'fit', label };
@@ -256,7 +256,7 @@ export function bucketFor(titleMatch, loc) {
   return 'maybe';
 }
 
-// ── Shortlist rendering ────────────────────────────────────────────────────────
+// ── Shortlist rendering ─────────────────────────────────────────────────────
 
 // One column of the shortlist line. Pipeline fields are third-party data:
 // strip control chars, collapse the separators this file gives meaning to,
@@ -344,7 +344,7 @@ function formatShortlist(buckets, generatedAt, total, source) {
   return `${lines.join('\n')}\n`;
 }
 
-// ── Entry point ───────────────────────────────────────────────────────────────
+// ── Entry point ─────────────────────────────────────────────────────────────
 
 /**
  * Run the first-glance pass. Prints progress unless quiet; never throws for the
@@ -393,7 +393,7 @@ export function runFirstGlance({
 
   let profile;
   try {
-    profile = loadYaml(readFileSync(uprofilePath, 'utf-8')) || {};
+    profile = loadYaml(readFileSync(profilePath, 'utf-8')) || {};
   } catch (err) {
     complain(`Error: could not parse ${profilePath}: ${err.message}`);
     return { ok: false, reason: 'invalid-profile' };
