@@ -288,6 +288,9 @@ test('apply instructions name the scope guard and stop telling agents to attach 
 // line, so it never saw an exception at the end of a long one.
 test('the no-submit rule has no condition, and a cut line still shows it', () => {
   const START = 100;
+  const CONDITION = /\b(without|unless|until|before|after|except|if|once)\b/i;
+  // The two places where those words do not open the door to submitting.
+  const ALLOWED = [/\bstop before\b/gi, /^- Continue only after the candidate confirms they submitted it\.$/];
   const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8').split('\n');
   const apply = readFileSync(join(ROOT, 'modes/apply.md'), 'utf8').split('\n');
 
@@ -302,8 +305,11 @@ test('the no-submit rule has no condition, and a cut line still shows it', () =>
   const scope = apply.slice(from, to).filter(Boolean);
 
   for (const [file, lines, who] of [['AGENTS.md', rule, 'user'], ['modes/apply.md', scope, 'candidate']]) {
-    assert.doesNotMatch(lines[0], /\b(without|unless|until|before)\b/i, `${file}: the rule has a condition`);
-    for (const line of lines) assert.ok(line.length <= START, `${file}: over ${START} characters: ${line}`);
+    for (const line of lines) {
+      const bare = ALLOWED.reduce((text, phrase) => text.replace(phrase, ''), line);
+      assert.doesNotMatch(bare, CONDITION, `${file}: the rule has a condition: ${line}`);
+      assert.ok(line.length <= START, `${file}: over ${START} characters: ${line}`);
+    }
     const text = lines.join('\n');
     assert.ok(lines[0].includes(`even when the ${who} authorizes it`), `${file}: the first line must name the exception`);
     assert.match(text, /does not change this/);
