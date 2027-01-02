@@ -179,3 +179,31 @@ test('an older rejection quoted below the reply does not reject', () => {
   // A mail that is nothing but the quote is a forwarded one.
   assert.equal(classify(quoted).type, 'Rejected');
 });
+
+test('a possible or a denied rejection is not Rejected', () => {
+  for (const body of [
+    'Können wir Ihre Bewerbung nicht berücksichtigen, erhalten Sie eine Absage per E-Mail.',
+    'Diese Nachricht ist keine Absage auf Ihre Bewerbung. Ihre Bewerbung wird weiterhin geprüft.',
+  ]) assert.notEqual(classify(body).type, 'Rejected', body);
+  for (const body of [
+    'Leider können wir Ihre Bewerbung nicht berücksichtigen, wünschen Ihnen aber alles Gute.',
+    'Anbei erhalten Sie unsere Absage auf Ihre Bewerbung.',
+  ]) assert.equal(classify(body).type, 'Rejected', body);
+});
+
+test('a meeting called off without naming it is not Rejected', () => {
+  const body = 'Leider muss ich Ihnen für morgen krankheitsbedingt absagen. Können wir auf nächste Woche verschieben?';
+  for (const text of [body, `${body}\n> Wir laden Sie zum Gespräch am 5. Januar ein.`, 'Ich muss Ihnen krankheitsbedingt absagen.']) {
+    assert.notEqual(classify(text).type, 'Rejected', text);
+  }
+});
+
+test('a request not to send anything asks for nothing', () => {
+  for (const body of [
+    'Wir haben Ihre Bewerbung erhalten. Bitte senden Sie uns keine weiteren Unterlagen.',
+    'Wir haben Ihre Bewerbung erhalten. Senden Sie uns bitte keine weiteren Unterlagen.',
+    'Wir haben Ihre Bewerbung erhalten. Bitte lassen Sie uns keine weiteren Unterlagen zukommen.',
+  ]) assert.equal(classify(body).type, 'Auto-confirmation', body);
+  const asked = 'Wir haben Ihre Bewerbung erhalten. Bitte senden Sie uns Ihre Zeugnisse und keine Originale.';
+  assert.equal(classify(asked).type, 'Unknown');
+});
