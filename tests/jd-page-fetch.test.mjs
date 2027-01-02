@@ -242,6 +242,20 @@ test('jdFromPageHtml reports a posting whose validThrough is past as closed, wit
   assert.equal(out.text, '', 'a closed posting must never hand its text to a scorer');
 });
 
+test('jdFromPageHtml applies expiry to IRI/CURIE/array JobPosting @type forms too', () => {
+  for (const type of ['https://schema.org/JobPosting', 'schema:JobPosting', ['https://schema.org/JobPosting']]) {
+    const posting = {
+      '@context': 'https://schema.org', '@type': type, title: 'Staff Engineer',
+      description: `<p>${BODY}</p>`, hiringOrganization: { name: 'Acme' },
+      validThrough: '2026-10-01T00:00:00Z',
+    };
+    const html = `<html><head><script type="application/ld+json">${JSON.stringify(posting)}</script></head><body></body></html>`;
+    const out = jdFromPageHtml(html, NOW);
+    assert.equal(out.closed, true, `type ${JSON.stringify(type)} must be recognized as a JobPosting`);
+    assert.match(out.evidence, /validThrough 2026-10-01/);
+  }
+});
+
 test('fetchJdFromPage passes the closure on even when the visible page still shows the JD', async () => {
   const visible = `<p>${BODY}</p>`;
   const net = stubNetwork(() => html(page(visible, { posting: { validThrough: '2020-01-01T00:00:00Z' }, body: `<article>${BODY}</article>` })));
