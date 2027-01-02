@@ -1,0 +1,51 @@
+name: pally-tmp-apply-checklist
+on:
+  push:
+    branches: [fix/apply-checklist-prototype-entities]
+permissions:
+  contents: write
+jobs:
+  apply:
+    if: contains(github.event.head_commit.message, 'pally-tmp')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/apply-checklist-prototype-entities
+      - name: patch
+        run: |
+          python3 - <<'PY'
+          p = 'web/src/lib/apply-checklist.mjs'
+          s = open(p, encoding='utf-8').read()
+          old = "    const named = NAMED_ENTITIES[body.toLowerCase()];\n    return named === undefined ? entity : named;"
+          new = "    const key = body.toLowerCase();\n    if (!Object.hasOwn(NAMED_ENTITIES, key)) return entity;\n    return NAMED_ENTITIES[key];"
+          assert s.count(old) == 1, s.count(old)
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new))
+          PY
+          cat > web/tests/lib/apply-checklist-prototype-entities.test.mjs <<'EOF'
+          // decodeEntities() looked named entities up with NAMED_ENTITIES[key],
+          // so &constructor; resolved the Object constructor and printed its
+          // function source instead of staying as written. Unknown names must
+          // stay literal; the known entities beside them still decode.
+          import { test } from 'node:test';
+          import assert from 'node:assert/strict';
+          import { pasteCopyFields } from '../../src/lib/apply-checklist.mjs';
+
+          test('prototype-named entities stay literal when decoding an HTML resume', () => {
+            const html = '<h2>Education</h2><p>&constructor; &CONSTRUCTOR;</p>';
+            const out = pasteCopyFields(html, '');
+            assert.equal(out.education, '&constructor; &CONSTRUCTOR;');
+          });
+
+          test('named entities beside a prototype name still decode', () => {
+            const html = '<h2>Education</h2><p>&amp; &lt; &gt; &constructor;</p>';
+            const out = pasteCopyFields(html, '');
+            assert.equal(out.education, '& < > &constructor;');
+          });
+          EOF
+          rm .github/workflows/pally-tmp-apply-checklist.yml
+          git config user.name "adityajai119"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add -A
+          git commit -m "fix(apply-checklist): keep prototype-named entities literal when decoding"
+          git push
