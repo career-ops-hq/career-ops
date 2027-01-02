@@ -114,3 +114,13 @@ test('a known provider still probes a recognizable ATS URL', async () => {
   assert.equal(rows[0].status, 'live');
   assert.equal(rows[0].ats, 'greenhouse');
 });
+
+test('verify does not tell a websearch entry to set scan_method: websearch', async () => {
+  const { verifyCompanies } = await import(pathToFileURL(join(ROOT, 'verify-portals.mjs')).href);
+  const [row] = await verifyCompanies([{ ...silentEntry, scan_method: 'websearch' }], {
+    providers, httpCtx: { fetchJson: deny, fetchText: deny }, fetchJson: deny, fetchText: deny,
+  });
+  assert.equal(row.status, 'skipped');
+  assert.match(row.reason, /hands this entry to the agent/);
+  assert.doesNotMatch(row.reason, /no provider matched|set scan_method/);
+});
