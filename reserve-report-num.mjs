@@ -128,6 +128,38 @@ function occupiedFromBatchState(batchStateFiles, additionsDir) {
   return held;
 }
 
+// A tracker addition waiting in batch/tracker-additions holds its number even
+// with no report file or tracker row yet (a dealbreaker SKIP row has no
+// report). Reusing the number makes the next write collide (EEXIST) and can
+// strand the earlier row. Only regular .tsv files count: a directory that
+// happens to carry a .tsv name blocks a write instead of holding a row, and an
+// additions path that is a file rather than a directory holds nothing.
+function occupiedFromAdditions(additionsDir) {
+  const occupied = new Set();
+  let entries;
+  try {
+    if (!statSync(additionsDir, { throwIfNoEntry: false })?.isDirectory()) return occupied;
+    entries = readdirSync(additionsDir);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return occupied;
+    throw err;
+  }
+  for (const name of entries) {
+    if (!name.endsWith('.tsv')) continue;
+    try {
+      if (!statSync(join(additionsDir, name), { throwIfNoEntry: false })?.isFile()) continue;
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') continue;
+      throw err;
+    }
+    const match = name.match(/^(\d+)-/);
+    if (!match) continue;
+    const num = Number(match[1]);
+    if (Number.isSafeInteger(num) && num > 0) occupied.add(num);
+  }
+  return occupied;
+}
+
 function occupiedFromReports(reportsDir) {
   const occupied = new Set();
   if (!existsSync(reportsDir)) return occupied;
@@ -268,6 +300,7 @@ function collectOccupied(reportsDir, trackerPath, batchStateFiles, options) {
   // Where batch-runner.sh has its workers write their tracker rows.
   const additionsDir = join(options.rootDir || ROOT, 'batch', 'tracker-additions');
   for (const num of occupiedFromBatchState(batchStateFiles, additionsDir)) occupied.add(num);
+  for (const num of occupiedFromAdditions(additionsDir)) occupied.add(num);
   for (const num of occupiedTrackerNumbersFromLedgers(trackerPath, options)) occupied.add(num);
   return occupied;
 }

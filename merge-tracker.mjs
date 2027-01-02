@@ -396,9 +396,13 @@ function isLinkableDestination(href) {
 }
 
 /**
- * The `local:jds/…` reference a pasted job description's report leaves in
- * Notes (`; JD: local:jds/{file}.md`, written by web/src/lib/report-persist.mjs),
- * or null when there is none.
+ * The `local:jds/…` reference that identifies a pasted job description. A
+ * writer-owned clause leads Notes (`JD: local:jds/{file}.md; …`, written by
+ * web/src/lib/report-persist.mjs for a dealbreaker SKIP row); older rows keep
+ * it among the notes (`; JD: local:jds/{file}.md`). Quoted evidence a
+ * dealbreaker stop copies from the posting (`Dealbreaker: "rule" vs "JD:
+ * local:jds/other.md has details."`) is never posting identity, so a
+ * reference inside double quotes is ignored. Null when there is none.
  *
  * @param {string} notes
  * @returns {string|null}
@@ -406,8 +410,51 @@ function isLinkableDestination(href) {
 function jdReferenceNote(notes) {
   // The name ends in .md or .txt. A period after it is mergeNotes() closing the
   // clause (`JD: local:jds/a.md. Re-eval …`), not part of the name.
-  const m = String(notes ?? '').match(/(?:^|[;\s])JD:\s*(local:jds\/[^\s;|]+?\.(?:md|txt))(?=\.?(?:[\s;|]|$))/);
+  const text = String(notes ?? '');
+  // The leading writer-owned clause wins.
+  const lead = text.match(/^[;\s]*JD:\s*(local:jds\/[^\s;|]+?\.(?:md|txt))(?=\.?(?:[\s;|]|$))/);
+  if (lead) return lead[1];
+  // Legacy rows keep the clause among the notes. Read the cell with double-quoted
+  // spans blanked, so a `JD:` reference quoted in the rule or JD sentence of a
+  // dealbreaker stop cannot pass for it.
+  let outside = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (quoted) { quoted = false; outside += ' '; continue; }
+      // A quote with no later closing quote is literal text (an inch mark),
+      // not an opening quote: it must not blank the rest of the cell.
+      if (text.indexOf('"', i + 1) !== -1) { quoted = true; outside += ' '; continue; }
+    }
+    outside += quoted ? ' ' : ch;
+  }
+  const m = outside.match(/(?:^|[;\s])JD:\s*(local:jds\/[^\s;|]+?\.(?:md|txt))(?=\.?(?:[\s;|]|$))/);
   return m ? m[1] : null;
+}
+
+/**
+ * The posting URL a report-less row keeps at the START of its Notes when the
+ * tracker has no URL column (a dealbreaker SKIP row: report `-`, score `N/A`).
+ * buildRow() writes the `Posting: …` clause as the cell's first clause, ahead
+ * of the notes text; postingUrl() reads only that leading clause, so a later
+ * evaluation of the same posting finds the row by its URL, like a URL-column
+ * row. Notes text can quote the posting (the rule and JD sentence a
+ * dealbreaker stop records), and quoted text is never row identity: a
+ * `Posting:` mention inside it is neither read as the URL nor taken as proof
+ * the clause is already there.
+ *
+ * @param {string} notes
+ * @returns {string} The URL, or '' when there is no clause.
+ */
+function postingNoteUrl(notes) {
+  // The clause leads the cell and ends at the `; ` that joins the notes text,
+  // at the `. ` a marker appends, or at the end of the cell. A semicolon inside
+  // the URL itself (`/vacancy;id=10740`) stays part of the key, so the URL
+  // buildRow() wrote reads back unchanged and a shorter URL never matches this
+  // row.
+  const m = String(notes ?? "").match(/^Posting:\s*(https?:\/\/\S+?)(?=;\s|\.\s|$)/i);
+  return m ? m[1] : "";
 }
 
 /**
@@ -801,7 +848,7 @@ export async function mergeTracker(options = {}) {
     if (!isUnsetUrlCell(app.url)) return app.url;
     const reportField = reportFieldForMetadata(app);
     if (!reportUrls.has(reportField)) reportUrls.set(reportField, resolveReportUrl(reportField).url);
-    return reportUrls.get(reportField);
+    return reportUrls.get(reportField) || postingNoteUrl(app.notes);
   }
 
   // An explicitly declared employer posting in the report's top metadata is
@@ -1349,7 +1396,7 @@ export async function mergeTracker(options = {}) {
     // (copied from `o.raw` above, '—' for a new row) is passed through so an
     // unchanged posting keeps the exact cell it had.
     const prevUrlCell = COLMAP.url != null ? (cells[COLMAP.url - 1] ?? '') : '';
-    put('url', formatUrlCell(o.url, prevUrlCell));
+    const urlWritten = put('url', formatUrlCell(o.url, prevUrlCell));
 
     // A layout with no dedicated Report column keeps the link in Notes, mirroring
     // how extractReportNum already READS it back. Without this the link would be
@@ -1368,6 +1415,18 @@ export async function mergeTracker(options = {}) {
     // the next `;` or the end of the cell.
     if (!locationWritten && location && location !== '—' && !/\blocation:/i.test(notes)) {
       notes = notes ? `${notes.replace(/[\s;]*$/, '')}; Location: ${location}` : `Location: ${location}`;
+    }
+    // A tracker with no URL column has nowhere to key a report-less row. A
+    // dealbreaker SKIP row (report `-`, score `N/A`) is that row, so its
+    // posting URL is kept in Notes: a later evaluation of the same posting
+    // reads it back through postingUrl() like a URL cell, and updates the row
+    // instead of adding a second one. Written once, as the cell's first clause
+    // and ahead of the notes text that can quote the posting's own words, so
+    // quoted evidence cannot pass for it or push it out.
+    if (!urlWritten && normalizeUrl(o.url) && !postingNoteUrl(notes)
+        && ['skip', 'discarded'].includes(resolveCanonicalStateId(o.status, _canonicalStates))) {
+      const key = cell(o.url);
+      if (!/\s/.test(key)) notes = notes ? `Posting: ${key}; ${notes}` : `Posting: ${key}`;
     }
     put('notes', notes);
 
@@ -2646,6 +2705,22 @@ export async function mergeTracker(options = {}) {
           duplicate = existingApps.find(app => resolveReportTarget(app.report) === addPath && !urlDiffers(app));
           if (duplicate) { dupReason = 'report-file'; reportNumMatched = true; }
         }
+      }
+
+      // Pass 0.6 — the same pasted-JD reference names the same posting (#7854). A
+      // pasted job description has no posting URL; its `JD: local:jds/…` note is
+      // the posting's identity, so an evaluation of that JD finds the row the
+      // dealbreaker stop wrote even when the re-run names the company or role
+      // differently. Two different references stay two postings (jdRefDiffers),
+      // and a row with no reference is not matched here.
+      if (!csvImport && !duplicate && additionJdRef) {
+        const jdRefRows = existingApps.filter(app => jdReferenceNote(app.notes) === additionJdRef);
+        // A shared pasted-JD reference can match across company names, so the
+        // employer-identity guard needs the ATS parsers even when no row shares
+        // this company or report target (the loader above only looks there).
+        if (!resolvePostingApi && jdRefRows.some(app => declaredEmployerUrl(app))) await loadAtsIdentityParsers();
+        duplicate = jdRefRows.find(app => !urlDiffers(app) && !declaredEmployerConflict(app, addition));
+        if (duplicate) { dupReason = 'jd-ref'; reportNumMatched = true; }
       }
 
       if (!csvImport && !duplicate && reportNum) {

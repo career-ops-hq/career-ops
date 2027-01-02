@@ -1,6 +1,6 @@
 import { classifyEvaluationGate, EVALUATION_GATE_REASONS, stripEvaluationGate } from "./evaluation-gate.mjs";
 
-/** @typedef {{ reason: (typeof EVALUATION_GATE_REASONS)[number], message: string, confirmationRequired: boolean, legacy?: boolean }} JobGate */
+/** @typedef {{ reason: (typeof EVALUATION_GATE_REASONS)[number], message: string, confirmationRequired: boolean, trackerRow?: boolean, legacy?: boolean }} JobGate */
 
 const MISSING_REPORT = /^This evaluation didn't produce a report to save, so it isn't in your tracker — re-run it to verify\.\s*\(The agent emitted no <<report-md>> envelope, so there is no report to save\.\)$/;
 const OTHER_FAILURE = /connection (?:error|ended)|interrupted|timed? out|timeout|selected model is at capacity|no cli configured|(?:cli|worker|process) (?:failed|exited)|^codex:\s|^error:/i;
@@ -23,8 +23,10 @@ export function evaluationGateForJob(job) {
     const gate = job.gate;
     if (!gate || !EVALUATION_GATE_REASONS.includes(gate.reason)
         || typeof gate.message !== "string" || !gate.message.trim()
-        || typeof gate.confirmationRequired !== "boolean") return null;
-    return { reason: gate.reason, message: gate.message, confirmationRequired: gate.confirmationRequired };
+        || typeof gate.confirmationRequired !== "boolean"
+        || (gate.trackerRow !== undefined && typeof gate.trackerRow !== "boolean")) return null;
+    return { reason: gate.reason, message: gate.message, confirmationRequired: gate.confirmationRequired,
+      ...(gate.trackerRow === true ? { trackerRow: true } : {}) };
   }
   if (job.status !== "error" || !Array.isArray(job.steps)) return null;
   const last = job.steps.at(-1);

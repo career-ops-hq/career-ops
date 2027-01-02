@@ -2,9 +2,11 @@
 /**
  * persist-evaluation-report.mjs
  *
- * Write one evaluation report and one headed tracker-addition TSV.
+ * Write one evaluation report and one headed tracker-addition TSV, or a
+ * dealbreaker stop's SKIP tracker-addition TSV.
  * Stdin is one JSON object:
  * { markdown, num, today, company, role, score, via, url, notes, reportFile }
+ * or { kind: "dealbreaker-skip", num, today, company, role, rule, jdLine, url, jdReference, slug }
  *
  * The web app validates the report, reserves the number, and merges.
  * This script does neither. It writes under the process cwd, which the
@@ -17,7 +19,7 @@ import fs from "node:fs";
 import { tryAcquireDirLockSync, releaseOrWarn } from "./lib/dir-lock.mjs";
 import path from "node:path";
 import { isMainModule } from "./lib/is-main-module.mjs";
-import { isPostingUrl, trackerTsvLine } from "./lib/tracker-addition.mjs";
+import { dealbreakerSkipTsv, isPostingUrl, trackerTsvLine, tsvSafe } from "./lib/tracker-addition.mjs";
 
 const ISO_DATE_RE = /^20\d{2}-\d{2}-\d{2}$/;
 const NUM_RE = /^\d{3,}$/;
@@ -29,7 +31,7 @@ function fail(error) {
   return { ok: false, error };
 }
 
-/** tsvSafe collapses tabs. This writer refuses them instead. */
+/** The evaluation writer refuses tabs and newlines in its cells; SKIP text fields normalize through tsvSafe. */
 function textProblem(name, value) {
   if (typeof value !== "string") return `${name} must be a string`;
   if (TSV_BREAK.test(value)) return `${name} has a tab or newline`;
@@ -92,6 +94,57 @@ export function writeEvaluationArtifacts(root, payload, fsImpl = fs) {
 
   const tsv = trackerTsvLine({ num, today, company, role, score, reportFile, notes, via, url });
   return writeEvaluationArtifactPair({ reportPath, markdown, tsvPath, tsv }, fsImpl);
+}
+
+/**
+ * Write one dealbreaker SKIP tracker-addition TSV. The web app validates the
+ * stop, reserves the number, and merges; this script owns the file write so
+ * the web bundle keeps no direct tracker writes.
+ *
+ * @param {string} root
+ * @param {object} payload
+ * @param {Pick<typeof fs, "mkdirSync"|"mkdtempSync"|"openSync"|"closeSync"|"fstatSync"|"lstatSync"|"writeFileSync"|"linkSync"|"unlinkSync"|"rmSync">} [fsImpl]
+ * @returns {{ok: true} | {ok: false, error: string}}
+ */
+export function writeDealbreakerSkipArtifact(root, payload, fsImpl = fs) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return fail("expected one JSON object");
+  }
+  const { num, today, company, role, rule, jdLine, slug } = payload;
+  const url = payload.url == null || payload.url === "" ? "" : payload.url;
+  const jdReference = payload.jdReference == null || payload.jdReference === "" ? "" : payload.jdReference;
+
+  if (typeof num !== "string" || !NUM_RE.test(num)) return fail(`unusable report number "${num}"`);
+  if (typeof today !== "string" || !ISO_DATE_RE.test(today)) return fail(`invalid evaluation date "${today}"`);
+  if (typeof slug !== "string" || !SLUG_RE.test(slug)) return fail(`slug is not a single path segment: "${slug}"`);
+  for (const [name, value] of [["company", company], ["role", role], ["rule", rule], ["jdLine", jdLine]]) {
+    if (typeof value !== "string") return fail(`${name} must be a string`);
+    if (!tsvSafe(value)) return fail(`${name} is required`);
+  }
+  for (const [name, value] of [["url", url], ["jdReference", jdReference]]) {
+    if (value === "") continue;
+    const problem = textProblem(name, value);
+    if (problem) return fail(problem);
+  }
+  if (url !== "" && !isPostingUrl(url)) return fail("url is not an http(s) posting URL");
+
+  const additionsDir = path.join(root, "batch", "tracker-additions");
+  const tsvPath = path.join(additionsDir, `${num}-${slug}.tsv`);
+  if (path.dirname(tsvPath) !== additionsDir) return fail("refusing to persist outside batch/tracker-additions/");
+
+  const tsv = dealbreakerSkipTsv({ num, today, company: tsvSafe(company), role: tsvSafe(role), rule: tsvSafe(rule), jdLine: tsvSafe(jdLine), url, jdReference });
+  const attempted = [];
+  try {
+    fsImpl.mkdirSync(additionsDir, { recursive: true });
+    writeNew(fsImpl, tsvPath, tsv, attempted);
+  } catch (err) {
+    const cleanupError = cleanupNew(fsImpl, attempted);
+    const message = `Could not write the SKIP row: ${err.message}`;
+    return fail(cleanupError ? `${message} ${cleanupError}` : message);
+  } finally {
+    for (const { staging } of attempted) removeStaging(fsImpl, staging);
+  }
+  return { ok: true };
 }
 
 /** Save a prepared report and tracker addition without replacing existing files. */
@@ -207,7 +260,9 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  const result = writeEvaluationArtifacts(process.cwd(), payload);
+  const result = payload?.kind === "dealbreaker-skip"
+    ? writeDealbreakerSkipArtifact(process.cwd(), payload)
+    : writeEvaluationArtifacts(process.cwd(), payload);
   if (!result.ok) {
     process.stderr.write(`${result.error}\n`);
     process.exitCode = 1;
