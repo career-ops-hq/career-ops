@@ -6081,7 +6081,6 @@ async function main() {
   const locationFilter = buildLocationFilter(config.location_filter);
   const postingAgeFilter = buildPostingAgeFilter(config.max_posting_age_days);
   const rollingPostingDateFilter = buildRollingPostingDateFilter(config.posting_date_filter);
-  const candidateEligibilityFilter = buildCandidateEligibilityFilter(config.candidate_eligibility_filter);
   const postedDateFilter = buildPostedDateFilter(effectiveAfter, postedBefore);
 
   // Same bound the filter above uses, widened by max_posting_age_days when set.
@@ -6137,6 +6136,7 @@ async function main() {
   };
   const candidateCountry = loadCandidateCountry();
   const countryEligibilityFilter = buildCountryEligibilityFilter(config.country_eligibility_filter, candidateCountry);
+  const candidateEligibilityFilter = buildCandidateEligibilityFilter(config.candidate_eligibility_filter);
   const visaFilter = buildVisaFilter(config.visa_filter);
   const visaEnabled = Boolean(config.visa_filter) && config.visa_filter.enabled !== false;
   // Stated years of experience (jd-years.mjs). Runs on the new offers only,
@@ -6863,6 +6863,7 @@ async function main() {
         if (!rollingPostingDateFilter(job)) {
           totalFilteredStrictPostingDate++;
           st.age++;
+          if (movedPlace) movedOffers.push(['skipped_age', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
@@ -6921,6 +6922,7 @@ async function main() {
         if (!candidateEligibilityFilter(job)) {
           totalFilteredCandidateEligibility++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_candidate_eligibility', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!visaFilter(visaFilterText(job), job.location, job.locationCountryCodes)) {

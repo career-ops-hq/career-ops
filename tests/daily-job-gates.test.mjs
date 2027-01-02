@@ -96,6 +96,13 @@ test('scan admits only a fresh listing with all three explicit eligibility state
   const pipeline = existsSync(pipelinePath) ? readFileSync(pipelinePath, 'utf8') : '';
   assert.match(output, /Filtered by strict posting date: 2 removed/);
   assert.match(output, /Filtered by candidate eligibility: 3 removed/);
+  const scannerSource = readFileSync(join(ROOT, 'scan.mjs'), 'utf8');
+  assert.match(scannerSource, /if \(movedPlace\) movedOffers\.push\(\['skipped_candidate_eligibility'/);
+  const receiptOutput = execFileSync(process.execPath, [join(ROOT, 'scan.mjs'), '--json'], { cwd: root, env, encoding: 'utf8', timeout: 30_000 });
+  const receipt = JSON.parse(receiptOutput);
+  assert.equal(receipt.version, 'careerops.scan.receipt@1');
+  assert.equal(receipt.scanned, 1);
+  assert.equal(receipt.filtered, 5);
   assert.match(pipeline, /https:\/\/boards\.example\.test\/jobs\/eligible/);
   for (const rejected of ['old', 'undated', 'degree', 'batch', 'experience']) {
     assert.doesNotMatch(pipeline, new RegExp(`/jobs/${rejected}(?:\\s|\\)|$)`));

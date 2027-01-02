@@ -601,42 +601,6 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
     }
   }
 
-  if (config.posting_date_filter !== undefined) {
-    const filter = config.posting_date_filter;
-    if (!isObject(filter)) {
-      add(errors, 'posting_date_filter', 'posting_date_filter must be an object');
-    } else {
-      rejectUnknownFields(filter, 'posting_date_filter', ['enabled', 'max_age_hours'], errors);
-      if (filter.enabled !== undefined && typeof filter.enabled !== 'boolean') {
-        add(errors, 'posting_date_filter.enabled', 'must be a boolean when set');
-      }
-      if (filter.enabled !== false && (!Number.isInteger(filter.max_age_hours) || filter.max_age_hours <= 0)) {
-        add(errors, 'posting_date_filter.max_age_hours', 'must be a positive integer when the filter is enabled');
-      }
-    }
-  }
-
-  if (config.candidate_eligibility_filter !== undefined) {
-    const filter = config.candidate_eligibility_filter;
-    if (!isObject(filter)) {
-      add(errors, 'candidate_eligibility_filter', 'candidate_eligibility_filter must be an object');
-    } else {
-      rejectUnknownFields(filter, 'candidate_eligibility_filter', ['enabled', 'degree', 'graduation_year', 'full_time_experience_years'], errors);
-      if (filter.enabled !== undefined && typeof filter.enabled !== 'boolean') {
-        add(errors, 'candidate_eligibility_filter.enabled', 'must be a boolean when set');
-      }
-      if (filter.enabled !== false) {
-        if (!hasText(filter.degree)) add(errors, 'candidate_eligibility_filter.degree', 'must be a non-empty string');
-        if (!Number.isInteger(filter.graduation_year) || filter.graduation_year < 1950 || filter.graduation_year > 2100) {
-          add(errors, 'candidate_eligibility_filter.graduation_year', 'must be an integer from 1950 to 2100');
-        }
-        if (filter.full_time_experience_years !== 0) {
-          add(errors, 'candidate_eligibility_filter.full_time_experience_years', 'must be 0 for a fresher-only eligibility gate');
-        }
-      }
-    }
-  }
-
   if (config.workplace_filter !== undefined) {
     if (!isObject(config.workplace_filter)) {
       add(errors, 'workplace_filter', 'workplace_filter must be an object');
@@ -713,6 +677,42 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       rejectUnknownFields(eligibility, 'country_eligibility_filter', ['exclusionary', 'inclusive'], errors);
       validateKeywordList(eligibility.exclusionary, 'country_eligibility_filter.exclusionary', errors);
       validateKeywordList(eligibility.inclusive, 'country_eligibility_filter.inclusive', errors);
+    }
+  }
+
+  if (config.posting_date_filter !== undefined) {
+    const filter = config.posting_date_filter;
+    if (!isObject(filter)) {
+      add(errors, 'posting_date_filter', 'posting_date_filter must be an object');
+    } else {
+      rejectUnknownFields(filter, 'posting_date_filter', ['enabled', 'max_age_hours'], errors);
+      if (filter.enabled !== undefined && typeof filter.enabled !== 'boolean') {
+        add(errors, 'posting_date_filter.enabled', 'must be a boolean when set');
+      }
+      if (filter.enabled !== false && (!Number.isInteger(filter.max_age_hours) || filter.max_age_hours <= 0)) {
+        add(errors, 'posting_date_filter.max_age_hours', 'must be a positive integer when the filter is enabled');
+      }
+    }
+  }
+
+  if (config.candidate_eligibility_filter !== undefined) {
+    const filter = config.candidate_eligibility_filter;
+    if (!isObject(filter)) {
+      add(errors, 'candidate_eligibility_filter', 'candidate_eligibility_filter must be an object');
+    } else {
+      rejectUnknownFields(filter, 'candidate_eligibility_filter', ['enabled', 'degree', 'graduation_year', 'full_time_experience_years'], errors);
+      if (filter.enabled !== undefined && typeof filter.enabled !== 'boolean') {
+        add(errors, 'candidate_eligibility_filter.enabled', 'must be a boolean when set');
+      }
+      if (filter.enabled !== false) {
+        if (!hasText(filter.degree)) add(errors, 'candidate_eligibility_filter.degree', 'must be a non-empty string');
+        if (!Number.isInteger(filter.graduation_year) || filter.graduation_year < 1950 || filter.graduation_year > 2100) {
+          add(errors, 'candidate_eligibility_filter.graduation_year', 'must be an integer from 1950 to 2100');
+        }
+        if (filter.full_time_experience_years !== 0) {
+          add(errors, 'candidate_eligibility_filter.full_time_experience_years', 'must be 0 for a fresher-only eligibility gate');
+        }
+      }
     }
   }
 
@@ -841,10 +841,10 @@ const LENIENT_SCAN_BLOCKS = [
   'title_filter', 'location_filter', 'workplace_filter', 'content_filter',
   'visa_filter', 'experience_filter', 'preferred_languages',
   'max_posting_age_days', 'skip_tiers', 'salary_filter', 'scan_history',
-  'country_eligibility_filter',
+  'country_eligibility_filter', 'posting_date_filter', 'candidate_eligibility_filter',
 ];
 // The two that `enabled: false` turns off. The others do not read `enabled`.
-const SWITCHABLE_BLOCKS = new Set(['visa_filter', 'experience_filter']);
+const SWITCHABLE_BLOCKS = new Set(['visa_filter', 'experience_filter', 'posting_date_filter', 'candidate_eligibility_filter']);
 
 // What the scan does with the value instead, where that can be said.
 const SCAN_EFFECTS = {
@@ -872,6 +872,12 @@ const SCAN_EFFECTS = {
   'scan_history.dedup_include_location': 'Write true or false. As written it counts as not set.',
   'scan_history.dedup_include_language': 'Write true or false. As written it counts as false.',
   country_eligibility_filter: 'Put the phrases in lists under exclusionary and inclusive. As written it leaves out no job.',
+  posting_date_filter: 'As written there is no rolling posting-date window, so no job is left out for its exact age.',
+  'posting_date_filter.max_age_hours': 'Write a positive whole number of hours; missing or unclear posting dates are rejected when enabled.',
+  candidate_eligibility_filter: 'As written no candidate degree, graduation-batch or full-time experience gate is configured.',
+  'candidate_eligibility_filter.degree': 'Write the exact degree and specialization that the employer must explicitly accept.',
+  'candidate_eligibility_filter.graduation_year': 'Write the graduating batch year that the employer must explicitly accept.',
+  'candidate_eligibility_filter.full_time_experience_years': 'The strict fresher gate requires this value to be 0.',
   tracked_companies: 'Start each company with a dash: "- name: ...". As written no company is scanned.',
   job_boards: 'Start each board with a dash: "- name: ...". As written no board is scanned.',
 };

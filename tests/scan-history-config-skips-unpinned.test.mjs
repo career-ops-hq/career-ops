@@ -5,10 +5,9 @@
 // `skipped_age` out of dedup because each names a setting the user edits: a
 // row written under the old setting must not suppress the posting once the
 // setting moves. scan-dayforce.mjs writes three more rows of exactly that kind,
-// `skipped_content`, `skipped_visa` and `skipped_country_eligibility`, but they
-// were in none of the status sets, and an unknown status falls through to the
-// permanent pin. So widening `content_filter` never handed back a Dayforce
-// posting it had once dropped.
+// `skipped_content`, `skipped_visa` and `skipped_country_eligibility`, plus
+// scan.mjs's `skipped_candidate_eligibility`, also have to stay unpinned because
+// they describe configurable filters, not permanent facts about a posting.
 //
 // The census below reads every literal status any scanner passes to
 // appendToScanHistory() or appendUnrecordedToScanHistory() and asks the dedup
@@ -20,11 +19,11 @@ import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { trackedFiles } from '../lib/mjs-files.mjs';
-import { collectSeenUrls, shouldDedupScanHistoryRow } from '../scan.mjs';
+import { collectSeenUrls, shouldDedupScanHistoryRow, unrecordedOffers } from '../scan.mjs';
 
 const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
 
-const CONFIG_SKIPS = ['skipped_content', 'skipped_visa', 'skipped_country_eligibility'];
+const CONFIG_SKIPS = ['skipped_content', 'skipped_visa', 'skipped_country_eligibility', 'skipped_candidate_eligibility'];
 
 // Statuses that deliberately keep a URL seen for good. Shrink-only: each entry
 // must still be written somewhere (checked below), and a new one needs a reason.
@@ -38,13 +37,23 @@ const pinsForGood = (status) =>
 
 console.log('\nscan history — a config cut never pins its URL');
 
-ok('the three Dayforce config cuts carry no dedup weight', () => {
+ok('config-dependent filter cuts carry no dedup weight', () => {
   const HEADER = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation';
   const rows = CONFIG_SKIPS.map((status, i) =>
     `https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/${1000 + i}\t2026-01-01\tdayforce\tEngineer\tAcme\t${status}\t`);
   const { seen } = collectSeenUrls({ scanHistoryText: [HEADER, ...rows, ''].join('\n') });
   assert.strictEqual(seen.size, 0, `pinned: ${[...seen].join(', ')}`);
   for (const status of CONFIG_SKIPS) assert.strictEqual(pinsForGood(status), false, status);
+});
+
+ok('a moved posting can append a refreshed candidate-eligibility rejection row', () => {
+  const header = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation';
+  const url = 'https://jobs.example.test/role/2026';
+  const history = `${header}\n${url}\t2026-11-01\tfixture\tEngineer\tExample\tskipped_candidate_eligibility\tOld City\n`;
+  const unchanged = unrecordedOffers([{ url, placeLearned: false }], 'skipped_candidate_eligibility', history);
+  const moved = unrecordedOffers([{ url, placeLearned: true }], 'skipped_candidate_eligibility', history);
+  assert.strictEqual(unchanged.length, 0, 'same status and unchanged place should not duplicate history');
+  assert.strictEqual(moved.length, 1, 'a changed place should write a refreshed observational row');
 });
 
 ok('premise: a status the rules do not know still pins for good', () => {
