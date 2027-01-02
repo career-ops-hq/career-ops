@@ -5,6 +5,7 @@
 
 import { decodeEntities } from '../../providers/_html-entities.mjs';
 import { HTML_TAG_RE } from '../../providers/_html-to-text.mjs';
+import { linkedInPathJobId } from '../../lib/linkedin-url.mjs';
 import { fragmentPostingId } from '../../url-key.mjs';
 
 /** `&` as HTML writes it in a link: `&amp;`, `&#38;` or `&#x26;`. */
@@ -108,9 +109,7 @@ const TRACKER_WORDS = new Set([
 ]);
 
 /** Host-plus-path fragments that are account or legal pages, not postings. */
-const NON_POSTING_PATHS = [
-  'github.com/login', 'linkedin.com/help', 'linkedin.com/legal', 'linkedin.com/settings',
-];
+const NON_POSTING_PATHS = ['github.com/login'];
 
 /**
  * Is a URL clean and relevant (not a click tracker, unsubscribe link, or pixel)?
@@ -137,6 +136,12 @@ export function isCleanUrl(url) {
     }).map(seg => seg.toLowerCase().replace(/\.[a-z0-9]+$/, ''));
     if (segments.some(seg => TRACKER_WORDS.has(seg))) return false;
     if (NON_POSTING_PATHS.some(prefix => `${host}${path}`.includes(prefix))) return false;
+    // The shapes of a LinkedIn job link are known (lib/linkedin-url.mjs), so any
+    // other LinkedIn link names no job: alert settings, unsubscribe, a saved
+    // search, the feed, a member page. A /jobs/view/ link the parser cannot read
+    // is kept: a message left with no lead is marked processed and not read again.
+    if (/(^|\.)linkedin\.com$/.test(host) && !linkedInPathJobId(u)
+      && !/^\/(comm\/)?jobs\/view\/[^/]/.test(path)) return false;
     // Page assets, not postings. Job-alert emails embed one company logo per job,
     // and those URLs pass every check above: https, no tracker keyword, hosted on
     // the board's own domain. They land in the pipeline as untitled "job leads" you

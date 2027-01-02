@@ -26,6 +26,15 @@ try {
     'https://careers.example.com/#/job/123/',
     'https://careers.example.com/#!/jobs/123?lang=fr',
     'https://careers.example.com/?utm_source=alert#/jobs/123',
+    // LinkedIn: every shape lib/linkedin-url.mjs reads a job id from.
+    'https://www.linkedin.com/comm/jobs/view/4000000001/?trackingId=x',
+    'https://www.linkedin.com/jobs/view/staff-engineer-at-acme-4000000001',
+    'https://uk.linkedin.com/jobs/view/4000000001',
+    'https://www.linkedin.com/jobs/collections/recommended/?currentJobId=4000000001',
+    // A job page whose id that parser cannot read is still a job page.
+    'https://www.linkedin.com/comm/jobs/view/staff-engineer-4000000001',
+    // Not LinkedIn: the host only ends with the same letters.
+    'https://careers.notlinkedin.com/openings/staff-engineer',
   ]) {
     if (isCleanUrl(url)) pass(`keeps a posting: ${url}`);
     else fail(`dropped a real posting: ${url}`);
@@ -44,6 +53,17 @@ try {
     'https://example.com/%55nsubscribe?token=abc',
     'https://ad.doubleclick.net/ddm/trackclk/abc',
     'https://www.linkedin.com/help/linkedin/answer/123',
+    'https://www.linkedin.com/legal/privacy-policy',
+    'https://www.linkedin.com/settings/',
+    // A LinkedIn link that names no job: alert and email settings, a saved
+    // search, the feed, a member or company page.
+    'https://www.linkedin.com/comm/jobs/alerts?trk=eml-manage',
+    'https://www.linkedin.com/comm/psettings/email-unsubscribe?midToken=x',
+    'https://www.linkedin.com/comm/jobs/search?keywords=operations&savedSearchId=1',
+    'https://www.linkedin.com/comm/feed/',
+    'https://www.linkedin.com/in/jordan-sample',
+    'https://www.linkedin.com/company/acme/jobs/',
+    'https://www.linkedin.com/jobs/view/',
     'https://github.com/login?return_to=x',
     // x28 / jobagent.ch alert footer: the recipient's alert-delete, profile and homepage links.
     'https://www.jobagent.ch/user/subscriptions/search/delete?id=abc&lang=fr-ch',
