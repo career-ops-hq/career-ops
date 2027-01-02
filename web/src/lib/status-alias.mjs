@@ -230,5 +230,5 @@ function foldStatus(s) {
 export function canonStatus(s) {
   const k = foldStatus(s);
   if (k === "" || k === "—" || k === "-") return "DISCARDED";
-  return STATUS_ALIAS[k] ?? k.toUpperCase();
+  return Object.hasOwn(STATUS_ALIAS, k) ? STATUS_ALIAS[k] : k.toUpperCase();
 }
