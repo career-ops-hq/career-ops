@@ -120,6 +120,33 @@ test('a labeled posting reference cannot start an up-to pay range', () => {
   assert.equal(compFromReport('## D) Comp\n\nPosted pay: Job ref: 4512 up to $150K per year').status, 'none');
 });
 
+test('a pay label is no posting reference, and a reference changes nothing outside an up-to range', () => {
+  const band = (min, max) => [min, max, false, false];
+  for (const [text, expected] of [
+    ['Salary req: 120K - 150K', band(120000, 150000)],
+    ['Salary req: 120K USD', exact(120000)],
+    ['Pay reference 60,000 - 70,000 EUR per year', band(60000, 70000)],
+    ['Salary reference: 120000 USD per year', exact(120000)],
+    ['Ref 45,000 - 55,000 GBP per year', band(45000, 55000)],
+    ['Salary req: 120K up to 150K', band(120000, 150000)],
+    ['Salary range ref: 120,000 up to $150,000', band(120000, 150000)],
+    ['Req: 120K up to $150K', band(120000, 150000)],
+    ['Salary job ref: 4512 up to $150K', cap(150000)],
+  ]) assert.deepEqual(read(text), expected, text);
+  const { fields } = compFromReport('## D) Comp\n\nPosted pay: Salary req: 120,000 - 150,000 USD per year (from the JD)');
+  assert.deepEqual([fields.comp_min, fields.comp_max], [120000, 150000]);
+});
+
+test('two figures paid by different periods are no range, whatever stands before the second period', () => {
+  for (const second of ['£50,000 gross pa', '£50,000 Net pa', '£50,000 (gross) pa', '£50,000 gross per year', '£50,000 base pa', '£50,000']) {
+    assert.equal(parseCompText(`£400pd up to ${second}`), null, second);
+  }
+  assert.equal(parseCompText('$20/hr up to $60,000 gross per year'), null);
+  assert.equal(compFromReport('## D) Comp\n\nPosted pay: £400pd up to £50,000 gross pa').status, 'none');
+  assert.deepEqual(read('£400pd up to £500 gross pd'), [104000, 130000, false, false]);
+  assert.deepEqual(read('£400pd up to £500'), [104000, 130000, false, false]);
+});
+
 test('a recognized period after gross or net keeps the bound attached to the pay', () => {
   for (const [text, expected, period] of [
     ['$120,000 net yearly minimum', floor(120000), 'year'],
