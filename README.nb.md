@@ -360,6 +360,7 @@ Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*
 | [`scan`](modes/scan.md) | Skann portaler og finn nye annonser |
 | [`discover`](modes/discover.md) | Gjør en liste med selskapsnavn om til ATS-tavler som kan skannes. Viser bare en forhåndsvisning som standard; legger dem til i `portals.yml` bare med `--write` (uten tokens) |
 | [`pipeline`](modes/pipeline.md) | Behandle ventende URL-er fra innboksen (`data/pipeline.md`) |
+| [`liveness`](modes/liveness.md) | Finn lukkede annonser blant ventende URL-er i innboksen og åpne rader i trackeren. Endrer ingenting før du bekrefter |
 | [`capture`](modes/capture.md) | Lagre en annonse i innboksen (med annonseteksten hvis du har den) uten å vurdere den. For «ta vare på denne til senere» |
 | [`triage`](modes/triage.md) | Rask første vurdering (søk/ikke søk) ut fra `modes/_brief.md`, før en full vurdering (skriver ingen filer) |
 | [`batch`](modes/batch.md) | Vurder mange annonser med headless-workers (parallelt med Claude, én om gangen med andre CLI-er) |

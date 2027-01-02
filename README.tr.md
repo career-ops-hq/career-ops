@@ -357,6 +357,7 @@ Hepsi tek bir yönlendiriciyi, `.agents/skills/career-ops/SKILL.md`, ve aynı `m
 | [`scan`](modes/scan.md) | Portalları tarar ve yeni ilanları keşfeder |
 | [`discover`](modes/discover.md) | Bir şirket adı listesini taranabilir ATS panolarına çevirir. Varsayılan olarak yalnızca önizleme gösterir; `portals.yml` dosyasına ancak `--write` ile ekler (token harcamaz) |
 | [`pipeline`](modes/pipeline.md) | Gelen kutusundaki bekleyen URL'leri işler (`data/pipeline.md`) |
+| [`liveness`](modes/liveness.md) | Gelen kutusundaki bekleyen URL'lerde ve tracker'daki açık satırlarda kapanmış ilanları arar. Siz onaylamadan hiçbir şeyi değiştirmez |
 | [`capture`](modes/capture.md) | Bir ilanı değerlendirmeden gelen kutusuna kaydeder (varsa iş tanımı metniyle birlikte). "Bunu sonraya sakla" demek için |
 | [`triage`](modes/triage.md) | Tam değerlendirmeden önce `modes/_brief.md` temelinde hızlı bir ilk eleme (başvur/başvurma) puanı (dosya yazmaz) |
 | [`batch`](modes/batch.md) | Headless worker'larla çok sayıda ilanı değerlendirir (Claude ile paralel, diğer CLI'larla tek tek) |

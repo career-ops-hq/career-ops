@@ -357,6 +357,7 @@ Wszystkie korzystają z jednego routera, `.agents/skills/career-ops/SKILL.md`, i
 | [`scan`](modes/scan.md) | Skanuje portale i odkrywa nowe oferty |
 | [`discover`](modes/discover.md) | Zamienia listę nazw firm na skanowalne tablice ATS. Domyślnie tylko pokazuje podgląd; do `portals.yml` dopisuje dopiero z `--write` (bez tokenów) |
 | [`pipeline`](modes/pipeline.md) | Przetwarza oczekujące URL-e ze skrzynki (`data/pipeline.md`) |
+| [`liveness`](modes/liveness.md) | Wyszukuje zamknięte oferty wśród oczekujących URL-i ze skrzynki i otwartych wierszy trackera. Niczego nie zmienia bez Twojego potwierdzenia |
 | [`capture`](modes/capture.md) | Zapisuje ofertę w skrzynce (wraz z treścią opisu, jeśli ją masz) bez oceniania. Na „zachowaj to na później” |
 | [`triage`](modes/triage.md) | Szybka wstępna ocena „warto / nie warto” na podstawie `modes/_brief.md`, przed pełną oceną (nie zapisuje plików) |
 | [`batch`](modes/batch.md) | Ocenia wiele ofert workerami headless (równolegle z Claude, pojedynczo z innymi CLI) |

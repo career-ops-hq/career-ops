@@ -52,6 +52,29 @@ try {
   const skipped = applyInboxSkip(FIXTURE, BETA, true);
   check('skip flips only that row, and every other line stays byte-identical',
     skipped.ok && skipped.matched === 1 && skipped.changed === 1 && skipped.text === SKIPPED);
+  const plain = `${BETA_PENDING}\n`;
+  check('pendingOnly leaves a file with no Pending heading alone',
+    applyInboxSkip(plain, BETA, true, { pendingOnly: true }).error === 'unmatched'
+    && applyInboxSkip(plain, BETA, true).changed === 1
+    && applyInboxSkip(FIXTURE, BETA, true, { pendingOnly: true }).text === SKIPPED);
+  for (const heading of ['# Archive', '## Archive']) {
+    const archived = `## Pending\n\n${BETA_PENDING}\n\n${heading}\n\n${BETA_PENDING}\n`;
+    const r = applyInboxSkip(archived, BETA, true, { pendingOnly: true });
+    check(`a Pending section ends at "${heading}"`, r.changed === 1 && r.text === archived.replace(BETA_PENDING, BETA_SKIPPED));
+  }
+  check('a level-one "# Pending" heading does not start the section',
+    applyInboxSkip(`# Pending\n\n${BETA_PENDING}\n`, BETA, true, { pendingOnly: true }).error === 'unmatched');
+  const twice = FIXTURE.replace(BETA_PENDING, `${BETA_PENDING}\n${BETA_PENDING}`);
+  check('expectOpen changes nothing when another row with the URL was added',
+    applyInboxSkip(twice, BETA, true, { expectOpen: 1 }).error === 'count-changed'
+    && applyInboxSkip(twice, BETA, true, { expectOpen: 2 }).changed === 2
+    && applyInboxSkip(FIXTURE, BETA, true, { expectOpen: 1 }).text === SKIPPED
+    && applyInboxSkip(SKIPPED, BETA, true, { expectOpen: 1 }).changed === 0);
+  const betaBlocked = BETA_PENDING.replace('[ ]', '[!]');
+  const withBlocked = FIXTURE.replace(BETA_PENDING, `${BETA_PENDING}\n${betaBlocked}`);
+  check('expectOpen neither counts nor flips a blocked [!] row',
+    applyInboxSkip(withBlocked, BETA, true, { expectOpen: 1 }).text === withBlocked.replace(BETA_PENDING, BETA_SKIPPED)
+    && applyInboxSkip(FIXTURE.replace(BETA_PENDING, betaBlocked), BETA, true, { expectOpen: 1, pendingOnly: true }).error === 'unmatched');
   const undone = applyInboxSkip(SKIPPED, BETA, false);
   check('undo restores the file exactly', undone.ok && undone.changed === 1 && undone.text === FIXTURE);
   const legacyX = ['## Pending', `- [X] ${BETA} | Beta | Platform Engineer | NYC`, ''].join('\n');
@@ -221,8 +244,8 @@ try {
     const reset = () => writeFileSync(file, FIXTURE);
     const read = () => readFileSync(file, 'utf8');
 
-    check('the exit statuses are 3 (nothing to change) and 4 (no such Pending row)',
-      SKIP_EXIT.UNCHANGED === 3 && SKIP_EXIT.NOT_PENDING === 4);
+    check('the exit statuses are 3 (nothing to change), 4 (no such Pending row) and 5 (another number of rows)',
+      SKIP_EXIT.UNCHANGED === 3 && SKIP_EXIT.NOT_PENDING === 4 && SKIP_EXIT.COUNT_CHANGED === 5);
 
     reset();
     const skip = runCli([`--url=${BETA}`, `--pipeline=${file}`]);
@@ -248,6 +271,17 @@ try {
     check('a row whose URL is not the first cell exits 4 and is untouched',
       later.exitCode === 4 && readFileSync(laterFile, 'utf8') === laterCell);
 
+    writeFileSync(file, twice);
+    const extra = runCli([`--url=${BETA}`, '--expect-open=1', `--pipeline=${file}`]);
+    check('--expect-open exits 5 and writes nothing when another row has the URL', extra.exitCode === 5 && read() === twice);
+    reset();
+    const fewer = runCli([`--url=${BETA}`, '--expect-open', '2', `--pipeline=${file}`]);
+    check('--expect-open exits 5 and writes nothing when a row is gone', fewer.exitCode === 5 && read() === FIXTURE);
+    const badCount = runCli([`--url=${BETA}`, '--expect-open=0', `--pipeline=${file}`]);
+    check('--expect-open rejects a count that is not a positive integer', badCount.exitCode === 1 && read() === FIXTURE);
+    const expected = runCli([`--url=${BETA}`, '--expect-open=1', `--pipeline=${file}`]);
+    check('--expect-open skips the row when the count matches', expected.exitCode === 0 && read() === SKIPPED);
+    reset();
     const missing = runCli([`--url=${BETA}`, `--pipeline=${join(TMP, 'absent.md')}`]);
     check('no pipeline file exits 4 and creates none', missing.exitCode === 4 && !existsSync(join(TMP, 'absent.md')));
 

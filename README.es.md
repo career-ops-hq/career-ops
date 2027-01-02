@@ -359,6 +359,7 @@ Todos comparten un único enrutador, `.agents/skills/career-ops/SKILL.md`, y los
 | [`scan`](modes/scan.md) | Escanea portales y descubre ofertas nuevas |
 | [`discover`](modes/discover.md) | Convierte una lista de nombres de empresas en tableros ATS escaneables. Por defecto solo muestra una vista previa y únicamente con `--write` los añade a `portals.yml` (sin tokens) |
 | [`pipeline`](modes/pipeline.md) | Procesa las URLs pendientes de la bandeja (`data/pipeline.md`) |
+| [`liveness`](modes/liveness.md) | Busca ofertas cerradas entre las URLs pendientes de la bandeja y las filas abiertas del tracker. No cambia nada hasta que lo confirmes |
 | [`capture`](modes/capture.md) | Guarda una oferta en la bandeja (con el texto de la descripción si lo tienes) sin evaluarla. Para «guárdala para luego» |
 | [`triage`](modes/triage.md) | Primer filtro rápido de sí/no a partir de `modes/_brief.md`, antes de una evaluación completa (no escribe archivos) |
 | [`batch`](modes/batch.md) | Evalúa muchas ofertas con workers headless (en paralelo con Claude, de una en una con otros CLIs) |

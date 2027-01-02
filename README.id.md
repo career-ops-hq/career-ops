@@ -360,6 +360,7 @@ Semuanya memakai satu router yang sama, `.agents/skills/career-ops/SKILL.md`, da
 | [`scan`](modes/scan.md) | Memindai portal dan menemukan lowongan baru |
 | [`discover`](modes/discover.md) | Mengubah daftar nama perusahaan menjadi board ATS yang dapat dipindai dan menambahkannya ke `portals.yml` (nol token) |
 | [`pipeline`](modes/pipeline.md) | Memproses URL yang tertunda di kotak masuk (`data/pipeline.md`) |
+| [`liveness`](modes/liveness.md) | Memeriksa lowongan yang sudah ditutup di antara URL tertunda di kotak masuk dan baris tracker yang masih terbuka. Tidak mengubah apa pun sebelum Anda mengonfirmasi |
 | [`capture`](modes/capture.md) | Mencatat lowongan di kotak masuk (beserta teks deskripsi pekerjaannya jika ada) tanpa mengevaluasinya. Untuk "simpan dulu buat nanti" |
 | [`triage`](modes/triage.md) | Penilaian cepat tahap pertama (lolos atau tidak) dari `modes/_brief.md`, sebelum evaluasi penuh (tidak menulis berkas apa pun) |
 | [`batch`](modes/batch.md) | Mengevaluasi banyak lowongan dengan worker headless paralel |

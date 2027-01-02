@@ -359,6 +359,7 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`scan`](modes/scan.md) | Scanner les portails et découvrir de nouvelles offres |
 | [`discover`](modes/discover.md) | Convertir une liste de noms d'entreprises en tableaux ATS scannables. Par défaut, simple aperçu : l'ajout à `portals.yml` n'a lieu qu'avec `--write` (sans token) |
 | [`pipeline`](modes/pipeline.md) | Traiter les URL en attente de la boîte d'entrée (`data/pipeline.md`) |
+| [`liveness`](modes/liveness.md) | Repérer les offres fermées parmi les URL en attente de la boîte d'entrée et les lignes ouvertes du tracker. Ne change rien avant ta confirmation |
 | [`capture`](modes/capture.md) | Enregistrer une offre dans la boîte d'entrée (avec le texte de la description si tu l'as) sans l'évaluer. Pour « garde ça pour plus tard » |
 | [`triage`](modes/triage.md) | Premier tri rapide go/no-go d'après `modes/_brief.md`, avant une évaluation complète (n'écrit aucun fichier) |
 | [`batch`](modes/batch.md) | Évaluer de nombreuses offres avec des workers headless (en parallèle avec Claude, une par une avec les autres CLI) |

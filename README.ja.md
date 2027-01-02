@@ -357,6 +357,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | ポータルをスキャンして新しい求人を発見 |
 | [`discover`](modes/discover.md) | 企業名のリストをスキャン可能な ATS ボードに解決します。既定ではプレビューのみで、`--write` を付けたときだけ `portals.yml` に追加します（トークン不要） |
 | [`pipeline`](modes/pipeline.md) | 受信箱（`data/pipeline.md`）の未処理 URL を処理 |
+| [`liveness`](modes/liveness.md) | 受信箱の未処理 URL とトラッカーの進行中の行から、募集が終了した求人を探す。確認するまで何も変更しない |
 | [`capture`](modes/capture.md) | 求人を評価せずに受信箱へ記録（求人票のテキストがあれば一緒に保存）。「あとで見るから保存しておいて」というときに |
 | [`triage`](modes/triage.md) | フル評価の前に、`modes/_brief.md` に基づいて応募する・しないを素早くふるい分ける（ファイルは書き込まない） |
 | [`batch`](modes/batch.md) | ヘッドレスワーカーで多数の求人を評価（Claude では並列、他の CLI では 1 件ずつ） |

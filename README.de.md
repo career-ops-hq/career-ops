@@ -359,6 +359,7 @@ Alle teilen sich einen Router, `.agents/skills/career-ops/SKILL.md`, und dieselb
 | [`scan`](modes/scan.md) | Portale scannen und neue Angebote entdecken |
 | [`discover`](modes/discover.md) | Eine Liste von Firmennamen in scannbare ATS-Boards auflösen. Zeigt standardmäßig nur eine Vorschau und ergänzt `portals.yml` nur mit `--write` (ohne Tokens) |
 | [`pipeline`](modes/pipeline.md) | Ausstehende URLs aus der Inbox verarbeiten (`data/pipeline.md`) |
+| [`liveness`](modes/liveness.md) | Ausstehende URLs in der Inbox und offene Tracker-Zeilen auf geschlossene Stellenanzeigen prüfen. Ändert nichts ohne deine Bestätigung |
 | [`capture`](modes/capture.md) | Eine Stellenanzeige in der Inbox erfassen (samt Text der Stellenbeschreibung, falls vorhanden), ohne sie zu bewerten. Für „heb das für später auf“ |
 | [`triage`](modes/triage.md) | Schnelle erste Go/No-go-Einschätzung anhand von `modes/_brief.md`, vor einer vollständigen Bewertung (schreibt keine Dateien) |
 | [`batch`](modes/batch.md) | Viele Stellen mit Headless-Workern bewerten (parallel mit Claude, nacheinander mit anderen CLIs) |

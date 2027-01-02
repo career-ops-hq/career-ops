@@ -21,7 +21,7 @@ func TestInboxExitCodesMatchTheScripts(t *testing.T) {
 			"ALREADY_QUEUED": queueExitAlreadyQueued, "NOT_PENDING": queueExitNotPending,
 		}},
 		{"inbox-skip.mjs", "SKIP_EXIT", map[string]int{
-			"UNCHANGED": skipExitUnchanged, "NOT_PENDING": skipExitNotPending,
+			"UNCHANGED": skipExitUnchanged, "NOT_PENDING": skipExitNotPending, "COUNT_CHANGED": skipExitCountChanged,
 		}},
 		{"rank-pipeline.mjs", "RANK_EXIT", map[string]int{
 			"NOT_PENDING": rankExitNotPending,

@@ -359,6 +359,7 @@ Todas compartilham um único roteador, `.agents/skills/career-ops/SKILL.md`, e o
 | [`scan`](modes/scan.md) | Escaneia portais e descobre vagas novas |
 | [`discover`](modes/discover.md) | Converte uma lista de nomes de empresas em quadros ATS escaneáveis. Por padrão só mostra uma prévia e apenas com `--write` os adiciona ao `portals.yml` (sem tokens) |
 | [`pipeline`](modes/pipeline.md) | Processa as URLs pendentes da caixa de entrada (`data/pipeline.md`) |
+| [`liveness`](modes/liveness.md) | Procura vagas encerradas entre as URLs pendentes da caixa de entrada e as linhas abertas do tracker. Não muda nada até você confirmar |
 | [`capture`](modes/capture.md) | Registra uma vaga na caixa de entrada (com o texto da descrição, se você tiver) sem avaliá-la. Para "guarda essa para depois" |
 | [`triage`](modes/triage.md) | Triagem rápida de vale ou não a pena a partir de `modes/_brief.md`, antes de uma avaliação completa (não grava arquivos) |
 | [`batch`](modes/batch.md) | Avalia muitas vagas com workers headless (em paralelo com o Claude, uma por vez com outras CLIs) |

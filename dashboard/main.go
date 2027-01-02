@@ -456,6 +456,7 @@ const (
 	queueExitNotPending    = 4 // URL_EXIT.NOT_PENDING
 	skipExitUnchanged      = 3 // SKIP_EXIT.UNCHANGED
 	skipExitNotPending     = 4 // SKIP_EXIT.NOT_PENDING
+	skipExitCountChanged   = 5 // SKIP_EXIT.COUNT_CHANGED, only with --expect-open, which the dashboard never passes
 	rankExitNotPending     = 4 // RANK_EXIT.NOT_PENDING
 )
 

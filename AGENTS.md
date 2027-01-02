@@ -183,6 +183,7 @@ After changing profile compensation, follow [Review brief compensation](modes/tr
 | Wants company names turned into ATS boards in `portals.yml`, or one shared with the registry | `discover` |
 | Wants a posting saved to the inbox, not evaluated | `capture` |
 | Processes pending URLs | `pipeline` |
+| Closed jobs | `liveness` |
 | Wants a fast first-pass filter before full evaluation | `triage` |
 | Batch processes offers | `batch` |
 | Asks about rejection patterns or targeting, or wants interview answers matched to best-fit roles | `patterns` |

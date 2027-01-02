@@ -359,6 +359,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | 掃描求職平台並發現新職缺 |
 | [`discover`](modes/discover.md) | 把公司名稱清單解析為可掃描的 ATS 招募頁。預設只預覽，僅在加上 `--write` 時才附加到 `portals.yml`（零 token） |
 | [`pipeline`](modes/pipeline.md) | 處理收件匣（`data/pipeline.md`）裡待處理的連結 |
+| [`liveness`](modes/liveness.md) | 檢查收件匣裡待處理的連結和追蹤表中仍開放的紀錄，找出已關閉的職缺。未經你確認不做任何變更 |
 | [`capture`](modes/capture.md) | 把職缺記錄到收件匣（如有職缺描述文字也一併保存），不做評估。適合「先存著以後再看」 |
 | [`triage`](modes/triage.md) | 在完整評估之前，依據 `modes/_brief.md` 快速做一輪是否值得投的初篩（不寫入任何檔案） |
 | [`batch`](modes/batch.md) | 用無頭 worker 評估大量職缺（Claude 下並行，其他 CLI 下逐一處理） |

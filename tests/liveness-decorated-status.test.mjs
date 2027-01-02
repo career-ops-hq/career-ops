@@ -108,3 +108,23 @@ test('a state behind the date still reads when it carries a date of its own', ()
   assert.deepEqual(superseded, [1, 2, 3, 4]);
   assert.deepEqual(planExpiredDiscards(text, urls, { states: STATES }), []);
 });
+
+test('a row whose later state is one the sweep checks is reported, never planned for discard', () => {
+  const text = tracker(
+    row(1, 'Evaluated 2026-12-01, Applied 2026-12-05', 'https://jobs.example.com/1'),
+    row(2, 'Evaluated 2026-12-01, Applied 2026-12-02, Rejected 2026-12-03', 'https://jobs.example.com/2'),
+  );
+  const urls = [1, 2].map(n => `https://jobs.example.com/${n}`);
+  const { targets, superseded } = trackerLivenessTargets(text, { states: STATES });
+  assert.deepEqual(targets.map(t => [t.num, t.status]), [[1, 'Applied']]);
+  assert.deepEqual(superseded, [2]);
+  assert.deepEqual(planExpiredDiscards(text, urls, { states: STATES }), []);
+});
+
+test('a later state joined to its date by a dash or colon is not discarded as Evaluated', () => {
+  const text = tracker(
+    row(1, 'Evaluated 2026-12-01, Applied - 2026-12-02', 'https://jobs.example.com/1'),
+    row(2, 'Evaluated 2026-12-01, Applied: 2026-12-02', 'https://jobs.example.com/2'),
+  );
+  assert.deepEqual(planExpiredDiscards(text, ['https://jobs.example.com/1', 'https://jobs.example.com/2'], { states: STATES }), []);
+});

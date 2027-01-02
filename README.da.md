@@ -357,6 +357,7 @@ De deler alle én router, `.agents/skills/career-ops/SKILL.md`, og de samme `mod
 | [`scan`](modes/scan.md) | Scan portaler og find nye opslag |
 | [`discover`](modes/discover.md) | Omsæt en liste over firmanavne til scanbare ATS-boards. Viser som standard kun en forhåndsvisning og føjer dem først til `portals.yml` med `--write` (uden tokens) |
 | [`pipeline`](modes/pipeline.md) | Behandl ventende URL'er fra indbakken (`data/pipeline.md`) |
+| [`liveness`](modes/liveness.md) | Find lukkede opslag blandt ventende URL'er i indbakken og åbne rækker i trackeren. Ændrer intet, før du bekræfter |
 | [`capture`](modes/capture.md) | Gem et opslag i indbakken (med jobbeskrivelsen, hvis du har den) uden at vurdere det. Til "gem det til senere" |
 | [`triage`](modes/triage.md) | Hurtig første sortering (kør/kør ikke) ud fra `modes/_brief.md`, før en fuld vurdering (skriver ingen filer) |
 | [`batch`](modes/batch.md) | Vurdér mange opslag med headless-workers (parallelt med Claude, ét ad gangen med andre CLI'er) |

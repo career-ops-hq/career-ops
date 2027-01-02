@@ -361,6 +361,7 @@ Tất cả đều dùng chung một router, `.agents/skills/career-ops/SKILL.md`
 | [`scan`](modes/scan.md) | Quét các cổng và tìm tin mới |
 | [`discover`](modes/discover.md) | Chuyển danh sách tên công ty thành các bảng ATS có thể quét. Mặc định chỉ xem trước; chỉ thêm vào `portals.yml` khi dùng `--write` (không tốn token) |
 | [`pipeline`](modes/pipeline.md) | Xử lý các URL đang chờ trong hộp thư (`data/pipeline.md`) |
+| [`liveness`](modes/liveness.md) | Tìm các tin tuyển dụng đã đóng trong số URL đang chờ ở hộp thư và các dòng còn mở trong tracker. Không thay đổi gì cho đến khi bạn xác nhận |
 | [`capture`](modes/capture.md) | Lưu một tin tuyển dụng vào hộp thư (kèm nội dung JD nếu có) mà không đánh giá. Dành cho "lưu lại để xem sau" |
 | [`triage`](modes/triage.md) | Lọc nhanh lần đầu theo kiểu nên hay không nên ứng tuyển dựa trên `modes/_brief.md`, trước khi đánh giá đầy đủ (không ghi tệp nào) |
 | [`batch`](modes/batch.md) | Đánh giá nhiều tin bằng các worker headless (song song với Claude, lần lượt từng tin với các CLI khác) |
