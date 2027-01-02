@@ -276,3 +276,24 @@ for (const mode of ['removed', 'replaced', 'read-error', 'archive-error']) {
     }
   });
 }
+
+check('a mismatched report label cannot archive or clean another application’s CV', ({ root, tracker, run }) => {
+  const row = initial.replace('| — | notes |', '| [2](../reports/003-fictional.md) | notes |');
+  writeFileSync(tracker, row);
+  mkdirSync(join(root, 'output'));
+  const other = join(root, 'output', 'other.pdf');
+  writeFileSync(other, '%PDF-1.4\nOther application\n');
+  writeFileSync(join(root, 'data', 'pdf-index.tsv'), '2\toutput/other.pdf\t\t\t2026-01-05\tcv\n');
+  const result = run(['--clean-output']);
+  assert.ok(existsSync(other), 'removed the other application’s PDF');
+  assert.equal(result.status, 3, describeSpawn(result));
+  assert.match(result.stdout + result.stderr, /--cv/);
+  assert.equal(readFileSync(tracker, 'utf8'), row);
+  assert.equal(existsSync(join(root, 'data', 'outcomes')), false);
+  const selected = join(root, 'selected.pdf');
+  writeFileSync(selected, '%PDF-1.4\nSelected application\n');
+  const explicit = run(['--cv', selected]);
+  assert.equal(explicit.status, 0, describeSpawn(explicit));
+  assert.equal(readFileSync(join(JSON.parse(explicit.stdout).outcomeDir, 'submitted_cv.pdf'), 'utf8'),
+    readFileSync(selected, 'utf8'));
+});
