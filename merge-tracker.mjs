@@ -26,7 +26,7 @@
  */
 
 import { copyFileSync, constants as fsConstants, linkSync, lstatSync, readFileSync, readdirSync, mkdirSync, existsSync, unlinkSync, writeFileSync } from 'fs';
-import { join, basename, dirname } from 'path';
+import { join, basename, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
@@ -51,6 +51,7 @@ import { namesDifferentCities, trackerRowLocation } from './lib/location-normali
 import { syncTrackerPdfFlags } from './sync-pdf-flags.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { occupiedTrackerNumbersFromLedgers } from './reserve-report-num.mjs';
+import { parseAppliedDate } from './followup-cadence.mjs';
 
 /**
  * The line index a new tracker row is inserted at.
@@ -287,6 +288,29 @@ function loadUnfinishedReportStatus(paths) {
  */
 // A Date cell the update path can order: the tracker writes YYYY-MM-DD.
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// A real calendar day, so a malformed marker like `Applied 2026-02-30` is not
+// copied onto the surviving row as if it were the application date.
+function isRealIsoDay(value) {
+  if (!ISO_DAY_RE.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+// The `Applied YYYY-MM-DD` marker a submitted addition's Notes carry, or ''
+// when none (or only an impossible date) does. parseAppliedDate() decides which
+// date belongs to this row, so a sibling's cited date ("row 51 applied ...") is
+// not copied over as this row's application date; a date the addition marked
+// estimated keeps its `~`, so parseAppliedDate(..., { requireExactDate: true })
+// still reads it as estimated downstream. followup-cadence.mjs prefers this
+// marker over the row's Date cell, so carrying a status without it resets the
+// follow-up clock to the surviving row's newer evaluation date.
+function appliedDateMarker(notes) {
+  const selected = parseAppliedDate(notes, { requireValidCalendarDate: true });
+  if (!selected || !isRealIsoDay(selected)) return '';
+  const exact = parseAppliedDate(notes, { requireValidCalendarDate: true, requireExactDate: true });
+  return `Applied ${exact === selected ? '' : '~'}${selected}`;
+}
 
 // The end of the marker mergeNotes() writes in front of an addition's notes:
 // `Re-eval {date} ({old}→{new})`, with the downgrade's superseded-report clause
@@ -2288,6 +2312,8 @@ export async function mergeTracker(options = {}) {
     const refusedAdditions = [];
     // What each addition said when it was read, checked again as it is archived.
     const readContents = new Map();
+    // Filenames whose addition actually wrote to the tracker in this run.
+    const appliedAdditions = new Set();
 
     /**
      * Replace one tracker row line wherever it currently lives.
@@ -2310,6 +2336,20 @@ export async function mergeTracker(options = {}) {
       const pendingIdx = newLines.indexOf(oldLine);
       if (pendingIdx >= 0) {
         newLines[pendingIdx] = updatedLine;
+        return true;
+      }
+      return false;
+    }
+
+    function removeTrackerLine(oldLine) {
+      const idx = appLines.indexOf(oldLine);
+      if (idx >= 0) {
+        appLines.splice(idx, 1);
+        return true;
+      }
+      const pendingIdx = newLines.indexOf(oldLine);
+      if (pendingIdx >= 0) {
+        newLines.splice(pendingIdx, 1);
         return true;
       }
       return false;
@@ -2574,6 +2614,14 @@ export async function mergeTracker(options = {}) {
       // text and an incoming evaluation of the English version share a title,
       // and folding them would bury the English one under the SKIP.
       const additionReqNum = extractReqNumber(addition.notes);
+      const additionJdRef = jdReferenceNote(addition.notes);
+      // A terminal row (SKIP, Discarded, Rejected, Offer, Hired) is a recorded
+      // decision, not a placeholder waiting for a score.
+      const isStoppedRow = (cand) => {
+        const stateId = resolveCanonicalStateId(cand.status, _canonicalStates);
+        return stateId !== null
+          && _canonicalStates.some((s) => s.id.toLowerCase() === stateId && s.terminal);
+      };
       const urlBlocksHeuristic = (cand) => {
         if (declaredEmployerConflict(cand, addition)) return true;
         if (urlDiffers(cand)) return true;
@@ -2590,7 +2638,112 @@ export async function mergeTracker(options = {}) {
         }
         if (!isAggregatorUrl(candPostingUrl) && !isAggregatorUrl(addition.url)
           && postingUrlRelation(candPostingUrl, addition.url) === 'one-sided-language') return true;
-        return Boolean(normalizeUrl(candPostingUrl)) && !addUrl;
+        // When only one side names the posting, a title or entry-number guess
+        // cannot say whether both describe the same job (#10606). These two
+        // evaluations still have to land on the same rows whatever order they
+        // are merged in, so the call follows which evaluation is newer:
+        //
+        // - A keyed addition (the posting URL is known) may claim a keyless
+        //   row when it is newer than that row's date. A keyed evaluation
+        //   older than the row it would claim stays apart.
+        // - A keyless addition never claims a keyed row newer than it. Older
+        //   than the row, it folds in only when the row holds a scored
+        //   evaluation with its own report, so the older-evaluation branch
+        //   below keeps the newer evaluation; otherwise it stays apart.
+        // - Two scored evaluations from the same day stay apart whichever
+        //   arrives first, so neither evaluation's report is left unlinked; a
+        //   placeholder (no score yet) is still completed.
+        // - Undated rows cannot be ordered, so the original one-way guard
+        //   stands: an unkeyed addition stays out of a row whose posting is known.
+        // The exact tiers above (URL, report file, report number) are unaffected.
+        const candHasUrl = Boolean(normalizeUrl(candPostingUrl));
+        const addHasUrl = Boolean(addUrl);
+        if (candHasUrl !== addHasUrl) {
+          // A tracker with no URL column, or a pre-URL-column row still short
+          // of the header's trailing cells, cannot carry the posting identity
+          // this asymmetry reasons about. Only the same-day scored split below
+          // treats that missing cell as proof of a different posting; the other
+          // date branches still order the evaluations normally.
+          // Count cells from the pipes: a row may omit the closing pipe, and
+          // split('|').length - 2 would then undercount by one.
+          const rawRow = String(cand.raw ?? '');
+          const pipeCount = (rawRow.match(/\|/g) || []).length;
+          const candDataCells = rawRow.trimEnd().endsWith('|') ? pipeCount - 1 : pipeCount;
+          const legacyKeylessLayout = !candHasUrl && (COLMAP.url == null
+            || (Number.isInteger(COLMAP.url) && candDataCells < COLMAP.url));
+          // A pasted JD reference names one posting. It must match in both
+          // arrival orders: a keyed addition may not claim a keyless row that
+          // names a different (or no) JD reference, just as an older keyless
+          // arrival may not fold into a keyed row whose reference differs.
+          const candJdRef = jdReferenceNote(cand.notes);
+          if ((additionJdRef || candJdRef) && additionJdRef !== candJdRef) return true;
+          // Requisition evidence must also match in both one-sided-URL
+          // directions: a keyed row carrying Req: AAA111 cannot accept a
+          // keyless row that omits it when the reverse order blocks the keyed one.
+          const additionReqForGuard = extractReqNumber(withoutFileNames(addition.notes));
+          const candReqNum = extractReqNumber(withoutFileNames(cand.notes));
+          if ((additionReqForGuard || candReqNum) && additionReqForGuard !== candReqNum) return true;
+          const addDay = String(addition.date ?? '').trim();
+          const rowDay = String(cand.date ?? '').trim();
+          if (ISO_DAY_RE.test(addDay) && ISO_DAY_RE.test(rowDay)) {
+            if (addDay === rowDay) {
+              // The Date column cannot order one day. Two scored evaluations
+              // stay apart whichever arrives first, so neither report is
+              // orphaned; a placeholder (no score yet) is still completed.
+              // A legacy identity-less row (no URL column, or a short row from
+              // before the URL column) is the same company/title re-evaluation
+              // the web save flow updates in place, so it keeps the title match.
+              if (!legacyKeylessLayout
+                  && !isUnscoreable(addition.score) && !isUnscoreable(cand.score)) return true;
+              // A stopped side records a decision, not a placeholder. On a
+              // same-day one-sided pair the two stay apart in either merge
+              // order, so a keyed evaluation is never placed under a stop and
+              // a stop is never lost under an evaluation. Two cases keep the
+              // earlier outcome: a pair naming the same posting (same
+              // requisition or JD reference) still follows the one-way guard,
+              // and so does a layout with no URL column, where the row cannot
+              // state which posting it stopped.
+              if (isStoppedRow(cand) || isStoppedRow(addition)) {
+                const samePostingIdentity = Boolean(
+                  (additionReqForGuard && additionReqForGuard === candReqNum)
+                  || (additionJdRef && additionJdRef === candJdRef));
+                if (COLMAP.url == null || samePostingIdentity) return candHasUrl && !addHasUrl;
+                return true;
+              }
+              return false;
+            }
+            // A terminal row or a terminal addition is a recorded decision, not
+            // a placeholder: a date difference must not let a keyed evaluation
+            // claim a stopped row or bury an older keyless SKIP inside a newer
+            // keyed row. A pair naming the same posting (same requisition
+            // number or JD reference) still follows the one-way guard: a newer
+            // keyed evaluation may update the stopped keyless row, whose status
+            // the update keeps; a keyless stop is never folded into a keyed
+            // Evaluated row.
+            if (isStoppedRow(cand) || isStoppedRow(addition)) {
+              const samePostingIdentity = Boolean(
+                (additionReqForGuard && additionReqForGuard === candReqNum)
+                || (additionJdRef && additionJdRef === candJdRef));
+              const keyedNewer = !candHasUrl && addHasUrl && addDay > rowDay;
+              if (keyedNewer && (samePostingIdentity || COLMAP.url == null)) return false;
+              return true;
+            }
+            if (addHasUrl) {
+              // Mirror the keyless branch below: an older keyless arrival
+              // folds into a newer keyed row only when the keyed row holds a
+              // scored evaluation with its own report. A keyed N/A evaluation
+              // must likewise stay apart from an older scored keyless row
+              // rather than claim it, so the pair gives the same rows in
+              // either merge order.
+              return addDay < rowDay || !(reportNum != null && !isUnscoreable(addition.score));
+            }
+            if (addDay > rowDay) return true;
+            const rowReportNum = extractReportNum(cand.report, cand.notes);
+            return !(rowReportNum != null && !isUnscoreable(cand.score));
+          }
+          return candHasUrl && !addHasUrl;
+        }
+        return false;
       };
 
       // Two req IDs that are both present and differ prove two postings. A
@@ -2613,7 +2766,6 @@ export async function mergeTracker(options = {}) {
       // local:jds/…` note is the posting's identity instead, so two different
       // references are two postings, the same evidence as two req numbers.
       // Missing on either side stays unknown.
-      const additionJdRef = jdReferenceNote(addition.notes);
       const jdRefDiffers = (cand) => {
         const appJdRef = jdReferenceNote(cand.notes);
         return Boolean(additionJdRef && appJdRef && additionJdRef !== appJdRef);
@@ -3013,7 +3165,19 @@ export async function mergeTracker(options = {}) {
               + '(the TSV is kept in merged/)',
             );
           }
-          if (writeNote || fillUrl || keepsIdentity) {
+          // An older keyless addition can record that an application was submitted
+          // (Applied or later). The row keeps its newer evaluation, but that status
+          // must not be lost: carry it onto the surviving row. A status the row
+          // already reached is not regressed, and a stopped row is left alone.
+          const carryStatus = !addUrl && !isStoppedRow(duplicate) && submittedStatus(addition.status)
+            && !submittedStatus(duplicate.status) ? addition.status : '';
+          // Carry the submitted addition's application date with its status:
+          // the surviving row keeps its newer evaluation date, and
+          // resolveAppliedDate() reads this marker from Notes instead. Without
+          // it the follow-up clock resets to the evaluation date.
+          const carryAppliedDate = carryStatus && !appliedDateMarker(duplicate.notes)
+            ? appliedDateMarker(addition.notes) : '';
+          if (writeNote || fillUrl || keepsIdentity || carryStatus) {
             // A clause after a trailing Location label is joined with `; `, as
             // mergeNotes() does: the dashboard reads the label to the next `;`.
             const appendClause = (notes, clause) => {
@@ -3031,15 +3195,17 @@ export async function mergeTracker(options = {}) {
                 ? appended : `${reqClause}. ${String(notes ?? '').trim()}`;
             }
             if (jdClause) notes = appendClause(notes, jdClause);
+            if (carryAppliedDate) notes = appendClause(notes, carryAppliedDate);
             if (writeNote) {
               notes = appendClause(notes, `Superseded report [${reportNum}] (older evaluation, ${additionDay}, ${newScore}/5)`);
             }
             if (writeNote || keepsIdentity) warnNoteUnwritten(file, addition, notes);
-            const keptLine = buildRow({ ...duplicate, notes, ...(fillUrl ? { url: addition.url } : {}) });
+            const keptLine = buildRow({ ...duplicate, notes, ...(carryStatus ? { status: carryStatus } : {}), ...(fillUrl ? { url: addition.url } : {}) });
             if (replaceTrackerLine(duplicate.raw, keptLine)) {
               const refreshed = parseAppLine(keptLine);
               if (refreshed) Object.assign(duplicate, refreshed);
               else duplicate.raw = keptLine;
+              appliedAdditions.add(file);
             } else {
               console.error(
                 `❌ ${file}: could not locate tracker row #${duplicate.num} `
@@ -3137,6 +3303,12 @@ export async function mergeTracker(options = {}) {
           : /\blocation:[^;]*$/i.test(mergedNotes) ? `${mergedNotes}; ${sightingNote}`
             : `${mergedNotes.replace(/\s*\.\s*$/, '')}. ${sightingNote}`;
         warnNoteUnwritten(file, addition, updatedNotes);
+        // The title the row had before this update: a URL match may rename the
+        // row (the employer edited a live posting's title). The reconciliation
+        // below only folds a keyless row that was kept apart from THIS posting
+        // under the title it already had; a keyless row that shares only the
+        // incoming title was a separate posting all along.
+        const priorRole = duplicate.role;
         const updatedLine = buildRow({
           num: duplicate.num, date: addition.date,
           // A corporate-form match (#3665) pairs the row with a VARIANT spelling of
@@ -3186,6 +3358,336 @@ export async function mergeTracker(options = {}) {
           if (refreshed) Object.assign(duplicate, refreshed);
           else duplicate.raw = updatedLine;
           updated++;
+          appliedAdditions.add(file);
+          // A keyed row that just received a newer evaluation can now be newer
+          // than a keyless row for the same company and title that was kept
+          // apart before. Fold that keyless row in the same way the heuristic
+          // guard would have folded a keyless addition arriving now, so a
+          // sequence like K1, U2, K3 gives the same evaluation rows in any
+          // merge order. Only Evaluated rows without a URL are reconciled; a
+          // submitted row's application is never removed.
+          if (addUrl && dupReason === 'url'
+              && !isStoppedRow(duplicate)
+              && ISO_DAY_RE.test(additionDay) && ISO_DAY_RE.test(rowDay) && additionDay > rowDay) {
+            // The refreshed survivor keeps the identity it already held: a
+            // re-evaluation that omits the requisition number or JD reference
+            // leaves the row's existing Notes in place. Compare every candidate
+            // with that retained identity too, so a keyless row whose own
+            // requisition or JD reference conflicts with the survivor, or that
+            // omits one the survivor carries, stays. Requisition numbers are
+            // read without file names, as the arrival guard does.
+            const survivorReqNum = extractReqNumber(withoutFileNames(duplicate.notes));
+            const survivorJdRef = jdReferenceNote(duplicate.notes);
+            const conflictsWithSurvivor = (app) => {
+              const appReqNum = extractReqNumber(withoutFileNames(app.notes));
+              if ((appReqNum || survivorReqNum) && appReqNum !== survivorReqNum) return true;
+              const appJdRef = jdReferenceNote(app.notes);
+              return Boolean((appJdRef || survivorJdRef) && appJdRef !== survivorJdRef);
+            };
+            // Content the merge did not write is the user's to deduplicate: a
+            // Notes entry another writer joined with '; ' (set-status --note),
+            // or a value in a column this script never writes (a custom
+            // column). Deleting such a row would lose edits no archived TSV
+            // holds, so it is left in place.
+            // The first Notes entry is the evaluation's own note unless the user
+            // edited it. Each applied addition is archived under merged/, so the
+            // note that evaluation wrote is still on record there; when the row's
+            // first entry no longer matches it (or the evaluation wrote none,
+            // e.g. —), that entry is the user's and the row is kept.
+            // Each applied addition is archived under merged/, so the note that
+            // evaluation wrote (and the location it named) is still on record
+            // there. The archive is what confirms a Notes fragment was written by
+            // the merge: a recognized prefix is not proof, because set-status can
+            // append arbitrary text to the evaluation's note (`u2. Location: call
+            // recruiter back`). A fragment the row's own sources cannot confirm
+            // is treated as the user's and the row is kept.
+            let archivedAdditions = null;
+            const archivedEvaluation = (app) => {
+              if (archivedAdditions === null) {
+                archivedAdditions = new Map();
+                const remember = (parsed) => {
+                  if (!parsed) return;
+                  // buildRow writes Notes through cell(), which rewrites a literal
+                  // pipe to ' / ' and folds newlines and control characters; the
+                  // archived TSV keeps the raw spelling, so normalize it the same
+                  // way before any provenance comparison reads it.
+                  parsed = { ...parsed, notes: cell(parsed.notes) };
+                  const num = extractReportNum(parsed.report, parsed.notes);
+                  if (num != null && !archivedAdditions.has('n:' + num)) archivedAdditions.set('n:' + num, parsed);
+                  const target = extractTrackerReportLinks(parsed.report, parsed.notes)[0]?.target;
+                  if (target && !archivedAdditions.has('t:' + target)) archivedAdditions.set('t:' + target, parsed);
+                };
+                try {
+                  for (const name of readdirSync(MERGED_DIR)) {
+                    if (!name.endsWith('.tsv') || name.startsWith('._')) continue;
+                    try {
+                      remember(parseTsvContent(readFileSync(join(MERGED_DIR, name), 'utf-8'), name, true));
+                    } catch {}
+                  }
+                } catch {}
+                // Additions applied earlier in this run are not in merged/ yet
+                // (archiving happens after the loop), so seed their notes here
+                // too; otherwise batch grouping changes the reconciliation.
+                for (const [name, content] of readContents) {
+                  if (!appliedAdditions.has(name) || name === file
+                      || failedAdditions.includes(name) || refusedAdditions.includes(name)) continue;
+                  try { remember(parseTsvContent(content, name, true)); } catch {}
+                }
+              }
+              const num = extractReportNum(app.report, app.notes);
+              if (num != null && archivedAdditions.has('n:' + num)) return archivedAdditions.get('n:' + num);
+              const target = extractTrackerReportLinks(app.report, app.notes)[0]?.target;
+              return target ? archivedAdditions.get('t:' + target) : undefined;
+            };
+            const userOwnedRow = (app) => {
+              const archived = archivedEvaluation(app);
+              const sameNotesText = (a, b) => {
+                const fold = (v) => cell(v).replace(/\s+/g, ' ').replace(/\.+$/, '').trim();
+                return fold(a) === fold(b);
+              };
+              // mergeNotes() accumulates a keyless re-evaluation as
+              // 'prev. Re-eval DATE (old->new): incoming'. When every step of
+              // such a chain names an archived evaluation of this row (the same
+              // date and notes), the merge wrote the text, not the user;
+              // anything the archive cannot confirm stays the user's.
+              const splitReEvalTail = (text) => {
+                const at = text.lastIndexOf('. Re-eval ');
+                if (at <= 0) return null;
+                const m = text.slice(at + 2).match(/^Re-eval (\d{4}-\d{2}-\d{2}) \(([^()]*?)→([^()]*?)\)(?: — [^:]*)?: ([\s\S]+)$/);
+                if (!m) return null;
+                return { base: text.slice(0, at), day: m[1], oldScore: m[2], newScore: m[3], incoming: m[4] };
+              };
+              const archivedEvaluations = archivedAdditions
+                ? [...new Set(archivedAdditions.values())].filter((parsed) => parsed
+                  && companiesMatch(parsed.company, app.company)
+                  && roleFuzzyMatch(parsed.role, app.role)
+                  && ISO_DAY_RE.test(String(parsed.date ?? '').trim()))
+                : [];
+              const scoreMatches = (text, score) => {
+                const expected = parseScore(score);
+                const actual = Number(text);
+                return !Number.isFinite(expected) || !Number.isFinite(actual) || expected === actual;
+              };
+              const accumulationFromArchive = (text, expected) => {
+                const seg = splitReEvalTail(text);
+                if (!seg || !expected) return false;
+                if (String(expected.date ?? '').trim() !== seg.day) return false;
+                if (!sameNotesText(seg.incoming, expected.notes)) return false;
+                if (!scoreMatches(seg.newScore, expected.score)) return false;
+                const base = seg.base.trim();
+                if (!base) return false;
+                for (const parsed of archivedEvaluations) {
+                  if (String(parsed.date ?? '').trim() >= seg.day) continue;
+                  if (sameNotesText(base, parsed.notes)) {
+                    if (scoreMatches(seg.oldScore, parsed.score)) return true;
+                  } else if (accumulationFromArchive(base, parsed)) {
+                    return true;
+                  }
+                }
+                return false;
+              };
+              // A Notes fragment the merge itself could have written for THIS
+              // row, accepted only when one of the row's own sources confirms
+              // it: the archived evaluation, the row's report, or the archived
+              // addition a marker names. Anything else is the user's text.
+              const generatedFragment = (fragment) => {
+                const f = String(fragment ?? '').trim().replace(/\.+$/, '').trim();
+                if (!f) return false;
+                // buildRow, on a layout with no Location column, appends
+                // `; Location: <value>` from the evaluation's own location (its
+                // TSV field, else the report's posting location).
+                const located = f.match(/^Location:\s*(.+)$/i);
+                if (located) {
+                  const value = located[1].trim();
+                  return [archived?.location, reportPostingLocation(app.report)]
+                    .map(v => String(v ?? '').trim())
+                    .some(v => v && !PLACEHOLDER_CELL.test(v) && sameNotesText(v, value));
+                }
+                // buildRow, on a layout with no Report column, adds
+                // `Report: <link>` for the report this row already links.
+                const reported = f.match(/^Report:\s*(.+)$/i);
+                if (reported) {
+                  // The generated link is relative to the tracker (../reports/...); compare
+                  // normalized links so the archived root-relative reports/... spelling matches.
+                  const reportLink = normalizeReportLink(reported[1]);
+                  return sameNotesText(reportLink, normalizeReportLink(app.report))
+                    || sameNotesText(reportLink, normalizeReportLink(archived?.report));
+                }
+                // The older-evaluation marker names an addition still on record.
+                // Only the complete merge-written forms count, with the values the
+                // marker records matching that archived addition: a prefix match would
+                // accept user text appended after the marker as merge-written.
+                const supersededOlder = f.match(/^Superseded report \[(\d+)\] \(older evaluation, (\d{4}-\d{2}-\d{2}), (\d+(?:\.\d+)?)\/5\)$/i);
+                if (supersededOlder) {
+                  const recorded = archivedAdditions.get('n:' + supersededOlder[1]);
+                  return Boolean(recorded)
+                    && String(recorded.date ?? '').trim() === supersededOlder[2]
+                    && scoreMatches(supersededOlder[3], recorded.score);
+                }
+                const supersededDowngrade = f.match(/^Superseded report \[(\d+)\] \(was (\d+(?:\.\d+)?)\/5\)$/i);
+                if (supersededDowngrade) {
+                  const recorded = archivedAdditions.get('n:' + supersededDowngrade[1]);
+                  return Boolean(recorded) && scoreMatches(supersededDowngrade[2], recorded.score);
+                }
+                if (/^Superseded report \[/i.test(f)) return false;
+                // A pasted-JD reference an archived evaluation wrote.
+                const jd = f.match(/^JD:\s*(local:jds\/\S+)$/);
+                if (jd) {
+                  for (const parsed of archivedAdditions.values()) {
+                    if (jdReferenceNote(parsed.notes) === jd[1]) return true;
+                  }
+                  return false;
+                }
+                // A keyless re-evaluation appended after a trailing Location
+                // label is its own semicolon-separated entry: accept the marker
+                // only when the row's archived evaluation confirms its date and
+                // notes.
+                const reEvalClause = f.match(/^Re-eval (\d{4}-\d{2}-\d{2}) \(([^()]*?)→([^()]*?)\)(?: — [^:]*)?: ([\s\S]+)$/);
+                if (reEvalClause) {
+                  return archived !== undefined
+                    && String(archived.date ?? '').trim() === reEvalClause[1]
+                    && sameNotesText(reEvalClause[4], archived.notes);
+                }
+                return false;
+              };
+              const entries = String(app.notes ?? '').split('; ').map(s => s.trim()).filter(Boolean);
+              // A row whose complete Notes text is exactly what its archived
+              // evaluation wrote is that evaluation's own text, even when the
+              // note carries a `; ` clause no generated-fragment rule knows;
+              // only text the archive does not hold is treated as the user's.
+              const notesFromArchive = archived !== undefined
+                && sameNotesText(app.notes, archived.notes);
+              if (!notesFromArchive && entries.slice(1).some(entry => !generatedFragment(entry))) return true;
+              const first = entries[0] ?? '';
+              if (!notesFromArchive && first && !['\u2014', '-', 'N/A'].includes(first)) {
+                // No archive to compare against: provenance is unknown and the
+                // entry could be the user's, so keep the row.
+                if (archived === undefined) return true;
+                const original = cell(archived.notes);
+                const originalFirst = original.split('; ').map(s => s.trim()).filter(Boolean)[0] ?? '';
+                const noEvalNote = !originalFirst || ['\u2014', '-', 'N/A'].includes(originalFirst);
+                if (noEvalNote) {
+                  // The evaluation wrote no note, so an entry here is the merge's
+                  // only when the row's archive confirms it as generated.
+                  if (!generatedFragment(first)) return true;
+                } else if (first !== originalFirst) {
+                  // Appended text counts as machine-written only when every
+                  // appended clause is a generated fragment this row's archive
+                  // confirms; anything else (such as set-status replacing `u2`
+                  // with `u2. Location: call recruiter back`) may be the user's,
+                  // so keep the row.
+                  // A chain mergeNotes() built over archived keyless
+                  // re-evaluations is machine-written when the archive confirms
+                  // every step; otherwise fall back to the generated-fragment
+                  // check, which leaves anything it cannot confirm as the user's.
+                  if (!accumulationFromArchive(first, archived)) {
+                    if (!first.startsWith(originalFirst + '. ')) return true;
+                    const tail = first.slice(originalFirst.length + 2);
+                    if (!tail.split(/\.\s+/).map(s => s.trim()).filter(Boolean).every(generatedFragment)) return true;
+                  }
+                }
+              }
+              // A Location cell the merge filled from the evaluation or its
+              // report is reproducible from the row's own sources; a value
+              // neither source confirms was edited by the user, and the row is
+              // kept so that edit is not lost with it.
+              const rowLocation = String(app.location ?? '').trim();
+              if (rowLocation && !PLACEHOLDER_CELL.test(rowLocation)) {
+                const confirmedLocation = [archived?.location, reportPostingLocation(app.report)]
+                  .map(v => String(v ?? '').trim())
+                  .some(v => v && !PLACEHOLDER_CELL.test(v) && sameNotesText(v, rowLocation));
+                if (!confirmedLocation) return true;
+              }
+              const merged = ['num', 'date', 'company', 'via', 'role', 'location', 'score', 'status', 'pdf', 'report', 'notes', 'url']
+                .map(key => COLMAP[key]).filter(idx => idx != null);
+              const parts = String(app.raw ?? '').split('|').map(s => s.trim());
+              return parts.some((value, idx) => idx > 0 && !merged.includes(idx) && value !== '' && !PLACEHOLDER_CELL.test(value));
+            };
+            // A keyless row that still owns user records (contacts, follow-ups,
+            // salary observations, active-interviews references) is kept: deleting
+            // it would leave those records pointing at a tracker number that no
+            // longer exists.
+            const [{ parseFollowups, parseNextOverrides, parseClearedDirectives, parseRedirects, resolveRedirect }, { interviewsPath, countTrackerRefs }, { observationsPath, normalizeId }] = await Promise.all([
+              import('./followup-cadence.mjs'),
+              import('./tracker-sync-check.mjs'),
+              import('./salary-gap.mjs'),
+            ]);
+            let ledgerUnreadable = false;
+            const readIfExists = (path) => {
+              try { return readFileSync(path, 'utf-8'); }
+              catch (err) {
+                if (err?.code === 'ENOENT') return '';
+                ledgerUnreadable = true;
+                console.warn(`⚠️  Could not read ${path} (${err?.code ?? err?.message ?? 'read error'}); skipping keyless-row reconciliation.`);
+                return '';
+              }
+            };
+            const workspaceRoot = resolveWorkspaceRoot(APPS_FILE);
+            const contactNums = new Set(readIfExists(join(workspaceRoot, 'data', 'contacts.tsv'))
+              .split(/\r?\n/).filter(line => line && !line.startsWith('#'))
+              .map(line => line.split('\t')).filter(cells => cells.length >= 8)
+              .map(cells => cells[7].trim()).filter(key => /^\d+$/.test(key)).map(Number));
+            // Follow-ups can live in the workspace data dir (followup-seed) or
+            // beside the tracker (status-hooks, root layout); protect both.
+            const followupPaths = [...new Set([
+              process.env.CAREER_OPS_FOLLOWUPS,
+              join(workspaceRoot, 'data', 'follow-ups.md'),
+              join(dirname(APPS_FILE), 'follow-ups.md'),
+            ].filter(Boolean).map(p => resolve(p)))];
+            const followups = followupPaths.map(readIfExists).join('\n');
+            const redirects = parseRedirects(followups);
+            const liveNums = new Set(existingApps.map(app => app.num));
+            const followupNums = new Set([
+              ...parseFollowups(followups).map(entry => entry.appNum),
+              ...parseNextOverrides(followups).keys(),
+              ...parseClearedDirectives(followups).keys(),
+            ].map(num => resolveRedirect(num, redirects, liveNums)));
+            const salaryNums = new Set(readIfExists(observationsPath(workspaceRoot))
+              .split(/\r?\n/).filter(line => line.trim() && !line.trim().startsWith('#'))
+              .map(line => normalizeId(line.split('\t')[0])).filter(key => /^\d+$/.test(key)));
+            const statusLogNums = new Set(readIfExists(join(dirname(APPS_FILE), 'status-log.tsv'))
+              .split(/\r?\n/).map(line => line.split('\t')[0].trim()).filter(key => /^\d+$/.test(key)).map(Number));
+            const interviews = readIfExists(interviewsPath(workspaceRoot));
+            // A PDF attached to the row (attach-pdf.mjs) is indexed under the
+            // row's report number or `tracker:<#>` and noted nowhere in the row:
+            // deleting the row would leave find.mjs unable to reach the file on
+            // disk, so a live attachment keeps the row.
+            const hasLivePdfAttachment = (app) => {
+              const reportNum = extractReportNum(app.report, app.notes);
+              return (reportNum != null && pdfIndex.has(normNum(reportNum)))
+                || pdfIndex.has(`tracker:${app.num}`);
+            };
+            const hasUserRecords = (app) => ledgerUnreadable || contactNums.has(app.num) || followupNums.has(app.num)
+              || statusLogNums.has(app.num) || salaryNums.has(String(app.num)) || countTrackerRefs(interviews, app.num) > 0
+              || hasLivePdfAttachment(app);
+            const reconciled = existingApps.filter(app => app !== duplicate
+              && !normalizeUrl(postingUrl(app))
+              && ISO_DAY_RE.test(String(app.date ?? '').trim())
+              && String(app.date).trim() < additionDay
+              && !submittedStatus(app.status)
+              && resolveCanonicalStateId(app.status, _canonicalStates) === 'evaluated'
+              // A scored row is not removed for an unscored survivor (an N/A
+              // re-evaluation): the scored evaluation is the one worth keeping.
+              && (isUnscoreable(app.score) || !isUnscoreable(duplicate.score))
+              && !conflictsWithSurvivor(app)
+              && !userOwnedRow(app)
+              && !hasUserRecords(app)
+              // Kept apart under the survivor's own (pre-update) title, not
+              // just the incoming one: a keyless row matching only the new
+              // title belongs to a different posting.
+              && roleFuzzyMatch(priorRole, app.role)
+              && fuzzyTierMatch(app, false));
+            for (const app of reconciled) {
+              if (!removeTrackerLine(app.raw)) continue;
+              const idx = existingApps.indexOf(app);
+              if (idx >= 0) existingApps.splice(idx, 1);
+              const appReportNum = extractReportNum(app.report, app.notes);
+              console.warn(
+                `⚠️  #${app.num} ${app.company} — ${app.role} (keyless, ${String(app.date).trim()}) folded into `
+                + `#${duplicate.num} after its newer evaluation; its report${appReportNum != null ? ` ${appReportNum}` : ''} is not linked on the row`,
+              );
+            }
+          }
         } else {
           // Unreachable once `raw` is refreshed above, but never silent again: a
           // row we cannot locate means the addition was NOT applied, so say so,
@@ -3270,6 +3772,7 @@ export async function mergeTracker(options = {}) {
           existingApps.push(parsedNew);
         }
         added++;
+        appliedAdditions.add(file);
         console.log(`➕ Add #${entryNum}: ${addition.company} — ${addition.role} (${addition.score})`);
       }
     }
