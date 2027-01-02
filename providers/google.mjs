@@ -419,7 +419,7 @@ export default {
     const ctxMaxPages = Number(/** @type {any} */ (ctx)?.maxPages);
     const probing = ctxMaxPages > 0;
     const entryMaxPages = resolveMaxPages(entry);
-    const maxPages = probing ? Math.min(entryMaxPages, ctxMaxPages) : entryMaxPages;
+    const maxPages = probing ? Math.min(entryMaxPages, Math.max(1, Math.floor(ctxMaxPages))) : entryMaxPages;
     const queriesToRun = probing ? queries.slice(0, 1) : queries;
 
     const byId = new Map();
