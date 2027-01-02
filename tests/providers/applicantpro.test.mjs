@@ -126,6 +126,39 @@ try {
     }
   }
 
+  // ── workplaceType: read by workplace_filter and, via location, location_filter ──
+  const { buildLocationFilter, buildWorkplaceFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const arranged = (workplaceType, jobLocation = 'Springfield, IL') => mod.parseListResponse(
+    { success: true, data: { jobs: [{ id: 1, title: 'Analyst', jobLocation, workplaceType }] } }, ORIGIN, 'A',
+  )[0];
+  const remoteOnly = buildWorkplaceFilter({ allow: ['remote'] });
+  const remoteRow = arranged('Fully remote');
+  if (remoteRow.workplaceType === 'remote' && remoteRow.location === 'Springfield, IL · Remote'
+      && buildLocationFilter({ allow: ['Remote'] })(remoteRow.location)
+      && remoteOnly(remoteRow.workplaceType)) pass('"Fully remote" passes both the location and workplace filters');
+  else fail(`fully remote row: ${JSON.stringify(remoteRow)}`);
+  const onsiteRow = arranged('Onsite');
+  if (onsiteRow.workplaceType === 'onsite' && onsiteRow.location === 'Springfield, IL'
+      && !remoteOnly(onsiteRow.workplaceType)) pass('"Onsite" is rejected by a remote workplace_filter');
+  else fail(`onsite row: ${JSON.stringify(onsiteRow)}`);
+  if (arranged('Fully remote', '').location === 'Remote'
+      && arranged('Fully remote', 'Remote, United States').location === 'Remote, United States') {
+    pass('adds "Remote" once, also when the row has no place');
+  } else fail('remote location was not built correctly');
+  const unlabelled = arranged('');
+  if (!('workplaceType' in unlabelled) && unlabelled.location === 'Springfield, IL') pass('a blank workplaceType is left off');
+  else fail(`blank row: ${JSON.stringify(unlabelled)}`);
+  const placeless = await provider.fetch(
+    { name: 'A', careers_url: ORIGIN, applicantpro: { domainId: 1, fetchDetails: true } },
+    {
+      sleep: async () => {},
+      fetchText: async () => fixture('applicantpro-detail-full.html'),
+      fetchJson: async () => ({ success: true, data: { jobs: [{ id: 9000001, title: 'Analyst', workplaceType: 'Fully remote' }], jobCount: 1 } }),
+    },
+  );
+  if (placeless[0].location === 'Springfield, IL · Remote') pass('detail fills the place of a remote row that had none');
+  else fail(`placeless remote location: ${placeless[0].location}`);
+
   // ── parseDetail(): JSON-LD gotchas ──
   const full = mod.parseDetail(fixture('applicantpro-detail-full.html'));
   if (full.title === 'Learning Coordinator'
