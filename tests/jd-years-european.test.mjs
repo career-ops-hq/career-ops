@@ -317,12 +317,16 @@ test('a job title is no company name, and the people being hired are no staff', 
     "Développeur, fort de 5 ans d'expérience, votre mission sera de coder.",
     "Comptable, fort de 5 ans d'expérience minimum.",
     "Nous recherchons des ingénieurs, forts de 5 ans d'expérience.",
+    "Nous recherchons des ingénieurs en informatique, forts de 5 ans d'expérience.",
     "Nous recherchons aussi deux ingénieurs avec 5 ans d'expérience.",
     'Wir suchen Experten mit 5 Jahren Berufserfahrung.',
   ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
   for (const text of [
     "Nos ingénieurs, forts de 15 ans d'expérience, recherchent un comptable.",
     "Vous rejoignez nos ingénieurs, forts de 15 ans d'expérience.",
+    "Nous recherchons des ingénieurs pour notre équipe, forte de 15 ans d'expérience.",
+    "Nous recherchons des ingénieurs pour travailler avec nos experts ayant 15 ans d'expérience.",
+    "Nous recherchons des ingénieurs pour Acme, forte de 15 ans d'expérience.",
     "Acme, forte de 15 ans d'expérience, votre partenaire de confiance.",
   ]) assert.equal(parseYearsRequirement(text).display, 'none stated', text);
 });
