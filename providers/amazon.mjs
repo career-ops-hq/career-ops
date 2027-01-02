@@ -88,27 +88,37 @@ function formatLocation(job) {
   return cities.join(' · ');
 }
 
+/**
+ * Return the candidate value when it is a valid amazon.jobs URL (host match,
+ * not a path segment), else null. Each field is validated on its own so a
+ * malformed or foreign api value does not hide a valid careers_url.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function amazonUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    if (u.username || u.password) return null;
+    const defaultPort = u.protocol === 'https:' ? '443' : '80';
+    if (u.port && u.port !== defaultPort) return null;
+    const host = u.hostname.replace(/\.$/, '').toLowerCase();
+    if (host === 'amazon.jobs' || host.endsWith('.amazon.jobs')) return raw;
+  } catch {
+    /* not an absolute URL */
+  }
+  return null;
+}
+
 /** @type {Provider} */
 export default {
   id: 'amazon',
 
   detect(entry) {
     if (!entry || typeof entry !== 'object') return null;
-    const url = (typeof entry.api === 'string' && entry.api.trim()) ? entry.api : (entry.careers_url || '');
-    if (typeof url !== 'string' || !url.trim()) return null;
-    // Match the host, not a path segment, to avoid spoofed URLs.
-    try {
-      const u = new URL(url);
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-      if (u.username || u.password) return null;
-      const defaultPort = u.protocol === 'https:' ? '443' : '80';
-      if (u.port && u.port !== defaultPort) return null;
-      const host = u.hostname.replace(/\.$/, '').toLowerCase();
-      if (host === 'amazon.jobs' || host.endsWith('.amazon.jobs')) return { url };
-    } catch {
-      /* not an absolute URL */
-    }
-    return null;
+    const url = amazonUrl(entry.api) ?? amazonUrl(entry.careers_url);
+    return url ? { url } : null;
   },
 
   async fetch(entry, ctx) {
