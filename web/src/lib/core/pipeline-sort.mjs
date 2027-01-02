@@ -11,7 +11,7 @@
  * moment a real tracker cell (`4.2/5`) met its `Number()` (#4333).
  */
 
-import { compareTrackerNumbers } from '../pipeline-sort.mjs';
+import { sortTrackerRows } from '../pipeline-sort.mjs';
 
 /**
  * Order pipeline rows by the active key and direction.
@@ -38,6 +38,11 @@ import { compareTrackerNumbers } from '../pipeline-sort.mjs';
 export function sortRows(rows, sort, scoreOf, companyLabel = (row) => String(row.company ?? '')) {
   const dir = sort.dir === 1 ? 1 : -1;
 
+  // The tracker column orders only the usable row numbers and leaves the rest
+  // in their slots, so a blank row between two numbered rows neither splits
+  // the ordering nor moves (#10897).
+  if (sort.key === 'tracker') return sortTrackerRows(rows, dir);
+
   /** A row's tracker number as an integer, or NaN when the row has none. */
   const numberOf = (row) => Number.parseInt(row.n, 10);
 
@@ -48,16 +53,9 @@ export function sortRows(rows, sort, scoreOf, companyLabel = (row) => String(row
     return Number.isNaN(value) ? -Infinity : value;
   };
 
-  /** The primary-key comparison, direction-signed. Equal keys return 0, and a
-   *  row with no usable n compares equal to every other row under the tracker
-   *  key, which is what keeps it out of the ordering below. */
+  /** The primary-key comparison, direction-signed. Equal keys return 0. The
+   *  tracker key returns early via sortTrackerRows, so it never reaches here. */
   const byKey = (a, b) => {
-    if (sort.key === 'tracker') {
-      // The tracker column compares row numbers numerically, through the one helper that
-      // already did it in the component before the ordering moved here (#3477).
-      const delta = compareTrackerNumbers(a, b);
-      return Number.isNaN(delta) ? 0 : delta * dir;
-    }
     if (sort.key === 'score') {
       const av = scoreKey(a);
       const bv = scoreKey(b);

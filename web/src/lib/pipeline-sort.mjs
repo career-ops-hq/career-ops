@@ -2,11 +2,46 @@
  * Compare tracker row identifiers as numbers. They arrive from the Markdown
  * tracker as strings, so a plain localeCompare would put #10 before #2.
  *
+ * A row with no usable identifier (missing, blank or non-numeric) yields NaN,
+ * so sortRows() keeps it out of the numbered ordering instead of sorting it as
+ * row 0.
+ *
  * @param {{ n?: string }} a
  * @param {{ n?: string }} b
  */
 export function compareTrackerNumbers(a, b) {
-  return Number(a?.n) - Number(b?.n);
+  return rowNumber(a) - rowNumber(b);
+}
+
+function rowNumber(row) {
+  const raw = row?.n;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : NaN;
+  if (typeof raw !== "string" || raw.trim() === "") return NaN;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : NaN;
+}
+
+/**
+ * Order tracker rows by row number, leaving rows with no usable number in the
+ * slots they already occupy. The numbered rows are sorted among themselves
+ * with compareTrackerNumbers, so a blank row between two numbered rows neither
+ * splits the ordering nor moves.
+ *
+ * @param {Array<{ n?: string }>} rows
+ * @param {1 | -1} [dir]
+ * @returns {Array<{ n?: string }>} A new array; the input is not mutated.
+ */
+export function sortTrackerRows(rows, dir = -1) {
+  const out = [...rows];
+  const slots = [];
+  for (let i = 0; i < out.length; i++) {
+    if (!Number.isNaN(compareTrackerNumbers(out[i], out[i]))) slots.push(i);
+  }
+  const ordered = slots.map((i) => out[i]).sort((a, b) => compareTrackerNumbers(a, b) * dir);
+  slots.forEach((slot, index) => {
+    out[slot] = ordered[index];
+  });
+  return out;
 }
 
 export const DEFAULT_SORT = { key: "score", dir: -1 };
