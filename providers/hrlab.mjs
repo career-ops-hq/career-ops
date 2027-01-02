@@ -141,7 +141,7 @@ export default {
     const html = await fetchTextWithRetry(ctx, `https://${HOST}/en/jobs/${encodeURIComponent(slug)}`, { redirect: 'error' });
     const jobs = parseListPage(html, slug, String(entry?.name ?? ''));
 
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const probing = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0;
     const { fetchDetails, detailLimit } = detailConfig(entry);
     if (!fetchDetails || probing) return jobs;
 
