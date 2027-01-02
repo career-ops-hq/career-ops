@@ -7,7 +7,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { releaseOrWarn } from './lib/dir-lock.mjs';
-import { JD_HEADING_RE } from './lib/jd-archive-section.mjs';
+import { JD_HEADING_RE, NEXT_REPORT_SECTION_RE } from './lib/jd-archive-section.mjs';
 import { acquireReportLock } from './lib/report-lock.mjs';
 
 export const APPLICATION_ANSWERS_HEADING = '## Application Answers';
@@ -295,8 +295,76 @@ function maskOldValueLines(body) {
   }).join('\n');
 }
 
+/**
+ * Spans of the report that hold an archived posting (untrusted text). A
+ * "## Application Answers" heading inside one is posting text, not the
+ * candidate's saved answers (#2789): a markdown block in the verbatim posting
+ * must not shadow the real section or be rewritten by an upsert.
+ *
+ * The archive normally ends at the next known report section. When the report
+ * has no such section the archive writer appended the archive at the end of
+ * the file, and the live answers section goes after it: the saved section is
+ * the last versioned heading `upsert` wrote, and that heading ends the span
+ * (else the span would run to EOF and the saved answers would count as posting
+ * text).
+ * @param {string} report
+ * @returns {[number, number][]}
+ */
+function jdArchiveSpans(report) {
+  const spans = [];
+  for (const m of report.matchAll(new RegExp(JD_HEADING_RE.source, 'gim'))) {
+    const start = m.index;
+    const bodyStart = m.index + m[0].length;
+    const rest = report.slice(bodyStart);
+    const nextKnown = rest.search(NEXT_REPORT_SECTION_RE);
+    const knownEnd = nextKnown === -1 ? report.length : bodyStart + nextKnown;
+    // A known report section ends the archive. Only when there is none (the
+    // archive writer appended the archive at EOF) can the saved section follow
+    // it. The live answers section `upsert` or the legacy formatter wrote is
+    // the last "## Application Answers" heading with Date/State metadata
+    // (versioned sections also carry `**Version:**`, legacy ones do not), so
+    // the last readable one is the real section; a block planted inside the
+    // posting (followed by more posting text, or not a valid section) cannot
+    // end the span.
+    let end = knownEnd;
+    if (nextKnown === -1) {
+      for (const h of rest.matchAll(/^## Application Answers[ \t]*\n\n\*\*Date:\*\* [^\n]*\n\*\*State:\*\* [^\n]*\n(?:\*\*Version:\*\* [^\n]*\n|\n)/gm)) {
+        const after = bodyStart + h.index + h[0].length;
+        const nextHeading = /^##[ \t]/m.exec(report.slice(after));
+        const body = report.slice(after, nextHeading ? after + nextHeading.index : report.length);
+        if (isReadableAnswersBody(body)) end = bodyStart + h.index;
+      }
+    }
+    spans.push([start, end]);
+  }
+  return spans;
+}
+
+function isReadableAnswersBody(body) {
+  try {
+    parseBodySnapshot(body, { strict: true, allowBlankQuestion: true, headingPrefix: '###' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findAnswersHeading(report) {
+  const spans = jdArchiveSpans(report);
+  const inArchive = (index) => spans.some(([from, to]) => index >= from && index < to);
+  let from = 0;
+  for (;;) {
+    const slice = report.slice(from);
+    const heading = findUnfencedHeading(slice, /^## Application Answers[ \t]*$/);
+    if (!heading) return null;
+    const index = from + heading.index;
+    if (!inArchive(index)) return { index, 0: heading[0] };
+    from = index + heading[0].length;
+  }
+}
+
 function extractSectionSpan(report) {
-  const heading = findUnfencedHeading(report, /^## Application Answers[ \t]*$/);
+  const heading = findAnswersHeading(report);
   if (!heading) return null;
   const start = heading.index;
   const afterHeading = start + heading[0].length;
