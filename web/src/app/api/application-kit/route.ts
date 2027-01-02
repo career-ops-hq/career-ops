@@ -215,18 +215,49 @@ async function readTrackerRows(root: string): Promise<TrackerRow[]> {
     .filter((row) => Number.isFinite(row.number));
 }
 
-// Stages past Applied, and closed ones.
-const KEPT_STATUSES = new Set(["Responded", "Assessment", "Interview", "Offer", "Hired", "Rejected", "Timeout", "Offline", "Discarded"]);
+// The stages a saved kit moves to Applied.
+const BEFORE_APPLIED = new Set(["Evaluated", "Speculative", "SKIP"]);
+
+/** The state a Status cell names, without its date or bold. Null when it names none. */
+async function cellState(status: string): Promise<string | null> {
+  const { stripStatusDecoration } = await loadTrackerParse();
+  return canonicalizeStatus(stripStatusDecoration(status));
+}
+
+/** No status: no letter, digit or emoji in the cell ("—", "?"), or "N/A". */
+async function isNoStatus(status: string): Promise<boolean> {
+  const { isUnsetUrlCell } = await loadTrackerParse();
+  return isUnsetUrlCell(status) || !/[\p{L}\p{N}\p{So}]/u.test(status);
+}
 
 /**
- * Add the kit's marker to its row, and mark the row Applied unless it is
- * already past that stage or closed: saving a kit must not take it back.
+ * When the user applied, from the date typed beside Applied in the Status cell,
+ * or null. That cell is kept, so the kit must not give another day. Read from
+ * what set-status printed: it saw the cell under the lock.
+ */
+async function typedAppliedAt(stdout: string, today: string): Promise<string | null> {
+  const status = String((extractJson(stdout) as any)?.oldStatus ?? "");
+  const { statusDateInCell } = await loadTrackerParse();
+  const typed = statusDateInCell(status);
+  return isRealISODate(typed) && typed <= today && await cellState(status) === "Applied" ? middayOf(typed) : null;
+}
+
+/** Midday, so that the page shows the same day in this time zone. */
+function middayOf(day: string) {
+  return new Date(`${day}T12:00:00`).toISOString();
+}
+
+/**
+ * Add the kit's marker to its row, and mark the row Applied if it is before that
+ * stage. Any other status stays as it is written: a later or closed one, text
+ * that is no state, and Applied itself, which may carry the day the user typed.
  * `finishing` is for a row an earlier save of this kit may have marked before it
  * was cut off: set-status then adds the history line and follow-up it lacks.
+ * It can only have written a bare "Applied", so any other spelling is left alone.
  */
 async function markKitRow(row: TrackerRow, marker: string, day: string, finishing = false) {
-  const { stripStatusDecoration } = await loadTrackerParse();
-  const kept = KEPT_STATUSES.has(canonicalizeStatus(stripStatusDecoration(row.status)) ?? "");
+  const repairing = finishing && row.status.trim() === "Applied";
+  const kept = !repairing && !BEFORE_APPLIED.has(await cellState(row.status) ?? "") && !await isNoStatus(row.status);
   return runSetStatus([
     "--row",
     String(row.number),
@@ -492,8 +523,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
       ? await statusLogAppliedDate(root, selected.number)
       : null;
     const first = firstSaveDay(additions, day, statusLogDay, finishing);
-    // Midday, so that the page shows the same day in this time zone.
-    appliedAt = first && first !== day ? new Date(`${first}T12:00:00`).toISOString() : now.toISOString();
+    appliedAt = first && first !== day ? middayOf(first) : now.toISOString();
     day = first ?? day;
   }
 
@@ -513,7 +543,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
     assertStatusComplete(rowNum, statusRes.stdout, finishing);
 
-    kit.appliedAt = appliedAt;
+    kit.appliedAt ||= await typedAppliedAt(statusRes.stdout, localISODate(now)) ?? appliedAt;
     kit.trackerNum = rowNum;
     kit.reportLink = reportLink;
     if (kitFile) {
@@ -585,7 +615,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     assertStatusComplete(trackerRowNum, statusRes.stdout);
 
     // Saved last: the page offers no retry for a kit that is saved as applied.
-    kit.appliedAt = appliedAt;
+    kit.appliedAt ||= await typedAppliedAt(statusRes.stdout, localISODate(now)) ?? appliedAt;
     kit.trackerNum = trackerRowNum;
     kit.reportLink = reportLink;
     if (kitFile) {

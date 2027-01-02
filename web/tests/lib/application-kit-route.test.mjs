@@ -787,10 +787,14 @@ test("saving a kit marks its row Applied only before that stage", async () => {
   const kept = ["Responded", "Assessment", "Interview", "Offer", "Hired", "Rejected", "Timeout", "Offline", "Discarded"];
   const { states } = yaml.load(await readFile(join(repoRoot, "templates", "states.yml"), "utf8"));
   assert.deepEqual([...applied, ...kept].sort(), states.map(({ label }) => label).sort(), "every state is listed here");
-  // Cells older trackers hold: no status, a date beside it, bold.
+  // Cells older trackers hold: no status, a date beside it, bold. And what a
+  // user types that is no state at all.
+  const moved = [...applied, "", "—", "-", "--", "?", "N/A", "\u2212", "\u200b", "Evaluated 2026-12-02"];
+  const typed = ["Interview (2nd round)", "Interview: onsite", "Phone Screen", "Withdrawn", "Evaluated (strong fit)", "2026-12-05", "✅"];
   const cases = [
-    ...[...applied, "", "—", "--"].map((status) => [status, "Applied"]),
-    ...[...kept, "Interview 2026-12-10", "**Offer**"].map((status) => [status, status]),
+    ...moved.map((status) => [status, "Applied"]),
+    ...[...kept, "Interview 2026-12-10", "**Offer**", ...typed].map((status) => [status, status]),
+    ...["Applied 2026-12-05", "2026-12-05 Applied", "Applied 2026-12-05 via referral", "**Applied**"].map((status) => [status, status]),
   ];
   const kit = { id: "kit-stage", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
   await withInterruptedSave(kit, async ({ altRoot, trackerPath, rows }) => {
@@ -806,8 +810,48 @@ test("saving a kit marks its row Applied only before that stage", async () => {
     assert.deepEqual(cells.map((row) => row[9]), cases.map((_, i) => `Existing; Application kit: kit-stage-${i + 1}`));
     const log = await readFile(join(altRoot, "data", "status-log.tsv"), "utf8");
     assert.doesNotMatch(log, /\t(Responded|Assessment|Interview|Offer|Hired|Rejected|Timeout|Offline|Discarded)\t/);
+    // Only a row that moved gets a history line and a follow-up.
+    const changed = cases.flatMap(([status, expected], i) => status === expected ? [] : [i + 1]);
+    const numbers = (text, pattern) => [...text.matchAll(pattern)].map(([, n]) => Number(n));
+    assert.deepEqual(numbers(log, /^(\d+)\t/gm), changed);
+    assert.deepEqual(numbers(await readFile(join(altRoot, "data", "follow-ups.md"), "utf8"), /next #(\d+) /g), changed);
   });
 });
+
+// The kit's page says "Applied" with this date, so it may not contradict the row.
+for (const [name, cell, expected] of [
+  ["takes the day typed in the Status cell", "Applied 2026-01-05", "2026-01-05"],
+  ["takes the day typed before the status", "2026-01-05 Applied", "2026-01-05"],
+  ["ignores a day that does not exist", "Applied 2026-02-30", "2026-03-10"],
+  ["ignores a day still to come", "Applied 2026-05-01", "2026-03-10"],
+  ["ignores the day of another status", "Interview 2026-01-20", "2026-03-10"],
+]) {
+  for (const title of ["Customer Success Manager", "Customer Success Manager (Remote)"]) test(`a kit saved on a row with the title "${title}" ${name}`, async (t) => {
+    const kit = { ...initialKit, id: "kit-typed-day", company: "Typed Co", role: "Customer Success Manager", matchScore: 4 };
+    await withInterruptedSave({ ...kit, appliedAt: "2026-03-10" }, async ({ altRoot, trackerPath, rows }) => {
+      const header = await readFile(trackerPath, "utf8");
+      await rm(join(altRoot, "batch", "tracker-additions"), { recursive: true });
+      await writeFile(trackerPath, `${header}| 7 | 2026-01-02 | Typed Co | ${title} | 4/5 | ${cell} | ❌ | — | Mine |\n`);
+      const kitFile = join(altRoot, "data", "application-kits", "kit-typed-day.json");
+      await mkdir(join(altRoot, "data", "application-kits"), { recursive: true });
+      const day = async () => applicationDate(JSON.parse(await readFile(kitFile, "utf8")).appliedAt);
+      t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-03-10T12:00:00").getTime() });
+      // The second save finds the marker of the first, as after one that was cut
+      // off before the kit file was written.
+      for (const attempt of ["first save", "saved again"]) {
+        const saved = { ...kit };
+        await syncKitToTracker(saved, kitFile);
+        assert.equal(await day(), expected, attempt);
+        const all = await rows();
+        assert.equal(all.length, 1, attempt);
+        assert.equal(all[0].split("|")[6].trim(), cell, attempt);
+        assert.match(all[0], /Mine.*Application kit: kit-typed-day/, attempt);
+      }
+      assert.equal(fs.existsSync(join(altRoot, "data", "status-log.tsv")), false);
+      assert.equal(fs.existsSync(join(altRoot, "data", "follow-ups.md")), false);
+    });
+  });
+}
 
 for (const before of ["Evaluated", "", "--"]) test(`a status that moves on from "${before}" while a save waits for the tracker is not taken back`, async () => {
   const { acquireTrackerLock, canonicalizeTrackerPath, trackerLockDirFor } = await import(pathToFileURL(join(repoRoot, "tracker-utils.mjs")).href);
@@ -833,6 +877,31 @@ for (const before of ["Evaluated", "", "--"]) test(`a status that moves on from 
     // Saving again adds the marker and leaves the new status.
     await syncKitToTracker({ ...kit });
     assert.match((await rows())[0], /\| Interview \|.*Application kit: kit-stage-race/);
+  });
+});
+
+test("a kit takes the typed day the row has when it is written, not when it was read", async () => {
+  const { acquireTrackerLock, canonicalizeTrackerPath, trackerLockDirFor } = await import(pathToFileURL(join(repoRoot, "tracker-utils.mjs")).href);
+  const kit = { ...initialKit, id: "kit-day-race", company: "Typed Co" };
+  await withInterruptedSave({ ...kit, appliedAt: "2026-03-10" }, async ({ altRoot, trackerPath, rows }) => {
+    const header = await readFile(trackerPath, "utf8");
+    await rm(join(altRoot, "batch", "tracker-additions"), { recursive: true });
+    const tracker = (status) => `${header}| 1 | 2025-12-01 | Typed Co | Engineer | 3/5 | ${status} | ❌ | — | Existing |\n`;
+    await writeFile(trackerPath, tracker("Applied 2026-01-05"));
+    const lock = await acquireTrackerLock(trackerLockDirFor(canonicalizeTrackerPath(trackerPath)), { timeoutMs: 5000, retryMs: 50, staleMs: 600000, tracker: trackerPath });
+    let saving;
+    const saved = { ...kit };
+    try {
+      saving = syncKitToTracker(saved);
+      // Long enough for the save to have read the row and be waiting.
+      await new Promise((done) => setTimeout(done, 1500));
+      await writeFile(trackerPath, tracker("Applied 2026-02-07"));
+    } finally {
+      lock.release();
+    }
+    await saving;
+    assert.match((await rows())[0], /\| Applied 2026-02-07 \|.*Application kit: kit-day-race/);
+    assert.equal(applicationDate(saved.appliedAt), "2026-02-07");
   });
 });
 

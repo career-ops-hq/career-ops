@@ -180,6 +180,7 @@ const USAGE = `Usage: node set-status.mjs <tracker#|company> <state> [--note "..
                      hash (trackerRowIdentity in tracker-parse.mjs); checked under
                      the writer lock
   --keep-status     Append a --note and preserve the status cell. Omit the state.
+                     A status that is no state needs --expect-status too
   --expect-status STATE  Require the row's current status to be STATE, unless it
                      is already <state>; checked under the writer lock
   --undo             Take back the row's last logged status change: restore the
@@ -822,7 +823,8 @@ if (flags.undo) {
   }
 }
 const newStatus = flags.keepStatus ? oldStatus : undone ? undone.from : requestedStatus;
-if (flags.keepStatus && !resolveCanonicalState(stripStatusDecoration(oldStatus), states)) {
+// A caller that passes --expect-status has read the cell, and it stays as it is.
+if (flags.keepStatus && flags.expectStatus === null && !resolveCanonicalState(stripStatusDecoration(oldStatus), states)) {
   failWith(EXIT_USAGE, 'invalid-current-state', `Tracker #${target.num} has an unrecognized current status: "${oldStatus}"`);
 }
 if (flags.reportLink !== null && !resolveCanonicalState(stripStatusDecoration(oldStatus), states)) {
