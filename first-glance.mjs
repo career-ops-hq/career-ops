@@ -101,7 +101,7 @@ export function parsePendingRows(text) {
   return rows;
 }
 
-// ── Profile targets and location preferences ────────────────────────────────
+// ── Profile targets and location preferences ─────────────────────────────────
 
 const FIT_TIERS = new Set(['primary', 'secondary', 'adjacent']);
 
@@ -150,10 +150,16 @@ export function loadLocationNeedles(profile) {
   const needles = new Set();
   for (const part of raw) {
     const s = String(part ?? '').trim();
-    if (s.length >= 2) needles.add(foldAccents(s.toLowerCase()));
+    // Fold before measuring, as foldPlaceName in scan.mjs does: a needle of
+    // only combining marks folds to "" and would match every location, and an
+    // accented single letter folds to one letter. NFC recomposes so kana stay
+    // whole and a voiced kana cannot match its unvoiced spelling.
+    const folded = foldAccents(s.toLowerCase()).normalize('NFC');
+    if (folded.length >= 2) needles.add(folded);
   }
-  // Not \b, which is ASCII-only and never matches next to a letter like "Ł".
-  return [...needles].map(n => new RegExp(`(?<![\\p{L}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu'));
+  // Not \b, which is ASCII-only and never matches next to a letter like "Ł";
+  // \p{M} keeps a combining mark from splitting a word.
+  return [...needles].map(n => new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{M}\\p{N}])`, 'iu'));
 }
 
 // ── Scoring ─────────────────────────────────────────────────────────────────
@@ -224,9 +230,9 @@ export function assessLocation(location, needles) {
   const label = String(location ?? '').trim();
   if (!label) return { status: 'unknown', label };
   // Both tests: a profile location of "Remote" is a needle too.
-  const place = label.replace(NOT_REMOTE_RE, ' ');
+  const place = label.replace (NOT_REMOTE_RE, ' ');
   if (REMOTE_RE.test(place)) return { status: 'fit', label };
-  const folded = foldAccents(place.toLowerCase());
+  const folded = foldAccents(place.toLowerCase()).normalize('NFC');
   if (needles.some(re => re.test(folded))) return { status: 'fit', label };
   return { status: 'mismatch', label };
 }
@@ -250,7 +256,7 @@ export function bucketFor(titleMatch, loc) {
   return 'maybe';
 }
 
-// ── Shortlist rendering ─────────────────────────────────────────────────────
+// ── Shortlist rendering ────────────────────────────────────────────────────────
 
 // One column of the shortlist line. Pipeline fields are third-party data:
 // strip control chars, collapse the separators this file gives meaning to,
@@ -338,7 +344,7 @@ function formatShortlist(buckets, generatedAt, total, source) {
   return `${lines.join('\n')}\n`;
 }
 
-// ── Entry point ─────────────────────────────────────────────────────────────
+// ── Entry point ───────────────────────────────────────────────────────────────
 
 /**
  * Run the first-glance pass. Prints progress unless quiet; never throws for the
@@ -387,7 +393,7 @@ export function runFirstGlance({
 
   let profile;
   try {
-    profile = loadYaml(readFileSync(profilePath, 'utf-8')) || {};
+    profile = loadYaml(readFileSync(uprofilePath, 'utf-8')) || {};
   } catch (err) {
     complain(`Error: could not parse ${profilePath}: ${err.message}`);
     return { ok: false, reason: 'invalid-profile' };
