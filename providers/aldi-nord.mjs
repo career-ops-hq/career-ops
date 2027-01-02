@@ -100,9 +100,11 @@ export function resolveSiteHost(raw) {
 
 /** @param {any} entry */
 function entryUrl(entry) {
-  if (typeof entry?.careers_url === 'string' && entry.careers_url) return entry.careers_url;
-  if (typeof entry?.api === 'string' && entry.api) return entry.api;
-  return null;
+  const api = typeof entry?.api === 'string' && entry.api ? entry.api : null;
+  const careers = typeof entry?.careers_url === 'string' && entry.careers_url ? entry.careers_url : null;
+  if (api && resolveSiteHost(api)) return api;
+  if (careers && resolveSiteHost(careers)) return careers;
+  return careers || api;
 }
 
 /** @param {any} entry */

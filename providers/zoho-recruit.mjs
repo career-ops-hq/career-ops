@@ -68,17 +68,22 @@ function toEpochMs(value) {
  * @returns {URL | null}
  */
 function parseZohoUrl(entry) {
-  const raw = str(entry?.careers_url) || str(entry?.api);
-  if (!raw) return null;
-  let parsed;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return null;
+  // Prefer an api that is Zoho's own over another provider's careers_url: the
+  // registry's API-only pass can select this provider on api while the entry
+  // still carries a stale careers_url for a different ATS.
+  for (const raw of [str(entry?.api), str(entry?.careers_url)]) {
+    if (!raw) continue;
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:') continue;
+    if (!ZOHO_HOST_RE.test(parsed.hostname)) continue;
+    return parsed;
   }
-  if (parsed.protocol !== 'https:') return null;
-  if (!ZOHO_HOST_RE.test(parsed.hostname)) return null;
-  return parsed;
+  return null;
 }
 
 /**

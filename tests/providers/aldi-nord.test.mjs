@@ -114,6 +114,26 @@ test('detect() claims the confirmed country hosts only, anchored, and never thro
   assert.equal(provider.detect({ careers_url: 42 }), null);
 });
 
+test('detect() and fetch() prefer an ALDI Nord api over a different ALDI Nord careers_url', async () => {
+  const api = 'https://www.aldi.nl/api/job/hr/query';
+  const entryWithBoth = { name: 'ExampleCo', api, careers_url: DE };
+  assert.deepEqual(provider.detect(entryWithBoth), { url: api });
+  const { ctx, calls } = makeCtx(source(1, { locale: 'nl-NL' }));
+  await provider.fetch(entryWithBoth, ctx);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://www.aldi.nl/api/job/hr/query');
+  assert.equal(calls[0].body.locale, 'nl-NL');
+});
+
+test('detect() and fetch() fall back to a valid ALDI Nord careers_url when api is foreign', async () => {
+  const entryWithBoth = { name: 'ExampleCo', api: 'https://boards.greenhouse.io/exampleco', careers_url: DE };
+  assert.deepEqual(provider.detect(entryWithBoth), { url: DE });
+  const { ctx, calls } = makeCtx(source(1));
+  await provider.fetch(entryWithBoth, ctx);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://www.aldi-nord.de/api/job/hr/query');
+});
+
 test('resolveSiteHost rebuilds the www host and drops port, credentials and path', () => {
   assert.equal(resolveSiteHost('https://u:p@aldi.be:8443/fr/jobs/postuler.html?x=1'), 'www.aldi.be');
   assert.equal(resolveSiteHost('https://www.aldi.dk/'), null);
