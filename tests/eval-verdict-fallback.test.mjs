@@ -51,7 +51,10 @@ test('a score counts when it is stated out of five', () => {
   for (const [written, score] of [['4.2/5 (3/4 requirements met)', '4.2'], ['4,2 / 5.', '4.2'], ['4.2', '4.2'], ['4,2/5,5', null], ['4.2/5.5', null], ['4.2 (strong)/10', null],
     // The scale in words, in the languages of the templates.
     ['4.2 out of 10', null], ['**4.2** (out of 10)', null], ['4,2 von 10', null], ['4.2 on a scale of 1 to 10', null],
-    ['4.2 out of 5', '4.2'], ['4,2 sur 5', '4.2'], ['4.2 on a scale of 1 to 5', '4.2'], ['4.2 (meets 6 of 8 requirements)', '4.2']]) {
+    ['4.2 points out of 10', null], ['4,2 Punkte von 10', null], ['4,2 auf einer Skala von 1 bis 10', null], ['4.2 (scale: 0-10)', null], ['4,2 sur une \u00e9chelle de 1 \u00e0 10', null],
+    ['4.2 out of 5', '4.2'], ['4,2 sur 5', '4.2'], ['4.2 on a scale of 1 to 5', '4.2'], ['4.2 (meets 6 of 8 requirements)', '4.2'],
+    // Another "of" behind the score names no scale.
+    ['4.2 (confidence of 95%)', '4.2'], ['4.2 (average of 6 dimensions)', '4.2'], ['4.2, top of 12 roles', '4.2']]) {
     assert.equal(parseReportVerdict(HEADER.replace('4.2/5', written))?.score ?? null, score, written);
   }
 });
