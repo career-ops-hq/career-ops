@@ -3,6 +3,7 @@
  */
 
 import { inviteEvidence, refusedInviteSpans, undecidedInvites } from './lib/invite-evidence.mjs';
+import { asksInGerman, germanReceipts, germanRejections } from './lib/german-replies.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -1197,6 +1198,15 @@ export function classifyReply(cand) {
     evidence.push(...hits);
     return hits.length > 0;
   };
+  // Subject and body apart, so a subject never runs on into the first sentence. An older
+  // email quoted below the reply says nothing new, unless the quote is all there is.
+  const unquoted = body.replace(/^[ \t]*>.*$/gm, '');
+  const ownBody = unquoted.trim() ? unquoted : body;
+  const checkGerman = (find) => {
+    const hits = [subject, ownBody].flatMap((part) => find(part, `${subject}\n${ownBody}`));
+    evidence.push(...hits);
+    return hits.length > 0;
+  };
   // As withoutRefusedInvites() does for English: when the body refuses an
   // invitation, an interview phrase that appears only in the subject ("Re:
   // Entretien téléphonique") does not count.
@@ -1281,7 +1291,8 @@ export function classifyReply(cand) {
   // push a spurious Offer tracker update.
   const hasRejectionKeywords = check(rejectionKeywords)
     || checkFrench(FRENCH_REJECTION, outsideCondition)
-    || checkFrench(FRENCH_OFFER, negated);
+    || checkFrench(FRENCH_OFFER, negated)
+    || checkGerman(germanRejections);
   const isRejected = signal === 'rejection' || hasRejectionKeywords;
   if (isRejected) {
     if (signal === 'rejection' && !evidence.includes('rejection')) evidence.push('rejection');
@@ -1363,7 +1374,11 @@ export function classifyReply(cand) {
   // A caller's interview signal outranks receipt wording in either language,
   // as a French invitation does.
   const isAuto = (signal !== 'interview_invite' && check(autoKeywords))
-    || (!frenchInvitation && signal !== 'interview_invite' && !isAction && checkFrench(FRENCH_AUTO));
+    || (!frenchInvitation && signal !== 'interview_invite' && !isAction && (checkFrench(FRENCH_AUTO)
+      // A request in the body outranks a receipt in the subject.
+      || (![subject, body].some(asksInGerman)
+        && !invite.reasons.some((reason) => reason.endsWith('direct invitation'))
+        && !interviewKeywords.some((keyword) => liveLower.includes(keyword.toLowerCase())) && checkGerman(germanReceipts))));
   if (isAuto && !invite.invite) {
     return {
       type: 'Auto-confirmation',
