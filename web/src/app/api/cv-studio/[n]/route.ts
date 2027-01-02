@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { readJsonObject } from "@/lib/json-body";
 import { editsRevision, keywordsInText, loadStudio, missingDataFolderMessage, recordPdfExport, renderEditedPdf, restoreIndexedFullPdf, saveEdits, storedEditsRevision } from "@/lib/cv-studio/server";
 import { acquireTrackerWrite, releaseTrackerWrite } from "@/lib/core/run-registry";
-import { parseEdits, type StudioEdits } from "@/lib/cv-studio/studio.mjs";
+import { anchorEdits, parseEdits, type StudioEdits } from "@/lib/cv-studio/studio.mjs";
 import { createPutOrder } from "@/lib/cv-studio/put-order.mjs";
 
 export const runtime = "nodejs";
@@ -56,7 +56,7 @@ export async function PUT(req: Request, { params }: RouteContext) {
   const parsed = parseEdits(body.edits, load.doc.sourceHash);
   if (!parsed) return NextResponse.json({ error: "edits required" }, { status: 400 });
   if (parsed.stale) return NextResponse.json({ error: "stale" }, { status: 409 });
-  const stored = store(load.reportNum, parsed.edits, body);
+  const stored = store(load.reportNum, anchorEdits(parsed.edits, load.doc), body);
   if ("refused" in stored) return refusal(stored.refused);
   return NextResponse.json({ ok: true, revision: stored.revision });
 }
@@ -103,9 +103,10 @@ export async function POST(req: Request, { params }: RouteContext) {
   const token = acquireTrackerWrite();
   try {
     // Same order as PUT. An older Save for apply must not land after the page-exit write.
-    const stored = store(load.reportNum, parsed.edits, body);
+    const anchored = anchorEdits(parsed.edits, load.doc);
+    const stored = store(load.reportNum, anchored, body);
     if ("refused" in stored) return refusal(stored.refused);
-    const result = await renderEditedPdf(load, parsed.edits);
+    const result = await renderEditedPdf(load, anchored);
     if (result.ok) {
       recordPdfExport(load.reportNum, null);
       return NextResponse.json({ ...result, revision: stored.revision });

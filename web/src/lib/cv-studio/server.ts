@@ -17,7 +17,7 @@ import { withPdfExport } from "./put-order.mjs";
 import { restoreFullPdfIndex } from "./restore-pdf.mjs";
 import { isInlineCapture, pickJobDescription, type JobDescription } from "./reference.mjs";
 import { readDataRootFile } from "./data-root-read.mjs";
-import { buildStudioDoc, emptyEdits, parseEdits, resolveStudio, type StudioDoc, type StudioEdits } from "./studio.mjs";
+import { buildStudioDoc, emptyEdits, parseEdits, resolveStudio, withoutAnchors, type StudioDoc, type StudioEdits } from "./studio.mjs";
 
 const EDITED_SUFFIX = "-edited";
 
@@ -36,7 +36,7 @@ export function missingDataFolderMessage(): string | null {
 export type PdfExportFailure = { ok: false; error: string };
 
 export type StudioLoad =
-  | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; revision: string; stale: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
+  | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; revision: string; stale: boolean; unmatched?: string[]; hasBase: boolean; pdfExport: PdfExportFailure | null }
   | { ok: false; reason: "no-report" | "no-tailored-cv" | "unreadable-layout" };
 
 type KeywordMatch = { extractKeywords: (report: string) => string[]; keywordCount: (keyword: string, text: string) => number };
@@ -150,25 +150,27 @@ export async function loadStudio(n: string): Promise<StudioLoad> {
   const sourceHash = crypto.createHash("sha256").update(html).digest("hex").slice(0, 16);
   const doc = buildStudioDoc({ tree, base, keywords, sourceHash, keywordsIn, itemText, fixedText });
 
-  const stored = readEdits(id.reportNum, sourceHash);
-  const { raw, edits, stale } = stored;
+  const stored = readEdits(id.reportNum, sourceHash, doc);
+  const { raw, edits, stale, unmatched } = stored;
   const pdfExport = stale ? null : readPdfExport(raw);
-  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, revision: revisionOf(stored), stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
+  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, revision: revisionOf(stored), stale, ...(unmatched ? { unmatched } : {}), hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
 }
 
-function readEdits(reportNum: string, sourceHash: string) {
+type StoredEdits = { raw: unknown; edits: StudioEdits; stale: boolean; unmatched?: string[] };
+
+function readEdits(reportNum: string, sourceHash: string, doc?: StudioDoc): StoredEdits {
   let raw: unknown = null;
   try {
     raw = JSON.parse(fs.readFileSync(editsPath(reportNum), "utf8"));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
-  return { raw, ...(parseEdits(raw, sourceHash) ?? { edits: emptyEdits(sourceHash), stale: false }) };
+  return { raw, ...(parseEdits(raw, sourceHash, doc) ?? { edits: emptyEdits(sourceHash), stale: false }) };
 }
 
-/** Short id of a set of edits. A save sends back the one it started from, so a second tab cannot replace edits it never saw. */
+/** Short id of a set of edits. A save sends back the one it started from, so a second tab cannot replace edits it never saw. Anchors are not edits, so they stay out of the hash. */
 export function editsRevision(edits: StudioEdits): string {
-  return crypto.createHash("sha256").update(JSON.stringify(edits)).digest("hex").slice(0, 16);
+  return crypto.createHash("sha256").update(JSON.stringify(withoutAnchors(edits))).digest("hex").slice(0, 16);
 }
 
 // Edits made for another version of the CV keep their own revision. Read as
