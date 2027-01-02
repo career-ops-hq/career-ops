@@ -727,6 +727,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Preview appears here.": "Forhåndsvisning vises her.",
   "Probing each company's ATS… (~30–60s)": "Sjekker hvert selskaps ATS… (~30–60 sekunder)",
   "Profile saved — your matches will sharpen.": "Profilen er lagret — treffene dine vil bli mer presise.",
+  "Projects": "Prosjekter",
   "Provider": "Leverandør",
   "PT": "deltid",
   "Public ATS network": "Offentlig ATS-nettverk",
