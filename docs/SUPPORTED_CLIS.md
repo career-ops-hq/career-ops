@@ -21,6 +21,8 @@ Career-ops is AI-agnostic and runs on several command-line agent tools. The core
 | MiniMax Code (`mcode`) | `AGENTS.md` | Interactive: `mcode` (then `/career-ops`). Headless: `mcode exec --permission full "prompt"`. Batch: unsupported. See [MiniMax Code](#minimax-code-mcode) |
 | AtomCode | `AGENTS.md` | Interactive: `atomcode` (then `/career-ops`). Batch and web UI workers: unsupported. |
 
+Not a CLI, but it works the same way: assistants with their own computer in the cloud (dots, Grok Bot, Muse). See [CLOUD_ASSISTANTS.md](CLOUD_ASSISTANTS.md).
+
 ## Antigravity CLI and batch
 
 `agy -p` works for one-off headless runs, but `batch/batch-runner.sh --cli antigravity` is not supported yet (the runner stops with "Unknown --cli"). A batch worker has to run `node` scripts, and headless `agy` denies shell commands unless a rule allows them. That leaves two options, and neither fits the rule in `AGENTS.md` ([#2876](https://github.com/career-ops-hq/career-ops/issues/2876)), which says a headless worker never gets a blanket auto-approve flag and that a CLI with no way to express the restriction stays out:
