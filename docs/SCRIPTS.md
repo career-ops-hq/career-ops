@@ -197,6 +197,8 @@ A Report cell that is anything other than exactly one link (two links, or a link
 
 Merges batch tracker additions (`batch/tracker-additions/*.tsv`) into `applications.md`. Handles 9-column TSV, 8-column TSV, and pipe-delimited markdown formats. Detects duplicates by report number, entry number, and company+role fuzzy match. Higher-scored re-evaluations update existing entries in place.
 
+Without a posting URL or report to match on, one title at one company in two stated, different cities is two entries. The city comes from the Location cell, the `Location:` label in Notes, or the report's `posting_location`. A missing city, a country, a remote role or a city both sides list still counts as the same entry. `npm run dedup` follows the same rule.
+
 ```bash
 npm run merge                 # apply merge
 npm run merge -- --dry-run    # preview without writing

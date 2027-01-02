@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ROOT, getBash, ownRootEnv, rmSync } from './helpers.mjs';
+import { ROOT, getBash, ownRootEnv, rmSync, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries';
@@ -28,6 +28,7 @@ function run(fault, before, verify, args = []) {
     const bin = join(root, 'bin');
     for (const dir of [batch, bin, join(root, 'reports')]) mkdirSync(dir);
     copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+    installHeadlessLaunch(root);
     writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
     // localhost is refused by the JD prefetch guard, so nothing touches the network.
     writeFileSync(join(batch, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/jobs/1\ttest\t-\n');

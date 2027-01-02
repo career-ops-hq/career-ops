@@ -52,6 +52,7 @@ import { checkJdArchive } from './check-jd-archive.mjs';
 import { checkOutputNames } from './check-output-names.mjs';
 import { runCheck as checkTrackerUrlMatch } from './verify-tracker-url-match.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { namesDifferentCities, trackerRowLocation } from './lib/location-normalize.mjs';
 import { summaryText } from './lib/machine-summary-section.mjs';
 
 const USAGE = `Usage: node verify-pipeline.mjs [--no-hints]
@@ -266,10 +267,11 @@ for (const e of entries) {
   }
 }
 // Two rows are different openings when they carry distinct requisition IDs,
-// or two posting URLs that name different postings: the rule dedup-tracker.mjs
-// applies before it keeps both rows. A row's posting URL is its URL cell, or
-// else its report's **URL:** header (the default tracker has no URL cell). A
-// missing ID or URL is not enough to rule out a duplicate.
+// two posting URLs that name different postings, or two different cities: the
+// rule dedup-tracker.mjs applies before it keeps both rows. A row's posting
+// URL is its URL cell, or else its report's **URL:** header (the default
+// tracker has no URL cell). A missing ID, URL or city is not enough to rule out
+// a duplicate.
 const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
 const postingUrls = new Map();
 function postingUrl(e) {
@@ -289,7 +291,9 @@ function distinctOpenings(a, b) {
   const reqA = extractReqNumber(a.notes);
   const reqB = extractReqNumber(b.notes);
   if (reqA && reqB && reqA !== reqB) return true;
-  return postingUrlRelation(postingUrl(a), postingUrl(b)) === 'distinct';
+  const relation = postingUrlRelation(postingUrl(a), postingUrl(b));
+  if (relation === 'distinct') return true;
+  return relation !== 'same' && namesDifferentCities(trackerRowLocation(a), trackerRowLocation(b));
 }
 for (const [key, group] of companyRoleMap) {
   if (group.length > 1) {

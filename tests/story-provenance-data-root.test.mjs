@@ -1,5 +1,9 @@
 // Run the real CLI with separate code, data and cwd roots. Each root has a
 // different story and CV figure, so reading either wrong file changes a bucket.
+//
+// tests/data-root-contract.test.mjs checks the default paths follow the data
+// root. This file covers the flags: an explicit --story-bank or --cv, and a
+// missing file that must never fall back to another root.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -109,40 +113,6 @@ function check(f, { env = {}, args = [], source = f.data, storyPath = source.sto
   if (missing) assert.ok(summary.includes(`(reason: ${missing})`));
   else assert.doesNotMatch(summary, /LOW CONFIDENCE/);
 }
-
-for (const name of ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR']) {
-  for (const relativePath of [false, true]) {
-    test(`${name} reads both files from the ${relativePath ? 'code-relative' : 'absolute'} data root`, (t) => {
-      const f = fixture(t);
-      check(f, { env: { [name]: relativePath ? relative(f.code.root, f.data.root) : f.data.root } });
-    });
-  }
-}
-
-for (const relativePath of [false, true]) {
-  test(`the ${relativePath ? 'relative' : 'absolute'} marker selects the data root`, (t) => {
-    const f = fixture(t);
-    writeFileSync(join(f.code.root, '.career-ops-data'), `${relativePath ? relative(f.code.root, f.data.root) : f.data.root}\n`);
-    check(f);
-  });
-}
-
-test('with no configuration, foreign cwd does not replace the code-root default', (t) => {
-  const f = fixture(t);
-  check(f, { source: f.code });
-});
-
-test('CAREER_OPS_ROOT wins over CAREER_OPS_DATA_DIR and the marker', (t) => {
-  const f = fixture(t);
-  writeFileSync(join(f.code.root, '.career-ops-data'), f.code.root);
-  check(f, { env: { CAREER_OPS_ROOT: f.data.root, CAREER_OPS_DATA_DIR: f.other.root } });
-});
-
-test('CAREER_OPS_DATA_DIR wins over the marker when CAREER_OPS_ROOT is blank', (t) => {
-  const f = fixture(t);
-  writeFileSync(join(f.code.root, '.career-ops-data'), f.other.root);
-  check(f, { env: { CAREER_OPS_ROOT: '  ', CAREER_OPS_DATA_DIR: f.data.root } });
-});
 
 test('an explicit relative story-bank overrides only that input and stays cwd-relative', (t) => {
   const f = fixture(t);

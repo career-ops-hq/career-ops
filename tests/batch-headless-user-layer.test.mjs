@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { fail, getBash, pass, rmSync, ROOT, toBashPath } from './helpers.mjs';
+import { fail, getBash, pass, rmSync, ROOT, toBashPath, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 console.log('\nBatch workers never write the user rule files');
@@ -80,6 +80,7 @@ test('batch-runner.sh launches every worker with CAREER_OPS_HEADLESS=1', () => {
     const captureDir = join(base, 'captures');
     for (const d of [join(dir, 'batch'), binDir, captureDir]) mkdirSync(d, { recursive: true });
     writeFileSync(join(dir, 'batch', 'batch-runner.sh'), RUNNER_SRC);
+    installHeadlessLaunch(dir);
     chmodSync(join(dir, 'batch', 'batch-runner.sh'), 0o755);
     writeFileSync(join(dir, 'batch', 'batch-prompt.md'), 'Fixture worker prompt.\n');
     writeFileSync(join(dir, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://example.com/one\tfixture\t-\n');
