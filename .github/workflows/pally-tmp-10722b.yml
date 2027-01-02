@@ -14,15 +14,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: fix/merge-tracker-url-order-10606
-          fetch-depth: 0
+          fetch-depth: 1
       - name: Apply fix, test, commit and push
         run: |
           set -euo pipefail
+          node --version
           git config user.name "adityajai119"
           git config user.email "139571373+adityajai119@users.noreply.github.com"
           cat > /tmp/fix.mjs <<'NODE'
           import { readFileSync, writeFileSync } from 'node:fs';
           let m = readFileSync('merge-tracker.mjs', 'utf8');
+          console.log('has stopped addition:', m.includes('isStoppedRow(addition)'));
+          console.log('has notesFromArchive:', m.includes('notesFromArchive'));
           if (!m.includes('isStoppedRow(addition)')) {
             const reGuard = /^([ \t]*)\/\/ evaluation\.\r?\n([ \t]*)if \(isStoppedRow\(cand\)\) return true;\r?\n/m;
             if (!reGuard.test(m)) throw new Error('anchor: stopped guard not found');
@@ -48,8 +51,11 @@ jobs:
               ind + "if (!notesFromArchive && first && !['\\u2014', '-', 'N/A'].includes(first)) {\n");
           }
           writeFileSync('merge-tracker.mjs', m);
+          console.log('merge-tracker.mjs updated');
           NODE
+          echo "== run fix script =="
           node /tmp/fix.mjs
+          echo "== append tests =="
           if ! grep -q 'same-day keyed Evaluated and keyless SKIP stay two rows' tests/merge-tracker-url-order.test.mjs; then
             cat >> tests/merge-tracker-url-order.test.mjs <<'TESTS'
 
@@ -107,9 +113,12 @@ jobs:
           }
           TESTS
           fi
+          echo "== run targeted tests =="
           node --test tests/merge-tracker-url-order.test.mjs
+          echo "== tests passed, committing =="
           git rm -q .github/workflows/pally-tmp-10722b.yml
           git add merge-tracker.mjs tests/merge-tracker-url-order.test.mjs
           if git diff --cached --quiet; then echo "nothing to commit"; exit 0; fi
           git commit -m "fix(merge-tracker): keep same-day keyed/keyless rows apart, honor archived notes"
           git push origin HEAD:fix/merge-tracker-url-order-10606
+          echo "== pushed =="
