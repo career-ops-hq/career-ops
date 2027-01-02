@@ -89,7 +89,16 @@ So a better rule helps, but the safe habit is yours: do not tell an assistant th
 - **Plans:** dots and Grok Bot are not in every plan or region. Check the provider's page before you start: [dots](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot), [Grok Bot](https://docs.grok.com/grok-bot/get-started).
 - The [web UI](WEB_UI.md) and `batch/batch-runner.sh` were not tested there.
 
-Backups are up to you. Now and then, ask the assistant to run `node backup.mjs --dest <folder>` in the career-ops folder, with a folder outside it, and to send you the result as a zip. It copies all your own files and leaves out the ones with other people's contact details. Keep the zip private: it can include API keys. See [BACKUP_STRATEGIES.md](BACKUP_STRATEGIES.md).
+Backups are up to you. Now and then, ask the assistant to run `node backup.mjs --dest <folder>` in the career-ops folder, with a folder outside it, and to send you the result as a zip. It copies your CV, profile, reports, tracker and most of your other files. Keep the zip private: it can include API keys.
+
+It leaves out some of your files. Ask for a separate copy of these, if you have them:
+
+- `config/cv-facts.json`, `config/system-overlay.txt` and, in 2.0.0, `config/benchmarks.yml`.
+- `batch/tracker-additions/`: tracker rows that are not merged yet.
+
+Look at them before you put them back: an old `cv-facts.json` can bring back something you no longer allow, and old tracker rows can be added twice.
+
+It also leaves out the files where career-ops keeps other people's contact details, such as `data/contacts.tsv`, and any `.vcf` file. A copy of them under another name is not recognized, and goes in the zip. See [BACKUP_STRATEGIES.md](BACKUP_STRATEGIES.md).
 
 ## Another assistant?
 
