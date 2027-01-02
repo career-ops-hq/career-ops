@@ -168,6 +168,9 @@ test('after an interview held, an instruction to attend the next one invites', (
     'Venez le 16 décembre 2026 à 14h dans nos bureaux.',
     'Présentez-vous à l’accueil le 16 décembre 2026 à 14h.',
     'Veuillez vous connecter le 16 décembre 2026 à 14h.',
+    'Veuillez venir le 16 décembre 2026 à 14h dans nos bureaux ; nous vous recontacterons pour les détails.',
+    'Veuillez venir le 16 décembre 2026 à 14h dans nos bureaux, nous vous recontacterons pour les détails.',
+    'Veuillez venir le 16 décembre 2026 à 14h et nous reviendrons vers vous pour les détails.',
     'Notre bureau sera fermé le 10 décembre 2026 à 9h. Veuillez venir le 16 décembre 2026 à 14h dans nos bureaux.',
   ]) {
     const evidence = read(instruction);
