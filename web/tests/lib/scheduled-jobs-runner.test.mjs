@@ -37,6 +37,10 @@ import { MAX_ATTEMPTS, SCAN_TIMEOUT_MS, scanTimeoutMs } from "../../src/lib/sche
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
+// A shared scan lock in the caller's environment would turn each mocked scan into
+// a mocked flock call. Tests that need a lock pass their own env.
+delete process.env.CAREER_OPS_SCAN_LOCK_FILE;
+
 test("scheduled-jobs store starts empty and never seeds candidate-specific targeting", () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-store-"));
   try {
@@ -1286,7 +1290,7 @@ test("a resolver outage is an incomplete sweep, and a missed checkpoint does not
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
-test("a stop that the next run resumes exits 0, and a failure with no resume is rejected and still throws", () => {
+test("a resolver stop and a scan-lock timeout exit 0, and any other failure still throws", () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-exit-"));
   writePortals(temp);
   const job = { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" };
@@ -1304,13 +1308,32 @@ test("a stop that the next run resumes exits 0, and a failure with no resume is 
     assert.equal(completionOutput(claim, early).status, "stopped");
 
     const noResume = scan({ stoppedByOutage: true, saved: true, postingsKept: 4, outageCheckpointWritten: false });
-    assert.throws(() => completionOutput(claim, noResume), /Resolver stopped the sweep/);
+    const noResumeOut = completionOutput(claim, noResume);
+    assert.equal(noResumeOut.status, "stopped");
+    assert.equal(noResumeOut.state, "failed");
 
     const earlyNoResume = scan({ stoppedEarly: true, saved: true, postingsKept: 2, checkpointAvailable: false });
     assert.throws(() => completionOutput(claim, earlyNoResume), /Sweep stopped before it finished/);
 
     const crashed = executeJob(temp, job, { spawnFn: () => ({ status: 1, stdout: "", stderr: "boom", error: undefined }) });
     assert.throws(() => completionOutput(claim, crashed));
+
+    const lockFile = path.join(temp, "scan.lock");
+    const lockEnv = { CAREER_OPS_SCAN_LOCK_FILE: lockFile, CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: "90" };
+    const lockTimeout = executeJob(temp, job, { env: lockEnv, spawnFn: () => ({ status: 75, stdout: "", stderr: "" }) });
+    assert.equal(lockTimeout.state, "failed");
+    assert.match(lockTimeout.message, /held the shared scan lock/);
+    const busy = completionOutput(claim, lockTimeout);
+    assert.equal(busy.status, "stopped");
+    assert.equal(busy.jobId, JOB_ID);
+
+    const lockFailed = executeJob(temp, job, { env: lockEnv, spawnFn: () => ({ status: 66, stdout: "", stderr: "" }) });
+    assert.match(lockFailed.message, /flock exited with 66/);
+    assert.throws(() => completionOutput(claim, lockFailed), /Could not take/);
+
+    const lockBroken = executeJob(temp, job, { env: lockEnv, spawnFn: () => ({ status: null, error: new Error("flock missing"), stdout: "", stderr: "" }) });
+    assert.match(lockBroken.message, /Could not take the shared scan lock/);
+    assert.throws(() => completionOutput(claim, lockBroken), /Could not take/);
 
     assert.equal(completionOutput(claim, { state: "success", message: "ok", rolesFound: 1 }).status, "success");
   } finally {
@@ -1446,4 +1469,22 @@ test("a resolver outage keeps the reason the digest was not written", () => {
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test("a lock timeout caused by a permission error is not reported as another run", async () => {
+  const { heldByAnotherRun } = await import("../../scripts/scheduled-jobs-runner.mjs");
+  const timeout = (lastMkdirError) => Object.assign(new Error("lock timeout"), { code: "LOCK_TIMEOUT", lastMkdirError });
+  assert.equal(heldByAnotherRun(timeout(undefined)), true);
+  assert.equal(heldByAnotherRun(timeout("EEXIST")), true);
+  assert.equal(heldByAnotherRun(timeout("EACCES")), false);
+  assert.equal(heldByAnotherRun(timeout("EPERM")), false);
+  assert.equal(heldByAnotherRun(new Error("other")), false);
+});
+
+test("a pipeline edit before a manual claim cannot add unbudgeted steps", () => {
+  const job = { id: JOB_ID, status: "active", pipeline: { archivePostings: true } };
+  const store = { jobs: [job], queue: [], runs: [] };
+  assert.throws(() => claimManualJob(store, JOB_ID, Date.now(), "null"), /pipeline changed/i);
+  assert.deepEqual(store.queue, []);
+  assert.deepEqual(store.runs, []);
 });
