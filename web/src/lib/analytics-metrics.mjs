@@ -237,10 +237,11 @@ export function canonicalizeLocation(raw) {
     vienna: "Vienna",
   };
   const first = parts[0].toLowerCase();
-  const city = aliases[first] ?? titleCase(parts[0]);
+  const alias = Object.hasOwn(aliases, first) ? aliases[first] : undefined;
+  const city = alias ?? titleCase(parts[0]);
   // Collapse known city variants ("Singapore, On-site", state/province
   // suffixes, and country-qualified labels) into the same TUI bucket.
-  if (aliases[first]) return city;
+  if (alias) return city;
   // Whole words only: a prefix test also threw away real places like "Idaho Falls".
   if (/^(?:req|requisition|jobs?|id|users?|applicants?)\b/i.test(city)) return "";
   if (parts.length === 1) {
