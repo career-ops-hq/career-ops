@@ -196,6 +196,13 @@ for (const url of [`**[Beta](${SAME})**`, `[Beta](${SAME}).`, `[Beta](${SAME})`]
   check(`no Notes cell, job link typed as ${url}: another posting is added`, rows.length === 2 && rows[0] === row, rows);
 }
 
+// A placeholder row with no closing pipe is not the end of the tracker.
+{
+  const row = rowWithout('Notes');
+  const { rows } = run({ row: `| ${COLUMNS.map(() => '-').join(' | ')}\n${row}`, url: OTHER });
+  check('no Notes cell, below a row of single dashes: another posting is added', rows.length === 2 && rows.includes(row), rows);
+}
+
 // A divider inside the tracker: the row above it is still the tracker's.
 {
   const row = rowWithout('Notes');
@@ -234,6 +241,23 @@ for (const [missing, change] of [
   const updated = same.read(same.rows[0]);
   check('no Notes cell, with an archived copy: the same posting updates the tracker row only',
     same.rows.length === 2 && updated?.status === 'Applied' && updated.score === '4.5/5' && updated.url === SAME && same.rows[1] === row, same.rows);
+}
+
+// A status word as the score, next to a known status, is no sign of a missing cell.
+{
+  const columns = ['#', 'Date', 'Company', 'Role', 'Status', 'URL', 'Score', 'Notes'];
+  const { rows, read } = run({ row: rowWithout('Notes', { columns, Score: 'Hold' }), columns, flags: ['--backfill-urls'] });
+  const row = read(rows[0]);
+  check('no Notes cell at the end and Hold as the score: backfill keeps it in Score', row?.score === 'Hold' && row.notes === '' && row.status === 'Applied', rows);
+}
+
+// The separator of the next table can leave out its outer pipes.
+for (const [name, open, close] of [['both outer pipes', '|', '|'], ['no closing pipe', '|', ''], ['no outer pipes', '', '']]) {
+  const columns = COLUMNS.filter((c) => c !== 'Date');
+  const archived = rowWithout('Date', { '#': '1' });
+  const after = `\n## Archive\n\n${line(columns)}\n${open}${columns.map(() => '---').join('|')}${close}\n${archived}\n`;
+  const { rows, read } = run({ row: rowWithout(null, { Company: 'Gamma', URL: 'https://jobs.example.com/gamma/9' }), after, url: SAME });
+  check(`an archive table whose separator has ${name}: its row stays as it was`, rows.length === 3 && rows[2] === archived && read(rows[1])?.num === 4, rows);
 }
 
 // Another table in the file has its own columns. None of its rows is short.

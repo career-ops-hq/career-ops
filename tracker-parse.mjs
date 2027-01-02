@@ -488,7 +488,7 @@ export function restoreMissingCell(parts, line, colmap, { isState = () => false,
     return Object.keys(fits).filter((k) => at(cells, k) && !fits[k](at(cells, k))).length
       + ['company', 'via', 'role', 'location', 'status'].filter((k) => isScoreOrDate(at(cells, k))).length
       + (colmap.report != null && !fits.report(report) && fits.report(notes) ? 1 : 0)
-      + (isState(at(cells, 'score')) ? 1 : 0)
+      + (isState(at(cells, 'score')) && !isState(at(cells, 'status')) ? 1 : 0)
       + (strayLink ? 2 : 0);
   };
 

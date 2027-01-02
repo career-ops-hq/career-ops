@@ -2108,9 +2108,12 @@ export async function mergeTracker(options = {}) {
       }
       return null;
     })();
-    // The tracker's table ends at the next separator row. Without a header, the
-    // first table is the tracker's.
-    const separators = appLines.flatMap((line, i) => (SEPARATOR_ROW_RE.test(line) ? [i] : []));
+    // The tracker's table ends at the next separator row. That row can leave out its
+    // outer pipes, with three dashes or more: `| - | -` can be a row with nothing in it.
+    // Without a header, the first table is the tracker's.
+    const isSeparator = (line) => SEPARATOR_ROW_RE.test(line)
+      || /^\|?(?:\s*:?-{3,}:?\s*\|)+(?:\s*:?-{3,}:?)?$/.test(line.trim());
+    const separators = appLines.flatMap((line, i) => (isSeparator(line) ? [i] : []));
     const headerAt = appLines.findIndex(line => line.startsWith('|') && isHeaderRow(line));
     const tableStart = headerAt >= 0 ? headerAt : (separators[0] ?? 0);
     const tableEnd = separators.find(i => i > tableStart + 1) ?? Infinity;
