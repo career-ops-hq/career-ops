@@ -59,8 +59,8 @@ const PAGE_SIZE = 100; // max the widget serves per page (verified)
 // unbounded number of pages. Override with `max_pages` on the portal entry
 // for a tenant that genuinely exceeds it (mirrors providers/workday.mjs).
 const DEFAULT_MAX_PAGES = 20; // 20*100 = 2,000 postings
-// Hard ceiling even for an explicit override. 300 pages (30,000 postings) is
-// an arbitrary 15x default headroom multiplier, NOT verified against any
+// Hard ceiling even for an explicit override. 300 pages (30,000 postings) is an
+// arbitrary 15x default headroom multiplier, NOT verified against any
 // confirmed large Phenom tenant — unlike workday.mjs's identical 30,000
 // figure, which is backed by three named, verified tenants (dollartree
 // 23,609; oreillyauto 17,061; cvshealth ~16,800). The only Phenom tenant
@@ -75,28 +75,32 @@ const PAGE_DELAY_MS = 150; // polite pacing between page requests
 
 /** @param {import('./_types.js').PortalEntry} entry */
 export function resolveConfig(entry) {
-  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
-  if (!raw) return null;
-  let u;
-  try {
-    u = new URL(raw.trim());
-  } catch {
-    return null;
+  // Validate each candidate field in turn (`api`, then `careers_url`): a
+  // malformed or non-http(s) `api` must not hide a usable careers_url.
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let u;
+    try {
+      u = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') continue;
+    if (u.username || u.password || u.port) continue;
+    const block = entry?.phenom && typeof entry.phenom === 'object' ? entry.phenom : {};
+    const urlPrefix = String(block.urlPrefix ?? '').trim().replace(/^\/+|\/+$/g, '') || 'global/en';
+    const lang = typeof block.lang === 'string' && block.lang.trim() ? block.lang.trim() : 'en_global';
+    const country = typeof block.country === 'string' && block.country.trim() ? block.country.trim() : 'global';
+    return {
+      origin: u.origin,
+      widgetsApi: `${u.origin}/widgets`,
+      lang,
+      country,
+      urlPrefix,
+      selectedFields: block.selectedFields && typeof block.selectedFields === 'object' ? block.selectedFields : {},
+    };
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-  if (u.username || u.password || u.port) return null;
-  const block = entry?.phenom && typeof entry.phenom === 'object' ? entry.phenom : {};
-  const urlPrefix = String(block.urlPrefix ?? '').trim().replace(/^\/+|\/+$/g, '') || 'global/en';
-  const lang = typeof block.lang === 'string' && block.lang.trim() ? block.lang.trim() : 'en_global';
-  const country = typeof block.country === 'string' && block.country.trim() ? block.country.trim() : 'global';
-  return {
-    origin: u.origin,
-    widgetsApi: `${u.origin}/widgets`,
-    lang,
-    country,
-    urlPrefix,
-    selectedFields: block.selectedFields && typeof block.selectedFields === 'object' ? block.selectedFields : {},
-  };
+  return null;
 }
 
 // Slugify a title the way Phenom builds the cosmetic job-page slug: keep
