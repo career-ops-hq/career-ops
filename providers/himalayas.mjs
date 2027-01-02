@@ -274,7 +274,7 @@ export default {
     const filters = himalayasFilters(entry);
     const maxPages = Number.isInteger(entry.max_pages) && entry.max_pages > 0
       ? Math.min(entry.max_pages, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-    const probeCap = Number.isInteger(ctx.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const probeCap = Number.isFinite(ctx.maxPages) && ctx.maxPages > 0 ? Math.max(1, Math.floor(ctx.maxPages)) : Infinity;
     const pageLimit = Math.min(maxPages, probeCap);
     const retryOpts = probeCap === Infinity ? {} : { retries: 0 };
 
