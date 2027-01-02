@@ -75,8 +75,6 @@ import {
   appendUnrecordedToScanHistory,
   BROWSER_PROCESS_ENV,
   DATA_ROOT as SCAN_DATA_ROOT,
-  loadSeenUrls,
-  scanHistoryPolicy,
   seenJobKey,
   buildTitleFilter,
   buildLocationFilter,
@@ -93,6 +91,7 @@ import {
   SCAN_HISTORY_PATH,
 } from './scan.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
+import { loadSeenRoles } from './lib/admission-gate.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -445,8 +444,8 @@ export function loadConfig(portalsPath = PORTALS_PATH, singleTenant = null) {
     return compiled;
   };
 
-  // The recheck window scan.mjs applies to the same seen set.
-  return { boards, invalidCount, filters, filtersForBoard, historyPolicy: scanHistoryPolicy(config) };
+  // main() builds the seen set from config: recheck window, aliases, dedup settings.
+  return { boards, invalidCount, filters, filtersForBoard, config };
 }
 
 // ── Fetch helpers (all run through page.request — same context, same cookies) ──
@@ -702,10 +701,12 @@ export async function scanBoardWithRetry(boardCfg, filters, {
  * `seen`: a board's own filters may reject a posting that another board's
  * filters accept, so a skip never blocks a later board's offer for that URL.
  * A posting skipped by one board and admitted by another, in either order, is
- * not also recorded as skipped.
+ * not also recorded as skipped. With `seenRoles`, an offer whose company and
+ * title are already known goes to `roleSkipped`, by its key, which is
+ * counted and never written: a history row would keep its link out for good.
  * @param {any} result
  * @param {string} company
- * @param {{ seen: Set<string>, titleSkipped: any[], locationSkipped: any[], contentSkipped: any[], countryEligibilitySkipped: any[], visaSkipped: any[], dupeSkipped: any[], newOffers: any[] }} acc
+ * @param {{ seen: Set<string>, titleSkipped: any[], locationSkipped: any[], contentSkipped: any[], countryEligibilitySkipped: any[], visaSkipped: any[], dupeSkipped: any[], newOffers: any[], roleSkipped?: Map<string, any>, seenRoles?: ReturnType<typeof loadSeenRoles> }} acc
  */
 export function foldBoardResult(result, company, acc) {
   const pairs = [
@@ -718,7 +719,8 @@ export function foldBoardResult(result, company, acc) {
   // A posting an earlier board admitted in this run is not also recorded as
   // skipped when a later board's own filters reject it.
   // A duplicate offer passed a board's filters too, so it counts as admitted.
-  const admitted = new Set([...acc.newOffers, ...acc.dupeSkipped].map((offer) => seenJobKey(offer.url)));
+  const roleSkipped = acc.roleSkipped ?? new Map();
+  const admitted = new Set([...[...acc.newOffers, ...acc.dupeSkipped].map((offer) => seenJobKey(offer.url)), ...roleSkipped.keys()]);
   for (const [skips, into] of pairs) {
     for (const skip of skips) {
       if (admitted.has(seenJobKey(skip.url))) continue;
@@ -729,7 +731,8 @@ export function foldBoardResult(result, company, acc) {
     const key = seenJobKey(offer.url);
     const duplicate = acc.seen.has(key);
     if (duplicate) acc.dupeSkipped.push(offer);
-    else { acc.seen.add(key); acc.newOffers.push(offer); }
+    else if (acc.seenRoles?.has(offer)) roleSkipped.set(key, offer);
+    else { acc.seen.add(key); acc.seenRoles?.add(offer); acc.newOffers.push(offer); }
     for (const into of [acc.titleSkipped, acc.locationSkipped, acc.contentSkipped, acc.countryEligibilitySkipped, acc.visaSkipped]) {
       for (let i = into.length - 1; i >= 0; i--) if (seenJobKey(into[i].url) === key) into.splice(i, 1);
     }
@@ -741,7 +744,7 @@ export function foldBoardResult(result, company, acc) {
 async function main() {
   const { dryRun, debug, singleTenant } = parseArgs();
   mkdirSync(join(DATA_ROOT, 'data'), { recursive: true });
-  const { boards, invalidCount, filtersForBoard, historyPolicy } = loadConfig(PORTALS_PATH, singleTenant);
+  const { boards, invalidCount, filtersForBoard, config } = loadConfig(PORTALS_PATH, singleTenant);
 
   if (invalidCount > 0) {
     console.log(`  Skipping ${invalidCount} malformed dayforce_boards entr${invalidCount === 1 ? 'y' : 'ies'} (bad tenant/board/culture/jobBoardId)`);
@@ -752,7 +755,8 @@ async function main() {
     return;
   }
 
-  const { seen } = loadSeenUrls(historyPolicy);
+  const seenRoles = loadSeenRoles(config);
+  const seen = seenRoles.seenUrls;
   const date = localToday();
 
   let totalFound = 0;
@@ -764,6 +768,7 @@ async function main() {
   const countryEligibilitySkipped = [];
   const visaSkipped = [];
   const dupeSkipped = [];
+  const roleSkipped = new Map();
   const errors = [];
 
   for (const boardCfg of boards) {
@@ -782,7 +787,7 @@ async function main() {
     totalFound += result.totalFound;
     process.stdout.write(`${result.totalFound} found, ${result.found.length} passed filters\n`);
 
-    foldBoardResult(result, boardCfg.name, { seen, titleSkipped, locationSkipped, contentSkipped, countryEligibilitySkipped, visaSkipped, dupeSkipped, newOffers });
+    foldBoardResult(result, boardCfg.name, { seen, titleSkipped, locationSkipped, contentSkipped, countryEligibilitySkipped, visaSkipped, dupeSkipped, newOffers, roleSkipped, seenRoles });
   }
 
   // Another scan may have added some of these since this one read the pipeline.
@@ -811,6 +816,7 @@ async function main() {
   console.log(`Country ineligible: ${countryEligibilitySkipped.length}`);
   console.log(`Filtered by visa:   ${visaSkipped.length}`);
   console.log(`Duplicates:         ${dupeSkipped.length + newOffers.length - addedOffers.length}`);
+  console.log(`Same role known:    ${roleSkipped.size}`);
   console.log(`New offers:         ${addedOffers.length}`);
 
   if (errors.length > 0) {

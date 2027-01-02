@@ -94,8 +94,8 @@ test('partition and counts report every reason', () => {
     { ...kept },
   ]);
   assert.equal(admitted.length, 1);
-  assert.deepEqual(Object.fromEntries(Object.entries(skipped).map(([k, v]) => [k, v.length])), { seen: 1, blacklisted: 1, title: 1, location: 1 });
-  assert.deepEqual(g.counts, { admitted: 1, seen: 1, blacklisted: 1, title: 1, location: 1 });
+  assert.deepEqual(Object.fromEntries(Object.entries(skipped).map(([k, v]) => [k, v.length])), { seen: 1, blacklisted: 1, title: 1, location: 1, 'duplicate-role': 0 });
+  assert.deepEqual(g.counts, { admitted: 1, seen: 1, blacklisted: 1, title: 1, location: 1, duplicateRole: 0 });
   assert.equal(formatSkipCounts(g.counts), '1 already seen, 1 blacklisted, 1 title filter, 1 location filter');
 });
 
@@ -130,7 +130,7 @@ test('plugin results get the discovery filters only when the manifest declares j
 
   const postings = run(true);
   assert.deepEqual(postings.jobs, []);
-  assert.deepEqual(postings.counts, { admitted: 0, seen: 1, blacklisted: 1, title: 1, location: 0 });
+  assert.deepEqual(postings.counts, { admitted: 0, seen: 1, blacklisted: 1, title: 1, location: 0, duplicateRole: 0 });
 });
 
 test('the manifest jobPostings flag is validated and carried through', () => {

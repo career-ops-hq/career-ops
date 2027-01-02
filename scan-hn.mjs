@@ -157,6 +157,11 @@ async function main() {
   const gate = createAdmissionGate({
     config: portals,
     titleFilter: buildHnTitleFilter(myKeywords, portals.title_filter),
+    // Without Gemini the title is the post's whole header line. It often names no
+    // role, and two jobs can share it, so only links are compared then.
+    ...(apiKey ? {} : { roles: null }),
+    // Gemini may answer in words that the post does not name the employer.
+    unnamedEmployers: ['Unknown', 'Not specified', 'N/A', 'Stealth', 'Stealth Startup', 'Confidential'],
   });
 
   console.log(`🔍 Fetching latest HN Hiring data...`);

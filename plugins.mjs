@@ -165,7 +165,10 @@ export function admitPluginJobs(found, { id, jobPostings = false, pipelineUrls =
   const discoveryFilters = jobPostings
     ? { config }
     : { titleFilter: () => true, locationFilter: () => true, blacklist: new Map() };
-  const gate = createAdmissionGate({ ...discoveryFilters, ...gateOptions });
+  // Compared by link only: a plugin's title need not be the posting's own. Gmail
+  // names every link in a mail after its subject, so the company and title check
+  // would keep the first and lose the others.
+  const gate = createAdmissionGate({ ...discoveryFilters, roles: null, ...gateOptions });
   // Dedup against the pipeline entries the gate still holds as seen. A
   // checked-off entry whose scan-history rows the recheck window released is
   // not one of them, so it comes back through plugin ingest as it does through

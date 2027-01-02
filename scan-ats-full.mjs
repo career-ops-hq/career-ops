@@ -91,6 +91,7 @@ import { localToday } from './lib/local-today.mjs';
 import { normalizeEmploymentType } from './providers/_employment-type.mjs';
 import { boardTruncation } from './lib/board-truncation.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
+import { loadSeenRoles } from './lib/admission-gate.mjs';
 import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -313,6 +314,9 @@ export function filterFingerprints(config) {
     content_filter: fp(config?.content_filter),
     domain_filter: fp(config?.domain_filter),
     employment_type_filter: fp(config?.employment_type_filter),
+    // Which postings count as known: see buildKnownRoleGate.
+    scan_history: fp(config?.scan_history),
+    company_aliases: fp(config?.company_aliases),
   };
 }
 
@@ -330,10 +334,13 @@ function sortKeys(v) {
 // employment_type_filter joined the fingerprints after checkpoints already
 // existed. A checkpoint that lacks the key was written with no such filter, so
 // it matches a portals.yml that still has none and differs from one that added it.
+// One that lacks scan_history or company_aliases dropped no posting for its
+// company and title, so it resumes under any value.
 export function changedFilterKeys(cp, fingerprints) {
   if (!cp?.filters) return [];
   const none = datasetFingerprint(null);
   return Object.keys(fingerprints).filter((k) => {
+    if ((k === 'scan_history' || k === 'company_aliases') && cp.filters[k] === undefined) return false;
     const saved = k === 'employment_type_filter' ? (cp.filters[k] ?? none) : cp.filters[k];
     return saved !== fingerprints[k];
   });
@@ -1597,8 +1604,46 @@ export function unseenCheckpointOffers(offers, seenUrls, identityPromotableUrls 
   return fresh;
 }
 
+/**
+ * The company and title half of the sweep's seen check: a job the tracker, the
+ * pipeline or scan-history already names is dropped when it is posted again
+ * under a new link, as scan.mjs drops it. `dropped` counts them for the summary.
+ *
+ * `keeps` runs once a match passed every filter. It claims the match's company
+ * and title, so a second link to the same job is dropped too. Under --liveness
+ * only known jobs count there and `keepsVerified` does the claiming, or a dead
+ * link would take the place of a live one. A posting the blacklist drops at the
+ * end of the run claims nothing either, and is counted there. A Paylocity
+ * posting is compared by its link only: the name of its board is free text, and
+ * several employers' boards are called "Careers" or "All Jobs".
+ *
+ * @param {ReturnType<typeof loadSeenRoles>} seenRoles
+ * @param {{ liveness?: boolean, includeBlacklisted?: boolean, blacklist?: Map<string, any> }} opts
+ * @param {number} [dropped] - The count a resumed checkpoint carries.
+ */
+export function buildKnownRoleGate(seenRoles, opts, dropped = 0) {
+  const linkOnly = (offer) => /^https:\/\/recruiting\.paylocity\.com\//i.test(offer.url);
+  const claimUnlessKnown = (offer) => {
+    if (seenRoles.has(offer)) { gate.dropped++; return false; }
+    seenRoles.add(offer);
+    return true;
+  };
+  const gate = {
+    dropped: Number.isInteger(dropped) ? dropped : 0,
+    keeps(job) {
+      if (!opts.includeBlacklisted && findBlacklistEntry(opts.blacklist, job.company || '', job.url)) return true;
+      if (linkOnly(job)) return true;
+      if (!opts.liveness) return claimUnlessKnown(job);
+      if (seenRoles.has(job)) { gate.dropped++; return false; }
+      return true;
+    },
+    keepsVerified: (offer) => linkOnly(offer) || claimUnlessKnown(offer),
+  };
+  return gate;
+}
+
 // Resolve an offer's provider from its recorded `source` string — shared by
-// the checkpoint-resume reseed below and by loadSeenUrls' extraTokensFor
+// the checkpoint-resume reseed below and by loadSeenRoles' extraTokensFor
 // hook. `source` is "{sourcesKey}-full" for the main sweep and
 // "{seedId}-seed" for seed offers; SOURCES has no seed entries, so a seed
 // offer's lookup misses and callers fall back to URL-only dedup, unchanged
@@ -1812,6 +1857,7 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
       if (!claimSweepOffer(job, provider, seenUrls, {
         identityPromotableUrls: opts.identityPromotableUrls, claimIdentity: identityClaimable(job, opts),
       })) continue;
+      if (opts.knownRoleGate && !opts.knownRoleGate.keeps(job)) continue;
       keepAndMaybeEmit(job, sourceName, offers, opts.blacklist, opts);
     }
   }, () => { if (progress) progress.companiesScanned++; });
@@ -2315,10 +2361,12 @@ async function main() {
   // does. `listingKey` is the row's provider listing identity, the token
   // scan.mjs matches a posting on when its URL changed; scan.mjs and this
   // sweep share the history, so each needs the other's identities.
-  // scanHistoryPolicy: the recheck window scan.mjs applies to the same history.
-  const { seen: seenUrls, identityPromotableUrls } = loadSeenUrls(scanHistoryPolicy(config), {
+  // One read gives the links and the company and title check, under the recheck
+  // window scan.mjs applies to the same history.
+  const seenRoles = loadSeenRoles(config, {
     extraTokensFor: (url, portal, listingKey) => [providerForSource(portal)?.dedupKey?.({ url }), listingKey ? `listing:${listingKey}` : null],
   });
+  const { seenUrls, identityPromotableUrls } = seenRoles;
   opts.identityPromotableUrls = identityPromotableUrls;
   const blacklist = loadBlacklist();
   opts.blacklist = blacklist;
@@ -2409,7 +2457,10 @@ async function main() {
     }
   }
 
-  const newOffers = unseenCheckpointOffers(checkpoint?.offers, seenUrls, identityPromotableUrls, { claimIdentity: (o) => identityClaimable(o, opts) });
+  const knownRoleGate = buildKnownRoleGate(seenRoles, opts, checkpoint?.counters?.droppedKnownRole);
+  opts.knownRoleGate = knownRoleGate;
+  const newOffers = unseenCheckpointOffers(checkpoint?.offers, seenUrls, identityPromotableUrls, { claimIdentity: (o) => identityClaimable(o, opts) })
+    .filter((o) => knownRoleGate.keeps(o));
   // Checkpointed matches were already deduped once — without re-seeding, a
   // resumed run re-scanning the in-flight overlap would duplicate them.
   // Reseed with the SAME token a fresh dedup check would produce (provider
@@ -2585,6 +2636,7 @@ async function main() {
             datasetStatus,
             postingsKept: partial.length,
             postingsDroppedNoDate: droppedNoDate - back('droppedNoDate'),
+            postingsDroppedKnownRole: knownRoleGate.dropped - back('droppedKnownRole'),
             postingsDroppedEmploymentType: employmentTypeGate.dropped - back('droppedEmploymentType'),
             postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown - back('droppedEmploymentTypeUnknown'),
             unreachableBoards: live.totalErrors,
@@ -2648,6 +2700,7 @@ async function main() {
     totalCompaniesScanned, totalErrors, partlyReadBoards, totalRateLimitedBoards, totalRetiredBoardsSkipped,
     unreachableByCause, totalRetiringBoards,
     droppedNoDate, droppedContent,
+    droppedKnownRole: knownRoleGate.dropped,
     droppedEmploymentType: employmentTypeGate.dropped,
     droppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
     noDateSkipCompanies, noDateSkipJobs, cappedBoards,
@@ -2727,6 +2780,7 @@ async function main() {
       if (!claimSweepOffer(job, provider, seenUrls, { // intra-scan dedup too
         identityPromotableUrls, claimIdentity: identityClaimable(job, opts),
       })) continue;
+      if (!knownRoleGate.keeps(job)) { count('droppedKnownRole'); continue; }
       keepAndMaybeEmit(job, `${sourceName}-full`, newOffers, blacklist, opts);
     }
   };
@@ -3121,6 +3175,7 @@ async function main() {
       emptyBoardsSkipped -= back('emptySkipped');
       droppedNoDate -= back('droppedNoDate');
       droppedContent -= back('droppedContent');
+      knownRoleGate.dropped -= back('droppedKnownRole');
       employmentTypeGate.dropped -= back('droppedEmploymentType');
       employmentTypeGate.droppedUnknown -= back('droppedEmploymentTypeUnknown');
       domainGatedBoards -= back('domainGatedBoards');
@@ -3337,7 +3392,11 @@ async function main() {
     // Only verified matches claim a listing identity, and one per identity is
     // kept (an active one over an uncertain alias), as scan.mjs does.
     const statusByOffer = new Map();
-    offers = retainVerifiedListingIdentities(await filterLive(offers, statusByOffer), seenUrls, statusByOffer);
+    const verified = retainVerifiedListingIdentities(await filterLive(offers, statusByOffer), seenUrls, statusByOffer);
+    // The same for two links to one job: those found open claim it first.
+    const isActive = (o) => statusByOffer.get(o) === 'active';
+    offers = [...verified.filter(isActive), ...verified.filter((o) => !isActive(o))]
+      .filter((o) => knownRoleGate.keepsVerified(o));
   }
   offers.sort((a, b) => (b.postedAt || 0) - (a.postedAt || 0));
 
@@ -3397,6 +3456,7 @@ async function main() {
   if (employmentTypeGate.dropped) {
     log(`Employment-type filtered: ${employmentTypeGate.dropped}${employmentTypeGate.droppedUnknown ? ` (${employmentTypeGate.droppedUnknown} with an unrecognized or unreadable employment type)` : ''}`);
   }
+  if (knownRoleGate.dropped) log(`Same role known:    ${knownRoleGate.dropped} skipped (company and title already in the tracker, pipeline, scan history or this run)`);
   log(`New matches:        ${offers.length}`);
 
   if (offers.length) {
@@ -3530,6 +3590,8 @@ async function main() {
       postingsFilteredBlacklist: blacklistResult.filteredBlacklist,
       postingsAnnotatedBlacklisted: blacklistResult.annotatedBlacklisted,
       postingsDroppedContent: droppedContent,
+      // Company and title already known, posted under a link that was not.
+      postingsDroppedKnownRole: knownRoleGate.dropped,
       postingsDroppedEmploymentType: employmentTypeGate.dropped,
       postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
       unreachableBoards: totalErrors,

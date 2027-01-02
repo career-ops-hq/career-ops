@@ -454,6 +454,8 @@ const REPLAYED_JOBS = {
   jobs: [
     { title: 'Software Engineer', absolute_url: 'https://example.com/a', first_published: new Date().toISOString() },
     { title: 'Staff Engineer', absolute_url: 'https://example.com/b' },
+    // The first job again under a second link: dropped as a known role.
+    { title: 'Software Engineer', absolute_url: 'https://example.com/c', first_published: new Date().toISOString() },
   ],
 };
 
@@ -481,6 +483,8 @@ test('a successful board in the replayed range gives back its dropped-posting co
   });
   assert.equal(summary.postingsDroppedNoDate, 0, JSON.stringify(summary));
   assert.equal(checkpoint.counters.droppedNoDate, 0, JSON.stringify(checkpoint.counters));
+  assert.equal(summary.postingsDroppedKnownRole, 0, JSON.stringify(summary));
+  assert.equal(checkpoint.counters.droppedKnownRole, 0, JSON.stringify(checkpoint.counters));
 });
 
 test('a board gated by domain_filter in the replayed range is not counted twice', () => {

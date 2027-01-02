@@ -63,6 +63,7 @@ import { APPLY_MIN } from './lib/score-action.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
 import { fetchResponse } from './providers/_http.mjs';
+import { coerceId } from './providers/_ids.mjs';
 import { cutText } from './lib/cut-text.mjs';
 
 // Ambient privacy guard over global fetch. Installed explicitly here (rather
@@ -1110,11 +1111,11 @@ export async function markPipelineDone(url, { pipelinePath = resolvePipelinePath
 // DATA_ROOT-anchored, while the __dirname-relative paths here ignored it.
 //
 // Admission goes through the shared gate (#5478): the seen set compares
-// normalized URLs across scan-history, the pipeline and the tracker, and the
-// blacklist and location filter apply as they do in scan.mjs. The raw-URL sets
-// this built before re-queued a posting whose URL differed by a tracking
-// parameter, and nothing here read data/blacklist.md.
-export async function addToPipeline(entries, config = {}, gate = createAdmissionGate({ config })) {
+// normalized URLs, and company with title, across scan-history, the pipeline
+// and the tracker, and the blacklist and location filter apply as they do in
+// scan.mjs. The raw-URL sets this built before re-queued a posting whose URL
+// differed by a tracking parameter, and nothing here read data/blacklist.md.
+export async function addToPipeline(entries, config = {}, gate = createAdmissionGate({ config, unnamedEmployers: ['Unknown'] })) {
   // The shared writers take {url, company, title, location}; this module calls
   // the title `role`.
   const offers = entries.map(e => ({
@@ -1122,6 +1123,7 @@ export async function addToPipeline(entries, config = {}, gate = createAdmission
     company: e.company,
     title: e.role,
     location: typeof e.location === 'string' ? e.location : '',
+    requisitionId: e.requisitionId,
     source: 'openrouter scan',
   }));
 
@@ -1170,7 +1172,7 @@ async function cmdScan() {
         // Skip postings without a public URL — falling back to the API
         // endpoint would write an unusable link into the pipeline.
         if (!j.absolute_url) continue;
-        found.push({ url: j.absolute_url, company: c.name, role: j.title, location: j.location?.name ?? '' });
+        found.push({ url: j.absolute_url, company: c.name, role: j.title, location: j.location?.name ?? '', requisitionId: coerceId(j.requisition_id) });
       }
     } catch (e) {
       console.log(`ERROR: ${e.message}`);

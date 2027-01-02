@@ -304,6 +304,8 @@ const { loadCheckpoint, checkpointCompatible, checkpointMismatch } = mod;
     ['location_filter', (c) => { c.location_filter.allow = ['berlin']; }],
     ['content_filter', (c) => { delete c.content_filter; }],
     ['domain_filter', (c) => { c.domain_filter.push('web3'); }],
+    ['scan_history', (c) => { c.scan_history = { dedup_include_location: true }; }],
+    ['company_aliases', (c) => { c.company_aliases = { Acme: ['Acme Labs'] }; }],
   ]) {
     const c = structuredClone(config);
     edit(c);
@@ -317,6 +319,12 @@ const { loadCheckpoint, checkpointCompatible, checkpointMismatch } = mod;
   const withFull = { ...structuredClone(config), title_filter_full: { positive: ['solidity'] } };
   if (changed(withFull).includes('title_filter_full')) pass('adding title_filter_full is a change');
   else fail(`title_filter_full addition reported as ${JSON.stringify(changed(withFull))}`);
+
+  // A checkpoint from before these two were recorded dropped nothing by them.
+  const { scan_history: _history, company_aliases: _aliases, ...older } = filterFingerprints(config);
+  const now = { ...config, scan_history: { dedup_include_language: true }, company_aliases: { Acme: ['Acme Labs'] } };
+  if (changedFilterKeys({ filters: older }, filterFingerprints(now)).length === 0) pass('a checkpoint without the known-posting settings resumes under any value');
+  else fail('a checkpoint without the known-posting settings was refused');
 
   // Checkpoints written before filters were recorded resume as before.
   if (changedFilterKeys({ version: 1 }, filterFingerprints(config)).length === 0) pass('checkpoint without filters still resumes');

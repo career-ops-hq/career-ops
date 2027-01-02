@@ -3755,7 +3755,7 @@ export function matchesSeenCompanyRole({ key, baseKey, seen, requisitions, locat
 
 /** Record a row's forms (requisitions or languages) under a key, or the
  * {@link ANY_REQUISITION} marker when the row named none. */
-function recordForms(formsByKey, key, forms) {
+export function recordForms(formsByKey, key, forms) {
   let seen = formsByKey.get(key);
   if (!seen) formsByKey.set(key, (seen = new Set()));
   const list = toRequisitionForms(forms);
@@ -3766,7 +3766,7 @@ function recordForms(formsByKey, key, forms) {
 /** Record a row's languages under a key, filed under each of its requisition
  * forms ({@link ANY_REQUISITION} when it named none) — the shape
  * {@link isDistinctLanguage} reads. */
-function recordLanguages(languagesByKey, key, requisitions, languages) {
+export function recordLanguages(languagesByKey, key, requisitions, languages) {
   let byRequisition = languagesByKey.get(key);
   if (!byRequisition) languagesByKey.set(key, (byRequisition = new Map()));
   // A row that lost its requisition is filed with the unknown ones here; only
@@ -4606,6 +4606,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   reportsDir = REPORTS_DIR,
   includeLocation = false,
   ageCutoff = null,
+  extraTokensFor = (_url, _portal, listingKey) => listingKey ? `listing:${listingKey}` : null,
   places = false,
 } = {}) {
   // Before anything is scanned: every job in a file saved as UTF-16 looks new.
@@ -4622,7 +4623,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   const { seen, released, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
     { pipelineText, applicationsText, historyRows },
     policy,
-    { extraTokensFor: (_url, _portal, listingKey) => listingKey ? `listing:${listingKey}` : null, resolveLocalRef: localJdPostingUrl },
+    { extraTokensFor, resolveLocalRef: localJdPostingUrl },
   );
   // Under a recheck window a ticked row lets go of its role with its URL, unless
   // the posting was evaluated: batch-evaluate-gemini.mjs and openrouter-runner.mjs
