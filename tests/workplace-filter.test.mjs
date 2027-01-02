@@ -8,6 +8,7 @@ import { buildWorkplaceFilter } from '../scan.mjs';
 import { normalizeWorkplaceType, workplaceField } from '../providers/_workplace-type.mjs';
 import { validatePortalsConfig, portalTopLevelTypos } from '../validate-portals.mjs';
 import ashby from '../providers/ashby.mjs';
+import greenhouse from '../providers/greenhouse.mjs';
 import { pass, fail } from './helpers.mjs';
 
 console.log('\nworkplace filter + workplaceType normalization');
@@ -255,7 +256,7 @@ section('validatePortalsConfig — typo and invalid structure detection');
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// PART 4: End-to-end (ashby.fetch → buildWorkplaceFilter)
+// PART 4: End-to-end (provider.fetch → buildWorkplaceFilter)
 // ══════════════════════════════════════════════════════════════════════
 
 section('End-to-end — Ashby postings through workplace filter');
@@ -290,5 +291,31 @@ section('End-to-end — Ashby postings through workplace filter');
     !survivors.some((j) => j.title === 'Onsite Role' || j.title === 'Unspecified Role' || j.title === 'No Workplace Role'),
     'e2e: Onsite and unknown/unspecified roles were rejected',
   );
+}
+
+section('End-to-end — Greenhouse postings through workplace filter');
+
+{
+  const board = 'https://job-boards.greenhouse.io/example';
+  const postings = ['Remote', 'On-Site', 'Hybrid', null].map((value, id) => ({
+    id,
+    title: 'Platform Engineer',
+    absolute_url: `${board}/jobs/${id}`,
+    location: { name: 'Berlin' },
+    metadata: [{ name: 'Location Type', value_type: 'single_select', value }],
+  }));
+  const jobs = await greenhouse.fetch(
+    { name: 'Example', careers_url: board },
+    { fetchJson: async () => ({ jobs: postings }) },
+  );
+  const allow = ['onsite', 'hybrid'];
+  const filter = buildWorkplaceFilter({ allow });
+  const strict = buildWorkplaceFilter({ allow, include_unknown: false });
+  assert(jobs.map(j => j.workplaceType).join(',') === 'remote,onsite,hybrid,',
+    'Greenhouse normalizes Location Type for postings in the same city');
+  assert(jobs.filter(j => filter(j.workplaceType)).map(j => j.externalId).join(',') === '1,2,3',
+    'Greenhouse excludes remote roles and keeps unknowns by default');
+  assert(jobs.filter(j => strict(j.workplaceType)).map(j => j.externalId).join(',') === '1,2',
+    'Greenhouse keeps only onsite and hybrid roles when include_unknown is false');
 }
 

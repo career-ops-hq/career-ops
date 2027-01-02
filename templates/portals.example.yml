@@ -435,7 +435,8 @@
 # -- Workplace filter (optional) --
 # Filter scanned jobs by workplace model (remote | hybrid | onsite).
 # Set only from the provider's dedicated field (for example Ashby, Lever, Getro,
-# Consider, SmartRecruiters, a16z speedrun).
+# Consider, SmartRecruiters, a16z speedrun). Greenhouse reads the single-select
+# Location Type metadata field when the employer publishes it.
 #
 # Semantics:
 #   - allow: list of allowed workplace types ('remote', 'hybrid', 'onsite')

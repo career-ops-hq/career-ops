@@ -17,6 +17,28 @@ const undated = {
   first_published: { toString: null },
 };
 
+test('greenhouse omits workplaceType without an unambiguous single-select Location Type', async () => {
+  const remote = { name: 'Location Type', value_type: 'single_select', value: 'Remote' };
+  const cases = [
+    undefined, remote, [null],
+    [{ ...remote, name: 'Team' }],
+    [{ ...remote, value_type: 'text' }],
+    [{ ...remote, value: ['Remote'] }],
+    [{ ...remote, value: null }],
+    [{ ...remote, value: 'Hybrid (Travel-Required)' }],
+    [remote, { ...remote, value: 'Flexible' }],
+    [remote, { ...remote, value: 'On-Site' }],
+  ];
+  for (const metadata of cases) {
+    const posting = {
+      ...valid, title: 'Remote Engineer', location: { name: 'Hybrid' },
+      offices: [{ name: 'On-Site' }], content: 'Remote', metadata,
+    };
+    const [job] = await greenhouse.fetch(entry, { fetchJson: async () => ({ jobs: [posting] }) });
+    assert.equal('workplaceType' in job, false, JSON.stringify(metadata));
+  }
+});
+
 for (const method of ['fetch', 'fetchListing']) {
   test(`greenhouse ${method} keeps usable jobs among malformed rows`, async () => {
     const jobs = await greenhouse[method](entry, {

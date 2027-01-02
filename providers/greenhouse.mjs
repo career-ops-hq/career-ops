@@ -11,6 +11,7 @@
 import { departmentTeamFields, sourceLabels } from './_department-team.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
+import { normalizeWorkplaceType } from './_workplace-type.mjs';
 import { fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, sleep, providerInfo } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
@@ -150,6 +151,20 @@ function usableBoardJobs(json, entry) {
   }
   const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : json === null ? 'null' : typeof json;
   throw new Error(`greenhouse: unexpected response for ${entry.name} — expected jobs[], got: [${got}]`);
+}
+
+/** @param {unknown} metadata */
+function workplaceFromMetadata(metadata) {
+  if (!Array.isArray(metadata)) return {};
+  let workplaceType;
+  for (const field of metadata) {
+    if (typeof field?.name !== 'string' || field.name.trim().toLowerCase() !== 'location type') continue;
+    if (field.value_type !== 'single_select') return {};
+    const type = normalizeWorkplaceType(field.value);
+    if (!type || (workplaceType && workplaceType !== type)) return {};
+    workplaceType = type;
+  }
+  return workplaceType ? { workplaceType } : {};
 }
 
 // ── Office enrichment ───────────────────────────────────────────────
@@ -471,6 +486,7 @@ export default {
         requisitionId: coerceId(j.requisition_id),
         location,
         ...(locations.length > 0 ? { locations } : {}),
+        ...workplaceFromMetadata(j.metadata),
         // Omitted entirely when the board ships no body — same shape as
         // cryptocurrencyjobs/remotli, so "no signal" stays distinguishable
         // from an empty string downstream.
