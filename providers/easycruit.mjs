@@ -29,7 +29,7 @@ import { employmentTypeField } from './_employment-type.mjs';
 // default language, whose code is set as `language`), with the place followed
 // by the country name; it is advertised under its first department's page.
 
-const HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,60}[a-z0-9])?)\.easycruit\.com$/;
+const HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.easycruit\.com$/;
 
 /**
  * The tenant label of a `<tenant>.easycruit.com` link, or null.

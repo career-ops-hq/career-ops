@@ -49,6 +49,7 @@ import bamboohr from '../providers/bamboohr.mjs';
 import pinpoint from '../providers/pinpoint.mjs';
 import workday from '../providers/workday.mjs';
 import applicantpro from '../providers/applicantpro.mjs';
+import easycruit from '../providers/easycruit.mjs';
 import hibob from '../providers/hibob.mjs';
 import hirehive from '../providers/hirehive.mjs';
 import homerun from '../providers/homerun.mjs';
@@ -79,7 +80,7 @@ import peoplesoft from '../providers/peoplesoft.mjs';
 
 const PROVIDERS = {
   greenhouse, ashby, lever, workable, smartrecruiters, rippling, join: joinProvider,
-  recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio,
+  recruitee, breezy, bamboohr, pinpoint, applicantpro, easycruit, hibob, hirehive, homerun, jazzhr, keka, personio,
   prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, paylocity, pageup, phenom, successfactors, peoplesoft, workday,
 };
 
@@ -107,6 +108,7 @@ const FORMS = [
   [{ ats: 'bamboohr', board: 'acme' }, 'https://acme.bamboohr.com'],
   [{ ats: 'pinpoint', board: 'acme' }, 'https://acme.pinpointhq.com'],
   [{ ats: 'applicantpro', board: 'acme' }, 'https://acme.applicantpro.com/jobs/'],
+  [{ ats: 'easycruit', board: 'acme' }, 'https://acme.easycruit.com/'],
   [{ ats: 'hibob', board: 'acme-641e1b39232b' }, 'https://acme-641e1b39232b.careers.hibob.com/jobs'],
   [{ ats: 'hirehive', board: 'acme' }, 'https://acme.hirehive.com'],
   [{ ats: 'homerun', board: 'acme' }, 'https://acme.homerun.co'],
@@ -152,7 +154,7 @@ const FORMS = [
 test('the closed ATS list, each with the provider that reads its boards', () => {
   assert.deepEqual([...BOARD_ATS], [
     'greenhouse', 'ashby', 'lever', 'workable', 'smartrecruiters', 'rippling', 'join',
-    'recruitee', 'breezy', 'bamboohr', 'pinpoint', 'applicantpro', 'hibob', 'hirehive', 'homerun', 'jazzhr', 'keka',
+    'recruitee', 'breezy', 'bamboohr', 'pinpoint', 'applicantpro', 'easycruit', 'hibob', 'hirehive', 'homerun', 'jazzhr', 'keka',
     'personio', 'prevueaps', 'schoolspring', 'taleez', 'teamtailor', 'trakstar', 'turbohire', 'varbi', 'zoho-recruit',
     'avature', 'clearcompany', 'jobvite', 'eightfold', 'adp-myjobs', 'successfactors-classic', 'oraclecloud', 'csod', 'paylocity', 'pageup', 'phenom', 'successfactors', 'peoplesoft', 'workday',
   ]);
@@ -205,7 +207,7 @@ test('detect() reads the board the URL names: region, case and Workday coordinat
 
 test('subdomain vendors lowercase the board; Ashby keeps its case', () => {
   for (const ats of [
-    'recruitee', 'breezy', 'bamboohr', 'pinpoint', 'applicantpro', 'hibob', 'hirehive', 'homerun', 'jazzhr', 'keka',
+    'recruitee', 'breezy', 'bamboohr', 'pinpoint', 'applicantpro', 'easycruit', 'hibob', 'hirehive', 'homerun', 'jazzhr', 'keka',
     'personio', 'prevueaps', 'schoolspring', 'taleez', 'teamtailor', 'trakstar', 'turbohire', 'varbi', 'zoho-recruit',
   ]) {
     assert.equal(new URL(buildBoardUrl({ ats, board: 'AcmeCo' })).hostname.split('.')[0], 'acmeco', ats);
