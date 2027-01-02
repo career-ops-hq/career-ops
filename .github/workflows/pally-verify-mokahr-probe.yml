@@ -1,4 +1,4 @@
-name: pally-verify
+name: pally-verify-mokahr-probe
 on:
   push:
   workflow_dispatch:
