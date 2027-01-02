@@ -100,6 +100,26 @@ export const SENSITIVE_PATTERNS = [
 ];
 
 /**
+ * Words on a checkbox that make ticking it a consent or an agreement. Every place
+ * that handles checkboxes uses this one rule; extract.ts hands it to the page as text.
+ *
+ * It is the consent category without the "in terms of" exception, which is there for
+ * free-text questions: on a checkbox the bare word always holds the box back.
+ */
+export const CONSENT_LABEL =
+  /\b(i (?:have )?read|i agree|i consent|i accept|consent to|privacy (?:notice|policy|statement)|terms|gdpr|data protection)\b/i;
+
+/**
+ * Whether ticking a checkbox with this label is the human's to do.
+ *
+ * @param {string} text The label as the employer wrote it.
+ * @returns {boolean}
+ */
+export function isConsentLabel(text) {
+  return CONSENT_LABEL.test(String(text ?? ""));
+}
+
+/**
  * Which sensitive category a question or field label falls into, if any.
  *
  * @param {string} text The question or label as the employer wrote it.

@@ -83,7 +83,7 @@ Değerlendirme beş boyutu puanlar ve bunları 1-5 arası tek bir global puanda 
 |-------|-------------|
 | CV Eşleşmesi | Beceriler, deneyim ve kanıt noktalarının örtüşmesi |
 | North Star Uyumu | Rolün hedef arketiplerle uyumu (`_profile.md`'den) |
-| Ücret | Teklifin piyasa konumu (5=üst çeyrek, 1=çok altında) |
+| Ücret | Yalnızca ilanda yazan ücret, `config/profile.yml` ile karşılaştırılır: `modes/_shared.md` içindeki **Comp score**; ilanda ücret yoksa `unknown` |
 | Kültürel Sinyaller | Şirket kültürü, büyüme, istikrar, uzaktan çalışma politikası |
 | Kırmızı Bayraklar | Engelleyiciler ve uyarılar (negatif düzeltme) |
 | **Global** | Yukarıdaki beş boyutu birleştiren bütüncül bir değerlendirme (aritmetik formül yok) |

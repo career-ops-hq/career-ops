@@ -161,6 +161,16 @@ for (const [where, link] of Object.entries(linkedBy)) {
   }
 }
 
+// The key of such a link drops the query that names the posting.
+for (const [is, code] of [['#/jobs/detail?utm_source=x&id=101', undefined], ['#/jobs/detail?id=202', 'ROW_CHANGED']]) {
+  test(`a posting named in the query of a #/jobs/ route is told by that query: ${is}`, () => inSandbox(async (box) => {
+    writeRow(box, FIRST, 'Applied', { url: 'https://jobs.example.test/#/jobs/detail?id=101' });
+    const { error } = await changedWhileWaiting(box, seedNumber(box), () => writeRow(box, RETITLED, 'Applied', { url: `https://jobs.example.test/${is}` }));
+    assert.equal(error?.code, code);
+    assert.equal(pins(box).length, code ? 0 : 1);
+  }));
+}
+
 test('a shared number is still seeded for the row that was expected', () => inSandbox(async (box) => {
   writeFileSync(box.trackerPath, `${readFileSync(box.trackerPath, 'utf-8').trimEnd()}\n| 7 | 2026-11-03 | Second Co | Engineer | 4.0/5 | Applied | — | — | notes |\n`);
   const result = await seedFollowup(7, { ...box, expectRow: SECOND, date: '2026-12-10' });

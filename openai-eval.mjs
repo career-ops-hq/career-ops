@@ -42,6 +42,7 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { buildCavemanOutputRule, resolveCavemanMode } from './lib/token-optimizer.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 import { endpointHeaders, buildTokenLimit, buildSamplingOptions, OPENAI_API_HOST, OPENAI_DEFAULT_MODEL } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
@@ -264,6 +265,13 @@ let endpointHost;
     console.error(`❌  Invalid OPENAI_BASE_URL: "${baseUrl}"`);
     process.exit(1);
   }
+  // Same refusal as openai-tailor.mjs: a URL with embedded userinfo is not an
+  // endpoint config, and a host like https://api.openai.com@evil.example/v1
+  // would otherwise silently route requests (and the key) to evil.example.
+  if (parsed.username || parsed.password) {
+    console.error('❌  Refusing OPENAI_BASE_URL with embedded credentials');
+    process.exit(1);
+  }
   endpointHost = parsed.hostname;
   // Resolve the default from the endpoint selected by the CLI flags and environment.
   if (!modelName) {
@@ -355,6 +363,7 @@ if (!(maxTokens > 0)) {
 // ---------------------------------------------------------------------------
 // Build system prompt with token budget management
 // ---------------------------------------------------------------------------
+const cavemanMode = noCompress ? 'off' : resolveCavemanMode();
 const { contextBody, budgetReport } = buildBudgetedPrompt({
   sharedContent: evalContext.sharedContent,
   ofertaContent: evalContext.evaluationContent,
@@ -367,6 +376,9 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   noCompress,
   modelName,
   outputTokens: modelName === 'MiniMax-M4' ? maxTokens : undefined,
+  cavemanMode,
+  pruneGenerationSections: cavemanMode !== 'off',
+  headlessToolless: cavemanMode !== 'off',
 });
 
 // Log token budget info
@@ -389,7 +401,7 @@ Your evaluation methodology is defined below. Follow it exactly.
 
 ${contextBody}
 
-${evaluationRules(evalContext.languageInstruction)}`;
+${[evaluationRules(evalContext.languageInstruction), buildCavemanOutputRule(cavemanMode)].filter(Boolean).join('\n\n')}`;
 
 // ---------------------------------------------------------------------------
 // Prompt caching (#1709) — engine 2 of the four from #1709, same shape as the
@@ -484,6 +496,9 @@ try {
       headers,
       body: requestBody,
       signal,
+      // Never follow a redirect: Node re-POSTs the body on 307/308, sending the
+      // CV and JD to whatever host the redirect names. openai-tailor does the same.
+      redirect: 'error',
     });
   };
 

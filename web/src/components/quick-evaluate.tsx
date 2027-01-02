@@ -78,7 +78,7 @@ export function QuickEvaluate() {
         body: JSON.stringify({ url: u, text: jdText }),
       });
       const data = (await res.json().catch(() => null)) as
-        | { ok: true; appended: boolean; duplicate: boolean; hasText: boolean }
+        | { ok: true; appended: boolean; duplicate: boolean; hasText: boolean; archived?: boolean }
         | { ok: false; error?: string }
         | null;
       if (!data || !data.ok) {
@@ -87,7 +87,7 @@ export function QuickEvaluate() {
       }
       setUrl("");
       setJdText("");
-      if (data.duplicate) say(t("Already in your pipeline — nothing changed."), true);
+      if (data.duplicate) say(data.archived ? t("Already in your pipeline — job description saved.") : t("Already in your pipeline — nothing changed."), true);
       else say(data.hasText ? t("Added to pipeline — not evaluated, job description saved.") : t("Added to pipeline — not evaluated."), true);
     } catch {
       say(t("Could not reach career-ops to add it to the pipeline."), false, "error");

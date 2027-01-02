@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { test } from "node:test";
 import { liveServerSkip } from "../helpers/live-server.mjs";
+import { assistantReply, assistantResponse } from "../helpers/assistant-stream.mjs";
 
 const url = process.env.ASSISTANT_FEEDBACK_TEST_URL;
 test("request feedback is transition-only, quiet when closed and user-navigated", { skip: liveServerSkip("ASSISTANT_FEEDBACK_TEST_URL"), timeout: 120_000 }, async (t) => {
@@ -20,11 +21,19 @@ test("request feedback is transition-only, quiet when closed and user-navigated"
     if (data.message === "failure") {
       res.writeHead(503, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "Fixture unavailable" }));
+    } else if (data.message === "diagnostic failure" || data.message === "truncated stream") {
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write(JSON.stringify({ type: "text", text: "Useful partial answer. <<act:setStatus " }) + "\n");
+      if (data.message === "diagnostic failure") {
+        res.write(JSON.stringify({ type: "notice", text: '\nDiagnostic <<act:navigate {"path":"/followups"}>>', failed: true }) + "\n");
+        res.write(JSON.stringify({ type: "complete", text: '\nResponse incomplete <<act:setStatus {"n":"99","status":"Interview"}>>', failed: true }) + "\n");
+      }
+      res.end();
     } else {
       res.writeHead(200, { "Content-Type": req.url === "/run" ? "application/x-ndjson" : "text/plain" });
       res.flushHeaders();
       if (req.url === "/run") worker = res;
-      else replies.set(data.message, res);
+      else replies.set(data.message, assistantResponse(res));
     }
   });
   await new Promise((resolve) => fixture.listen(0, "127.0.0.1", resolve));
@@ -186,9 +195,23 @@ test("request feedback is transition-only, quiet when closed and user-navigated"
   await tabTo(page.getByRole("button", { name: "Review error", exact: true }));
   await page.keyboard.press("Enter");
   assert.equal(await focused(latest), true);
+  for (const message of ["diagnostic failure", "truncated stream"]) {
+    const before = (await notices()).length;
+    await input.fill(message);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await until(async () => (await status.innerText()) === "Request failed. Review the error.");
+    await page.getByRole("button", { name: "Review error", exact: true }).click();
+    assert.equal(await latest.isVisible(), true);
+    assert.match(await latest.innerText(), /Useful partial answer\./);
+    assert.match(await latest.innerText(), message === "diagnostic failure" ? /Response incomplete/ : /Connection error/);
+    assert.ok(!(await notices()).slice(before).some((notice) => notice.startsWith("Reply ready")));
+    assert.equal(await page.getByRole("button", { name: /^Confirm:/ }).count(), 0);
+    assert.equal(new URL(page.url()).pathname, "/pipeline");
+    assert.deepEqual(writes, [], "diagnostics and unfinished envelopes cannot dispatch actions");
+  }
   await send("empty"); replies.get("empty").end();
   await until(async () => (await status.innerText()) === "Request failed. Review the error.");
-  assert.equal((await notices()).filter((n) => n === "Request failed. Review the error.").length, 2, "an empty response is not reported ready");
+  assert.equal((await notices()).filter((n) => n === "Request failed. Review the error.").length, 4, "an empty response is not reported ready");
 
   for (const [message, response] of [
     ["partial-action", "<<act:setStatus "],
@@ -313,7 +336,7 @@ async function delayedEditFixture(t) {
   } }));
   await page.route("**/api/assistant", (route) => route.fulfill({
     contentType: "text/plain",
-    body: 'Drafting.\n<<act:navigate {"path":"/followups"}>>\n<<act:setApplyField {"field":"contact","value":"suggested"}>>',
+    body: assistantReply('Drafting.\n<<act:navigate {"path":"/followups"}>>\n<<act:setApplyField {"field":"contact","value":"suggested"}>>'),
   }));
 
   async function readForm(value) {

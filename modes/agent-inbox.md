@@ -41,6 +41,14 @@ node agent-inbox.mjs delete 1 --expect "acme.com/jobs/42"  # remove one item, pe
 node agent-inbox.mjs clear-resolved                       # remove every resolved item
 ```
 
+Tools that queue or poll a request can ask for JSON instead of console text:
+`add "<request>" --json` prints `{"item":7,"state":"pending"}` and
+`get 7 --json` prints `{"item":7,"state":"pending"}` or
+`{"item":7,"state":"resolved"}`. A lookup never changes the inbox, and an invalid
+or missing number prints a JSON `{"error":"..."}` and exits 1 without listing
+other items. `item` is the position in this one inbox, not a global id, and the
+receipt means "recorded", not "executed".
+
 **Item numbers are file positions, not positions in the pending list.** `add`,
 `resolve` and `reopen` never move an item, so `list` shows gaps as items get
 resolved (1, 3, 5) — that is the receipt that something was already handled, not

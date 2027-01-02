@@ -280,8 +280,8 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
   // input twice), so a passed verdict would not pin what gets compiled.
   const patched = engine === 'tectonic'
     ? content
-      .replace(/\\pdfgentounicode\s*=\s*\d+[^\n]*\n?/g, '')
-      .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '')
+      .replace(/\\pdfgentounicode\s*=\s*\d+/g, '')
+      .replace(/\\input\{glyphtounicode\}/g, '')
     : content;
   const suffix = engine === 'tectonic' ? '_tectonic' : '_pdflatex';
   const compilePath = join(texDir, `${texBase}.${suffix}.${process.pid}.${randomUUID()}.tex`);
@@ -405,9 +405,11 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
  *   latex-tex mode, which is user-authored and may hold facts cv.md lacks.
  * @returns {Promise<{verdict: 'pass'|'warn'|'block'|'skipped', reason?: string, result?: object}>}
  */
-export async function runLatexFactGate(content, { root = getCareerOpsRoot(), extraSources = [], label } = {}) {
+export async function runLatexFactGate(content, { root = getCareerOpsRoot(), extraSources = [], label, allowAsk = [] } = {}) {
   const cvPath = join(root, 'cv.md');
-  if (!existsSync(cvPath)) return { verdict: 'skipped', reason: `no cv.md in ${root}` };
+  if (!existsSync(cvPath)) return allowAsk.length
+    ? { verdict: 'block', reason: `--allow-ask requires cv.md in ${root} so approval can be checked` }
+    : { verdict: 'skipped', reason: `no cv.md in ${root}` };
   // Imported lazily, as generate-pdf.mjs does: a test that copies this script
   // alone into a temp workspace has no cv.md and never reaches the import.
   const { assertFacts, stripMarkup } = await import('./verify-cv-facts.mjs');
@@ -435,7 +437,7 @@ export async function runLatexFactGate(content, { root = getCareerOpsRoot(), ext
   if (voiceError) return { verdict: 'block', reason: voiceError };
   const voiceWarning = voiceDashWarning(voiceIssuesFound, label);
   try {
-    const result = assertFacts(content, { sourcePaths, configPath: join(root, 'config', 'cv-facts.json'), label });
+    const result = assertFacts(content, { sourcePaths, configPath: join(root, 'config', 'cv-facts.json'), label, allowAsk });
     if (result.verdict === 'block' || !voiceWarning) return { verdict: result.verdict, result };
     return { verdict: 'warn', result, reason: voiceWarning, voiceWarning };
   } catch (err) {
@@ -445,17 +447,19 @@ export async function runLatexFactGate(content, { root = getCareerOpsRoot(), ext
 
 // ── CLI flags + help ──────────────────────────────────────
 
-const KNOWN_FLAGS = ['--compile-only', '--skip-fact-check', '--source', '--help', '-h'];
-const VALUE_FLAGS = ['--source'];
+const KNOWN_FLAGS = ['--compile-only', '--skip-fact-check', '--source', '--allow-ask', '--help', '-h'];
+const VALUE_FLAGS = ['--source', '--allow-ask'];
 
 const USAGE = `Usage:
   node generate-latex.mjs <input.tex> [output.pdf]                 # fact-check, validate career-ops template structure, then compile
   node generate-latex.mjs <input.tex> [output.pdf] --compile-only  # skip template validation; compile any user-owned .tex (latex-tex mode)
   node generate-latex.mjs <input.tex> [output.pdf] --source <path> # add a fact-gate source (repeatable), e.g. the user's own .tex
   node generate-latex.mjs <input.tex> [output.pdf] --skip-fact-check
+  node generate-latex.mjs <input.tex> [output.pdf] --allow-ask <id> # approve one ask-first entry for this document (repeatable)
   node generate-latex.mjs --help|-h                                # print this usage block and exit
 
 The fact gate runs when the data root has a cv.md; a blocked document is not compiled.
+--allow-ask requires cv.md and cannot be combined with --skip-fact-check.
 Requires a repo-local tectonic (${INSTALL_HINT}) or tectonic/pdflatex on PATH.`;
 
 /**
@@ -467,9 +471,14 @@ Requires a repo-local tectonic (${INSTALL_HINT}) or tectonic/pdflatex on PATH.`;
 export function parseLatexArgs(rawArgs) {
   const positionals = [];
   const sources = [];
+  const allowAsk = [];
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i];
-    if (arg === '--source') {
+    if (arg === '--allow-ask') {
+      if (rawArgs[i + 1] !== undefined) allowAsk.push(rawArgs[++i]);
+    } else if (arg.startsWith('--allow-ask=')) {
+      allowAsk.push(arg.slice('--allow-ask='.length));
+    } else if (arg === '--source') {
       if (rawArgs[i + 1] !== undefined) sources.push(rawArgs[++i]);
     } else if (arg.startsWith('--source=')) {
       sources.push(arg.slice('--source='.length));
@@ -480,6 +489,7 @@ export function parseLatexArgs(rawArgs) {
   return {
     positionals,
     sources,
+    allowAsk,
     compileOnly: rawArgs.includes('--compile-only'),
     skipFactCheck: rawArgs.includes('--skip-fact-check'),
   };
@@ -497,7 +507,15 @@ async function main() {
   // This is the defect lib/cli-flags.mjs was written for; see its header.
   validateFlags(rawArgs, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
-  const { positionals, sources, compileOnly, skipFactCheck } = parseLatexArgs(rawArgs);
+  const { positionals, sources, allowAsk, compileOnly, skipFactCheck } = parseLatexArgs(rawArgs);
+  if (allowAsk.some(id => !id.trim())) {
+    console.error('Error: --allow-ask requires a non-empty entry id.');
+    process.exit(1);
+  }
+  if (allowAsk.length && skipFactCheck) {
+    console.error('Error: --allow-ask cannot be combined with --skip-fact-check.');
+    process.exit(1);
+  }
   if (sources.some(s => !s || !s.trim())) {
     console.error('Error: --source requires a non-empty file path.');
     console.error(USAGE);
@@ -532,7 +550,7 @@ async function main() {
 
   const factCheck = skipFactCheck
     ? { verdict: 'skipped', reason: '--skip-fact-check' }
-    : await runLatexFactGate(content, { extraSources: sources, label: basename(absPath) });
+    : await runLatexFactGate(content, { extraSources: sources, label: basename(absPath), allowAsk });
   if (factCheck.verdict === 'block') {
     // Nothing is compiled. A fact gate that let the PDF through and reported
     // afterwards would leave the sendable artifact on disk.

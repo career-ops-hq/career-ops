@@ -28,3 +28,5 @@ jobboardly.com # aggregator, hosts white-label boards that scrape listings
 nodegree.com # aggregator, scrapes and reposts job listings
 recruiter.com # aggregator, reposts employer and recruiter listings
 vaia.com # aggregator, talent platform that reposts employer listings
+remotehunter.com # aggregator (RemoteHunter), reposts employer listings behind an AI auto-apply flow
+haystackapp.io # aggregator (Haystack), reposts employer listings behind an auto-apply flow

@@ -23,6 +23,30 @@ import { isNixOS, playwrightInstallFix } from './lib/playwright-install-hint.mjs
 import { findExperienceSections, parseCompanyHeading, EXPERIENCE_HEADING_NAMES } from './lib/cv-markdown.mjs';
 import { LINKEDIN_DOCTOR_LABEL, linkedInPluginFix } from './lib/linkedin-import.mjs';
 import { POPPLER_INSTALL_HINT, VERIFY_MODE_ENV, probePoppler, resolveVerifyMode } from './lib/pdf-verify.mjs';
+import { FAKE_IP_ENV } from './providers/_ip-guard.mjs';
+
+function isFakeIpEffective(root) {
+  if (Object.prototype.hasOwnProperty.call(process.env, FAKE_IP_ENV)) {
+    return process.env[FAKE_IP_ENV] === '1';
+  }
+  const envPath = join(root, '.env');
+  if (!existsSync(envPath)) return false;
+  try {
+    const parsed = dotenv.parse(readFileSync(envPath, 'utf-8'));
+    return parsed[FAKE_IP_ENV] === '1';
+  } catch {
+    return false;
+  }
+}
+
+function checkFakeIpOptIn(root) {
+  if (!isFakeIpEffective(root)) return null;
+  return {
+    warn: true,
+    label: `${FAKE_IP_ENV}=1 is enabled — 198.18.0.0/15 is allowed for Fake-IP TUN proxies (Clash, Mihomo, sing-box). Only enable this when the proxy itself blocks private, loopback and metadata addresses; career-ops cannot verify the real destination behind Fake-IP`,
+    fix: `Unset ${FAKE_IP_ENV} (or remove it from .env) when not using a Fake-IP TUN proxy`,
+  };
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -1803,6 +1827,7 @@ async function main() {
     { pass: true, label: LINKEDIN_DOCTOR_LABEL },
     // checkPrereq already explains the .env case when the profile is missing.
     prereqPresent(projectRoot, { path: 'config/profile.yml' }) ? checkEnvFileProfile(projectRoot) : null,
+    checkFakeIpOptIn(projectRoot),
   ].filter(Boolean);
 
   // Network-bound portals.yml reachability probe — only under --strict.
@@ -2136,6 +2161,7 @@ async function onboardingState(root) {
   const cvShape = checkCvShape(root);
   const userTemplates = checkUserTemplates(root);
   const envFileProfile = checkEnvFileProfile(root);
+  const fakeIpOptIn = checkFakeIpOptIn(root);
   const invalidYaml = USER_LAYER_PREREQS.map((prereq) => invalidYamlPrereq(root, prereq)).filter(Boolean);
   const warnings = [
     ...(cliWarning ? [cliWarning] : []),
@@ -2146,6 +2172,7 @@ async function onboardingState(root) {
     ...(cvShape?.warn ? [`${cvShape.label}\n→ ${[].concat(cvShape.fix || []).join('\n  ')}`] : []),
     ...(userTemplates?.warn ? [`${userTemplates.label}\n→ ${[].concat(userTemplates.fix || []).join('\n  ')}`] : []),
     ...(envFileProfile ? [`${envFileProfile.label}\n→ ${envFileProfile.fix.join('\n  ')}`] : []),
+    ...(fakeIpOptIn ? [`${fakeIpOptIn.label}\n→ ${fakeIpOptIn.fix}`] : []),
     ...invalidYaml.map((check) => check.label),
     ...unpersonalized.map((u) => `${u.path} ${u.reason} — ${u.impact}\n→ Personalize it from cv.md before running evaluations.`),
   ];

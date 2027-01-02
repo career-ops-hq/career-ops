@@ -50,6 +50,8 @@ export const PIPELINE_TABS = /** @type {const} */ ([
   "OFFER",
   "HIRED",
   "REJECTED",
+  "TIMEOUT",
+  "OFFLINE",
   "DISCARDED",
   "SKIP",
   "OTHER",

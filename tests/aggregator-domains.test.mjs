@@ -89,7 +89,7 @@ try {
   }
 
   // Boards that repost employer listings warn; a lookalike host does not.
-  const reposters = ['betterteam.com', 'capjeff.com', 'example.jobboardly.com', 'nodegree.com', 'recruiter.com', 'vaia.com'];
+  const reposters = ['betterteam.com', 'capjeff.com', 'example.jobboardly.com', 'nodegree.com', 'recruiter.com', 'vaia.com', 'www.remotehunter.com', 'haystackapp.io'];
   const silent = reposters.filter((host) => checkAggregatorRepost({ url: `https://${host}/job/1` }, realDomainsMap) === null);
   if (silent.length === 0 && checkAggregatorRepost({ url: 'https://acmerecruiter.com/job/1' }, realDomainsMap) === null) {
     pass('the shipped list flags the added repost boards and not a lookalike host');

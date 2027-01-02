@@ -60,7 +60,7 @@ export function selectedEvaluationInstructions({ mode, canonicalMode, shared, ma
   const firstBlock = canonical.findIndex((part) => block([part], "A"));
   const a = block(canonical, "A");
   const b = block(canonical, "B");
-  const scoring = instructionSections(shared).filter((part) => /^(Sources of Truth|Scoring System|Posting Legitimacy|Company Type and Compensation Reliability|Archetype Detection)\b/.test(part.heading));
+  const scoring = instructionSections(shared).filter((part) => /^(Sources of Truth|Scoring System|Posting Legitimacy|Company Type and Posted Pay|Archetype Detection)\b/.test(part.heading));
   const summary = batch.match(/#### Machine Summary\s*\n([\s\S]*?)(?=\n#### |$)/)?.[1];
   const evidence = batch.match(/#### Global Score\s*\n[\s\S]*?(?=\n#### Machine Summary)/)?.[0];
   if (firstBlock < 0 || !a || !b || scoring.length !== 5 || !summary || !evidence) {

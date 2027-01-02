@@ -62,3 +62,52 @@ test("Unreadable and missing reports keep the app shell and a way back", { skip:
   assert.equal(await main().getByRole("button", { name: "Try again" }).count(), 0, "a readable report renders normally");
   assert.deepEqual(errors, []);
 });
+
+// The page is addressed by tracker row, and its CV links sent that number where
+// /api/cv-pdf reads a report number. A re-evaluated role opened its outdated CV,
+// and a row numbered like another role's report opened that role's CV. The PDF
+// job and CV Studio do take the row number, and must keep getting it.
+for (const [label, row, company, report, wrongReport] of [
+  ["a re-evaluated role's CV links open the CV of its current report, not the outdated one", 13, "Fixture Again Co", "014", "013"],
+  ["the CV links of a row numbered like another role's report open its own CV", 14, "Fixture Other Co", "015", "014"],
+]) {
+  test(label, { skip: liveServerSkip("PIPELINE_REPORT_STATES_TEST_URL", "PIPELINE_REPORT_STATES_TEST_ROOT"), timeout: 120_000 }, async (t) => {
+    const { chromium } = await import("playwright-core");
+    const browser = await chromium.launch({ channel: "chrome", headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const { origin } = new URL(url);
+    const cvFor = (number) => `%PDF-1.4\n% CV for report ${number}\n`;
+    const served = async (href) => (await page.request.get(new URL(href, origin).href)).text();
+    assert.equal(await served(`/api/cv-pdf?n=${row}&company=${encodeURIComponent(company)}`), cvFor(wrongReport), "setup: the row number opens the wrong CV");
+    // Answered here: the real route opens the file manager.
+    await page.route(/\/api\/cv-reveal\?/, (route) => route.fulfill({ status: 204 }));
+    // Refused here, so Regenerate starts no AI run.
+    await page.route("**/api/clis", (route) => route.fulfill({ json: { clis: [{ id: "fixture-cli", installed: true }] } }));
+    await page.route("**/api/run", (route) => route.fulfill({ status: 422, json: { error: "Fixture: no AI run" } }));
+    await page.goto(`${origin}/pipeline/${row}`);
+    const main = page.getByRole("main");
+    const linked = async (name) => served(await main.getByRole("link", { name }).getAttribute("href"));
+
+    const view = await linked("View tailored CV");
+    const download = await linked("Download PDF");
+    const [request] = await Promise.all([
+      page.waitForRequest(/\/api\/cv-reveal\?/),
+      main.getByRole("button", { name: "Show in Finder" }).click(),
+    ]);
+    // Both routes find the file with locateTailoredPdf, so the PDF route shows
+    // which one this query reveals.
+    const reveal = await served(`/api/cv-pdf${new URL(request.url()).search}`);
+
+    const own = cvFor(report);
+    assert.deepEqual({ view, download, reveal }, { view: own, download: own, reveal: own });
+
+    const studio = await main.getByRole("link", { name: "Review and customize" }).getAttribute("href");
+    const [run] = await Promise.all([
+      page.waitForRequest("**/api/run"),
+      main.getByRole("button", { name: "Regenerate the tailored CV" }).click(),
+    ]);
+    const { kind, input } = run.postDataJSON();
+    assert.deepEqual({ studio, kind, input }, { studio: `/pipeline/${row}/cv-studio`, kind: "pdf", input: String(row) }, "CV Studio and the PDF job take the row number");
+  });
+}

@@ -51,6 +51,7 @@ function makeRoot({ tracker = trackerText(EXISTING), csv = TEAL_CSV, baseDir = t
 function run(fx, args = [], { csv = fx.csvPath, cwd, env: extra } = {}) {
   const env = { ...process.env, CAREER_OPS_ROOT: fx.root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER_DB: join(fx.root, 'tracker.db') };
   delete env.CAREER_OPS_ADDITIONS;
+  delete env.CAREER_OPS_BATCH_STATE;
   delete env.CAREER_OPS_REPORTS_DIR;
   delete env.CAREER_OPS_PDF_INDEX;
   Object.assign(env, extra);
@@ -397,6 +398,30 @@ test('a long date with its weekday and an ordinal day keeps its date', () => {
     assert.equal(rowFor(text, 'Hooli Example')[2], '2026-12-22');
     // 1 December 2026 is a Tuesday: the date is not guessed from a wrong weekday.
     assert.match(rowFor(text, 'Umbrella Example')[9], /no date in source/);
+  });
+});
+
+test('a written-out date with a time of day keeps its date', () => {
+  // The time made the date unreadable, so the row got the import day as its date.
+  const csv = [
+    'Company,Title,Date Applied',
+    'Acme Example,Analyst,"November 3, 2026 9:15 AM"',
+    'Globex Example,Engineer,"Tue, 22 Dec 2026 14:30:00"',
+    'Initech Example,Developer,"Dec 1st, 2026, at 2:00 PM"',
+    'Hooli Example,Designer,"November 31, 2026 9:15 AM"',
+    'Umbrella Example,Tester,"November 4, 2026 9 AM"',
+  ].join('\n');
+  withRoot({ csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(fx.trackerPath, 'utf-8');
+    assert.equal(rowFor(text, 'Acme Example')[2], '2026-11-03');
+    assert.doesNotMatch(rowFor(text, 'Acme Example')[9], /no date in source/);
+    assert.equal(rowFor(text, 'Globex Example')[2], '2026-12-22');
+    assert.equal(rowFor(text, 'Initech Example')[2], '2026-12-01');
+    assert.equal(rowFor(text, 'Umbrella Example')[2], '2026-11-04');
+    // A day the calendar does not have stays unreadable, time or not.
+    assert.match(rowFor(text, 'Hooli Example')[9], /no date in source/);
   });
 });
 

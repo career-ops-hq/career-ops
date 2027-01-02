@@ -24,7 +24,7 @@
 //      which files it must not touch, so it names every user-layer path
 //      AGENTS.md names.
 //
-// tests/output-language.test.mjs and tests/modes-set-status-selector.test.mjs
+// tests/output-language.test.mjs and tests/prompt-rules-contract.test.mjs
 // hold rules 1 and 2 inside modes/; this file holds them everywhere else.
 //
 // Run:  node --test tests/agent-docs-contradictions.test.mjs

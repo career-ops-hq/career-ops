@@ -176,10 +176,18 @@ export async function POST(req: Request) {
       if (typeof id !== "number" || !Number.isInteger(id) || id < 1) {
         return Response.json({ error: "A valid integer id is required" }, { status: 400 });
       }
-      if (hasExactArg || hasStampArg) {
+      // `done` is the state the page showed. An open copy of a finished item can
+      // have the same request and minute, and move into its place.
+      const hasDoneArg = typeof done === "boolean";
+      if (hasExactArg || hasStampArg || hasDoneArg) {
         const read = readInboxFile(inboxPath);
         const current = read.exists ? parseInbox(read.content).find((item) => item.id === id) : undefined;
-        if (current && ((hasExactArg && current.request !== exactGuard) || (hasStampArg && current.timestamp !== stampGuard))) {
+        if (
+          current &&
+          ((hasExactArg && current.request !== exactGuard) ||
+            (hasStampArg && current.timestamp !== stampGuard) ||
+            (hasDoneArg && current.done !== done))
+        ) {
           return Response.json(
             { error: `Item #${id} does not match expected item` },
             { status: 409 },

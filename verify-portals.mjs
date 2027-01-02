@@ -988,9 +988,7 @@ export async function verifyCompanies(
   companies,
   { fetchJson = probeFetchJson, fetchText = probeFetchText, providers = null, httpCtx = null, concurrency = 6 } = {},
 ) {
-  const list = (Array.isArray(companies) ? companies : []).filter(
-    (c) => c && typeof c === 'object' && c.enabled !== false,
-  );
+  const list = (Array.isArray(companies) ? companies : []).filter(isChecked);
   if (list.length === 0) return [];
   const rows = new Array(list.length);
   let next = 0;
@@ -1003,6 +1001,11 @@ export async function verifyCompanies(
   const safeConcurrency = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : 6;
   await Promise.all(Array.from({ length: Math.min(safeConcurrency, list.length) }, worker));
   return rows;
+}
+
+/** Whether the sweep checks this entry: one without `enabled: false`. */
+function isChecked(entry) {
+  return Boolean(entry) && typeof entry === 'object' && entry.enabled !== false;
 }
 
 /**
@@ -1097,11 +1100,10 @@ async function verifyOne(company, { fetchJson, fetchText, providers, httpCtx }) 
  * same entry shape and both feed the scanner, so both are swept: a job board going
  * dark is exactly as worth surfacing as a company board 404ing.
  *
- * @param {string} text - portals.yml contents.
- * @returns {Array<object>}
+ * @param {any} config - A parsed portals.yml.
+ * @returns {Array<any>}
  */
-export function portalsEntries(text) {
-  const config = /** @type {any} */ (loadYaml(text));
+export function portalsEntries(config) {
   return [
     ...(Array.isArray(config?.tracked_companies) ? config.tracked_companies : []),
     ...(Array.isArray(config?.job_boards) ? config.job_boards : []),
@@ -1115,14 +1117,14 @@ export function portalsEntries(text) {
  * @param {{fetchJson?: Function}} [deps]
  * @returns {Promise<{found: boolean, results: Array<object>, entries: Array<object>}>}
  *   found=false when the file is absent (a graceful no-op for fresh setups / CI).
- *   `entries` are the ones the results were checked from.
+ *   `entries[i]` is the one `results[i]` was checked from.
  */
 export async function verifyPortalsFile(
   filePath,
   { fetchJson = probeFetchJson, providers = null, httpCtx = null } = {},
 ) {
   if (!existsSync(filePath)) return { found: false, results: [], entries: [] };
-  const entries = portalsEntries(readFileSync(filePath, 'utf-8'));
+  const entries = portalsEntries(loadYaml(readFileSync(filePath, 'utf-8'))).filter(isChecked);
   const results = await verifyCompanies(entries, { fetchJson, providers, httpCtx });
   return { found: true, results, entries };
 }

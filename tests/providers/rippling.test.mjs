@@ -528,6 +528,70 @@ try {
     }
   }
 
+
+  // work model -> workplaceType (#10695)
+  {
+    const { buildWorkplaceFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    const remoteOnly = buildWorkplaceFilter({ allow: ['remote'] });
+    const knownOnly = buildWorkplaceFilter({ allow: ['remote'], include_unknown: false });
+    const jobUrl = (id) => `https://ats.rippling.com/acme/jobs/${id}`;
+    const { jobs: wJobs } = parseRipplingPage({
+      items: [
+        { id: 'w1', name: 'Site Role', url: jobUrl('w1'), locations: [{ name: 'Austin, TX', country: 'United States', workplaceType: 'ON_SITE' }] },
+        { id: 'w2', name: 'Remote Role', url: jobUrl('w2'), locations: [{ name: 'Austin, TX', country: 'United States', workplaceType: 'REMOTE' }] },
+        { id: 'w3', name: 'Hybrid Role', url: jobUrl('w3'), locations: [{ name: 'Austin, TX', country: 'United States', workplaceType: 'HYBRID' }] },
+        { id: 'w4', name: 'Two Site Places', url: jobUrl('w4'), locations: [
+          { name: 'Austin, TX', country: 'United States', workplaceType: 'ON_SITE' },
+          { name: 'Denver, CO', country: 'United States', workplaceType: 'ON_SITE' },
+        ] },
+        { id: 'w5', name: 'Mixed Places', url: jobUrl('w5'), locations: [
+          { name: 'Austin, TX', country: 'United States', workplaceType: 'ON_SITE' },
+          { name: 'Remote (United States)', country: 'United States', workplaceType: 'REMOTE' },
+        ] },
+        { id: 'w6', name: 'Unstated Role', url: jobUrl('w6'), locations: [{ name: 'Austin, TX', country: 'United States' }] },
+        // fanned-out sibling rows for one posting URL with the same model
+        { id: 'w7', name: 'Folded Remote Role', url: jobUrl('w7'), locations: [{ name: 'Austin, TX', country: 'United States', workplaceType: 'REMOTE' }] },
+        { id: 'w8', name: 'Folded Remote Role', url: jobUrl('w7'), locations: [{ name: 'Denver, CO', country: 'United States', workplaceType: 'REMOTE' }] },
+      ],
+    }, 'Acme', 'acme');
+    const byTitle = Object.fromEntries(wJobs.map((j) => [j.title, j]));
+
+    if (byTitle['Site Role']?.workplaceType === 'onsite'
+        && byTitle['Remote Role']?.workplaceType === 'remote'
+        && byTitle['Hybrid Role']?.workplaceType === 'hybrid'
+        && byTitle['Two Site Places']?.workplaceType === 'onsite'
+        && byTitle['Folded Remote Role']?.workplaceType === 'remote') {
+      pass('parseRipplingPage maps location workplaceType ON_SITE / REMOTE / HYBRID to workplaceType');
+    } else {
+      fail(`rippling workplaceType = ${JSON.stringify(wJobs.map((j) => [j.title, j.workplaceType]))}`);
+    }
+
+    if (!('workplaceType' in byTitle['Mixed Places'])
+        && !('workplaceType' in byTitle['Unstated Role'])) {
+      pass('parseRipplingPage leaves workplaceType unset when locations differ or state none');
+    } else {
+      fail(`mixed/unstated rippling rows = ${JSON.stringify([byTitle['Mixed Places'], byTitle['Unstated Role']])}`);
+    }
+
+    if (byTitle['Remote Role']?.location === 'Austin, TX, United States, Remote'
+        && byTitle['Site Role']?.location === 'Austin, TX, United States'
+        && byTitle['Hybrid Role']?.location === 'Austin, TX, United States') {
+      pass('parseRipplingPage keeps the location text as before');
+    } else {
+      fail(`rippling locations = ${JSON.stringify(wJobs.map((j) => j.location))}`);
+    }
+
+    if (remoteOnly(byTitle['Site Role'].workplaceType) === false
+        && remoteOnly(byTitle['Remote Role'].workplaceType) === true
+        && knownOnly(byTitle['Remote Role'].workplaceType) === true
+        && knownOnly(byTitle['Site Role'].workplaceType) === false
+        && knownOnly(byTitle['Unstated Role'].workplaceType) === false) {
+      pass('rippling workplaceType feeds workplace_filter (remote-only rejects ON_SITE, strict keeps REMOTE)');
+    } else {
+      fail('rippling workplace_filter outcomes wrong');
+    }
+  }
+
 } catch (e) {
   fail(`rippling provider tests crashed: ${e.message}`);
 }

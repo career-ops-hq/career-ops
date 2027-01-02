@@ -218,7 +218,6 @@ print_summary
       writeFileSync(copy, runner);
       installHeadlessLaunch(dir);
       chmodSync(copy, 0o755);
-      installHeadlessLaunch(dir);
       writeFileSync(join(batchDir, 'batch-prompt.md'), 'Fixture prompt for {{URL}} {{ID}}\n');
       writeFileSync(join(batchDir, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://jobs.example.test/acme/1\tfixture\t-\n');
       writeFileSync(join(batchDir, 'batch-state.tsv'), `${STATE_HEADER}\n${flagged(1, '2026-01-30T10:00:00Z', '041')}\n`);

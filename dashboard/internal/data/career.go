@@ -19,7 +19,11 @@ import (
 )
 
 var (
-	reScoreValue     = regexp.MustCompile(`(\d+[.,]?\d*)/5`)
+	// A Score cell's number before "/5", spaced or not. Without one, a number from 0
+	// to 5 that the cell starts with ("4.2", "4.2 out of 5") is the score. One
+	// before a slash and another number ("8 / 50", "4 / 10") is not.
+	reScoreValue     = regexp.MustCompile(`(\d+[.,]?\d*)[\s\p{Z}]*[/／][\s\p{Z}]*5(?:\D|$)`)
+	reScoreAlone     = regexp.MustCompile(`^([0-4](?:[.,]\d*)?|5(?:[.,]0*)?)(?:[\s\p{Z}]+[^\s\p{Z}/／]|$)`)
 	reSeparatorRow   = regexp.MustCompile(`^\|\s*:?-+:?(?:\s*\|\s*:?-+:?)*\s*\|?\s*$`)
 	reArchetype      = regexp.MustCompile(`(?i)\*\*(?:Arquetipo|Archetype)(?:\s+(?:detectado|detected))?\*\*\s*\|\s*(.+)`)
 	reTlDr           = regexp.MustCompile(`(?i)\*\*TL;DR\*\*\s*\|\s*(.+)`)
@@ -331,10 +335,17 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 			Location:             CanonicalizeLocation(at("location")),
 		}
 
-		// Parse score from the Score column. A decimal comma is read as a dot and
-		// fullwidth digits as ASCII, as parseScore() in tracker-parse.mjs does.
+		// Parse score from the Score column. Bold marks are dropped, a decimal comma
+		// is read as a dot and fullwidth digits as ASCII, as parseScore() in
+		// tracker-parse.mjs does. That one takes the first number wherever it stands,
+		// so "-/5" is a 5 there; here it is no score.
 		app.ScoreRaw = at("score")
-		if sm := reScoreValue.FindStringSubmatch(foldScoreText(at("score"))); sm != nil {
+		scoreText := strings.TrimSpace(strings.ReplaceAll(foldScoreText(app.ScoreRaw), "**", ""))
+		sm := reScoreValue.FindStringSubmatch(scoreText)
+		if sm == nil {
+			sm = reScoreAlone.FindStringSubmatch(scoreText)
+		}
+		if sm != nil {
 			if score, err := strconv.ParseFloat(strings.Replace(sm[1], ",", ".", 1), 64); err == nil {
 				app.Score = score
 				app.HasScore = true
@@ -748,7 +759,7 @@ func ComputeMetrics(apps []model.CareerApplication) model.PipelineMetrics {
 		if app.HasPDF {
 			m.WithPDF++
 		}
-		if status != "skip" && status != "rejected" && status != "discarded" {
+		if status != "skip" && status != "rejected" && status != "timeout" && status != "offline" && status != "discarded" {
 			m.Actionable++
 		}
 	}
@@ -811,6 +822,10 @@ func NormalizeStatus(raw string) string {
 		return "applied"
 	case strings.Contains(s, "rejected") || strings.Contains(s, "rechazado") || s == "rechazada" || strings.Contains(s, "reddedildi") || s == "已拒绝" || s == "被拒" || s == "已拒絕" || s == "refusé" || s == "refusée" || s == "refuse" || s == "refusee" || s == "rejeté" || s == "rejetée" || s == "rejete" || s == "rejetee":
 		return "rejected"
+	case s == "timeout" || s == "timed_out" || s == "timed out" || s == "no_response" || s == "no response" || s == "no_reply" || s == "no reply" || s == "sin respuesta" || s == "已超时" || s == "已超時" || s == "超时" || s == "超時" || s == "sans réponse" || s == "sans_reponse" || s == "yanıt yok" || s == "yanit_yok" || s == "yanit yok":
+		return "timeout"
+	case s == "offline" || s == "closed" || s == "expired" || s == "position closed" || s == "posting_closed" || s == "posting closed" || s == "已下线" || s == "已下線" || s == "下线" || s == "下線" || s == "offre fermée" || s == "offre_fermee":
+		return "offline"
 	case s == "lapsed" || strings.Contains(s, "discarded") || strings.Contains(s, "descartado") || s == "descartada" || s == "cerrada" || s == "cancelada" ||
 		strings.HasPrefix(s, "duplicado") || strings.HasPrefix(s, "dup") || strings.Contains(s, "iptal edildi") || strings.Contains(s, "iptal_edildi") || strings.Contains(s, "ıptal edildi") || strings.Contains(s, "ıptal_edildi") || s == "已放弃" || s == "放弃" || s == "已关闭" || s == "已放棄" || s == "放棄" || s == "已關閉" || s == "abandonné" || s == "abandonnée" || s == "abandonne" || s == "abandonnee":
 		return "discarded"
@@ -1317,7 +1332,7 @@ func IsCanonicalStatusName(status string) bool {
 // Reject malformed UI input cheaply; the writer validates against states.yml.
 func isCanonicalStatusName(status string) bool {
 	switch strings.ToLower(status) {
-	case "evaluated", "speculative", "applied", "responded", "assessment", "interview", "offer", "hired", "rejected", "discarded", "skip":
+	case "evaluated", "speculative", "applied", "responded", "assessment", "interview", "offer", "hired", "rejected", "timeout", "offline", "discarded", "skip":
 		return true
 	}
 	return false
@@ -1356,6 +1371,8 @@ func StatusPriority(status string) int {
 	case "skip":
 		return 7
 	case "rejected":
+		return 8
+	case "timeout", "offline":
 		return 8
 	case "discarded":
 		return 9
@@ -1403,7 +1420,7 @@ func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]i
 	// canonical funnel definition, whose docstring already describes this exact
 	// math as mirroring this function.
 	total := len(apps)
-	applied := statusCounts["applied"] + statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
+	applied := statusCounts["applied"] + statusCounts["timeout"] + statusCounts["offline"] + statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
 	responded := statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
 	assessment := statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"]
 	interview := statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"]

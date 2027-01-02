@@ -49,7 +49,8 @@ Simplify, a spreadsheet) to data/applications.md. Dry run by default.
   --confirm     Add the rows (default is a preview that writes nothing)
   --day-first   Read slash dates as day/month/year (default: inferred from
                 the file, month/day/year when every date fits both; dotted
-                dates such as 05.11.2026 are day/month/year)
+                dates such as 05.11.2026 are day/month/year). A two-digit
+                year in either format is read as 20YY.
   -h, --help    Show this help and exit
 
 The file is UTF-8, with commas or semicolons between the cells. It needs a
@@ -167,18 +168,20 @@ function isoDate(y, m, d) {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : null;
 }
 
-const SLASH_DATE = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})(?:[ T,].*)?$/;
+const SLASH_DATE = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4}|\d{2})(?:[ T,].*)?$/;
 
 // A spreadsheet's long date format leads with the weekday ("Tuesday, December 1, 2026"),
 // and a hand-typed date often carries an ordinal ("Dec 1st, 2026", "3rd Jul 2026").
 const WEEKDAY_PREFIX = /^(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)\.?,?\s+/i;
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const ORDINAL_DAY = /\b(\d{1,2})(?:st|nd|rd|th)\b/i;
+// A date column can carry a time ("July 3, 2026 9:15 AM"). The day is all the tracker keeps.
+const TIME_AFTER_YEAR = /(\d{4}),?\s+(?:at\s+)?\d{1,2}(?::\d{2}|\s*[ap]\.?m\b).*$/i;
 
 /**
  * Read a date the way trackers and spreadsheets export it.
  * @param {string} raw - "2026-07-03", "2026-07-03T14:00:00Z", "7/3/2026", "Jul 3, 2026", "3 Jul 2026",
- *   "Jul 3rd, 2026", "Friday, July 3, 2026".
+ *   "Jul 3rd, 2026", "Friday, July 3, 2026", "July 3, 2026 9:15 AM".
  * @param {boolean} dayFirst - How to read a slash date.
  * @returns {string|null} YYYY-MM-DD, or null when the value is empty or unreadable.
  */
@@ -187,9 +190,12 @@ export function readSourceDate(raw, dayFirst) {
   let m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T].*)?$/.exec(s);
   if (m) return isoDate(m[1], +m[2], +m[3]);
   m = SLASH_DATE.exec(s);
-  if (m) return dayFirst ? isoDate(m[3], +m[2], +m[1]) : isoDate(m[3], +m[1], +m[2]);
+  if (m) {
+    const year = m[3].length === 2 ? `20${m[3]}` : m[3];
+    return dayFirst ? isoDate(year, +m[2], +m[1]) : isoDate(year, +m[1], +m[2]);
+  }
   const weekday = WEEKDAY_PREFIX.exec(s);
-  const named = (weekday ? s.slice(weekday[0].length) : s).replace(ORDINAL_DAY, '$1');
+  const named = (weekday ? s.slice(weekday[0].length) : s).replace(ORDINAL_DAY, '$1').replace(TIME_AFTER_YEAR, '$1');
   let iso = null;
   m = /^(\d{1,2})[ -]([A-Za-z]{3,})\.?[ ,-]+(\d{4})$/.exec(named);
   if (m && MONTHS[m[2].slice(0, 3).toLowerCase()]) iso = isoDate(m[3], MONTHS[m[2].slice(0, 3).toLowerCase()], +m[1]);

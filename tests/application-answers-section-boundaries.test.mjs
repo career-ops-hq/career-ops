@@ -53,7 +53,7 @@ check('three hashes remain an answers subgroup, and quoted headings remain answe
 });
 
 for (const fence of ['```', '~~~', '````']) {
-  check(`headings inside ${fence} do not leave stale code behind on update`, () => {
+  check(`headings inside ${fence} do not end the section, and an update does not drop the code`, () => {
     const section = formatApplicationAnswersSection(snapshot);
     const stale = `${fence}\n##\tExample only\n  ## Still code\n${fence === '````' ? '```\n## Still fenced\n' : ''}${fence}\n`;
     const text = `${section}\n${stale}\n1. **Portfolio:** output/portfolio.pdf\n\n## Real Notes\nKeep real notes.\n`;
@@ -61,10 +61,12 @@ for (const fence of ['```', '~~~', '````']) {
     // strict reader rejects the non-formatter code rather than hiding it.
     assert.deepEqual(parseApplicationAnswersSection(text).files, [{ field: 'Portfolio', path: 'output/portfolio.pdf' }]);
     assert.throws(() => parseApplicationAnswersSection(text, { strict: true }), /unreadable/);
-    const updated = upsertApplicationAnswersSection(text, snapshot);
-    assert.ok(!updated.includes('Example only'));
-    assert.ok(!updated.includes('portfolio.pdf'));
-    assert.ok(updated.includes('## Real Notes\nKeep real notes.'));
+    // The save names every line of the code, and nothing of the next section.
+    assert.throws(() => upsertApplicationAnswersSection(text, snapshot), ({ message }) => {
+      for (const line of stale.trim().split('\n')) assert.ok(message.includes(line.trim()), message);
+      assert.doesNotMatch(message, /real notes/i);
+      return true;
+    });
   });
 }
 

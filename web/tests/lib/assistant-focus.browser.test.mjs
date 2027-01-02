@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { test } from "node:test";
 import { liveServerSkip } from "../helpers/live-server.mjs";
+import { assistantResponse } from "../helpers/assistant-stream.mjs";
 
 const url = process.env.ASSISTANT_FOCUS_TEST_URL;
 test("Assistant keyboard continuation, semantic context and modeless behavior", { skip: liveServerSkip("ASSISTANT_FOCUS_TEST_URL"), timeout: 120_000 }, async (t) => {
@@ -19,7 +20,7 @@ test("Assistant keyboard continuation, semantic context and modeless behavior", 
     requests.push(JSON.parse(body));
     res.writeHead(200, { "Content-Type": "text/plain", "Access-Control-Allow-Origin": origin.origin });
     res.flushHeaders();
-    responses.push(res);
+    responses.push(assistantResponse(res));
   });
   await new Promise((resolve) => fixture.listen(0, "127.0.0.1", resolve));
   t.after(() => { responses.forEach((res) => res.end()); fixture.closeAllConnections(); fixture.close(); });
