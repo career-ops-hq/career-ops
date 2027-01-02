@@ -52,6 +52,7 @@ import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { buildCandidateUrls, deriveSlug, emptyProbeProvesNothing } from './discover-ats.mjs';
 import { buildBoardUrl } from './lib/ats-board-url.mjs';
 import { TRADEMARK_SIGNS_RE } from './lib/output-names.mjs';
+import { LEGAL } from './lib/company-legal-forms.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
@@ -182,8 +183,8 @@ export function boardOfPosting(url) {
   return '';
 }
 
-// Trailing legal forms and group words that one source writes and another drops ("Acme GmbH" / "Acme").
-const LEGAL = /(?:[\s,]+(?:GmbH(?:\s*&\s*Co\.?\s*KG)?|mbH|AG|SE|KGaA|KG|Inc\.?|Ltd\.?|LLC|B\.V\.|S\.A\.|Holding|Group))+\s*$/i;
+// Trailing legal forms and group words that one source writes and another drops
+// ("Acme GmbH" / "Acme"), shared with discover-ats.mjs.
 const companyKey = (c) => normalizeCompany(String(c || '').replace(GENDER_TAG, ' ').trim().replace(LEGAL, '')) || '';
 
 /**
