@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ROOT, getBash, rmSync } from './helpers.mjs';
+import { ROOT, getBash, rmSync, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 function dryRun(rows, args = []) {
@@ -17,6 +17,7 @@ function dryRun(rows, args = []) {
     mkdirSync(batch);
     mkdirSync(bin);
     copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+    installHeadlessLaunch(root);
     writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
     writeFileSync(join(batch, 'batch-input.tsv'), ['id\turl\tsource\tnotes', ...rows].join('\n') + '\n');
     writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\nexit 99\n', { mode: 0o755 });
