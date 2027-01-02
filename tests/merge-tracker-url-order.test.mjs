@@ -1237,3 +1237,105 @@ for (const [label, closesRow] of [['closed-pipe', true], ['unclosed', false]]) {
     }
   });
 }
+
+
+for (const mergeOrder of ['keyed first', 'keyless first']) {
+  test(`an older keyless Applied addition keeps its status (${mergeOrder})`, async () => {
+    const env = makeRoot();
+    try {
+      const keyed = evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' });
+      const applied = evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'applied' });
+      applied.tsv = ['num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes',
+        `002\t2026-12-02\tAcme\tSolutions Architect\tApplied\t4.1/5\t❌\t[002](reports/${applied.file})\tapplied`, ''].join('\n');
+      const groups = mergeOrder === 'keyed first' ? [[keyed], [applied]] : [[applied], [keyed]];
+      await mergeAll(env, groups);
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+      const c = cellsOf(rows[0]);
+      assert.equal(c[6], 'Applied', `the Applied status was lost: ${rows[0]}`);
+      assert.equal(c[2], '2026-12-03', `the keyed date is on the row: ${rows[0]}`);
+      assert.equal(c[5], '4.3/5', `the keyed score is on the row: ${rows[0]}`);
+      assert.ok(c[8].includes('003-acme-2026-12-03.md'), `the keyed report is on the row: ${rows[0]}`);
+      assert.equal(urlOf(rows[0]), KEYED_URL, `the keyed URL is on the row: ${rows[0]}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('user text appended after a superseded-report marker keeps the keyless row', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]]]);
+    const before = readFileSync(env.tracker, 'utf8');
+    assert.ok(before.includes('| u2 |'), `the keyless row is on the tracker:\n${before}`);
+    writeFileSync(env.tracker, before.replace('| u2 |', '| u2; Superseded report [1] call recruiter back |'));
+    await mergeAll(env, [[evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    const kept = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+    assert.ok(kept, `the keyless row with the user note was removed:\n${rows.join('\n')}`);
+    assert.ok(kept.includes('call recruiter back'), `the user note was lost: ${kept}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+for (const [label, marker] of [
+  ['older evaluation', 'Superseded report [1] (older evaluation, 2026-12-01, 4/5)'],
+  ['downgrade', 'Superseded report [1] (was 4/5)'],
+]) {
+  test(`a complete corroborated superseded-report marker (${label}) still reconciles the keyless row`, async () => {
+    const env = makeRoot();
+    try {
+      const evals = [
+        null,
+        evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+        evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+        evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+      ];
+      await mergeAll(env, [[evals[1]], [evals[2]]]);
+      const before = readFileSync(env.tracker, 'utf8');
+      assert.ok(before.includes('| u2 |'), `the keyless row is on the tracker:\n${before}`);
+      writeFileSync(env.tracker, before.replace('| u2 |', `| u2; ${marker} |`));
+      await mergeAll(env, [[evals[3]]]);
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+      const c = cellsOf(rows[0]);
+      assert.equal(c[2], '2026-12-03', `the keyed re-evaluation date is on the row: ${rows[0]}`);
+      assert.ok(c[8].includes('003-acme-2026-12-03.md'), `the keyed re-evaluation report is on the row: ${rows[0]}`);
+      assert.equal(urlOf(rows[0]), KEYED_URL, `the keyed URL is on the row: ${rows[0]}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('a superseded-report marker whose captured score does not match the archive keeps the keyless row', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]]]);
+    const before = readFileSync(env.tracker, 'utf8');
+    assert.ok(before.includes('| u2 |'), `the keyless row is on the tracker:\n${before}`);
+    writeFileSync(env.tracker, before.replace('| u2 |', '| u2; Superseded report [1] (older evaluation, 2026-12-01, 5/5) |'));
+    await mergeAll(env, [[evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    const kept = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+    assert.ok(kept, `the keyless row was removed:\n${rows.join('\n')}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});

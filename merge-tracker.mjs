@@ -3083,7 +3083,13 @@ export async function mergeTracker(options = {}) {
               + '(the TSV is kept in merged/)',
             );
           }
-          if (writeNote || fillUrl || keepsIdentity) {
+          // An older keyless addition can record that an application was submitted
+          // (Applied or later). The row keeps its newer evaluation, but that status
+          // must not be lost: carry it onto the surviving row. A status the row
+          // already reached is not regressed, and a stopped row is left alone.
+          const carryStatus = !addUrl && !isStoppedRow(duplicate) && submittedStatus(addition.status)
+            && !submittedStatus(duplicate.status) ? addition.status : '';
+          if (writeNote || fillUrl || keepsIdentity || carryStatus) {
             // A clause after a trailing Location label is joined with `; `, as
             // mergeNotes() does: the dashboard reads the label to the next `;`.
             const appendClause = (notes, clause) => {
@@ -3105,7 +3111,7 @@ export async function mergeTracker(options = {}) {
               notes = appendClause(notes, `Superseded report [${reportNum}] (older evaluation, ${additionDay}, ${newScore}/5)`);
             }
             if (writeNote || keepsIdentity) warnNoteUnwritten(file, addition, notes);
-            const keptLine = buildRow({ ...duplicate, notes, ...(fillUrl ? { url: addition.url } : {}) });
+            const keptLine = buildRow({ ...duplicate, notes, ...(carryStatus ? { status: carryStatus } : {}), ...(fillUrl ? { url: addition.url } : {}) });
             if (replaceTrackerLine(duplicate.raw, keptLine)) {
               const refreshed = parseAppLine(keptLine);
               if (refreshed) Object.assign(duplicate, refreshed);
@@ -3419,8 +3425,22 @@ export async function mergeTracker(options = {}) {
                     || sameNotesText(reportLink, normalizeReportLink(archived?.report));
                 }
                 // The older-evaluation marker names an addition still on record.
-                const superseded = f.match(/^Superseded report \[(\d+)\]/i);
-                if (superseded) return archivedAdditions.has('n:' + superseded[1]);
+                // Only the complete merge-written forms count, with the values the
+                // marker records matching that archived addition: a prefix match would
+                // accept user text appended after the marker as merge-written.
+                const supersededOlder = f.match(/^Superseded report \[(\d+)\] \(older evaluation, (\d{4}-\d{2}-\d{2}), (\d+(?:\.\d+)?)\/5\)$/i);
+                if (supersededOlder) {
+                  const recorded = archivedAdditions.get('n:' + supersededOlder[1]);
+                  return Boolean(recorded)
+                    && String(recorded.date ?? '').trim() === supersededOlder[2]
+                    && scoreMatches(supersededOlder[3], recorded.score);
+                }
+                const supersededDowngrade = f.match(/^Superseded report \[(\d+)\] \(was (\d+(?:\.\d+)?)\/5\)$/i);
+                if (supersededDowngrade) {
+                  const recorded = archivedAdditions.get('n:' + supersededDowngrade[1]);
+                  return Boolean(recorded) && scoreMatches(supersededDowngrade[2], recorded.score);
+                }
+                if (/^Superseded report \[/i.test(f)) return false;
                 // A pasted-JD reference an archived evaluation wrote.
                 const jd = f.match(/^JD:\s*(local:jds\/\S+)$/);
                 if (jd) {
