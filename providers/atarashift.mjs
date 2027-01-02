@@ -44,6 +44,26 @@ function assertAtarashiftUrl(url) {
 }
 
 /**
+ * Return the first of entry.careers_url and entry.api that passes the
+ * atarashift HTTPS/host check, or null when neither does. A foreign, plain-http,
+ * malformed or non-default-port value in one field must not hide the other.
+ * @param {any} entry
+ * @returns {string | null}
+ */
+function firstTrustedUrl(entry) {
+  for (const candidate of [entry?.careers_url, entry?.api]) {
+    if (typeof candidate !== 'string' || !candidate.trim()) continue;
+    try {
+      assertAtarashiftUrl(candidate);
+      return candidate;
+    } catch {
+      // Not an atarashift.com HTTPS URL — try the next field.
+    }
+  }
+  return null;
+}
+
+/**
  * Resolve page cap from ctx.maxPages or entry.max_pages.
  * @param {any} entry
  * @param {any} ctx
@@ -224,18 +244,16 @@ export default {
   id: 'atarashift',
 
   detect(entry) {
+    const trusted = firstTrustedUrl(entry);
+    if (trusted) return { url: trusted };
     if (entry?.provider === 'atarashift') {
       return { url: entry.careers_url || entry.api || DEFAULT_BOARD_URL };
-    }
-    const raw = String(entry?.careers_url || entry?.api || '');
-    if (/^https:\/\/(?:www\.)?atarashift\.com(?::443)?(?:\/|$)/i.test(raw)) {
-      return { url: raw };
     }
     return null;
   },
 
   async fetch(entry, ctx) {
-    const baseUrl = entry?.careers_url || entry?.api || DEFAULT_BOARD_URL;
+    const baseUrl = firstTrustedUrl(entry) || entry?.careers_url || entry?.api || DEFAULT_BOARD_URL;
     assertAtarashiftUrl(baseUrl);
 
     const maxPages = resolveMaxPages(entry, ctx);
