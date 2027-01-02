@@ -137,7 +137,7 @@ export default {
     const probeLimit = Number(ctx?.maxPages);
     const entryMaxPages = Number.isSafeInteger(entryLimit) && entryLimit > 0 ? entryLimit : DEFAULT_MAX_PAGES;
     // Honor the ctx.maxPages pagination hint (verify-portals' health probe passes 1).
-    const probeMaxPages = Number.isSafeInteger(probeLimit) && probeLimit > 0 ? probeLimit : Infinity;
+    const probeMaxPages = Number.isFinite(probeLimit) && probeLimit > 0 ? Math.max(1, Math.floor(probeLimit)) : Infinity;
     const maxPages = Math.min(entryMaxPages, probeMaxPages);
 
     /** @type {Map<string, import('./_types.js').Job>} */
