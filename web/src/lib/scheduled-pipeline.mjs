@@ -1,0 +1,174 @@
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { MAX_ATTEMPTS, scanTimeoutMs } from "./scheduled-scan-timeout.mjs";
+
+// The optional steps a scheduled job runs after its scan succeeds, in the
+// order a cron or systemd pipeline ran them before this existed: find reposts,
+// close expired postings, archive the pending postings, and rebuild the ranked
+// list. Scoring is not a step: a batch run needs someone watching it (#2876). A job without `pipeline` scans only, as before.
+
+// flock -E: its own exit for a lock it could not get, apart from its other errors.
+const LOCK_BUSY_EXIT = 75;
+export const STEP_TIMEOUT_MS = 120 * 60 * 1_000;
+
+/**
+ * @param {unknown} raw the request's `pipeline` value
+ * @param {object | undefined} base the stored value, kept when the request omits it
+ * @param {{ create?: boolean }} [options] `create` gives a new job the default steps when the request omits them
+ */
+export function cleanPipeline(raw, base, options = {}) {
+  if (raw === undefined) {
+    if (base === undefined && options.create) return cleanPipeline({});
+    return base;
+  }
+  if (raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid pipeline steps.");
+  const flag = (key) => raw[key] === true;
+  const result = {
+    verify: flag("verify"),
+    detectReposts: raw.detectReposts === undefined ? true : flag("detectReposts"),
+    liveness: flag("liveness"),
+    archivePostings: flag("archivePostings"),
+    refresh: flag("refresh"),
+  };
+  return result;
+}
+
+/** Extra scan.mjs flags. The full-board engine takes none of these. */
+export function pipelineScanArgs(job) {
+  const pipeline = job.pipeline;
+  if (!pipeline || job.engine !== "portals") return [];
+  return pipeline.verify ? ["--verify"] : [];
+}
+
+/**
+ * A setting as scan.mjs sees it: the environment's, else the one in the
+ * data-root .env, which scan.mjs loads and this process does not.
+ */
+function scanSetting(name, root, codeRoot, env) {
+  // As dotenv does: a set variable wins, even when empty.
+  if (env[name] !== undefined || !root) return env[name] || "";
+  try {
+    // scan.mjs's own parser. Without it, scan.mjs loads no .env either.
+    const { parse } = createRequire(path.join(codeRoot, "package.json"))("dotenv");
+    return parse(fs.readFileSync(path.join(root, ".env"), "utf8"))[name] || "";
+  } catch {
+    return "";
+  }
+}
+
+/** The lane inbox scan.mjs writes. */
+export function laneInbox(root, codeRoot, env = process.env) {
+  return scanSetting("CAREER_OPS_PIPELINE", root, codeRoot, env).trim();
+}
+
+/** The scan history override scan.mjs writes, or "" for the default file. */
+export function scanHistoryOverride(root, codeRoot, env = process.env) {
+  return scanSetting("CAREER_OPS_SCAN_HISTORY", root, codeRoot, env);
+}
+
+/**
+ * The commands to run after a successful scan. `optional` steps may fail
+ * without failing the run; `scanLock` steps reach job boards and share the
+ * scan's cross-user lock.
+ *
+ * @param {object} job
+ * @param {string} codeRoot
+ * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean }[]}
+ */
+export function postScanSteps(job, codeRoot, root, lane = laneInbox(root, codeRoot)) {
+  const pipeline = job.pipeline;
+  if (!pipeline) return [];
+  const node = process.execPath;
+  const hasScript = (script) => fs.existsSync(path.join(codeRoot, script));
+  const steps = [];
+  // The scan writes to a lane inbox when this is set; the later steps must read it.
+  const inbox = lane ? ["--pipeline", lane] : [];
+  if (pipeline.detectReposts !== false) {
+    steps.push({ name: "reposts", command: node, args: ["detect-reposts.mjs", "--window", "30", "--min-span", "14", "--summary"], optional: true, scanLock: false });
+  }
+  if (pipeline.liveness) {
+    steps.push({ name: "liveness", command: node, args: ["check-liveness.mjs", "--tracker", "--pipeline", "--discard-expired", "--apply", "--uncertain-ok", "--expired-ok"], optional: true, scanLock: true });
+  }
+  if (pipeline.archivePostings) {
+    steps.push({ name: "archive", command: node, args: ["archive-posting.mjs", "--pipeline", "--failures-ok"], optional: true, scanLock: false, relock: true });
+  }
+  if (pipeline.refresh) {
+    // The last three rebuild the ranked list and arrive with #9029; until then only the first runs.
+    const scripts = ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript);
+    for (const script of scripts) {
+      const summary = script === "rescore.mjs" || script === "shortlist.mjs" ? ["--summary"] : [];
+      // reconcile-pipeline.mjs reads the lane from the environment itself.
+      steps.push({ name: "refresh", command: node, args: [script, ...summary], optional: false, scanLock: false });
+    }
+  }
+  return steps;
+}
+
+/**
+ * How long a "Run now" request lets the runner work: the scan budget, plus the
+ * wait for the shared scan lock, plus the time limit of every follow-up step.
+ */
+export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process.env) {
+  const lockMs = env.CAREER_OPS_SCAN_LOCK_FILE?.trim() ? lockWaitSeconds(env) * 1_000 : 0;
+  const steps = postScanSteps(job, codeRoot, root);
+  // A step that takes the lock again can wait for it a second time.
+  const relockMs = steps.some((step) => step.relock) ? lockMs : 0;
+  // The job's or the environment's scan limit may exceed the route's budget, and
+  // a failed scan is tried three times, each with that limit.
+  const set = [job.scanTimeoutMinutes, env.CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES].map(Number).find((n) => n > 0);
+  const scanMs = Math.max(scanBudgetMs, set ? scanTimeoutMs(job, env) * MAX_ATTEMPTS + 60_000 : 0);
+  // Node fires a timer past 2^31-1 ms at once.
+  return Math.min(2_147_483_647, scanMs + lockMs + relockMs + steps.length * STEP_TIMEOUT_MS);
+}
+
+function lockWaitSeconds(env) {
+  const waitMinutes = Number(env.CAREER_OPS_SCAN_LOCK_WAIT_MINUTES);
+  return Number.isFinite(waitMinutes) && waitMinutes >= 0 ? Math.round(waitMinutes * 60) : 90 * 60;
+}
+
+/**
+ * Take the cross-user scan lock named by CAREER_OPS_SCAN_LOCK_FILE, so users
+ * who share one egress IP scan one at a time. flock(1) locks the file
+ * description this process opened and passes as fd 3, so the lock outlives the
+ * flock process, works across containers that mount the same file, and drops
+ * when this process closes the fd or dies. The directory locks elsewhere in
+ * the app judge staleness by PID, which another container cannot see.
+ *
+ * @returns {number | null} the fd to pass to releaseScanLock, or null when no lock is configured
+ */
+export function acquireScanLock(env = process.env, spawnFn) {
+  const lockPath = env.CAREER_OPS_SCAN_LOCK_FILE?.trim();
+  if (!lockPath) return null;
+  const waitSeconds = lockWaitSeconds(env);
+  const fd = fs.openSync(lockPath, "a");
+  const result = spawnFn("flock", ["-E", String(LOCK_BUSY_EXIT), "-w", String(waitSeconds), "3"], {
+    stdio: ["ignore", "ignore", "pipe", fd],
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (result.status === 0) return fd;
+  fs.closeSync(fd);
+  if (result.error) throw new Error(`Could not take the shared scan lock: ${result.error.message}`);
+  if (result.status !== LOCK_BUSY_EXIT) throw new Error(`Could not take the shared scan lock: flock exited with ${result.status ?? result.signal}.`);
+  throw Object.assign(new Error(`Another scan held the shared scan lock for ${Math.round(waitSeconds / 60)} minutes.`), { code: "SCAN_LOCK_TIMEOUT" });
+}
+
+export function releaseScanLock(fd) {
+  if (fd === null || fd === undefined) return;
+  try {
+    fs.closeSync(fd);
+  } catch {
+    // Closing an fd that is already closed leaves nothing to release.
+  }
+}
+
+/** One line for the run history: the scan message plus each step that did not pass. */
+export function pipelineMessage(scanMessage, outcomes) {
+  const failed = outcomes.filter((outcome) => !outcome.ok);
+  if (!outcomes.length) return scanMessage;
+  if (!failed.length) return `${scanMessage} Ran ${outcomes.length} follow-up step${outcomes.length === 1 ? "" : "s"}.`;
+  const names = [...new Set(failed.map((outcome) => outcome.name))].join(", ");
+  return `${scanMessage} Follow-up step failed: ${names}.`;
+}
