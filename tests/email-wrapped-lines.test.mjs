@@ -16,12 +16,27 @@
  * Run: node test-all.mjs --only email-wrapped-lines
  */
 
-import { classifyEmail, analyzeInvite } from '../invite-match.mjs';
-import { classifyReply } from '../reply-matcher.mjs';
+import * as invites from '../invite-match.mjs';
+import * as replies from '../reply-matcher.mjs';
 import { cancellationReadings, joinWrappedLines } from '../lib/invite-evidence.mjs';
 import { pass, fail } from './helpers.mjs';
 
 console.log('\nemail readers — wrapped lines and runs of spaces');
+
+// An interview time counts only near today's date, so the readers run with the
+// clock at a fixed day. It is put back after each call: suites can share a process.
+const NOW = Date.parse('2026-12-31T12:00:00Z');
+const onFixedDay = (reader) => (...args) => {
+  const RealDate = globalThis.Date;
+  globalThis.Date = class extends RealDate {
+    constructor(...parts) { super(...(parts.length ? parts : [NOW])); }
+    static now() { return NOW; }
+  };
+  try { return reader(...args); } finally { globalThis.Date = RealDate; }
+};
+const classifyEmail = onFixedDay(invites.classifyEmail);
+const analyzeInvite = onFixedDay(invites.analyzeInvite);
+const classifyReply = onFixedDay(replies.classifyReply);
 
 const show = (s) => JSON.stringify(s);
 const same = (label, got, want) => {
@@ -276,6 +291,7 @@ for (const [label, body] of [
   ]) {
     const result = analyzeInvite(`Subject: Interview at Acme\nDate: Thu, 31 Dec 2026 12:00:00 +0000\n\n${body}`, []);
     same(`analyzeInvite: ${label}`, `${result.classification} ${result.inviteEvidence.when}`.trim(), `invite ${when}`.trim());
+    same(`analyzeInvite: ${label}, in the reasons too`, result.inviteEvidence.reasons.some((r) => r.includes('proposed time')), when !== '');
   }
   // Nor does it make the email an invitation.
   {
