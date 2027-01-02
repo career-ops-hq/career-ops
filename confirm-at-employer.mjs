@@ -26,7 +26,8 @@
  *      - otherwise → `board_without_role` with the three nearest titles, so the
  *        agent decides between "renamed" and "stale" (AGENTS.md step 3).
  *        `complete: false` when a board was read only in part or was found by
- *        slug probing alone: then the absence is not established.
+ *        slug probing or a shared legal suffix ("Acme CV" / "Acme") alone: then
+ *        the absence is not established.
  *
  * Read-only: it writes nothing. Untrusted strings (URL, company, title come
  * from the posting) never go through a shell: they are read from a JSON file.
@@ -42,7 +43,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { checkLivenessViaApi, isAtsPosting, resolveAtsApi } from './liveness-api.mjs';
 import { isAggregatorUrl } from './url-key.mjs';
-import { normalizeCompany } from './tracker-utils.mjs';
+import { LEGAL_SUFFIXES, normalizeCompany } from './tracker-utils.mjs';
 import { atsVendorOf, KNOWN_ATS_VENDORS } from './ats-vendor.mjs';
 import { atsBoardUrlOf } from './history-ats-seeds.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
@@ -184,20 +185,48 @@ export function boardOfPosting(url) {
 
 // Trailing legal forms and group words that one source writes and another drops ("Acme GmbH" / "Acme").
 const LEGAL = /(?:[\s,]+(?:GmbH(?:\s*&\s*Co\.?\s*KG)?|mbH|AG|SE|KGaA|KG|Inc\.?|Ltd\.?|LLC|B\.V\.|S\.A\.|Holding|Group))+\s*$/i;
-const companyKey = (c) => normalizeCompany(String(c || '').replace(GENDER_TAG, ' ').trim().replace(LEGAL, '')) || '';
+// The shared vocabulary adds "Limited", "PLC", "Corp", "Pvt Ltd" and the rest, each also written with dots
+// ("L.L.C.", "S.p.A."). "Company" and "Co" are often part of the brand ("Pilot" and "Pilot Company" are two
+// employers), so only a "Co" in front of another form ("Co., Ltd.") is dropped.
+const SHARED_FORMS = LEGAL_SUFFIXES.filter((suffix) => suffix !== 'company' && suffix !== 'co')
+  .map((suffix) => `${[...suffix].join('\\.?')}\\.?`).join('|');
+const SHARED_LEGAL = new RegExp(`(?:[\\s,]+(?:(?:&\\s*)?co\\.?[\\s,]+)?(?:${SHARED_FORMS}|Holding|Group))+\\s*$`, 'i');
+// "The Limited" is a name, not another spelling of "The".
+const withoutLegalForm = (name) => {
+  const stem = name.replace(SHARED_LEGAL, '');
+  return /^the$/i.test(stem) ? name : stem;
+};
+const plainName = (c) => String(c || '').replace(GENDER_TAG, ' ').trim();
+const companyKey = (c) => normalizeCompany(plainName(c).replace(LEGAL, '')) || '';
+// The shared vocabulary only adds ties, and weaker ones: "Acme CV" and "Acme" can be two employers.
+const looseKey = (c) => normalizeCompany(withoutLegalForm(plainName(c))) || '';
 
 /**
  * Boards the user's own data already ties to this company: portals.yml, then scan history.
  * Pass the history as `historyPath` to stream it (a long-running history is
  * hundreds of MB), or as `historyText`.
  */
-export function knownBoards(company, { portalsText = '', historyText = '', historyPath = '' } = {}) {
+export function knownBoards(company, sources = {}) {
+  return [...knownBoardTies(company, sources).keys()];
+}
+
+/** The same boards as board URL → true, or false when only a shared legal suffix ties the two names. */
+function knownBoardTies(company, { portalsText = '', historyText = '', historyPath = '' } = {}) {
   const key = companyKey(company);
-  if (!key) return [];
-  const out = new Set();
+  const loose = looseKey(company);
+  const out = new Map();
+  if (!key) return out;
+  const tiesLoosely = (name) => loose !== '' && looseKey(name) === loose;
+  // A normalized name has already lost its suffix, so it proves nothing about a name that differs only by one.
+  const add = (name, boardOf, normalized = '') => {
+    const sure = companyKey(name) === key || (!tiesLoosely(name) && companyKey(normalized) === key);
+    if (!sure && !tiesLoosely(name) && !tiesLoosely(normalized)) return;
+    const board = boardOf();
+    if (board) out.set(board, sure || out.get(board) === true);
+  };
   try {
     for (const e of loadYaml(portalsText)?.tracked_companies || []) {
-      if (e?.careers_url && e.enabled !== false && companyKey(e.name) === key) out.add(e.careers_url);
+      if (e?.careers_url && e.enabled !== false) add(e.name, () => e.careers_url);
     }
   } catch { /* an unreadable portals.yml only means no hint from it */ }
   const eachLine = historyPath
@@ -206,18 +235,18 @@ export function knownBoards(company, { portalsText = '', historyText = '', histo
   eachLine((line) => {
     if (!line.trim()) return;
     const url = scanHistoryCell(line, 'url');
-    if (!url || (companyKey(scanHistoryCell(line, 'company')) !== key && companyKey(scanHistoryCell(line, 'normalized_company')) !== key)) return;
-    const board = boardOfPosting(url);
-    if (board) out.add(board);
+    if (url) add(scanHistoryCell(line, 'company'), () => boardOfPosting(url), scanHistoryCell(line, 'normalized_company'));
   });
-  return [...out];
+  return out;
 }
 
 /** Slugs to probe for a company name: hyphenated and joined, legal suffixes dropped. */
 export function companySlugs(company) {
   const base = String(company || '').replace(/\([^)]*\)/g, ' ').replace(TRADEMARK_SIGNS_RE, ' ').replace(/\s+/g, ' ').trim().replace(LEGAL, '');
   // A domain-style brand ("Blockchain.com", "Gate.io") may board under the bare name or the full one: probe both.
-  const names = [base, base.replace(/\.(?:com|io|ai|co|xyz|app|net|org)$/i, '')];
+  // "PLC" or "Corp" can also be part of the board's own slug, so the full name stays a candidate.
+  const names = [...new Set([base, withoutLegalForm(base)])]
+    .flatMap((name) => [name, name.replace(/\.(?:com|io|ai|co|xyz|app|net|org)$/i, '')]);
   return [...new Set(names.flatMap((name) => {
     const slug = deriveSlug(name);
     // Lever and Ashby board slugs are case-sensitive ("Termius" answers, "termius" is a 404): also probe the name as written.
@@ -359,11 +388,15 @@ export async function confirmAtEmployer(posting, deps = {}) {
   if (unknownEmployer(company)) return out({ verdict: 'unidentified', evidence: 'the posting does not name the employer' });
 
   // 4. The employer's boards: known boards first; with none, every probe candidate that answers.
-  // A board known from the user's own data is the employer's; a slug match alone is not proof of that.
+  // A board known from the user's own data is the employer's; a slug match or a shared legal suffix alone is not proof of that,
+  // so a board tied only by a suffix is read when no other is known, together with the probes.
   const lists = new Map();
-  const boards = knownBoards(company, { portalsText, historyText, historyPath }).map((url) => ({ url, source: 'known' }));
-  if (!boards.length) {
-    const probed = await Promise.all(candidates(company).map(async (c) => [c, await listBoard(c, company)]));
+  const ties = [...knownBoardTies(company, { portalsText, historyText, historyPath })].map(([url, sure]) => ({ url, source: sure ? 'known' : 'suffix' }));
+  const known = ties.filter((b) => b.source === 'known');
+  const boards = known.length ? known : ties;
+  if (!known.length) {
+    const tied = new Set(boards.map((b) => b.url));
+    const probed = await Promise.all(candidates(company).filter((c) => !tied.has(c)).map(async (c) => [c, await listBoard(c, company)]));
     for (const [c, jobs] of probed) {
       // An empty SmartRecruiters answer comes back for any slug, so it is no board (#4179).
       if (!Array.isArray(jobs) || (!jobs.length && emptyProbeProvesNothing(c))) continue;
@@ -403,7 +436,7 @@ export async function confirmAtEmployer(posting, deps = {}) {
   }
   const nearest = [];
   for (const j of jobs) if (nearest.length < 3 && !nearest.some((n) => n.title === j.title)) nearest.push({ title: j.title, url: j.url });
-  const why = complete ? '' : '; the absence is not established (a board was read in part, did not answer, or was found by slug probing only)';
+  const why = complete ? '' : '; the absence is not established (a board was read in part, did not answer, or was found by slug probing or a shared legal suffix only)';
   return out({ verdict: 'board_without_role', board: read[0], near: nearest, complete,
     evidence: `${read.join(', ')} list${read.length > 1 ? '' : 's'} ${jobs.length} roles today, none with this title${why}` });
 }
