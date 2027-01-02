@@ -18,6 +18,7 @@
 
 import { coerceId } from './_ids.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
@@ -85,6 +86,7 @@ export function parseAppOneResponse(json, board, companyName) {
       location,
       ...(postedAt !== undefined ? { postedAt } : {}),
       ...employmentTypeField(row.jobType),
+      ...workplaceField(row.workplaceType),
       ...(rawId === id && !/\p{Cc}/u.test(id) ? { listingIdentity: { ats_provider: 'appone', board_slug: board, posting_id: id } } : {}),
     });
   }
