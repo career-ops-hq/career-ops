@@ -53,20 +53,38 @@ function normalizeKey(value) {
   return String(value).normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US');
 }
 
-function stableId(kind, value, source, parent = '') {
+function sourceKey(source) {
   let normalizedSource = source.replaceAll('\\', '/').replace(/\/+/g, '/');
   if (process.platform === 'win32') normalizedSource = normalizedSource.toLocaleLowerCase('en-US');
-  const identity = [kind, normalizedSource, normalizeKey(parent), normalizeKey(value)].join('\0');
+  return normalizedSource;
+}
+
+function stableId(kind, value, source, parent = '') {
+  const identity = [kind, sourceKey(source), normalizeKey(parent), normalizeKey(value)].join('\0');
   return `${kind}-${createHash('sha256').update(identity).digest('hex').slice(0, 12)}`;
 }
 
 function evidenceKey(item) {
-  return `${item?.evidence?.source ?? ''}\0${normalizeKey(item?.evidence?.quote ?? '')}`;
+  return `${sourceKey(item?.evidence?.source ?? '')}\0${normalizeKey(item?.evidence?.quote ?? '')}`;
 }
 
-function entityEvidenceKey(entry) {
-  const facts = (entry.facts ?? []).map(evidenceKey).sort();
-  return `${evidenceKey(entry)}\0${facts.join('\0')}`;
+// Ignore bullet formatting for fact lookup and duplicate detection, never to assign a job ID.
+function factKey(fact) {
+  const quote = (fact.evidence?.quote ?? '').trim().replace(/^(?:[-*+]|\d+[.)])\s+/, '');
+  return `${sourceKey(fact.evidence?.source ?? '')}\0${normalizeKey(quote)}`;
+}
+
+const MARKDOWN_HEADING = /^(#{1,6})\s+(.+?)\s*#*$/;
+
+function entityHeadingKey(item) {
+  const quote = item?.evidence?.quote ?? '';
+  const heading = quote.trim().match(MARKDOWN_HEADING);
+  return `${sourceKey(item?.evidence?.source ?? '')}\0${normalizeKey(heading?.[2] ?? quote)}`;
+}
+
+function entityEvidenceKey(entry, keyForFact = evidenceKey) {
+  const facts = (entry.facts ?? []).map(keyForFact).sort();
+  return `${entityHeadingKey(entry)}\0${facts.join('\0')}`;
 }
 
 function classifyHeading(heading) {
@@ -191,7 +209,7 @@ function parseCv(text, source) {
     if (!line) return;
     // The `#` prefix is read from the line as written, so a body span that
     // wraps it (`[## Honors]{.smallcaps}`) stays text.
-    const heading = /^#{1,6}\s/.test(raw.trim()) ? line.match(/^(#{1,6})\s+(.+?)\s*#*$/) : null;
+    const heading = /^#{1,6}\s/.test(raw.trim()) ? line.match(MARKDOWN_HEADING) : null;
     if (heading) {
       const title = heading[2].trim();
       // A section is named by the heading's plain text, as the other cv.md
@@ -407,37 +425,95 @@ async function doImport(args) {
       const migratedIds = new Set();
       for (const item of approved[key]) {
         if (!('facts' in item)) continue;
-        const identity = entityEvidenceKey(item);
-        const prior = existingItems.find((candidate) => !migratedIds.has(candidate.id) && 'facts' in candidate && entityEvidenceKey(candidate) === identity);
+        // Review can skip the facts that distinguish two same-heading jobs.
+        const original = extracted[key].find((entry) => entry.id === item.id);
+        const identity = entityEvidenceKey(original);
+        const heading = entityHeadingKey(original);
+        const sameHeading = existingItems.filter((candidate) => 'facts' in candidate && entityHeadingKey(candidate) === heading);
+        const exactMatches = sameHeading.filter((candidate) => entityEvidenceKey(candidate) === identity);
+        const [exact] = exactMatches;
+        const factEvidence = new Set(original.facts.map(evidenceKey));
+        const overlapping = sameHeading.filter((candidate) => candidate.facts.some((fact) => factEvidence.has(evidenceKey(fact))));
+        // Content-derived IDs can move between same-heading jobs when facts
+        // are added. Match their evidence before allowing an ID to be reused.
+        const prior = exact ?? (overlapping.length === 1 ? overlapping[0] : undefined);
+        const otherOccurrences = extracted[key].filter((candidate) => candidate !== original && entityHeadingKey(candidate) === heading);
+        const duplicateHeading = sameHeading.length > 1 || otherOccurrences.length > 0;
+        const competingOverlap = prior && otherOccurrences.some((occurrence) => {
+          const evidence = new Set(occurrence.facts.map(evidenceKey));
+          // A saved subset can look exact when distinguishing facts were skipped.
+          if (exact) return prior.facts.length > 0 && prior.facts.every(fact => evidence.has(evidenceKey(fact)))
+            // An exact sibling alone cannot disambiguate nested saved subsets.
+            // Allow a repeat only when both occurrences retain their bindings.
+            && !(prior.id === original.id && evidenceKey(prior) === evidenceKey(original)
+              && sameHeading.some(other => other !== prior && other.id === occurrence.id
+                && evidenceKey(other) === evidenceKey(occurrence) && entityEvidenceKey(other) === entityEvidenceKey(occurrence)));
+          return prior.facts.some((fact) => evidence.has(evidenceKey(fact)));
+        });
+        // A parser ID can change after a fact is added. A later bullet-only
+        // edit must not recreate that job under the now-free parser ID.
+        const duplicateFacts = !prior && duplicateHeading && original.facts.length > 0
+          && sameHeading.some(candidate => entityEvidenceKey(candidate, factKey) === entityEvidenceKey(original, factKey));
+        if (exactMatches.length > 1 || (!exact && overlapping.length > 1) || (prior && migratedIds.has(prior.id))
+            || competingOverlap || duplicateFacts
+            || (!prior && duplicateHeading && existingItems.some((candidate) => candidate.id === item.id))) {
+          throw new Error(`Import rejected: ambiguous ${key} identity for "${item.label}"; existing profile was not changed.`);
+        }
         if (!prior) continue;
         reidentified.set(item.id, prior);
         migratedIds.add(prior.id);
       }
       const byId = new Map(existingItems.filter((item) => !migratedIds.has(item.id)).map((item) => [item.id, item]));
+      // Preserve generated IDs referenced by saved CV selections. Continue
+      // migrating legacy entries only when the incoming ID is free.
+      const targetIds = new Map();
       for (const [id, prior] of reidentified) {
-        const incoming = approved[key].find((item) => item.id === id);
-        const incomingFactsByEvidence = new Map((incoming?.facts ?? []).map((fact) => [evidenceKey(fact), fact]));
-        const facts = (prior.facts ?? []).map((fact) => {
-          const fresh = incomingFactsByEvidence.get(evidenceKey(fact));
-          return fresh ? { ...fact, id: fresh.id } : fact;
-        });
-        byId.set(id, { ...prior, id, facts });
-      }
-      for (const item of approved[key]) {
-        if (!byId.has(item.id)) byId.set(item.id, item);
-        else if ('facts' in item) {
-          const old = byId.get(item.id);
-          const facts = new Map((old.facts ?? []).map((fact) => [fact.id, fact]));
-          for (const fact of item.facts ?? []) {
-            const existingFact = facts.get(fact.id);
-            facts.set(fact.id, existingFact
-              ? { ...existingFact, ...(editedIds.has(fact.id) ? { text: fact.text } : {}), evidence: fact.evidence, review_status: fact.review_status }
-              : fact);
-          }
-          byId.set(item.id, { ...old, ...(editedIds.has(item.id) ? { label: item.label } : {}), evidence: item.evidence, review_status: item.review_status, facts: [...facts.values()] });
+        if (prior.id.startsWith(key + '-') && /^[a-f0-9]{12}$/.test(prior.id.slice(key.length + 1))) {
+          targetIds.set(id, prior.id);
         }
-        else byId.set(item.id, {
-          ...byId.get(item.id),
+      }
+      const reserved = new Set(targetIds.values());
+      for (const [id, prior] of reidentified) {
+        if (!targetIds.has(id)) targetIds.set(id, reserved.has(id) || byId.has(id) ? prior.id : id);
+      }
+      for (const [id, prior] of reidentified) {
+        const targetId = targetIds.get(id);
+        if (byId.has(targetId)) throw new Error(`Import rejected: ambiguous ${key} identity; existing profile was not changed.`);
+        byId.set(targetId, { ...prior, id: targetId });
+      }
+      const occupiedFactIds = new Set(existingItems.flatMap((item) => (item.facts ?? []).map((fact) => fact.id)));
+      for (const item of approved[key]) {
+        const targetId = targetIds.get(item.id) ?? item.id;
+        if ('facts' in item) {
+          const prior = byId.get(targetId);
+          const old = prior ?? { ...item, id: targetId };
+          const facts = new Map((prior?.facts ?? []).map((fact) => [fact.id, fact]));
+          const factsByEvidence = new Map([...facts.values()].map((fact) => [factKey(fact), fact]));
+          for (const fact of item.facts) {
+            const existingFact = factsByEvidence.get(factKey(fact)) ?? facts.get(fact.id);
+            if (existingFact) {
+              facts.set(existingFact.id, {
+                ...existingFact,
+                ...(editedIds.has(fact.id) ? { text: fact.text } : {}),
+                evidence: fact.evidence,
+                review_status: fact.review_status,
+              });
+              continue;
+            }
+            let id = fact.id;
+            if (occupiedFactIds.has(id)) {
+              const base = stableId(key, fact.evidence.quote, fact.evidence.source, targetId);
+              id = base;
+              for (let suffix = 1; occupiedFactIds.has(id); suffix++) id = `${base}-${suffix}`;
+            }
+            occupiedFactIds.add(id);
+            facts.set(id, { ...fact, id });
+          }
+          byId.set(targetId, { ...old, ...(editedIds.has(item.id) ? { label: item.label } : {}), evidence: item.evidence, review_status: item.review_status, facts: [...facts.values()] });
+        }
+        else if (!byId.has(targetId)) byId.set(targetId, item);
+        else byId.set(targetId, {
+          ...byId.get(targetId),
           ...(editedIds.has(item.id) ? { text: item.text } : {}),
           evidence: item.evidence,
           review_status: item.review_status,
