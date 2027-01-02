@@ -52,9 +52,8 @@ function text(value) {
  * @param {import('./_types.js').PortalEntry} entry
  * @returns {string | null}
  */
-export function resolveTenant(entry) {
-  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
-  if (!raw) return null;
+function tenantFrom(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   let parsed;
   try {
     parsed = new URL(raw.trim());
@@ -64,6 +63,10 @@ export function resolveTenant(entry) {
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
   const label = parsed.hostname.toLowerCase().match(HOST_RE)?.[1];
   return label && !VENDOR_LABELS.has(label) ? label : null;
+}
+
+export function resolveTenant(entry) {
+  return tenantFrom(entry?.api) ?? tenantFrom(entry?.careers_url);
 }
 
 /** @param {import('./_types.js').PortalEntry} entry */
