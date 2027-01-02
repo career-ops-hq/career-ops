@@ -10,6 +10,8 @@
 //   alone, so the order they arrive in does not change the outcome either.
 // - Same day, both scored: two rows, so neither evaluation's report is left
 //   unlinked whichever arrives first.
+// - Same-day placeholder completion does not apply to a stopped row (e.g.
+//   SKIP): the evaluation stays its own row.
 // Exact identity - the same posting URL or the same report number - still
 // updates the existing row.
 import { test, before, after } from 'node:test';
@@ -861,3 +863,77 @@ for (const order of ['K1, U2, K3', 'K3, U2, K1']) {
     }
   });
 }
+
+test('a keyless row that omits the survivor JD reference stays (K1, U2, K3)', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1. JD: local:jds/aaa.md' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]], [evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    const keyedRow = rows.find((r) => r.includes('003-acme-2026-12-03.md'));
+    const keylessRow = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+    assert.ok(keyedRow, `the keyed row is missing:\n${rows.join('\n')}`);
+    assert.ok(keylessRow, `the keyless row that omits the JD reference was removed:\n${rows.join('\n')}`);
+    assert.ok(keyedRow.includes('local:jds/aaa.md'), `the survivor lost its JD reference: ${keyedRow}`);
+    assert.ok(!/https?:\/\//.test(keylessRow), `the keyless row gained a URL: ${keylessRow}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('a keyless row that omits the survivor requisition stays (K1, U2, K3)', async () => {
+  const env = makeRoot();
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1 Req: AAA111' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    await mergeAll(env, [[evals[1]], [evals[2]], [evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    const keyedRow = rows.find((r) => r.includes('003-acme-2026-12-03.md'));
+    const keylessRow = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+    assert.ok(keyedRow, `the keyed row is missing:\n${rows.join('\n')}`);
+    assert.ok(keylessRow, `the keyless row that omits the requisition was removed:\n${rows.join('\n')}`);
+    assert.ok(keyedRow.includes('AAA111'), `the survivor lost its requisition: ${keyedRow}`);
+    assert.ok(!/https?:\/\//.test(keylessRow), `the keyless row gained a URL: ${keylessRow}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('a stopped SKIP row is not completed by a same-day keyless evaluation', async () => {
+  const env = makeRoot();
+  try {
+    writeFileSync(env.tracker, [
+      HEADER,
+      SEP,
+      `| 1 | 2026-12-02 | Acme | Solutions Architect | N/A | SKIP | \u274c | [001](../reports/001-acme-2026-12-02.md) | placeholder | ${KEYED_URL} |`,
+      '',
+    ].join('\n'));
+    writeFileSync(join(env.root, 'reports', '001-acme-2026-12-02.md'), REPORT(KEYED_URL));
+    const keyless = evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.0/5', notes: 'u2 evaluated' });
+    await mergeAll(env, [[keyless]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+    const stopped = rows.find((r) => r.includes('| SKIP |'));
+    const evaluated = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+    assert.ok(stopped, `the stopped row is missing:\n${rows.join('\n')}`);
+    assert.equal(cellsOf(stopped)[5], 'N/A', `the stopped row's score was replaced: ${stopped}`);
+    assert.ok(stopped.includes('001-acme-2026-12-02.md'), `the stopped row's report was replaced: ${stopped}`);
+    assert.ok(evaluated, `the keyless evaluation was archived without a row:\n${rows.join('\n')}`);
+    assert.equal(cellsOf(evaluated)[5], '4.0/5', `the keyless row lost its score: ${evaluated}`);
+    assert.ok(cellsOf(evaluated)[6] === 'Evaluated', `the keyless row lost its Evaluated status: ${evaluated}`);
+    assert.ok(!/https?:\/\//.test(evaluated), `the keyless row gained a URL: ${evaluated}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});

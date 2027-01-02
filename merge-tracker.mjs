@@ -2542,6 +2542,13 @@ export async function mergeTracker(options = {}) {
       // and folding them would bury the English one under the SKIP.
       const additionReqNum = extractReqNumber(addition.notes);
       const additionJdRef = jdReferenceNote(addition.notes);
+      // A terminal row (SKIP, Discarded, Rejected, Offer, Hired) is a recorded
+      // decision, not a placeholder waiting for a score.
+      const isStoppedRow = (cand) => {
+        const stateId = resolveCanonicalStateId(cand.status, _canonicalStates);
+        return stateId !== null
+          && _canonicalStates.some((s) => s.id.toLowerCase() === stateId && s.terminal);
+      };
       const urlBlocksHeuristic = (cand) => {
         if (declaredEmployerConflict(cand, addition)) return true;
         if (urlDiffers(cand)) return true;
@@ -2597,7 +2604,11 @@ export async function mergeTracker(options = {}) {
             if (addDay === rowDay) {
               // The Date column cannot order one day. Two scored evaluations
               // stay apart whichever arrives first, so neither report is
-              // orphaned; a placeholder (no score yet) is still completed.
+              // orphaned; a placeholder (no score yet) is still completed,
+              // except on a stopped row: replacing its score and report while
+              // the row keeps its terminal status would bury the incoming
+              // evaluation.
+              if (isStoppedRow(cand)) return true;
               return !isUnscoreable(addition.score) && !isUnscoreable(cand.score);
             }
             if (addHasUrl) {
@@ -3222,14 +3233,16 @@ export async function mergeTracker(options = {}) {
             // re-evaluation that omits the requisition number or JD reference
             // leaves the row's existing Notes in place. Compare every candidate
             // with that retained identity too, so a keyless row whose own
-            // requisition or JD reference conflicts with the survivor stays.
-            const survivorReqNum = extractReqNumber(duplicate.notes);
+            // requisition or JD reference conflicts with the survivor, or that
+            // omits one the survivor carries, stays. Requisition numbers are
+            // read without file names, as the arrival guard does.
+            const survivorReqNum = extractReqNumber(withoutFileNames(duplicate.notes));
             const survivorJdRef = jdReferenceNote(duplicate.notes);
             const conflictsWithSurvivor = (app) => {
-              const appReqNum = extractReqNumber(app.notes);
-              if (appReqNum && appReqNum !== survivorReqNum) return true;
+              const appReqNum = extractReqNumber(withoutFileNames(app.notes));
+              if ((appReqNum || survivorReqNum) && appReqNum !== survivorReqNum) return true;
               const appJdRef = jdReferenceNote(app.notes);
-              return Boolean(appJdRef && survivorJdRef && appJdRef !== survivorJdRef);
+              return Boolean((appJdRef || survivorJdRef) && appJdRef !== survivorJdRef);
             };
             // Content the merge did not write is the user's to deduplicate: a
             // Notes entry another writer joined with '; ' (set-status --note),
