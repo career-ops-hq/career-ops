@@ -460,6 +460,10 @@ export default {
     const resumeList = Array.isArray(entry.indexResume) ? entry.indexResume : [];
     /** @type {{ done: boolean, cursor: string | null }[]} */
     const progress = searches.map((_, i) => ({ done: false, cursor: resumeList[i]?.cursor ?? null }));
+    // The searches a first page came back for: a read that stopped early has
+    // answered only a leading run of the plan, and the rotation goes on from
+    // the first one it did not answer (#10440).
+    const answered = new Set();
     /** @type {{ search: Record<string, unknown>, cursor: string | null, i: number, resumed: boolean }[]} */
     let open = searches.map((search, i) => ({ search, cursor: resumeList[i]?.cursor ?? null, i, resumed: Boolean(resumeList[i]?.cursor) }));
     outer:
@@ -512,6 +516,7 @@ export default {
           }
         }
         walk.resumed = false;
+        answered.add(walk.i);
         if (parsed.builtAt && (builtAt === null || parsed.builtAt < builtAt)) builtAt = parsed.builtAt;
         for (const card of parsed.results) {
           const job = cardToJob(card);
@@ -530,7 +535,9 @@ export default {
       open = next;
     }
     // Read by scan.mjs; not part of the job list.
-    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, ...(retryAfter != null ? { retryAfter } : {}), requests, sent: sent.size, searches: progress }, enumerable: false });
+    let answeredCount = 0;
+    while (answeredCount < searches.length && answered.has(answeredCount)) answeredCount += 1;
+    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, ...(retryAfter != null ? { retryAfter } : {}), requests, sent: sent.size, answered: answeredCount, searches: progress }, enumerable: false });
     return jobs;
   },
 };

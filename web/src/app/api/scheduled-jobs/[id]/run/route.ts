@@ -6,17 +6,18 @@ import { getScheduledJob } from "@/lib/scheduled-jobs";
 import { isSafeScheduledId } from "@/lib/scheduled-jobs-store.mjs";
 import { stderrCause } from "@/lib/scheduled-scan-error.mjs";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { MAX_ATTEMPTS, scanTimeoutMs } from "@/lib/scheduled-scan-timeout.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const TIMEOUT_MS = 76 * 60 * 1_000;
+const RUNNER_OVERHEAD_MS = 60_000;
 const KILL_GRACE_MS = 5_000;
 const MAX_OUTPUT = 512 * 1024;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-function runJob(runner: string, id: string) {
+function runJob(runner: string, id: string, attemptTimeoutMs: number) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -35,7 +36,7 @@ function runJob(runner: string, id: string) {
 
     let child;
     try {
-      child = spawn(process.execPath, [runner, "--job", id], {
+      child = spawn(process.execPath, [runner, "--job", id, "--scan-timeout-minutes", String(attemptTimeoutMs / 60_000)], {
         cwd: resolveCodeRoot(process.cwd(), process.env),
         env: process.env,
         stdio: ["ignore", "pipe", "pipe"],
@@ -58,7 +59,7 @@ function runJob(runner: string, id: string) {
         if (settled) return;
         try { child.kill("SIGKILL"); } catch { /* close/error settles the promise */ }
       }, KILL_GRACE_MS);
-    }, TIMEOUT_MS);
+    }, attemptTimeoutMs * MAX_ATTEMPTS + RUNNER_OVERHEAD_MS);
 
     child.once("error", (error) => {
       finish({ code: 1, stdout, stderr: error.message, timedOut });
@@ -85,7 +86,9 @@ export async function POST(_req: Request, { params }: RouteContext) {
     return NextResponse.json({ error: "Scheduled job runner is not installed." }, { status: 404 });
   }
 
-  const result = await runJob(runner, id);
+  // Allow every worker attempt its configured budget, plus startup and persistence.
+  const timeoutMs = scanTimeoutMs(job, process.env);
+  const result = await runJob(runner, id, timeoutMs);
   if (result.timedOut) {
     return NextResponse.json({ error: "Scheduled scan timed out." }, { status: 504 });
   }

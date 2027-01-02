@@ -418,7 +418,7 @@ if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
   // Before any work: unknown flags, a missing operand, and --help/-h.
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
-  const r = await run(args);
+  const r = await run(args).catch((e) => ({ code: 1, stdout: '', stderr: `Error: ${e.message}\n` }));
   if (r.stdout) process.stdout.write(r.stdout);
   if (r.stderr) process.stderr.write(r.stderr);
   process.exitCode = r.code;

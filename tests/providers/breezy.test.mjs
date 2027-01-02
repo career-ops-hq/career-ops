@@ -109,6 +109,32 @@ try {
     fail(`row 1 postedAt should be undefined, got ${JSON.stringify(jobs[1]?.postedAt)}`);
   }
 
+  // The public board mixes annual and hourly pay in the same free-text field.
+  {
+    const { buildSalaryFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    const floor = buildSalaryFilter({ min: 90000, currency: 'USD' });
+    const position = { name: 'Coordinator', url: 'https://acme.breezy.hr/p/1-coordinator' };
+    const unclear = [
+      '$25 / hour', '$3,500 / month', '$50,000', 'N/A', null,
+      'Monthly salary: USD 10,000 (plus annual bonus)',
+      'Hourly rate: USD 60 (plus annual bonus)',
+    ];
+    const [range, fixed, ...unknown] = parseBreezyResponse(
+      ['$48,000 – $50,000 / year', '€75,000 per year (plus annual bonus)', ...unclear]
+        .map((salary) => ({ ...position, salary })), 'Acme',
+    );
+    if (range?.salary?.min === 48000 && range.salary.max === 50000
+      && !range.salary.currency && !floor(range.salary)) {
+      pass('Breezy annual range below the floor is rejected without guessing a currency for $');
+    } else fail(`Breezy annual range = ${JSON.stringify(range?.salary)}`);
+    if (fixed?.salary?.min === 75000 && fixed.salary.max === 75000 && fixed.salary.currency === 'EUR') {
+      pass('Breezy keeps a single annual amount and its currency');
+    } else fail(`Breezy annual amount = ${JSON.stringify(fixed?.salary)}`);
+    if (unknown.length === unclear.length && unknown.every((job) => !('salary' in job) && floor(job.salary))) {
+      pass('Breezy leaves non-annual and unclear pay unfiltered');
+    } else fail(`Breezy unknown salaries = ${JSON.stringify(unknown)}`);
+  }
+
   // Empty vs broken (#6906, ADDING_A_PROVIDER.md "Defensive parsing"): only the
   // documented container, present and empty, is an empty board. Any other body
   // throws, naming the keys (or the type) it got.

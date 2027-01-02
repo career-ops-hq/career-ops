@@ -52,6 +52,16 @@ Yes. Save your template under your data root as `data/templates/cv-template.<nam
 
 Yes. Set `cv.max_pages: 1` in `config/profile.yml`, and add `cv.strict_pages: true` if a CV that runs over should fail instead of only warning. Every CV render then uses that budget: the `pdf` mode, auto-pipeline, batch workers and the web UI. Cover letters ignore the `cv.*` keys and keep their flag-or-default budget. Students, new graduates and early-career candidates usually want this. Without the setting a CV may run to 2 pages. A CV that runs over its budget is saved as a sibling `{name}.overflow.pdf` draft instead of the real PDF path, with a warning by default or as a failed render with `cv.strict_pages: true`. A `--max-pages` or `--strict-pages` flag on `generate-pdf.mjs` still wins for a single render. A typo in either value stops the CV render with a message naming the key, instead of quietly falling back to 2 pages, unless a flag passed for that render overrides the key. Onboarding offers this setting when your answers or your CV show under 2 years of experience, or when you target entry-level roles.
 
+## Does a CV written with AI carry a watermark?
+
+It can. Some AI providers mark the text their models write. For example, [Anthropic watermarks text from supported Claude models](https://www.anthropic.com/news/claude-text-watermark), [including in Claude Code](https://support.claude.com/en/articles/16266773-how-claude-marks-ai-generated-content). That mark is in the choice of words. It uses no hidden characters and says nothing about who you are.
+
+- **Changing the format doesn't remove it.** The HTML, LaTeX and markdown outputs carry the same words, so converting or copying the CV changes nothing.
+- **Detection is limited.** Anthropic says it works poorly on short text, and its detector is in a limited preview: eligible organizations and select enterprises can request access.
+- **Your own words matter most.** Treat the generated CV as a draft. Rewrite the summary and main bullets until they sound like you and you can defend every line in an interview. `voice-dna.md` and `writing-samples/` help career-ops start closer to your voice.
+
+Other providers may work differently, so check the documentation of the model you use.
+
 ## Why does career-ops refuse to use a number from my story bank?
 
 Because a plausible number is not necessarily a verified one. Interview-prep documents are often drafted to match a particular job description, and their phrasing can later be absorbed into `interview-prep/story-bank.md`. Without a provenance check, a figure invented in one prep session can be repeated in the next, gradually turning into an apparent fact.

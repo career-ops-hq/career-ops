@@ -11,7 +11,6 @@ import { CvIngest } from "@/components/cv/cv-ingest";
 import {
   cvSaveUsesKeepalive,
   draftChange,
-  draftFromStore,
   editorReducer,
   editorStatus,
   initialEditor,
@@ -20,21 +19,12 @@ import {
   shouldSave,
 } from "@/lib/cv-editor-state.mjs";
 import { savedCvHash } from "@/lib/cv-hash.mjs";
+import { readDraft, writeDraft } from "@/lib/session-draft.mjs";
 import { useT } from "@/components/i18n-provider";
 import { rich } from "@/lib/i18n/rich";
 
 const DRAFT_KEY = "career-ops.cv-draft";
 const AUTOSAVE_MS = 600;
-
-function readDraft() {
-  try {
-    const raw = sessionStorage.getItem(DRAFT_KEY);
-    if (!raw) return null;
-    return draftFromStore(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
 
 export function CvEditor() {
   const t = useT();
@@ -130,7 +120,7 @@ export function CvEditor() {
           content: typeof data.content === "string" ? data.content : "",
           exists: data.exists === true,
           hash: typeof data.hash === "string" ? data.hash : "",
-          draft: readDraft(),
+          draft: readDraft(DRAFT_KEY),
         });
       })
       .catch(() => {
@@ -147,13 +137,7 @@ export function CvEditor() {
 
   useEffect(() => {
     const draft = draftChange(state);
-    if (draft === undefined) return;
-    try {
-      if (!draft) sessionStorage.removeItem(DRAFT_KEY);
-      else sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-    } catch (error) {
-      if (!(error instanceof DOMException)) throw error;
-    }
+    if (draft !== undefined) writeDraft(DRAFT_KEY, draft);
   }, [state]);
 
   useEffect(() => {

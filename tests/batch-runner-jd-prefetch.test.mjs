@@ -723,7 +723,8 @@ if (!wordCountMatch) {
 
       // The status of an HTTP error decides whether the offer is tried again. It
       // is the last hop's, after a redirect and an interim 103. A header byte that
-      // is not UTF-8 must not stop the run (macOS awk fails on it).
+      // is not UTF-8, on the redirect or on the error, must not stop the run
+      // (macOS awk fails on it).
       const httpStatusFile = join(work, 'http-status.html');
       const httpStatusScript = join(work, 'case-http-status.sh');
       writeFileSync(httpStatusScript, [
@@ -742,7 +743,7 @@ if (!wordCountMatch) {
         '    esac',
         '  done',
         '  case "$request_url" in',
-        '    https://example.com/job) printf "HTTP/1.1 302 Found\\r\\nLocation: https://example.com/busy\\r\\n\\r\\n" > "$header_arg"; return 47 ;;',
+        '    https://example.com/job) printf "HTTP/1.1 302 Found\\r\\nX-Msg: caf\\351\\r\\nLocation: https://example.com/busy\\r\\n\\r\\n" > "$header_arg"; return 47 ;;',
         '    https://example.com/busy) printf "HTTP/2 103 \\r\\n\\r\\nHTTP/2 503 \\r\\nretry-after: 429\\r\\n\\r\\n" > "$header_arg"; return 22 ;;',
         '    https://example.com/gone) printf "HTTP/1.1 404\\r\\nX-Msg: caf\\351\\r\\n\\r\\n" > "$header_arg"; return 22 ;;',
         '    *) return 28 ;;',

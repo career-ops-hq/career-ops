@@ -51,6 +51,8 @@ import {
   BROWSER_PROCESS_ENV,
   DATA_ROOT as SCAN_DATA_ROOT,
   PORTALS_PATH,
+  saveOrWarn,
+  SCAN_HISTORY_PATH,
 } from './scan.mjs';
 import { createAdmissionGate } from './lib/admission-gate.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -642,10 +644,12 @@ export async function main({ argv = [] } = {}) {
   let addedOffers = dryRun ? newOffers : [];
   if (!dryRun) {
     if (newOffers.length > 0) await appendToPipeline(newOffers, { onWritten: (written) => { addedOffers = written; } });
-    if (newOffers.length > 0) await appendToScanHistory(newOffers, date, 'added');
-    await appendUnrecordedToScanHistory(titleSkipped, date, 'skipped_title');
-    await appendUnrecordedToScanHistory(locationSkipped, date, 'skipped_location');
-    await appendUnrecordedToScanHistory(dupeSkipped, date, 'skipped_dup');
+    await saveOrWarn(SCAN_HISTORY_PATH, async () => {
+      if (newOffers.length > 0) await appendToScanHistory(newOffers, date, 'added');
+      await appendUnrecordedToScanHistory(titleSkipped, date, 'skipped_title');
+      await appendUnrecordedToScanHistory(locationSkipped, date, 'skipped_location');
+      await appendUnrecordedToScanHistory(dupeSkipped, date, 'skipped_dup');
+    });
   }
 
   printScanSummaryHeader('TopDev Scan', date);

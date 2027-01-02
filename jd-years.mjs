@@ -575,6 +575,7 @@ function mentionsIn(sentence, sectionKind) {
     const at = m.index ?? 0;
     // "and" joins a range only after "between"; otherwise "3 and 5 years" is two bars.
     if (b && joiner?.toLowerCase() === 'and' && !between) {
+      pending.push({ at, end: at + whole.length, floor: toNumber(a), ceiling: null, unit, order: 0 });
       pending.push({ at: at + whole.length - (unit.length), end: at + whole.length, floor: toNumber(b), ceiling: null, unit, order: 0 });
       continue;
     }
@@ -846,6 +847,7 @@ export function resolveExperienceFilter(block, profileYears) {
   if (cfg.enabled !== undefined && cfg.enabled !== true) return { enabled: false, reason: 'experience_filter.enabled must be true or false' };
   const years = cfg.years ?? profileYears;
   if (typeof years !== 'number' || !Number.isFinite(years) || years < 0 || years > 60) {
+    if (cfg.years != null) return { enabled: false, reason: 'experience_filter.years must be a number from 0 to 60, without a unit or quotes. As written the filter is off.' };
     return { enabled: false, reason: 'experience_filter is on but no years are set: add candidate.years_of_experience to config/profile.yml (or experience_filter.years)' };
   }
   const stretch = cfg.stretch_years ?? 1;

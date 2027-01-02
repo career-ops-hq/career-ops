@@ -241,3 +241,258 @@ test('teammate attribution still blocks a direct claim beside the issue CV', t =
   assert.ok(authorship(result).some(claim => claim.value.includes('customer portal')), JSON.stringify(result));
   assert.deepEqual(authorship(check(ISSUE_HTML, source)), []);
 });
+
+test('a perfect tense auxiliary keeps the team as the author in either document', t => {
+  const { check } = sourceDir(t);
+  const personal = 'Built the payments dashboard.';
+  const team = 'Our team built the payments dashboard.';
+  for (const subject of ['Our team has', 'My teammates have', 'Our engineering team had also', 'Our team also has']) {
+    const shared = `${subject} built the payments dashboard.`;
+    const escalated = check(personal, shared);
+    assert.equal(escalated.verdict, 'block', shared);
+    assert.equal(authorship(escalated).length, 1, shared);
+    assert.deepEqual(authorship(check(shared, team)), [], shared);
+  }
+  assert.deepEqual(authorship(check(personal, 'I have built the payments dashboard.')), []);
+});
+
+test('a team statement can still name the candidate’s own work', t => {
+  const { check } = sourceDir(t);
+  const mixed = 'Our team has built the dashboard, using the payments API, which I implemented.';
+  assert.equal(check('Implemented the payments API.', mixed).verdict, 'pass');
+  const team = 'Our team has built the payments dashboard, using the billing API, which I implemented.';
+  for (const source of [team, team.replace(', using', ' using'), team.replace(', using', ' and')]) {
+    assert.equal(check('Built the payments dashboard.', source).verdict, 'block', source);
+    assert.equal(check('Implemented the billing API.', source).verdict, 'pass', source);
+  }
+});
+
+test('a team prefix cannot hide a new personal claim in a relative clause', t => {
+  const { check } = sourceDir(t);
+  const source = 'Our team built the payments dashboard.';
+  const target = 'Our team has built the payments dashboard, which I developed.';
+  assert.equal(check(target, source).verdict, 'block');
+  assert.equal(check(target.replace('which I', 'which we'), source).verdict, 'pass');
+  assert.equal(check(target, 'I developed the payments dashboard.').verdict, 'pass');
+});
+
+test('a coordinated verb inherits the personal or team subject', t => {
+  const { check } = sourceDir(t);
+  const target = 'Implemented the billing API.';
+  const source = 'Our team built the platform, which I developed and implemented the billing API.';
+  assert.equal(check(target, source).verdict, 'pass');
+  assert.equal(check(target, source.replace('which I', 'which we')).verdict, 'block');
+  assert.equal(check(target, 'Our team built the platform and implemented the billing API.').verdict, 'block');
+  assert.equal(check(source, 'Our team implemented the billing API.').verdict, 'block');
+});
+
+test('using a team artifact is not evidence of building it', t => {
+  const { check } = sourceDir(t);
+  for (const connector of ['using', 'with', 'via']) {
+    const source = 'Our team built the billing API.\n'
+      + `Our team built the payments dashboard, which I implemented ${connector} the billing API.`;
+    assert.equal(check('Built the billing API.', source).verdict, 'block', connector);
+    assert.equal(check('Implemented the payments dashboard.', source).verdict, 'pass', connector);
+  }
+});
+
+test('an explicit subject ends the earlier personal claim', t => {
+  const { check } = sourceDir(t);
+  const target = 'Implemented the billing API.';
+  const source = 'Our team built the payments platform, which I developed while we tested and implemented the billing API.';
+  assert.equal(check(target, source).verdict, 'block');
+  assert.equal(check(target, source.replace('while we', 'while I')).verdict, 'pass');
+  assert.equal(check('Developed the payments platform.', source).verdict, 'pass');
+  assert.equal(check(target, source.replace('we tested and ', 'we ')).verdict, 'block');
+});
+
+test('a tool can identify a one-word team deliverable without becoming authored work', t => {
+  const { check } = sourceDir(t);
+  for (const link of ['with', 'using', 'via']) {
+    const claim = `Built dashboards ${link} Tableau.`;
+    const team = `Our team built dashboards ${link} Tableau.`;
+    assert.equal(check(claim, team).verdict, 'block', link);
+    assert.equal(check(claim, team + '\nI built dashboards with Tableau.').verdict, 'pass', link);
+    assert.deepEqual(delegatedAuthorshipClaims(claim, `Our team built reports ${link} Tableau.`), []);
+    assert.deepEqual(delegatedAuthorshipClaims(claim, 'Our team built dashboards without Tableau.'), []);
+    assert.equal(delegatedAuthorshipClaims(claim, team + '\nI built dashboards with Power BI.').length, 1);
+  }
+});
+
+test('a relative clause can supply the work item before the tool', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Built dashboards with Tableau.';
+  const team = 'Our team built dashboards with Tableau.\n';
+  assert.equal(check(claim, team + 'I maintained dashboards, which I built with Tableau.').verdict, 'pass');
+  assert.equal(check(claim, team + 'I maintained dashboards, which we built with Tableau.').verdict, 'block');
+  assert.equal(check(claim, team + 'I maintained reports, which I built with Tableau.').verdict, 'block');
+  assert.equal(check(claim, team + 'I maintained dashboards with Tableau, which I built.').verdict, 'block');
+});
+
+test('an article before a tool does not change who built the work item', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Built dashboards with Tableau.';
+  const team = 'Our team built dashboards with Tableau.\n';
+  assert.equal(check(claim, team + 'I built dashboards with the Tableau tool.').verdict, 'pass');
+  assert.equal(check(claim, team + 'I built dashboards using the Power BI tool.').verdict, 'block');
+  assert.equal(check(claim, 'Our team built dashboards via the Tableau tool.').verdict, 'block');
+});
+
+test('keeping a tool in the rewrite preserves the work done with it', t => {
+  const { check } = sourceDir(t);
+  for (const tool of ['using', 'with', 'via', 'without']) {
+    const source = `Our team has built the payments dashboard, which I implemented ${tool} the billing API.`;
+    assert.equal(check(`Implemented the payments dashboard ${tool} the billing API.`, source).verdict, 'pass', tool);
+    assert.equal(check('Built the billing API.', source).verdict, 'block', tool);
+  }
+});
+
+test('excluding a tool cannot supply a claim to have built it', t => {
+  const { check } = sourceDir(t);
+  const source = 'Our team built the dashboard, which I built without the billing API.';
+  assert.equal(check('Built the billing API.', source).verdict, 'block');
+});
+
+test('contractions preserve the author of a relative clause', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Implemented the payments API.';
+  for (const ending of ["'ve", '’ve', ' have']) {
+    const source = 'Our team has built the dashboard, using the payments API, which I' + ending + ' implemented.';
+    assert.equal(check(claim, source).verdict, 'pass', source);
+    assert.equal(check(claim, source.replace('which I', 'which we')).verdict, 'block', source);
+  }
+});
+
+test('a relative clause can name the author of an excluded tool', t => {
+  const { check } = sourceDir(t);
+  const source = 'Our team built the payments dashboard without the billing API, which I implemented.';
+  assert.equal(check('Built the payments dashboard.', source).verdict, 'block');
+  assert.equal(check('Implemented the billing API.', source).verdict, 'pass');
+});
+
+test('along with and together with can list two authored artifacts', t => {
+  const { check } = sourceDir(t);
+  for (const connector of ['along with', 'together with', 'with']) {
+    const source = 'Our team built the payments dashboard.\nI built the billing API '
+      + connector + ' the payments dashboard.';
+    assert.equal(check('Built the billing API and payments dashboard.', source).verdict,
+      connector === 'with' ? 'block' : 'pass', connector);
+  }
+});
+
+test('a tool needs its own authorship evidence after a personal predicate', t => {
+  const { check } = sourceDir(t);
+  for (const connector of ['using', 'via', 'with', 'without']) {
+    const source = 'Our team built the billing API.\nI built the dashboard ' + connector + ' the billing API';
+    const claim = 'Implemented the billing API.';
+    assert.equal(check(claim, source + ', which I implemented.').verdict, 'pass', connector);
+    assert.equal(check(claim, source + ', which we implemented.').verdict, 'block', connector);
+    assert.equal(check(claim, source + '.').verdict, 'block', connector);
+  }
+});
+
+test('a tool clause keeps the stated author across coordinated verbs', t => {
+  const { check } = sourceDir(t);
+  const source = 'Our team built the billing service.\n'
+    + 'I built the dashboard using an API, which we developed and implemented the billing service with.';
+  const claim = 'Implemented the billing service.';
+  assert.equal(check(claim, source).verdict, 'block');
+  assert.equal(check(claim, source.replace('which we', 'which I')).verdict, 'pass');
+});
+
+test('adverb position around a perfect auxiliary does not change authorship', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Implemented the billing API.';
+  for (const phrase of ['also have', 'have also', 'already had', 'had already']) {
+    const source = 'Our team built the dashboard using the billing API, which I ' + phrase + ' implemented.';
+    assert.equal(check(claim, source).verdict, 'pass', phrase);
+    assert.equal(check(claim, source.replace('which I', 'which we')).verdict, 'block', phrase);
+  }
+});
+
+test('a contracted subject starts its own claim after a shared clause', t => {
+  const { check } = sourceDir(t);
+  const team = 'Our team built the billing service.';
+  const claim = 'Implemented the billing service.';
+  for (const subject of ["I've", 'I’ve', 'I have', "I'd", 'I’d', 'I had']) {
+    const mixed = 'Owned an API, which we built, and ' + subject + ' implemented the billing service.';
+    assert.equal(check(mixed, team).verdict, 'block', subject);
+    assert.equal(check(claim, team + '\n' + mixed).verdict, 'pass', subject);
+    assert.equal(check(claim, team + '\n' + mixed.replace('and I', 'and we')).verdict, 'block', subject);
+  }
+});
+
+test('a conditional clause is not evidence of completed work', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Implemented the billing API.';
+  const source = 'Our team built the dashboard using the billing API, which ';
+  for (const subject of ["I'd have", 'I’d have', 'I’d also have', 'I would have']) {
+    const direct = 'Our team built the billing API, and ' + subject + ' implemented the billing API if assigned.';
+    assert.equal(check(claim, direct).verdict, 'block', subject);
+    assert.equal(check(claim, source + subject + ' implemented if I had been assigned to it.').verdict, 'block', subject);
+  }
+  for (const subject of ["I'd", 'I’d already', "I've", 'I also have']) {
+    assert.equal(check(claim, source + subject + ' implemented.').verdict, 'pass', subject);
+  }
+});
+
+test('a contrast ends a hypothetical without changing the author', t => {
+  const { check } = sourceDir(t);
+  const team = 'Our team built the billing API.';
+  const claim = 'Implemented the billing API.';
+  for (const subject of ['I would have', 'I’d have']) {
+    const start = subject + ' built the dashboard if asked, but ';
+    for (const pronoun of ['', 'I ']) {
+      const contrast = start + pronoun + 'implemented the billing API instead.';
+      assert.equal(check(claim, team + '\n' + contrast).verdict, 'pass', contrast);
+      assert.equal(check(contrast, team).verdict, 'block', contrast);
+    }
+    const shared = subject + ' built the dashboard and implemented the billing API if asked.';
+    assert.equal(check(claim, team + '\n' + shared).verdict, 'block', shared);
+  }
+  const plural = 'We would have built the dashboard, but implemented the billing API instead.';
+  assert.equal(check(claim, team + '\n' + plural).verdict, 'block');
+});
+
+test('a contrast can state completed work with a modifier or retain a condition', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Implemented the billing API.';
+  const team = 'Our team built the billing API.';
+  for (const start of ['I would have built the dashboard if asked', 'Our team built the platform, which I’d have developed']) {
+    for (const modifier of ['', 'actually ']) {
+      const work = start + ', but ' + modifier + 'implemented the billing API';
+      assert.equal(check(claim, team + '\n' + work + ' instead.').verdict, 'pass', work);
+      assert.equal(check(work + ' instead.', team).verdict, 'block', work);
+      for (const condition of [' only if assigned', ' if asked']) {
+        assert.equal(check(claim, team + '\n' + work + condition + '.').verdict, 'block', work + condition);
+      }
+    }
+  }
+});
+
+test('a condition on an artifact does not qualify the work that created it', t => {
+  const { check } = sourceDir(t);
+  const team = 'Our team built the billing API.';
+  const claim = 'Implemented the billing API.';
+  for (const detail of [
+    ', which notifies users only if required', ' that notifies users if asked',
+    ', which can notify users only if required', ' that notified users if asked',
+    ', which automatically notifies users only if required', ' that can notify users if asked',
+  ]) {
+    const personal = 'I implemented the billing API' + detail + '.';
+    assert.equal(check(claim, team + ' ' + personal).verdict, 'pass', personal);
+    assert.equal(check(personal, team).verdict, 'block', personal);
+  }
+  const mixed = 'Our team built the platform, which I developed only if assigned while we tested and implemented the billing API.';
+  assert.equal(check(claim, team + '\n' + mixed).verdict, 'block');
+});
+
+test('a demonstrative before the artifact keeps the condition on the work', t => {
+  const { check } = sourceDir(t);
+  for (const item of ['billing API', 'payments dashboard']) {
+    const claim = 'Developed the ' + item + '.';
+    const source = 'Our team built the platform, which I developed into that ' + item;
+    assert.equal(check(claim, source + ' only if assigned.').verdict, 'block', source);
+    assert.equal(check(claim, source + '.').verdict, 'pass', source);
+  }
+});

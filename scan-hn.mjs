@@ -16,7 +16,7 @@ try {
 import { readFileSync, existsSync } from 'fs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import { appendToPipeline, appendToScanHistory, PORTALS_PATH } from './scan.mjs';
+import { appendToPipeline, appendToScanHistory, saveOrWarn, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
@@ -233,7 +233,7 @@ async function main() {
   if (newOffers.length > 0) {
     added = await appendToPipeline(newOffers);
     gate.counts.seen += newOffers.length - added;
-    await appendToScanHistory(newOffers, localToday(), 'added');
+    await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(newOffers, localToday(), 'added'));
   }
 
   // Printed on every run, including the zero-match one. This scanner used to

@@ -19,6 +19,7 @@ Career-ops is AI-agnostic and runs on several command-line agent tools. The core
 | Oh My Pi | `.omp/AGENTS.md` | Interactive: `omp` (then `/skill:career-ops`). Headless/Batch: `omp -p "prompt"` (no evaluation, research, cover letter or CV PDF workers: see `modes/_headless.md`) |
 | DeepSeek Harness (`dsh`) | `AGENTS.md` | Interactive: `npx @deepseek-ai/dsh web`. Headless: `npx @deepseek-ai/dsh --profile headless "prompt"`. Batch: unsupported. See [`docs/deepseek.md`](deepseek.md) and [DeepSeek Harness (`dsh`)](#deepseek-harness-dsh) |
 | MiniMax Code (`mcode`) | `AGENTS.md` | Interactive: `mcode` (then `/career-ops`). Headless: `mcode exec --permission full "prompt"`. Batch: unsupported. See [MiniMax Code](#minimax-code-mcode) |
+| AtomCode | `AGENTS.md` | Interactive: `atomcode` (then `/career-ops`). Batch and web UI workers: unsupported. |
 
 ## Antigravity CLI and batch
 

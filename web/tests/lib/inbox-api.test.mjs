@@ -126,6 +126,33 @@ test("inbox POST resolve and toggle reopen item via CLI", async () => {
   });
 });
 
+test("inbox POST keeps a request that contains '→ result:' whole through resolve, reopen and delete", async () => {
+  await withTempRoot(async () => {
+    // Not the spelling the command writes: page and command have to agree on every one.
+    const request = "investigate →Result: missing data";
+    const post = async (payload) => {
+      const res = await postJson(payload);
+      const data = await res.json();
+      assert.equal(res.status, 200, data.error);
+      return data.items;
+    };
+    const [added] = await post({ action: "add", request });
+    // Each step sends back what the step before returned, as the page does.
+    const guard = (item) => ({ id: 1, expectExact: item.request, expectTimestamp: item.timestamp });
+
+    const [resolved] = await post({ action: "resolve", ...guard(added), result: "fixed" });
+    assert.deepEqual([resolved.request, resolved.result], [request, "fixed"]);
+
+    const [reopened] = await post({ action: "toggle", done: false, ...guard(resolved) });
+    assert.deepEqual([reopened.request, reopened.result], [request, undefined]);
+
+    const [again] = await post({ action: "resolve", ...guard(reopened) });
+    assert.deepEqual([again.request, again.result], [request, "done"]);
+
+    assert.deepEqual(await post({ action: "delete", ...guard(again) }), []);
+  });
+});
+
 test("inbox POST delete and clear-resolved delegate cleanly via CLI", async () => {
   await withTempRoot(async () => {
     await postJson({ action: "add", request: "task 1" });
@@ -285,6 +312,28 @@ test("inbox POST rejects stale delete or toggle when identical request text shif
     assert.equal(validToggle.status, 200);
     assert.equal((await validToggle.json()).items[0].done, true);
   });
+});
+
+test("inbox POST refuses to delete an open copy in place of the finished item the page showed", async () => {
+  for (const request of ["evaluate Acme", "investigate → result: missing data"]) {
+    await withTempRoot(async ({ inboxPath }) => {
+      const open = `- [ ] 2026-12-05 06:00 — ${request}`;
+      writeFileSync(inboxPath, `# Agent Inbox\n\n- [x] 2026-12-05 06:00 — ${request} → result: done\n${open}\n`);
+      const [shown] = (await (await getInbox()).json()).items;
+      const payload = {
+        action: "delete",
+        id: shown.id,
+        done: shown.done,
+        expectExact: shown.request,
+        expectTimestamp: shown.timestamp,
+      };
+      assert.equal((await postJson(payload)).status, 200);
+      // The open copy is item 1 now, with the same request and minute.
+      assert.equal((await postJson(payload)).status, 409);
+      assert.equal(readFileSync(inboxPath, "utf8"), `# Agent Inbox\n\n${open}\n`);
+      assert.equal((await postJson({ ...payload, done: false })).status, 200);
+    });
+  }
 });
 
 test("inbox POST preserves flag-shaped exact-request, expect, and result operands", async () => {

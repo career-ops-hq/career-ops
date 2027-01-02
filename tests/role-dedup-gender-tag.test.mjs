@@ -24,7 +24,7 @@ test('strips a trailing gender tag in any letter order', () => {
 
 test('keeps a trailing parenthetical that is not a gender tag', () => {
   assert.equal(normalizeRoleForDedup('Software Engineer (ML)'), 'software engineer ml');
-  assert.equal(normalizeRoleForDedup('Software Engineer (C/C++)'), 'software engineer c c');
+  assert.equal(normalizeRoleForDedup('Software Engineer (C/C++)'), 'software engineer c cpp');
 });
 
 // "H/W" and "S/W" are hardware and software, not homme/femme: the roles differ.

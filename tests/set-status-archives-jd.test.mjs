@@ -66,6 +66,7 @@ function fakeArchiveCodeRoot() {
     'tracker-aliases.json', 'lib/dir-lock.mjs', 'lib/rename-retry.mjs', 'lib/lock-path.mjs', 'lib/run-bounded.mjs', 'lib/status-hooks.mjs',
     'lib/yaml-document.mjs', 'funnel-velocity.mjs', 'stats.mjs', 'followup-cadence.mjs', 'funnel-stages.mjs',
     'lib/scan-history-columns.mjs', 'lib/tsv-formula-escape.mjs',
+    'lib/output-names.mjs',
   ]) copyFileSync(join(ROOT, file), join(codeRoot, file));
   writeFileSync(join(codeRoot, 'archive-posting.mjs'), [
     "import { writeFileSync } from 'node:fs';",
