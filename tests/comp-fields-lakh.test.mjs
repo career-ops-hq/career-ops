@@ -232,6 +232,7 @@ test('the month label of a salary given twice goes with its figure', () => {
   for (const text of [
     'Monthly salary: ₹150000-₹200000 per month (18-24 LPA)', 'Salary (monthly): ₹1.5-2 lakh (18-24 LPA)',
     'Salary per month: ₹1.5-2 lakh / 18-24 LPA', 'Monthly CTC ₹1.5-2 lakh per month, i.e. ₹18-24 LPA',
+    'Monthly salary per month: ₹150000-₹200000 (18-24 LPA)', 'Monthly pay, paid per month: ₹1.5-2 lakh (18-24 LPA)',
   ]) assert.deepEqual(read(text), [18 * LAKH, 24 * LAKH, 'INR', 'year'], text);
   assert.deepEqual(read('₹1.5 lakh monthly + ₹1 lakh joining bonus'), [18 * LAKH, 18 * LAKH, 'INR', 'year']);
 });
