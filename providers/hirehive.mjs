@@ -230,8 +230,11 @@ export default {
     if (!origin) {
       throw new Error(`hirehive: no <tenant>.hirehive.com board in careers_url/api for ${entry?.name}`);
     }
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = ctxMaxPages > 0;
+    // A positive caller bound (verify-portals' probe) is floored to at least
+    // one page: a fractional bound such as 0.5 is the narrowest walk, not zero.
+    const rawCtxMaxPages = Number(ctx?.maxPages);
+    const probing = rawCtxMaxPages > 0;
+    const ctxMaxPages = probing ? Math.max(1, Math.floor(rawCtxMaxPages)) : rawCtxMaxPages;
     const pagesToFetch = probing ? Math.min(resolveMaxPages(entry), ctxMaxPages) : resolveMaxPages(entry);
 
     /** @type {import('./_types.js').Job[]} */
