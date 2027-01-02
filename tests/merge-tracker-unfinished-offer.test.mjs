@@ -92,6 +92,18 @@ ok('the same row merges once the offer is completed', () => {
   } finally { ws.close(); }
 });
 
+for (const status of ['processing', 'failed']) {
+  ok(`a ${status} duplicate of a completed offer does not hold its row`, () => {
+    // Same offer, same number: the completed row is the one that counts.
+    const ws = workspace();
+    try {
+      const r = ws.run(state('completed'), state(status, '007'));
+      assert.strictEqual(r.rows.length, 1, r.out);
+      assert.deepStrictEqual(r.pending, []);
+    } finally { ws.close(); }
+  });
+}
+
 ok('an unfinished offer under another report number does not hold this row', () => {
   const ws = workspace();
   try {
@@ -144,5 +156,25 @@ ok('a row named after an offer with a finished state row too is not held', () =>
     const r = ws.run(state('processing', '-'), state('skipped', '-'));
     assert.strictEqual(r.rows.length, 1, r.out);
     assert.deepStrictEqual(r.pending, []);
+  } finally { ws.close(); }
+});
+
+ok('a malformed finished report number does not clear the failed one', () => {
+  for (const num of ['7e0', '7.0', '0x7']) {
+    const ws = workspace();
+    try {
+      const r = ws.run(state('completed', num), state('failed'));
+      assert.strictEqual(r.status, 0, r.out);
+      assert.match(r.out, /Skipping 007-acme\.tsv: report #7 is marked "failed"/, `completed row numbered ${num}`);
+      assert.strictEqual(r.rows.length, 0, `completed row numbered ${num} let the failed row merge:\n${r.out}`);
+    } finally { ws.close(); }
+  }
+});
+
+ok('a finished report number with leading zeros still matches', () => {
+  const ws = workspace();
+  try {
+    const r = ws.run(state('completed', '007'), state('failed'));
+    assert.strictEqual(r.rows.length, 1, r.out);
   } finally { ws.close(); }
 });

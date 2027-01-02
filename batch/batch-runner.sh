@@ -885,6 +885,18 @@ run_with_state_flock() {
   return "$status"
 }
 
+# The state file with one row per offer. A finished or held row wins over its
+# duplicates (same states as recovery_record_is_superseded), else the first row.
+effective_state_rows() {
+  awk -F'\t' '
+    { key = ($1 ~ /^[0-9]+$/) ? $1 : "line " NR
+      final = ($3 ~ /^(completed|skipped|needs_confirmation)\r?$/)
+      if (!(key in row)) { order[++n] = key; row[key] = $0; kept[key] = final }
+      else if (final && !kept[key]) { row[key] = $0; kept[key] = 1 } }
+    END { for (i = 1; i <= n; i++) print row[order[i]] }
+  ' "$STATE_FILE"
+}
+
 # Get status of an offer from state file
 get_status() {
   local id="$1"
@@ -893,7 +905,7 @@ get_status() {
     return
   fi
   local status
-  status=$(awk -F'\t' -v id="$id" '$1 == id { print $3 }' "$STATE_FILE")
+  status=$(effective_state_rows | awk -F'\t' -v id="$id" '$1 "" == id "" { print $3 }')
   echo "${status:-none}"
 }
 
@@ -905,8 +917,14 @@ get_retries() {
     return
   fi
   local retries
-  retries=$(awk -F'\t' -v id="$id" '$1 == id { print $9 }' "$STATE_FILE")
-  echo "${retries:-0}"
+  retries=$(effective_state_rows | awk -F'\t' -v id="$id" '$1 "" == id "" { print $9 }')
+  retries="${retries%$'\r'}"
+  # Callers use this in (( )), which stops the run on text and reads 08 as octal.
+  if [[ -n "$retries" && ! "$retries" =~ ^[0-9]+$ ]]; then
+    echo "    WARN: offer id=$id has a retry count that is not a number in batch-state.tsv; using 0" >&2
+    retries=0
+  fi
+  echo "$((10#${retries:-0}))"
 }
 
 # Whether waiting offer $1, with link $2, was taken out of the queue. The run
@@ -1368,7 +1386,13 @@ update_state_unlocked() {
     while IFS= read -r sline; do
       IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}" || exit 1
       [[ "$sid" == "id" ]] && continue  # skip header
+      # A blank line, or text that is not an offer row: main() takes numeric ids only.
+      if [[ ! "$sid" =~ ^[0-9]+$ ]]; then
+        [[ -z "$sline" ]] || echo "    WARN: dropped a batch-state.tsv line that is not an offer: ${sline:0:80}" >&2
+        continue
+      fi
       if [[ "$sid" == "$id" ]]; then
+        [[ "$found" == "false" ]] || continue  # the row just written replaces every copy
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
           "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" || exit 1
         found=true
@@ -1468,11 +1492,24 @@ recovery_record_is_superseded() {
 # Exit codes: 0 merged · 3 superseded (record is stale, caller should drop
 # it) · anything else is a real failure. 3 avoids colliding with the 1 that
 # acquire_state_lock returns when the lock itself is unreachable.
+# Two rows for one offer can leave an older finished row beside a newer attempt.
+# A record from that newer attempt holds a result the finished row does not. An
+# unfinished record holds none, so it never replaces a finished row.
+recovery_record_is_newer_attempt() {
+  local id="$1" num="$2" status="$3" highest
+  [[ "$num" =~ ^[0-9]+$ ]] || return 1
+  recovery_record_is_superseded "$status" || return 1
+  highest=$(awk -F'\t' -v id="$id" '
+    $1 "" == id "" && $3 ~ /^(completed|skipped|needs_confirmation)\r?$/ && $6 ~ /^[0-9]+$/ && $6 + 0 > max { max = $6 + 0 }
+    END { if (max) print max }' "$STATE_FILE")
+  [[ -n "$highest" ]] && (( 10#$num > highest ))
+}
+
 reconcile_one_unlocked() {
   local id="$1"
   local current
   current=$(get_status "$id")
-  if recovery_record_is_superseded "$current"; then
+  if recovery_record_is_superseded "$current" && ! recovery_record_is_newer_attempt "$id" "${6:-}" "${3:-}"; then
     echo "    Superseded: offer id=$id already '$current' in state — discarding stale recovery record (would have rolled it back to '$3')."
     return 3
   fi
@@ -1899,9 +1936,14 @@ quarantine_attempt_artifacts() {
   return "$failed"
 }
 
-# True when more than one state row holds this report number.
+# True when a report number's files are not one attempt's to move: a finished or
+# held row has the number, or more than one offer does. Every row counts, also
+# one effective_state_rows hides: its files may be that offer's.
 report_num_shared() {
-  awk -F'\t' -v num="$1" '$6 == num { rows++ } END { exit !(rows > 1) }' "$STATE_FILE"
+  awk -F'\t' -v num="$1" '
+    $6 == num { if ($3 ~ /^(completed|skipped|needs_confirmation)\r?$/) finished = 1
+      key = ($1 ~ /^[0-9]+$/) ? $1 : "line " NR; if (!(key in seen)) { seen[key] = 1; offers++ } }
+    END { exit !(finished || offers > 1) }' "$STATE_FILE"
 }
 
 # True when the tracker links to a report with this number, or cannot be read.
@@ -1951,9 +1993,9 @@ count_files_in() {
 # rate_limited while a retry runs. A rerun of that offer moves them aside, but
 # a run that does not include it would merge them at its end. So set them
 # aside at the start of every run, with the rerun's safeguards: a report the
-# tracker links stays, and a number another state row holds moves only the
-# id-named row. That row stays too when the id also has a finished state row.
-# The state row stays as it is, so the offer runs again. An
+# tracker links stays, and a number a finished row or another offer holds
+# moves only the id-named row. That row stays too when the id also has a
+# finished state row. The state row stays as it is, so the offer runs again. An
 # offer with a state change still waiting in a recovery record is left alone:
 # the record may mark it completed, and then its files are its result. Only
 # called with the run's lock held. A stopped run ends its workers before it
@@ -2112,18 +2154,33 @@ aggregator_host() {
   ' "$PROJECT_DIR" "$1"
 }
 
-# Moves aside what a failed attempt of a row now held left behind. As for an
-# ordinary rerun, a report another offer holds or the tracker links to stays
-# where it is. Reads the caller's $id.
-quarantine_held_attempt() {
-  local report_num keep_report=false
-  report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
-  if [[ -z "$report_num" || "$report_num" == "-" ]] || report_num_shared "$report_num"; then
+# Every report number the state rows of one offer name. All raw rows count: the
+# rewrite keeps one, and merge-tracker.mjs would accept what the others left.
+state_report_nums() {
+  awk -F'\t' -v id="$1" '$1 "" == id "" && $6 ~ /^[0-9]+$/ && !seen[$6]++ { print $6 }' "$STATE_FILE" 2>/dev/null
+}
+
+# Set aside what one attempt left. A report a finished row or another offer
+# holds stays, and so does one the tracker links to.
+quarantine_report_attempt() {
+  local report_num="$2" keep_report=false
+  if report_num_shared "$report_num"; then
     report_num="none"
   elif report_in_tracker "$report_num"; then
     keep_report=true
   fi
   quarantine_attempt_artifacts "$1"
+}
+
+# Moves aside what a failed attempt of a row now held left behind. As for an
+# ordinary rerun, a report another offer holds or the tracker links to stays
+# where it is. Reads the caller's $id.
+quarantine_held_attempt() {
+  local num nums
+  nums=$(state_report_nums "$id") || nums=""
+  for num in ${nums:-none}; do
+    quarantine_report_attempt "$1" "$num"
+  done
 }
 
 # Process a single offer
@@ -2212,18 +2269,11 @@ process_offer() {
   # row. An attempt cut off with its runner is run again too, so what it left
   # unmerged goes with it. A report the tracker links to stays where it is, and
   # so does one another offer holds: older runners reused a failed number.
-  local report_num last_num keep_report=false
-  last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
-  if [[ -n "$last_num" && "$last_num" != "-" ]]; then
-    report_num="$last_num"
-    if report_num_shared "$last_num"; then
-      report_num="none"
-    elif report_in_tracker "$last_num"; then
-      keep_report=true
-    fi
-    quarantine_attempt_artifacts "rerun-$last_num"
-    keep_report=false
-  fi
+  local report_num last_num last_nums
+  last_nums=$(state_report_nums "$id") || last_nums=""
+  for last_num in $last_nums; do
+    quarantine_report_attempt "rerun-$last_num" "$last_num"
+  done
 
   local reserve_rc=0
   report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries") || reserve_rc=$?
@@ -3365,6 +3415,17 @@ check_evidence_freshness() {
   echo ""
 }
 
+# effective_state_rows hides an unfinished row behind a finished one. When the two
+# name different reports, the unfinished attempt is still its own result.
+unfinished_rows_beside_finished() {
+  awk -F'\t' '
+    $1 !~ /^[0-9]+$/ { next }
+    $3 ~ /^(completed|skipped|needs_confirmation)\r?$/ { done[$1] = 1; named[$1, $6] = 1; next }
+    $3 ~ /^(processing|rate_limited)\r?$/ && $6 ~ /^[0-9]+$/ { id[++n] = $1; num[n] = $6 }
+    END { for (i = 1; i <= n; i++) if (done[id[i]] && !((id[i], num[i]) in named)) print id[i] "\t" num[i] "\tbeside" }
+  ' "$STATE_FILE"
+}
+
 # A run stopped before its final merge leaves its tracker rows waiting, and with
 # nothing left to process no later run would merge them. The merge takes every
 # waiting row it does not refuse, so it holds off while an offer is unfinished:
@@ -3384,7 +3445,14 @@ merge_leftover_results() {
   done
   [[ "$found" == "true" && -f "$STATE_FILE" ]] || return 0
   while IFS=$'\t' read -r id report_num listed; do
-    if [[ "$listed" == "yes" ]]; then
+    if [[ "$listed" == "beside" ]]; then
+      for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/$report_num-"*.tsv; do
+        [[ -f "$tsv" ]] || continue
+        echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id has an unfinished row for report $report_num beside a finished row for another report."
+        echo "Run node merge-tracker.mjs to merge them as they are."
+        return 0
+      done
+    elif [[ "$listed" == "yes" ]]; then
       echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished."
       echo "Run batch-runner.sh without filters to finish it and merge them."
       return 0
@@ -3399,7 +3467,8 @@ merge_leftover_results() {
     FNR == NR { if ($2 != "") listed[$1] = 1; next }
     $3 == "processing" || $3 == "rate_limited" {
       print $1 "\t" ($6 == "" ? "-" : $6) "\t" (($1 in listed) ? "yes" : "no")
-    }' "$INPUT_FILE" "$STATE_FILE")
+    }' "$INPUT_FILE" <(effective_state_rows)
+    unfinished_rows_beside_finished)
   echo "Merging results that an earlier run left in $TRACKER_DIR."
   merge_tracker
 }
@@ -3419,7 +3488,7 @@ unstarted_offer_holding_merge() {
       none|completed|skipped) continue ;;
       processing|rate_limited) echo "$id"; return 0 ;;
     esac
-    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE")
+    report_num=$(effective_state_rows | awk -F'\t' -v id="$id" '$1 "" == id "" { print $6 }')
     for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/${report_num:--}-"*.tsv; do
       [[ -f "$tsv" ]] || continue
       echo "$id"
@@ -3456,7 +3525,7 @@ merge_tracker() {
       if [[ "$mstatus" == "skipped" && "$merror" == dealbreaker:* && -f "$TRACKER_DIR/$mid.tsv" ]]; then
         held+="$mid"$'\t'"$mnum"$'\n'
       fi
-    done < "$STATE_FILE"
+    done < <(effective_state_rows)
   fi
   echo ""
   echo "=== Merging tracker additions ==="
@@ -3521,7 +3590,7 @@ print_summary() {
       needs_confirmation) needs_confirmation=$((needs_confirmation + 1)) ;;
       *) pending=$((pending + 1)) ;;
     esac
-  done < "$STATE_FILE"
+  done < <(effective_state_rows)
 
   echo "Total: $total | Completed: $completed | Skipped: $skipped | Failed: $failed | Pending: $pending | Needs confirmation: $needs_confirmation"
 
@@ -3610,7 +3679,7 @@ print_status_table() {
       paused_rate_limit) paused_rate_limit=$((paused_rate_limit + 1)) ;;
       *) pending=$((pending + 1)) ;;
     esac
-  done < "$STATE_FILE"
+  done < <(effective_state_rows)
 
   echo "=== Batch Progress ==="
   echo "Total: $total | Completed: $completed | Processing: $processing | Failed: $failed | Pending: $pending | Skipped: $skipped | Rate Limited: $rate_limited | Paused: $paused_rate_limit | Needs confirmation: $needs_confirmation"
@@ -3654,7 +3723,7 @@ print_status_table() {
       target="${target:0:47}..."
     fi
     printf "%-4s | %-17s | %-6s | %-5s | %-50s\n" "$sid" "$sstatus" "$sreport" "$sscore" "$target"
-  done < "$STATE_FILE"
+  done < <(effective_state_rows)
 }
 
 watch_status() {

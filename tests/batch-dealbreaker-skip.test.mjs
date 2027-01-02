@@ -235,6 +235,7 @@ STATE_FILE="${state}"
 PROJECT_DIR="${project}"
 TRACKER_DIR="${additions}"
 release_report_num() { echo "RELEASED:$1"; }
+${functionCode('effective_state_rows')}
 ${functionCode('merge_tracker')}
 merge_tracker
 `);
@@ -274,6 +275,7 @@ STATE_FILE="${join(dir, 'state.tsv')}"
 PROJECT_DIR="${ROOT}"
 TRACKER_DIR="${additions}"
 release_report_num() { echo "RELEASED:$1"; }
+${functionCode('effective_state_rows')}
 ${functionCode('merge_tracker')}
 merge_tracker
 `);
@@ -299,6 +301,7 @@ merge_tracker
 STATE_FILE="${state}"
 BATCH_DIR="${work}"
 is_decimal_number() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
+${functionCode('effective_state_rows')}
 ${functionCode('print_summary')}
 print_summary
 `);
