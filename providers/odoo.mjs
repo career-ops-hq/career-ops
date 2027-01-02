@@ -56,11 +56,14 @@ function hostOf(raw, ignorePort = false) {
 
 /** Tenant host of an auto-detected entry (`*.odoo.com` only). @param {any} entry */
 function vendorHost(entry) {
+  // Each candidate is validated on its own: a non-Odoo `api` value must not
+  // hide a valid Odoo careers_url on the same entry.
   const a = hostOf(entry?.api, true);
   const c = hostOf(entry?.careers_url, true);
-  if (a && c && a !== c) return null;
-  const h = a ?? c;
-  return h && TENANT_HOST_RE.test(h) ? h : null;
+  const av = a && TENANT_HOST_RE.test(a) ? a : null;
+  const cv = c && TENANT_HOST_RE.test(c) ? c : null;
+  if (av && cv && av !== cv) return null;
+  return av ?? cv;
 }
 
 /** @param {any} entry */
@@ -126,7 +129,7 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const host = vendorHost(entry) ?? hostOf(entry?.api || entry?.careers_url);
+    const host = vendorHost(entry) ?? [entry?.api, entry?.careers_url].map((v) => hostOf(v)).find((h) => h && isPublicNamedHost(h));
     if (!host || !isPublicNamedHost(host)) {
       throw new Error(`odoo: careers_url must be a public named https host (no credentials, port, IP address or local name) for ${entry?.name ?? 'entry'}`);
     }

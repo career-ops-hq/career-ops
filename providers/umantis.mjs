@@ -55,11 +55,14 @@ function hostOf(raw) {
 
 /** @param {any} entry */
 function vendorHost(entry) {
+  // Each candidate is validated on its own: a non-Umantis `api` value must not
+  // hide a valid Umantis careers_url on the same entry.
   const a = hostOf(entry?.api);
   const c = hostOf(entry?.careers_url);
-  if (a && c && a !== c) return null;
-  const h = a ?? c;
-  return h && VENDOR_HOST_RE.test(h) ? h : null;
+  const av = a && VENDOR_HOST_RE.test(a) ? a : null;
+  const cv = c && VENDOR_HOST_RE.test(c) ? c : null;
+  if (av && cv && av !== cv) return null;
+  return av ?? cv;
 }
 
 /** @param {any} entry */
@@ -135,7 +138,7 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const host = vendorHost(entry) ?? hostOf(entry?.api || entry?.careers_url);
+    const host = vendorHost(entry) ?? [entry?.api, entry?.careers_url].map(hostOf).find((h) => h && isPublicNamedHost(h));
     if (!host || !isPublicNamedHost(host)) {
       throw new Error(`umantis: careers_url must be a public named https host (no credentials, port, IP address or local name) for ${entry?.name ?? 'entry'}`);
     }

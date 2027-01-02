@@ -164,7 +164,7 @@ After changing profile compensation, follow [Review brief compensation](modes/tr
 | Wants a red-flag check on a company before joining | `interview-redflag` |
 | Wants to be interviewed to build their CV and profile | `interview`: confirm-before-write |
 | Wants to generate CV/PDF | `pdf` |
-| Wants to build, import, review or validate a source-backed Master Career Profile | `master-profile` |
+| Wants to build, import, review or validate a source-backed Master Career Profile, or generate a checked PDF from selected Profile facts | `master-profile` |
 | Wants an ATS-friendliness check of a generated CV, or an ATS render payload | `ats` |
 | Wants a hiring-manager's read on a tailored CV before sending | `pdf --hm-audit`: opt-in, `modes/pdf/hm-audit.md` |
 | Wants an ATS-parseable copy of the tailored CV to paste into a form | `pdf --ats`: opt-in Step 21a |

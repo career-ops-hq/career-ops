@@ -7,7 +7,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -193,6 +193,87 @@ test('backfill and cadence agree on a legacy status-cell application date', asyn
   assert.equal(result.seeded[0].appDateSource, 'status-cell');
   assert.equal(result.seeded[0].appliedDate, day(-4));
   assert.equal(entry(dir).next, day(3));
+});
+
+// The follow-up list counts from the day in the status log, so a follow-up saved
+// later must too: counted from the evaluation, it moved the due date weeks back.
+const paths = (dir) => ({ trackerPath: join(dir, 'data/applications.md'),
+  followupsPath: join(dir, 'data/follow-ups.md'), profilePath: join(dir, 'profile.yml') });
+const statusLog = (dir) => join(dir, 'data/status-log.tsv');
+
+function appliedWithoutFollowup() {
+  const dir = workspace(['Applied', -5]);
+  rmSync(paths(dir).followupsPath);
+  assert.equal(entry(dir).next, day(2));
+  return dir;
+}
+
+function editRow(dir, from, to) {
+  const { trackerPath } = paths(dir);
+  const text = readFileSync(trackerPath, 'utf-8');
+  assert.ok(text.includes(from));
+  writeFileSync(trackerPath, text.replace(from, to));
+}
+
+for (const [what, seed] of [
+  ['--backfill', (dir) => JSON.parse(run(dir, 'followup-seed.mjs', '--backfill', '--json')).seeded[0]],
+  ['--backfill --dry-run', (dir) => JSON.parse(run(dir, 'followup-seed.mjs', '--backfill', '--dry-run', '--json')).seeded[0]],
+  ['a single number', (dir) => JSON.parse(run(dir, 'followup-seed.mjs', '7', '--json'))],
+  ['--repair-followup', (dir) => JSON.parse(run(dir, 'set-status.mjs', '7', 'Applied', '--repair-followup', '--json')).followupSeeded],
+]) {
+  test(`${what} keeps the due date the list shows from the status log`, () => {
+    const dir = appliedWithoutFollowup();
+    const seeded = seed(dir);
+    assert.equal(seeded.nextDate, day(2));
+    if (what !== '--repair-followup') assert.equal(seeded.appDateSource, 'status-log');
+    assert.equal(existsSync(paths(dir).followupsPath), !what.includes('--dry-run'));
+    assert.equal(entry(dir).next, day(2));
+  });
+}
+
+test('a duplicate that hands over Applied hands over its apply date', () => {
+  const dir = workspace();
+  editRow(dir, '| — |  |', '| [40](../reports/040-acme.md) |  |');
+  appendFileSync(paths(dir).trackerPath, `| 9 | ${day(-39)} | Acme | Engineer | 3.9/5 | Applied | ❌ | [40](../reports/040-acme.md) |  |\n`);
+  writeFileSync(statusLog(dir), `9\t${day(-5)}\tEvaluated\tApplied\tset-status\t\n`);
+  run(dir, 'dedup-tracker.mjs');
+  assert.match(readFileSync(paths(dir).followupsPath, 'utf-8'), new RegExp(`^- next #7 ${day(2)} `, 'm'));
+});
+
+test('an apply date in the notes still wins over the status log', async () => {
+  const dir = appliedWithoutFollowup();
+  editRow(dir, '| — |  |', `| — | Applied ${day(-6)} |`);
+  const { seeded } = await seedBackfill(paths(dir));
+  assert.deepEqual([seeded[0].appDateSource, seeded[0].nextDate], ['notes', day(1)]);
+});
+
+test('a move the log did not observe leaves the evaluation date, and says so', () => {
+  const dir = appliedWithoutFollowup();
+  writeFileSync(statusLog(dir), `7\t${day(-5)}\tEvaluated\tApplied\tdedup-tracker\tfrom #9\n`);
+  assert.match(run(dir, 'followup-seed.mjs', '--backfill'), new RegExp(`#7: next ${day(-33)}, from the evaluation date`));
+});
+
+test('backfill leaves a follow-up date that is already there', async () => {
+  const dir = appliedWithoutFollowup();
+  writeFileSync(paths(dir).followupsPath, `- next #7 ${day(9)} (set ${day(-1)})\n`);
+  assert.deepEqual((await seedBackfill(paths(dir))).seeded, []);
+  assert.equal(entry(dir).next, day(9));
+});
+
+test('a status log that cannot be read saves no guessed date', async () => {
+  const dir = appliedWithoutFollowup();
+  rmSync(statusLog(dir));
+  mkdirSync(statusLog(dir));
+  await assert.rejects(seedBackfill(paths(dir)), /Cannot read the status log .*status-log\.tsv/);
+  await assert.rejects(seedFollowup(7, paths(dir)), /Cannot read the status log .*status-log\.tsv/);
+  assert.equal(existsSync(paths(dir).followupsPath), false);
+  assert.equal(JSON.parse(run(dir, 'set-status.mjs', '7', 'Applied', '--json')).followupMissing, true);
+  // A date that ranks above the log does not need it.
+  editRow(dir, '| — |  |', `| — | Applied ${day(-6)} |`);
+  assert.equal((await seedBackfill(paths(dir))).seeded[0].nextDate, day(1));
+  // Neither does a row that has its follow-up already.
+  editRow(dir, `Applied ${day(-6)}`, '');
+  assert.equal((await seedFollowup(7, paths(dir))).reason, 'already-seeded');
 });
 
 test('control: without a status log nothing changes', () => {

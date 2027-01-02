@@ -48,6 +48,7 @@ try {
 } catch {}
 
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { writeEvaluationArtifactPair } from './persist-evaluation-report.mjs';
@@ -97,6 +98,11 @@ export const PATHS = {
 let apiKey;
 let model;
 let modelName;
+
+// The SDK's error message can quote the key the gateway echoed back; redact it
+// before printing (every other evaluator already does). Falls back to the env
+// key so a caller of evaluateWithRetry() without setupEnvironment is covered.
+const redactKey = (text) => redactKeyWith(text, apiKey || process.env.GEMINI_API_KEY || '');
 
 function readSpendTier() {
   try {
@@ -441,7 +447,7 @@ export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) 
     baseMs: 5000,
     capMs: 60_000,
     onRetry: ({ attempt, delayMs, failure, error }) => {
-      console.error(`⚠️ API Error (attempt ${attempt}/${retries}, ${failure.reason}): ${error?.message ?? error}`);
+      console.error(`⚠️ API Error (attempt ${attempt}/${retries}, ${failure.reason}): ${redactKey(error?.message ?? error)}`);
       console.log(`⏳ Waiting ${(delayMs / 1000).toFixed(1)}s before retry...`);
     },
     ...retryOptions,
@@ -593,8 +599,8 @@ ${withJdArchiveSection(withIntegrityLine(evaluationText.replace(/---SCORE_SUMMAR
       console.error(`⛔ Daily Gemini quota used up at ${url}; it stays pending for the next run.`);
       return { line, processed: false, outcome: 'quota-exhausted' };
     }
-    console.error(`❌ Failed processing ${url}: ${err.message}`);
-    return { line, processed: false, outcome: 'failed', reason: err.message };
+    console.error(`❌ Failed processing ${url}: ${redactKey(err.message)}`);
+    return { line, processed: false, outcome: 'failed', reason: redactKey(err.message) };
   } finally {
     if (reservedNumbers.length > 0) {
       try {
@@ -679,7 +685,7 @@ async function main() {
   try {
     evalMode = parseCliMode();
   } catch (err) {
-    console.error(`❌ ${err.message}`);
+    console.error(`❌ ${redactKey(err.message)}`);
     process.exit(1);
   }
   setupEnvironment(model);

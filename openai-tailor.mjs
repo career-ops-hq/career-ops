@@ -25,6 +25,7 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { candidateFileSlug, artifactStemFor } from './lib/candidate-slug.mjs';
 import { validateLockedSections, sectionKey } from './generate-pdf.mjs';
+import { BANNED_PHRASES } from './cv-voice.mjs';
 import { readLockedSections } from './theme-style.mjs';
 import { redactIfEnabled, restoreIfEnabled } from './utils/privacy-filter.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
@@ -271,6 +272,9 @@ WRITING GUARDRAILS (_writing.md)
 ═══════════════════════════════════════════════════════
 ${writingContext}
 
+Avoid introducing the following phrases. The renderer rejects them unless the candidate's own wording or explicit allow lists already support them.
+${BANNED_PHRASES.join('\n')}
+
 ═══════════════════════════════════════════════════════
 PDF TAILORING MODE (pdf.md)
 ═══════════════════════════════════════════════════════
@@ -400,7 +404,7 @@ try {
     model:    modelName,
     messages: [
       buildSystemMessage(systemPrompt, endpointHost),
-      { role: 'user',   content: `EVALUATION REPORT:\n\n${safeReportText}${untrustedInput(jdText, 'JOB DESCRIPTION')}\n\nNow, generate and output the fully filled HTML CV matching the rules above. Output ONLY raw HTML.` },
+      { role: 'user',   content: `EVALUATION REPORT:${untrustedInput(safeReportText, 'EVALUATION REPORT')}${untrustedInput(jdText, 'JOB DESCRIPTION')}\n\nNow, generate and output the fully filled HTML CV matching the rules above. Output ONLY raw HTML.` },
     ],
     stream:      false,
     ...buildSamplingOptions(0.2, endpointHost, modelName),

@@ -375,7 +375,15 @@ export default {
   id: 'kariyer',
 
   detect(entry) {
-    const raw = entry?.api || entry?.careers_url;
+    const raw = [entry?.api, entry?.careers_url].find((v) => {
+      if (typeof v !== 'string' || !v.trim()) return false;
+      try {
+        const u = new URL(v.trim());
+        return u.protocol === 'https:' && /^(www\.)?kariyer\.net$/i.test(u.hostname.toLowerCase()) && /^\/is-ilanlari(?:\/|$)/.test(u.pathname);
+      } catch {
+        return false;
+      }
+    });
     if (typeof raw !== 'string' || !raw.trim()) return null;
     let parsed;
     try {

@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { appendContact } from '../contact-extract.mjs';
 import { parseContacts } from '../contacts.mjs';
 import { NODE, ROOT } from './helpers.mjs';
 
@@ -196,9 +197,33 @@ test('a hand-edited Need Action note survives reimport', (t) => {
   assert.equal(saved[0].notes, notes);
 });
 
+for (const [label, from, notes] of [
+  ['hand-written', `Ordinary Sender <${email}>`, note],
+  ['extended', `"Ordinary Sender" <${email}>`, 'extracted from pasted reply, 2000-01-02; reply type: Interview with Sam'],
+  ['relabelled', `Ordinary Sender <${email}>`, 'extracted from pasted reply, 2000-01-02; reply type: Interview-Friday'],
+]) {
+  test(`reimporting an ordinary sender preserves the ${label} note when the tracker changes`, (t) => {
+    const saved = setup(t, from, [row('Ordinary Sender', { tracker: '13', notes })]).importMessage();
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].tracker, '12');
+    assert.equal(saved[0].notes, notes);
+  });
+}
+
+test('an explicit note can still replace a hand-written note', async (t) => {
+  const { file } = setup(t, `Ordinary Sender <${email}>`, [row('Ordinary Sender')]);
+  await appendContact({ name: 'Ordinary Sender', company: 'Acme', notes: 'Call on Monday' }, file);
+  const { contacts } = parseContacts(readFileSync(file, 'utf8'));
+  assert.equal(contacts.length, 1);
+  assert.equal(contacts[0].notes, 'Call on Monday');
+});
+
 test('an ordinary sender still refreshes the import note', (t) => {
-  const saved = setup(t, `"Ordinary Sender" <${email}>`, [row('Ordinary Sender')]).importMessage();
+  const notes = 'extracted from pasted reply, 2000-01-02; reply type: Need Action';
+  const saved = setup(t, `"Ordinary Sender" <${email}>`, [row('Ordinary Sender', { notes })])
+    .importMessage('We will not be moving forward.');
   assert.equal(saved.length, 1);
-  assert.match(saved[0].notes, /^extracted from pasted reply,/);
+  assert.match(saved[0].notes, /^extracted from pasted reply, \d{4}-\d{2}-\d{2}; reply type: Rejected$/);
+  assert.ok(!saved[0].notes.includes('2000-01-02'));
   assert.equal(saved[0].phone, '5550101');
 });

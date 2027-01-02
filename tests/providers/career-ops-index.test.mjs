@@ -5,7 +5,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -766,6 +767,149 @@ test('state file: merged writes, broken file read as empty, watermark drives fir
   assert.equal(resolveFirstSeenSince('2027-01-01T00:00:00Z', now), '2026-11-24T12:00:00Z', 'a future watermark is ignored');
 });
 
+test('state file: a save never replaces a file it cannot read; a missing or empty one it does', async () => {
+  const root = dataRoot();
+  const file = indexStatePath(root);
+  const save = () => writeIndexState(root, { searches: { k: { since: BUILT } } });
+  const refused = (why) => (err) => err.message.startsWith(`${file} ${why}, so it was left as it is. Fix or delete it (`);
+  try {
+    await writeIndexState(root, { consent: 'no' });
+    const cutShort = readFileSync(file, 'utf-8').trim().slice(0, -1);
+    for (const [text, why] of [[cutShort, 'is not valid JSON'], ['["no"]', 'is not a JSON object'], ['null', 'is not a JSON object']]) {
+      writeFileSync(file, text);
+      assert.equal(readIndexState(root).consent, null, 'an unreadable answer is no answer');
+      await assert.rejects(save(), refused(why));
+      await assert.rejects(writeIndexState(root, { consent: 'yes' }), refused(why));
+      assert.equal(readFileSync(file, 'utf-8'), text);
+      assert.deepEqual(readdirSync(join(root, 'data')), ['.career-ops-index.json'], 'no lock or temporary file left');
+    }
+    // An answer typed at the question counts for this scan, and is not called saved.
+    const typed = await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, ask: async () => 'yes' });
+    assert.equal(typed.use, true);
+    assert.ok(refused('is not a JSON object')({ message: typed.saveError }), typed.saveError);
+
+    for (const text of ['', '\n']) {
+      writeFileSync(file, text);
+      await save();
+      assert.deepEqual(readIndexState(root).searches, { k: { since: BUILT } });
+    }
+
+    // Some Windows editors start a file with a byte order mark.
+    writeFileSync(file, '\uFEFF{"consent":"no"}');
+    await save();
+    assert.equal(readIndexState(root).consent, 'no');
+
+    rmSync(file);
+    mkdirSync(file);
+    assert.equal(readIndexState(root).consent, null);
+    await assert.rejects(save(), /\.career-ops-index\.json could not be read \(E[A-Z]+\), so it was left as it is\. Check that it is a file you can open, then try again$/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('state file: a no is saved over a file that cannot be read, and that file is kept', async () => {
+  const yes = `{"consent":"yes","last_catalog_built_at":"${BUILT}"`;
+  for (const say of [
+    async (root) => writeIndexState(root, { consent: 'no' }),
+    async (root) => (await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, ask: async () => 'no' })).setAside,
+  ]) {
+    const root = dataRoot();
+    const file = indexStatePath(root);
+    try {
+      mkdirSync(join(root, 'data'), { recursive: true });
+      writeFileSync(file, yes);
+      const kept = await say(root);
+      assert.equal(readIndexState(root).consent, 'no');
+      assert.ok(kept?.startsWith(`${file}.bak-`), String(kept));
+      assert.equal(readFileSync(kept, 'utf-8'), yes);
+      assert.equal(readdirSync(join(root, 'data')).length, 2, 'the new file and the kept one, no lock or temporary file');
+      assert.equal(await writeIndexState(root, { consent: 'no' }), null, 'nothing to keep the next time');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('state file: a no is refused when the unreadable file cannot be kept or replaced, and nothing is moved', async (t) => {
+  const yes = '{"consent":"yes"';
+  const NOW = 1_800_000_000_000;
+  const root = dataRoot();
+  const file = indexStatePath(root);
+  const data = join(root, 'data');
+  const sayNo = () => writeIndexState(root, { consent: 'no' });
+  // One node:fs call fails for the state file; the module's own import sees it.
+  const failing = async (name, isIt, code, run) => {
+    const real = fs[name];
+    const mocked = t.mock.method(fs, name, (...args) => {
+      if (!isIt(...args)) return real(...args);
+      assert.equal(readFileSync(file, 'utf-8'), yes, 'the state file is there all along');
+      throw Object.assign(new Error(`${code}: made up`), { code });
+    });
+    syncBuiltinESMExports();
+    try { await run(); } finally { mocked.mock.restore(); syncBuiltinESMExports(); }
+  };
+  try {
+    // A folder in the file's place, with something in it.
+    mkdirSync(file, { recursive: true });
+    writeFileSync(join(file, 'mine.txt'), 'mine');
+    await assert.rejects(sayNo(), /could not be read \(\w+\), so it was left as it is\. Check that it is a file you can open/);
+    assert.equal(readFileSync(join(file, 'mine.txt'), 'utf-8'), 'mine');
+    assert.deepEqual(readdirSync(data), ['.career-ops-index.json']);
+    rmSync(file, { recursive: true });
+
+    writeFileSync(file, yes);
+    // A disk without hard links.
+    await failing('linkSync', (from) => from === file, 'ENOTSUP', () => assert.rejects(sayNo(), /is not valid JSON, so it was left as it is/));
+    assert.deepEqual(readdirSync(data), ['.career-ops-index.json']);
+    assert.equal(readFileSync(file, 'utf-8'), yes);
+
+    // The new file cannot be put in place.
+    const refusedRename = () => failing('renameSync', (_, to) => to === file, 'EIO', () => assert.rejects(sayNo(), /EIO/));
+    // Removing the second name fails too, as on Windows while a program holds the file: still the first error.
+    await failing('rmSync', (name) => String(name).includes('.bak-'), 'EPERM', refusedRename);
+    for (const name of readdirSync(data)) if (name.includes('.bak-')) rmSync(join(data, name));
+    await refusedRename();
+    assert.equal(readFileSync(file, 'utf-8'), yes);
+    assert.ok(!readdirSync(data).some((name) => name.includes('.bak-')), 'no second name left');
+
+    // An earlier kept file already has the name.
+    const earlier = `${file}.bak-${NOW}`;
+    writeFileSync(earlier, 'earlier');
+    const clock = t.mock.method(Date, 'now', () => NOW);
+    await assert.rejects(sayNo(), /is not valid JSON, so it was left as it is/);
+    clock.mock.restore();
+    assert.equal(readFileSync(earlier, 'utf-8'), 'earlier');
+    assert.equal(readFileSync(file, 'utf-8'), yes);
+
+    assert.equal(readFileSync(await sayNo(), 'utf-8'), yes, 'and the next try goes through');
+    assert.equal(readIndexState(root).consent, 'no');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('state file: a no it may not read is still there after a save', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const root = dataRoot();
+  const file = indexStatePath(root);
+  try {
+    await writeIndexState(root, { consent: 'no' });
+    chmodSync(file, 0o000);
+    await assert.rejects(writeIndexState(root, { lastBuiltAt: BUILT }), /could not be read \(EACCES\)/);
+    chmodSync(file, 0o600);
+    assert.equal(readIndexState(root).consent, 'no');
+    // The other way round: a yes nobody can read now must not outlast a no.
+    await writeIndexState(root, { consent: 'yes' });
+    chmodSync(file, 0o000);
+    const kept = await writeIndexState(root, { consent: 'no' });
+    assert.equal(readIndexState(root).consent, 'no');
+    chmodSync(kept, 0o600);
+    assert.equal(JSON.parse(readFileSync(kept, 'utf-8')).consent, 'yes');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('state file: writes wait for its lock and keep what was saved meanwhile; null writes nothing', async () => {
   const root = dataRoot();
   try {
@@ -1017,8 +1161,8 @@ test('the not-searched line: only keywords past the limit, in the file\'s order,
   const line = (positive, othersUseAll = true) => indexUnsearchedLine(config(positive), { othersUseAll });
   const max = INDEX_MAX_SEARCHES;
   const six = words(max + 6);
-  assert.equal(line(six), `Not searched on the Map: 6 of your ${max + 6} title keywords this scan ("Role06 Lead", "Role05 Lead", "Role04 Lead" and 3 more). The Map takes ${max} per scan and turns through your list, so the next scan starts at "Role06 Lead". Your other sources still use all ${max + 6}.`);
-  assert.equal(line(words(max + 1)), `Not searched on the Map: 1 of your ${max + 1} title keywords this scan ("Role01 Lead"). The Map takes ${max} per scan and turns through your list, so the next scan starts at "Role01 Lead". Your other sources still use all ${max + 1}.`);
+  assert.equal(line(six), `Searched ${max} of your ${max + 6} title keywords on the Map. Run the scan again to cover 6 more keywords. Not searched on the Map: 6 of your ${max + 6} title keywords this scan ("Role06 Lead", "Role05 Lead", "Role04 Lead" and 3 more). The Map takes up to ${max} per scan, and the next scan starts at "Role06 Lead". Your other sources still use all ${max + 6}.`);
+  assert.equal(line(words(max + 1)), `Searched ${max} of your ${max + 1} title keywords on the Map. Run the scan again to cover 1 more keyword. Not searched on the Map: 1 of your ${max + 1} title keywords this scan ("Role01 Lead"). The Map takes up to ${max} per scan, and the next scan starts at "Role01 Lead". Your other sources still use all ${max + 1}.`);
   assert.match(line(words(max + 3)), /\("Role03 Lead", "Role02 Lead", "Role01 Lead"\)/, 'three are all named');
   assert.doesNotMatch(line(six, false), /other sources/);
   assert.equal(line(words(max)), null);
@@ -1445,7 +1589,11 @@ test('the next scan starts past the keywords this read answered, never past ones
 
 test('the not-searched line says a dry run saves nothing', () => {
   const line = indexUnsearchedLine(rotationConfig(30), { othersUseAll: true, saves: false });
-  assert.match(line, /the next scan would start at "Keyword25"/);
+  assert.match(line, /The next scan repeats the same keywords/);
+  assert.match(line, /the next scan would start at "Keyword01"/);
+  const rotated = indexUnsearchedLine(rotationConfig(30), { othersUseAll: false, saves: false, startAt: 24, answered: 1 });
+  assert.match(rotated, /would cover 23 more keywords/);
+  assert.match(rotated, /would start at "Keyword25"/);
   assert.match(line, /\(a dry run saves nothing\)/);
   assert.doesNotMatch(indexUnsearchedLine(rotationConfig(30), { othersUseAll: true }), /would start/);
 });
@@ -1473,6 +1621,7 @@ test('every active keyword keeps its place in the state file, and a removed one 
 
 test('after an early stop the not-searched line counts what was never asked about, and names the real next start', () => {
   const line = indexUnsearchedLine(rotationConfig(30), { othersUseAll: true, answered: 1 });
+  assert.match(line, /Searched 1 of your 30 title keywords on the Map. Run the scan again to cover 24 more keywords/);
   assert.match(line, /29 of your 30 title keywords this scan/, 'the 23 never asked about count too');
   assert.match(line, /the next scan starts at "Keyword02"/);
   const none = indexUnsearchedLine(rotationConfig(30), { othersUseAll: true, answered: 0 });
@@ -1491,6 +1640,7 @@ test('the not-searched line reports the start the caller saved, not the one it p
   const saved = indexUnsearchedLine(config, { othersUseAll: true, nextStartAt: 24 });
   assert.match(saved, /the next scan starts at "Keyword25"/);
   const retained = indexUnsearchedLine(config, { othersUseAll: true, nextStartAt: 0 });
+  assert.match(retained, /repeats the same keywords/);
   assert.match(retained, /the next scan starts at "Keyword01"/, 'a write that failed keeps the saved position');
 });
 

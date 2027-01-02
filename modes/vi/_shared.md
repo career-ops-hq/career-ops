@@ -208,7 +208,7 @@ Nếu ứng viên có demo trực tuyến, dashboard hoặc dự án công khai 
 |-------|------------|
 | Match với CV | Kỹ năng, kinh nghiệm, độ khớp proof point |
 | Độ phù hợp North Star | Vai trò phù hợp với archetype mục tiêu của người dùng đến đâu (từ _profile.md) |
-| Compensation | Lương so với thị trường (5 = top quartile, 1 = thấp hơn nhiều) |
+| Compensation | Chỉ mức lương ghi trong tin tuyển dụng, so với `config/profile.yml`: xem **Comp score** trong `modes/_shared.md`; `unknown` khi tin không ghi lương |
 | Tín hiệu văn hóa | Văn hóa công ty, tăng trưởng, ổn định, chính sách remote |
 | Red flags | Blocker, cảnh báo (điều chỉnh âm) |
 | **Toàn cục** | Đánh giá tổng thể tích hợp năm chiều trên (không có công thức số học) |
