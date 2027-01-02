@@ -1,86 +1,158 @@
 import fs from "node:fs";
-
-export const KNOWN_PLUGINS = [
-  {
-    id: "gmail",
-    name: "Gmail Integration",
-    description: "Auto-sync inbound recruiter messages and interview invitations for reply-watch classification.",
-    enabled: false,
-    hooks: ["ingest"],
-    requiredEnv: ["GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN"],
-    configured: false,
-  },
-  {
-    id: "notion",
-    name: "Notion Sync",
-    description: "Export pipeline applications and evaluation reports to your personal Notion database.",
-    enabled: false,
-    hooks: ["export", "search"],
-    requiredEnv: ["NOTION_ACCESS_TOKEN", "NOTION_PARENT_PAGE_ID"],
-    configured: false,
-  },
-  {
-    id: "apify",
-    name: "Apify Web Scraper",
-    description: "Cloud-scale job portal scraping for platforms requiring anti-bot bypassing.",
-    enabled: false,
-    hooks: ["provider"],
-    requiredEnv: ["APIFY_TOKEN"],
-    configured: false,
-  },
-  {
-    id: "h1b-sponsor",
-    name: "H1B Sponsor Radar",
-    description: "Annotates discovered company job listings with historical USCIS H1B visa filing data.",
-    enabled: false,
-    hooks: ["ingest"],
-    requiredEnv: [],
-    configured: true,
-  },
-];
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { resolveCodeRoot } from "./core/code-root.mjs";
 
 /**
- * Read enabled plugin IDs from `config/plugins.json`.
- * Only a missing file (`ENOENT`) resolves to an empty list; unreadable,
- * invalid JSON, or non-array contents return `{ ok: false, error }`.
+ * Dynamically load core plugin modules from `codeRoot` so Turbopack builds keep
+ * root `.mjs` modules external while `node --test` and Next.js server routes
+ * call `plugins/_engine.mjs`, `plugins/_lock.mjs`, and `plugins.mjs` directly.
  *
- * @param {string} configPath
- * @returns {{ ok: true; ids: string[] } | { ok: false; error: string }}
+ * @param {string} [codeRoot]
  */
-export function readEnabledPluginIds(configPath) {
-  let raw;
+async function loadCorePluginModules(codeRoot = resolveCodeRoot(process.cwd(), process.env)) {
+  const engineFile = path.join(/* turbopackIgnore: true */ codeRoot, "plugins", "_engine.mjs");
+  const lockFile = path.join(/* turbopackIgnore: true */ codeRoot, "plugins", "_lock.mjs");
+  const cliFile = path.join(/* turbopackIgnore: true */ codeRoot, "plugins.mjs");
+
+  const [engine, lock, cli] = await Promise.all([
+    import(/* webpackIgnore: true */ pathToFileURL(engineFile).href),
+    import(/* webpackIgnore: true */ pathToFileURL(lockFile).href),
+    import(/* webpackIgnore: true */ pathToFileURL(cliFile).href),
+  ]);
+  return { engine, lock, cli };
+}
+
+function readPluginsConfigError(dataRoot, pluginConfigListError) {
+  const rel = path.join("config", "plugins.yml");
+  const file = path.join(dataRoot, rel);
+  let raw = null;
   try {
-    raw = fs.readFileSync(configPath, "utf8");
+    raw = fs.readFileSync(file, "utf8");
   } catch (err) {
     if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
-      return { ok: true, ids: [] };
+      return null;
     }
-    return { ok: false, error: "Failed to read plugins.json" };
+    return `Failed to read config/plugins.yml: ${err instanceof Error ? err.message : String(err)}`;
   }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { ok: false, error: "Failed to parse plugins.json" };
-  }
-  if (!Array.isArray(parsed)) {
-    return { ok: false, error: "plugins.json is not an array" };
-  }
-  return { ok: true, ids: parsed.filter((id) => typeof id === "string") };
+  return pluginConfigListError(raw, "config/plugins.yml");
 }
 
 /**
- * Compute plugin status objects from enabled IDs and environment variables
- * without ever exposing secret values.
+ * Determine whether a plugin has already been consented/approved in the CLI
+ * (`node plugins.mjs enable <id> --confirm` or `trust <id>`), recorded in
+ * `plugins.lock` without unapproved capability expansion or local tampering.
  *
- * @param {readonly string[]} enabledIds
- * @param {Record<string, string | undefined>} [env]
+ * @param {object} manifest
+ * @param {object | undefined} lockEntry
+ * @param {{ diffPlugin: Function }} lock
+ * @param {"bundled" | "local"} source
  */
-export function buildPluginStatuses(enabledIds, env = process.env) {
-  return KNOWN_PLUGINS.map((p) => ({
-    ...p,
-    configured: p.requiredEnv.length === 0 || p.requiredEnv.every((k) => Boolean(env[k]?.trim())),
-    enabled: enabledIds.includes(p.id),
-  }));
+export function isPluginApprovedForEnable(manifest, lockEntry, lock, source) {
+  if (!lockEntry || typeof lockEntry !== "object") return false;
+  if (!lockEntry.consent || typeof lockEntry.consent.acceptedAt !== "string" || !lockEntry.consent.acceptedAt.trim()) {
+    return false;
+  }
+  try {
+    const diff = lock.diffPlugin(manifest, lockEntry);
+    if (diff.status === "unpinned" || diff.status === "surface-widened") {
+      return false;
+    }
+    if (diff.status === "drift-nobump" && source === "local") {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Read discovered plugins, `config/plugins.yml` state via `pluginStatus()`,
+ * and CLI approval state from `plugins.lock`.
+ *
+ * @param {{ dataRoot: string; codeRoot?: string }} opts
+ */
+export async function listPluginStatuses({
+  dataRoot,
+  codeRoot = resolveCodeRoot(process.cwd(), process.env),
+}) {
+  const { engine, lock, cli } = await loadCorePluginModules(codeRoot);
+  const configError = readPluginsConfigError(dataRoot, cli.pluginConfigListError);
+  if (configError) {
+    return { ok: false, status: 500, error: configError };
+  }
+
+  await engine.loadDotenvOnce(dataRoot);
+  const cfg = await engine.loadPluginConfig(dataRoot);
+  const overridden = engine.resolveSuccessorIds(codeRoot, dataRoot);
+  const manifests = engine.discoverPlugins(engine.pluginRoots(codeRoot, dataRoot), overridden);
+  const lockData = lock.readLock(dataRoot, codeRoot);
+
+  const plugins = manifests.map((manifest) => {
+    const status = engine.pluginStatus(manifest, cfg);
+    const source = engine.pluginSource(manifest, codeRoot);
+    const lockEntry = lockData.plugins?.[manifest.id];
+    const approved = isPluginApprovedForEnable(manifest, lockEntry, lock, source);
+    return {
+      id: manifest.id,
+      name: manifest.name,
+      description: manifest.description,
+      enabled: status.configured,
+      active: status.enabled,
+      hooks: manifest.hooks,
+      requiredEnv: manifest.requiredEnv,
+      missingEnv: status.missingEnv,
+      configured: status.missingEnv.length === 0,
+      approved,
+    };
+  });
+
+  return { ok: true, plugins };
+}
+
+/**
+ * Persist a plugin's enabled flag to `config/plugins.yml` via `setPluginEnabled()`
+ * from `plugins.mjs`. Disabling is always allowed; enabling from the web requires
+ * prior CLI approval recorded in `plugins.lock`.
+ *
+ * @param {{ dataRoot: string; codeRoot?: string; pluginId: string; enabled: boolean }} opts
+ */
+export async function setPluginEnabledState({
+  dataRoot,
+  codeRoot = resolveCodeRoot(process.cwd(), process.env),
+  pluginId,
+  enabled,
+}) {
+  const { engine, lock, cli } = await loadCorePluginModules(codeRoot);
+  const configError = readPluginsConfigError(dataRoot, cli.pluginConfigListError);
+  if (configError) {
+    return { ok: false, status: 500, error: configError };
+  }
+
+  const overridden = engine.resolveSuccessorIds(codeRoot, dataRoot);
+  const manifests = engine.discoverPlugins(engine.pluginRoots(codeRoot, dataRoot), overridden);
+  const manifest = manifests.find((m) => m.id === pluginId);
+  if (!manifest) {
+    return { ok: false, status: 400, error: `Unknown plugin ID: ${pluginId}` };
+  }
+
+  if (enabled) {
+    const source = engine.pluginSource(manifest, codeRoot);
+    const lockData = lock.readLock(dataRoot, codeRoot);
+    const lockEntry = lockData.plugins?.[manifest.id];
+    if (!isPluginApprovedForEnable(manifest, lockEntry, lock, source)) {
+      return {
+        ok: false,
+        status: 403,
+        error: `Plugin "${pluginId}" is not approved yet. Run \`node plugins.mjs enable ${pluginId}\` in the command line first.`,
+      };
+    }
+  }
+
+  // Delegate config/plugins.yml update to plugins.mjs:setPluginEnabled
+  // (merges per-plugin settings, preserves symlinks/mode, and writes atomically).
+  cli.setPluginEnabled(dataRoot, pluginId, enabled);
+
+  return { ok: true, pluginId, enabled };
 }

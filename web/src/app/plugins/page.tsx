@@ -8,9 +8,12 @@ type Plugin = {
   name: string;
   description: string;
   enabled: boolean;
+  active: boolean;
   hooks: string[];
   requiredEnv: string[];
+  missingEnv: string[];
   configured: boolean;
+  approved: boolean;
 };
 
 export default function PluginsPage() {
@@ -80,7 +83,9 @@ export default function PluginsPage() {
             Plugins & Integrations
           </h1>
           <p className="text-xs text-muted mt-1">
-            Optional integrations saved in <code className="text-[11px] font-mono bg-surface-hover px-1 py-0.5 rounded">config/plugins.json</code>. Disabled by default and isolated from core scoring.
+            Optional integrations stored in{" "}
+            <code className="text-[11px] font-mono bg-surface-hover px-1 py-0.5 rounded">config/plugins.yml</code>.
+            Installing and capability approval stay in the command line; toggle already-approved plugins on or off here.
           </p>
         </div>
       </div>
@@ -116,15 +121,19 @@ export default function PluginsPage() {
                   </div>
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide flex items-center gap-1 ${
-                      plugin.enabled
+                      plugin.active
                         ? "bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 dark:text-emerald-400"
-                        : "bg-surface-hover border border-border text-muted"
+                        : plugin.enabled
+                          ? "bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-400"
+                          : "bg-surface-hover border border-border text-muted"
                     }`}
                   >
-                    {plugin.enabled ? (
+                    {plugin.active ? (
                       <>
                         <CheckCircle2 className="size-3" /> Enabled
                       </>
+                    ) : plugin.enabled ? (
+                      "Missing env"
                     ) : (
                       "Disabled"
                     )}
@@ -149,23 +158,34 @@ export default function PluginsPage() {
                 )}
               </div>
 
-              <div className="pt-3 border-t border-border/60 flex items-center justify-between">
+              <div className="pt-3 border-t border-border/60 flex items-center justify-between gap-2">
                 <div className="text-[11px] text-faint">
-                  {plugin.configured ? "Credentials detected" : "Missing env configuration"}
+                  {plugin.configured
+                    ? "Credentials detected"
+                    : `Missing env: ${(plugin.missingEnv ?? plugin.requiredEnv).join(", ")}`}
                 </div>
-                <button
-                  type="button"
-                  disabled={toggling === plugin.id}
-                  onClick={() => togglePlugin(plugin)}
-                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    plugin.enabled
-                      ? "bg-surface-hover border border-border text-foreground hover:bg-surface"
-                      : "bg-brand text-brand-foreground hover:opacity-90"
-                  }`}
-                >
-                  <Power className="size-3.5" />
-                  {toggling === plugin.id ? "Updating..." : plugin.enabled ? "Disable" : "Enable"}
-                </button>
+                {plugin.enabled || plugin.approved ? (
+                  <button
+                    type="button"
+                    disabled={toggling === plugin.id}
+                    onClick={() => togglePlugin(plugin)}
+                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      plugin.enabled
+                        ? "bg-surface-hover border border-border text-foreground hover:bg-surface"
+                        : "bg-brand text-brand-foreground hover:opacity-90"
+                    }`}
+                  >
+                    <Power className="size-3.5" />
+                    {toggling === plugin.id ? "Updating..." : plugin.enabled ? "Disable" : "Enable"}
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-muted text-right">
+                    Needs CLI approval:{" "}
+                    <code className="rounded bg-surface-hover border border-border px-1.5 py-0.5 text-[10px] font-mono text-foreground">
+                      node plugins.mjs enable {plugin.id}
+                    </code>
+                  </span>
+                )}
               </div>
             </div>
           ))
