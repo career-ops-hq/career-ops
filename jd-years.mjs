@@ -141,6 +141,12 @@ const SINGLE_YEAR_TRAIL = /^(?:'s|')?(?:\s+(?:of\s+)?(?:\.?[/&#+-]*\w[\w/&#+-]*(
 const EXPERIENCE_TRAIL = /^(?:\s+[-—–]|(?:'s|')?\s*(?:\+\s*)?(?:of\b|in\b|as\b|at\b|on\b|within\b|across\b|working|leading|managing|building|doing|designing|developing|running|owning|delivering|supporting|selling|practicing|practising|teaching|serving|consulting|operating|(?:\.?[/&#+-]*\w[\w/&#+-]*(?:\.[\w/&#+-]+)*\s+){1,3}(?:experience|exp)\b|experience|exp\b|professional|relevant|related|direct|hands|industry|work\b|progressive|combined|total|post|full[- ]time|practical|prior|previous|demonstrated|proven|minimum|min\b|or more|or greater|or longer|plus\b|\(|\)|,|;|:|\.|$|and\b|with\b|using\b|required|preferred))/i;
 // "years of X" where X makes it not about work experience.
 const NON_EXPERIENCE_OF = /^(?:'s|')?\s*of\s+(?:age|college|university|school|schooling|education|study|studies|service|history|data|operations?|growth|existence|tenure|employment with us)\b/i;
+// The same words can start the field the experience is in: "years of data engineering
+// experience", "years of data center or hyperscale project experience". A preposition before
+// "experience" ends the field ("10 years of data on customer experience"), so does an "and"
+// right before it ("10 years of growth and experience"), and the experience
+// of a customer or user is a product's, not the candidate's.
+const EXPERIENCE_IN_FIELD = /^(?:'s|')?\s*of\s+(?:college|education|service|data|operations?|growth)(?:[\s/&-]+(?!(?:about|at|by|for|from|in|into|on|that|to|with|customer|client|guest|patient|user)\b)[\p{L}\p{N}][\p{L}\p{N}+#.'’]*){0,5}?(?<!\s(?:and|or))\s+(?:experience|exp)\b/iu;
 // Words right before the number that make it a time window, not a requirement.
 const WINDOW_LEAD = /\b(?:within|after|every|per|ago|the (?:first|next|last|past)|(?:first|next|last|past)|in the|for the|over the|up to the|aged?|age of)\s*$/i;
 // A ceiling, not a floor: "up to 10 years", "less than 8 years", "6 years
@@ -531,7 +537,9 @@ function mentionsIn(sentence, sectionKind) {
     const trail = sentence.slice(end);
     if (WINDOW_LEAD.test(lead) || THIRD_PARTY_LEAD.test(lead) || THIRD_PARTY_AVERAGE.test(lead) || THIRD_PARTY_OBJECT.test(lead)) return;
     if (CEILING_LEAD.test(lead) || CEILING_TRAIL.test(trail)) return;
-    if (NON_EXPERIENCE_OF.test(trail)) return;
+    // "a decade of data experience" stays unread, as before.
+    const inField = !/decades?$/i.test(sentence.slice(at, end)) && EXPERIENCE_IN_FIELD.test(trail);
+    if (NON_EXPERIENCE_OF.test(trail) && !inField) return;
     const months = /^mo/i.test(unit);
     if (months && !/^(?:'s|')?\s*(?:of\s+)?(?:\.?[/&#+-]*\w[\w/&#+-]*(?:\.[\w/&#+-]+)*\s+){0,3}?experience\b/i.test(trail)) return;
     if (!EXPERIENCE_TRAIL.test(trail)) return;
