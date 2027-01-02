@@ -1,0 +1,12 @@
+name: pally probe 10722
+on:
+  push:
+    paths:
+      - .github/workflows/pally-probe-10722.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo probe-ok
