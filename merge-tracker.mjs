@@ -2606,11 +2606,21 @@ export async function mergeTracker(options = {}) {
               // stay apart whichever arrives first, so neither report is
               // orphaned; a placeholder (no score yet) is still completed.
               if (!isUnscoreable(addition.score) && !isUnscoreable(cand.score)) return true;
-              // A stopped side keeps the one-way guard: a keyless addition
-              // never claims a keyed row, while a keyed evaluation may still
-              // complete a stopped keyless row that carries a posting identity
-              // (a stop with none was blocked as an unkeyed historical stop).
-              if (isStoppedRow(cand) || isStoppedRow(addition)) return candHasUrl && !addHasUrl;
+              // A stopped side records a decision, not a placeholder. On a
+              // same-day one-sided pair the two stay apart in either merge
+              // order, so a keyed evaluation is never placed under a stop and
+              // a stop is never lost under an evaluation. Two cases keep the
+              // earlier outcome: a pair naming the same posting (same
+              // requisition or JD reference) still follows the one-way guard,
+              // and so does a layout with no URL column, where the row cannot
+              // state which posting it stopped.
+              if (isStoppedRow(cand) || isStoppedRow(addition)) {
+                const samePostingIdentity = Boolean(
+                  (additionReqForGuard && additionReqForGuard === candReqNum)
+                  || (additionJdRef && additionJdRef === candJdRef));
+                if (COLMAP.url == null || samePostingIdentity) return candHasUrl && !addHasUrl;
+                return true;
+              }
               return false;
             }
             // A terminal row or a terminal addition is a recorded decision, not

@@ -10,8 +10,8 @@
 //   alone, so the order they arrive in does not change the outcome either.
 // - Same day, both scored: two rows, so neither evaluation's report is left
 //   unlinked whichever arrives first.
-// - Same-day placeholder completion does not apply to a stopped row (e.g.
-//   SKIP): the evaluation stays its own row.
+// - Same day, one side stopped: two rows in either order, so the stop and
+//   the evaluation each keep their own row.
 // Exact identity - the same posting URL or the same report number - still
 // updates the existing row.
 import { test, before, after } from 'node:test';
@@ -939,30 +939,60 @@ test('a stopped SKIP row is not completed by a same-day keyless evaluation', asy
 });
 
 for (const mergeOrder of ['keyed first', 'keyless first']) {
-  test('same-day keyed Evaluated and keyless SKIP follow the one-way guard (' + mergeOrder + ')', async () => {
+  test(`same-day keyed Evaluated and keyless SKIP stay two rows (${mergeOrder})`, async () => {
     const env = makeRoot();
     try {
       const keyed = evaluation({ keyed: true, date: '2026-12-02', num: '001', score: '4.0/5', notes: 'keyed evaluation' });
       const keylessSkip = evaluation({ keyed: false, date: '2026-12-02', num: '002', score: 'N/A', notes: 'u2 skipped' });
       keylessSkip.tsv = ['num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes',
-        '002\t2026-12-02\tAcme\tSolutions Architect\tSKIP\tN/A\t\u274c\t[002](reports/' + keylessSkip.file + ')\tu2 skipped', ''].join('\n');
+        `002\t2026-12-02\tAcme\tSolutions Architect\tSKIP\tN/A\t❌\t[002](reports/${keylessSkip.file})\tu2 skipped`, ''].join('\n');
       const groups = mergeOrder === 'keyed first' ? [[keyed], [keylessSkip]] : [[keylessSkip], [keyed]];
       await mergeAll(env, groups);
       const rows = rowsOf(env.tracker);
-      const evaluatedRow = rows.find((r) => r.includes(keyed.file));
-      assert.ok(evaluatedRow, 'the keyed Evaluated row is missing: ' + rows.join(' | '));
-      assert.equal(urlOf(evaluatedRow), KEYED_URL, 'the keyed row lost its URL: ' + evaluatedRow);
-      assert.equal(cellsOf(evaluatedRow)[5], '4.0/5', 'the keyed row lost its score: ' + evaluatedRow);
-      if (mergeOrder === 'keyed first') {
-        assert.equal(rows.length, 2, 'two rows expected: ' + rows.join(' | '));
-        const skippedRow = rows.find((r) => r.includes(keylessSkip.file));
-        assert.ok(skippedRow, 'the keyless SKIP row is missing: ' + rows.join(' | '));
-        assert.equal(cellsOf(skippedRow)[6], 'SKIP', 'the SKIP row lost its status: ' + skippedRow);
-        assert.ok(!/https?:\/\//.test(skippedRow), 'the SKIP row gained a URL: ' + skippedRow);
-      } else {
-        assert.equal(rows.length, 1, 'one row expected: ' + rows.join(' | '));
-        assert.equal(cellsOf(evaluatedRow)[6], 'SKIP', 'the merged row lost the SKIP status: ' + evaluatedRow);
-      }
+      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+      // Each row is identified by the report it links itself, so the keyed
+      // report cannot stand in for the keyless one when the two were merged.
+      const evaluatedRow = rows.find((r) => r.includes(keyed.file) && !r.includes(keylessSkip.file));
+      const skippedRow = rows.find((r) => r.includes(keylessSkip.file) && !r.includes(keyed.file));
+      assert.ok(evaluatedRow, `the keyed Evaluated row is missing:\n${rows.join('\n')}`);
+      assert.ok(skippedRow, `the keyless SKIP row is missing:\n${rows.join('\n')}`);
+      assert.notEqual(evaluatedRow, skippedRow, `the two reports share one row:\n${rows.join('\n')}`);
+      assert.equal(cellsOf(evaluatedRow)[6], 'Evaluated', `the keyed row lost its Evaluated status: ${evaluatedRow}`);
+      assert.equal(cellsOf(evaluatedRow)[5], '4.0/5', `the keyed row lost its score: ${evaluatedRow}`);
+      assert.equal(urlOf(evaluatedRow), KEYED_URL, `the keyed row lost its URL: ${evaluatedRow}`);
+      assert.ok(cellsOf(evaluatedRow)[8].includes(keyed.file), `the keyed row lost its report: ${evaluatedRow}`);
+      assert.equal(cellsOf(skippedRow)[6], 'SKIP', `the SKIP row lost its status: ${skippedRow}`);
+      assert.equal(cellsOf(skippedRow)[5], 'N/A', `the SKIP row lost its N/A score: ${skippedRow}`);
+      assert.ok(cellsOf(skippedRow)[8].includes(keylessSkip.file), `the SKIP row lost its report: ${skippedRow}`);
+      assert.ok(!/https?:\/\//.test(skippedRow), `the SKIP row gained a URL: ${skippedRow}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const mergeOrder of ['keyed first', 'keyless first']) {
+  test(`same-day keyed SKIP and keyless Evaluated stay two rows (${mergeOrder})`, async () => {
+    const env = makeRoot();
+    try {
+      const keyedSkip = evaluation({ keyed: true, date: '2026-12-02', num: '001', score: 'N/A', notes: 'k1 skipped' });
+      keyedSkip.tsv = ['num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl',
+        `001\t2026-12-02\tAcme\tSolutions Architect\tSKIP\tN/A\t❌\t[001](reports/${keyedSkip.file})\tk1 skipped\t${KEYED_URL}`, ''].join('\n');
+      const keyless = evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.0/5', notes: 'u2 evaluated' });
+      const groups = mergeOrder === 'keyed first' ? [[keyedSkip], [keyless]] : [[keyless], [keyedSkip]];
+      await mergeAll(env, groups);
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+      const skippedRow = rows.find((r) => r.includes(keyedSkip.file) && !r.includes(keyless.file));
+      const evaluatedRow = rows.find((r) => r.includes(keyless.file) && !r.includes(keyedSkip.file));
+      assert.ok(skippedRow, `the keyed SKIP row is missing:\n${rows.join('\n')}`);
+      assert.ok(evaluatedRow, `the keyless Evaluated row is missing:\n${rows.join('\n')}`);
+      assert.notEqual(skippedRow, evaluatedRow, `the two reports share one row:\n${rows.join('\n')}`);
+      assert.equal(cellsOf(skippedRow)[6], 'SKIP', `the keyed SKIP row lost its status: ${skippedRow}`);
+      assert.equal(urlOf(skippedRow), KEYED_URL, `the keyed SKIP row lost its URL: ${skippedRow}`);
+      assert.equal(cellsOf(evaluatedRow)[6], 'Evaluated', `the keyless row lost its Evaluated status: ${evaluatedRow}`);
+      assert.equal(cellsOf(evaluatedRow)[5], '4.0/5', `the keyless row lost its score: ${evaluatedRow}`);
+      assert.ok(!/https?:\/\//.test(evaluatedRow), `the keyless row gained a URL: ${evaluatedRow}`);
     } finally {
       rmSync(env.root, { recursive: true, force: true });
     }
