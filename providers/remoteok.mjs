@@ -76,8 +76,11 @@ export default {
           location: typeof j.location === 'string' ? repairFeedText(j.location).trim() : '',
           // Every posting on this board is remote, and its location field is an
           // eligibility label ("Worldwide", "Europe", "USA") with no Remote word.
-          // Without isRemote, workplace_policy reads it as an office location.
+          // Without isRemote, workplace_policy reads it as an office location,
+          // and without workplaceType a workplace_filter with include_unknown:false
+          // drops every row as unknown.
           isRemote: true,
+          workplaceType: 'remote',
         };
         // `date` is ISO 8601 with an offset; without it max_posting_age_days
         // can't judge the row.
