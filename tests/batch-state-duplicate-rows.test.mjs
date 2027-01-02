@@ -22,6 +22,11 @@ function run(t, state, args, files = {}) {
   mkdirSync(batch);
   mkdirSync(bin);
   copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+  // The runner asks lib/ for the worker command once main has #9221.
+  mkdirSync(join(root, 'lib'));
+  for (const name of ['headless-launch.mjs', 'is-main-module.mjs']) {
+    if (existsSync(join(ROOT, 'lib', name))) copyFileSync(join(ROOT, 'lib', name), join(root, 'lib', name));
+  }
   writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
   // localhost is refused by the JD prefetch guard before curl connects.
   writeFileSync(join(batch, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/jobs/1\ttest\tfirst\n');
