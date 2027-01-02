@@ -281,8 +281,8 @@ export default {
     const maxPages = resolveMaxPages(entry);
     // verify-portals' liveness probe sets ctx.maxPages: 1. It needs to know the
     // board answers, not how big it is, and the cap warning must not fire for it.
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const pagesToFetch = probing ? Math.min(maxPages, ctx.maxPages) : maxPages;
+    const probing = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0;
+    const pagesToFetch = probing ? Math.min(maxPages, Math.max(1, Math.floor(ctx.maxPages))) : maxPages;
 
     /** @type {Array<Record<string, any>>} */
     const jobs = [];
