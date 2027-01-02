@@ -176,7 +176,7 @@ export default {
       : DEFAULT_MAX_PAGES;
     const maxPages = Math.min(
       entryMaxPages,
-      Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity,
+      Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0 ? Math.max(1, Math.floor(ctx.maxPages)) : Infinity,
     );
 
     /** @type {any[]} */
