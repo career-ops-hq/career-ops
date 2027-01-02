@@ -486,13 +486,94 @@ const NOUN_SYNONYMS = new Map([
 //
 // Currency codes are matched case-sensitively: lowercase "eur" or "gbp" in prose
 // is not a currency. A bare "pound(s)" is left out because it is also a weight.
-const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbBL]|Cr)(?![\p{L}]))`;
+//
+// "mln" and "Mio." are how Polish, Czech and German write a million in front of
+// a currency ("7,4 mln zł", "2 Mio. CHF"). They have a map of their own because
+// the count extractor reads SPELLED_MAGNITUDES too.
+const LOCAL_MAGNITUDES = new Map([['mln', 'm'], ['mio', 'm']]);
+// "Mio." is written with a full stop and "mln" is not, so "mln." before a capital
+// ends a sentence: "Raised 2 mln. CHF reserves".
+const LOCAL_MAGNITUDE_ALT = String.raw`(?:(?:[Mm]ln|MLN)(?!\p{L})(?:\.(?!\s+\p{Lu}))?|(?:[Mm]io|MIO)(?!\p{L})\.?)`;
+const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?${LOCAL_MAGNITUDE_ALT}|\s?(?:[kKmMbBL]|Cr)(?![\p{L}]))`;
+// After a symbol, a spaced letter is a magnitude only when it stands alone or
+// starts a magnitude word: the "b" of "$40 bonus" was read as billion ("$40b").
+// The words are listed because dropping the suffix of "$40 bn", "$3 Millions" or
+// "€40 mila" would let a bare $40, $3 or €40 in the sources back it. Only the
+// first letter is taken, so each keeps the key it always had, a thousand or a
+// milliard included. A letter that touches the number ("$40bn") is always read.
+const anyCase = (words) => words.replace(/\p{L}/gu, (c) => `[${c}${c.toUpperCase()}]`);
+const MAGNITUDE_WORD_ALT = anyCase('bn|bln|bil?|bio|bin|bb|mn|mln|mlrd|mm|mia|mill?|mi|mld|mrd|mdd|mdp|md|mkr|mila|mille|millier|millare?|mile|migliaia|crore|cr');
+const MAGNITUDE_STEM_ALT = anyCase('(?:m|b)ill?(?:ia|iá|io|ió|ij|on|ón|j|h|y)');
 // ISO codes read the way USD, EUR and GBP always were. "CHF 3M" and "INR 5
 // crore" produced no claim, so a salary or budget in any other currency was
 // never checked (#9137). USD, EUR, GBP and INR fold onto their
 // symbol; the rest key on the lowercase code.
 const CURRENCY_CODES = ['USD', 'EUR', 'GBP', 'CHF', 'INR', 'CAD', 'AUD', 'NZD', 'SGD', 'HKD', 'JPY', 'CNY', 'SEK', 'NOK', 'DKK', 'PLN', 'BRL', 'MXN', 'ZAR', 'AED'];
 const CURRENCY_CODE_ALT = CURRENCY_CODES.join('|');
+// A size written onto the currency: "$40 kilodollars", "$40 kUSD", "€40 MEUR".
+const PREFIXED_CURRENCY_ALT = anyCase(`(?:kilo|mega|k|mm?|mn|bn?)(?:dollar|euro|pound|buck|${CURRENCY_CODE_ALT.toLowerCase()})`);
+const SYMBOL_MAGNITUDE_ALT = String.raw`(?:${MAGNITUDE_ALT}|(?:[kKmMbB]|Cr)|\s(?=(?:${MAGNITUDE_WORD_ALT}|${PREFIXED_CURRENCY_ALT})[sS]?(?!\p{L})|${MAGNITUDE_STEM_ALT})(?:[kKmMbB]|Cr))`;
+// Local units, folded onto their code. CZK is read with them, so that it follows
+// the same rule as "Kč". Bare "kr" is left out on purpose: it is SEK, NOK, DKK
+// and ISK alike.
+const LOCAL_CURRENCY_ALT = '[Zz][Łł]|[Kk][Čč]|CZK';
+// A unit between two figures belongs to one of them. It closes the first, as
+// Polish and Czech write it ("30 zł 5000 times"), unless that figure numbers a
+// phase or is a year ("Phase 2 zł 900 000", "In 2023 Kč 900 000"): read as
+// PLN 2, the phase number in a source would back an invented amount. "od" and
+// "from" are not listed for years, because "od 2000 zł" is a price. A second
+// figure with a currency or a subunit of its own does not need the unit
+// ("step 2 zł 40 gr"), and a unit that touches the first one closes it. A first
+// figure that already has a currency leaves the unit to the second ("EUR 500
+// CZK 12 500").
+const PHASE_ALT = anyCase('phase|stage|step|part|round|tier|level|milestone|quarter|project|etap|etapa|etapie|etapě|faza|fazie|fáze|fázi|krok|część|část|projekt');
+const YEAR_ALT = anyCase('in|since|during|until|year|w|v|ve|během|rok|roku|roce');
+// Month names in the languages these units are written in, with the cases and the
+// abbreviations a date uses ("December 2023", "w grudniu 2023", "Dez. 2023").
+const MONTH_ALT = anyCase([
+  'january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec',
+  'styczeń|stycznia|styczniu|luty|lutego|lutym|marzec|marca|marcu|kwiecień|kwietnia|kwietniu|maj|maja|maju|czerwiec|czerwca|czerwcu',
+  'lipiec|lipca|lipcu|sierpień|sierpnia|sierpniu|wrzesień|września|wrześniu|październik|października|październiku|listopad|listopada|listopadzie|grudzień|grudnia|grudniu',
+  'leden|ledna|lednu|únor|února|únoru|březen|března|březnu|duben|dubna|dubnu|květen|května|květnu|červen|června|červnu|červenec|července|červenci',
+  'srpen|srpna|srpnu|září|říjen|října|říjnu|listopadu|prosinec|prosince|prosinci',
+  'januar|jänner|februar|feber|märz|mrz|mai|juni|juli|oktober|dezember|okt|dez',
+  'sty|lut|kwi|cze|lip|sierp|wrz|paź|lis|gru',
+].join('|'));
+const NUMBERED = String.raw`(?<=(?<!\p{L}|\b${anyCase('per')}\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT}|[QqHh][1-4]|(?:${MONTH_ALT})\.?)\s(?=(?:19|20)\d{2}[\s-])))[\d.]{1,6}`;
+const SUBUNIT_ALT = anyCase('gr|grosz|grosze|groszy|hal|haléř|haléře|haléřů');
+// A code, symbol or unit with a figure after it belongs to that figure ("Phase 2
+// zł 12 Kč 700"). A currency word or a subunit never stands in front of one.
+const OWN_UNIT = String.raw`\s?-?\s?(?:(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|${LOCAL_CURRENCY_ALT})(?!\p{L}))(?![^\S\n]?\d)|(?:${anyCase('dollars?|euros?')}|${SUBUNIT_ALT})(?!\p{L}))`;
+// What the patterns below allow between a figure and the unit that closes it,
+// except nothing at all: "500 zł", "500 - zł".
+const UNIT_GAP = String.raw`(?:\s?-\s?|\s)`;
+// A currency between two figures closes the first one when its row starts with a
+// figure ("500 EUR 900 Kč 40 zł"), and owns the second when the row starts with a
+// currency ("zł 12 mln EUR 3 mln CHF 5"). A phase number or a year does not start
+// a row ("In 2023 EUR 500 zł 900"), and a full stop or a comma ends one ("We hired
+// 12. EUR 500 zł 900"). Nor does a figure inside a label ("Q3 EUR 500 Kč 900").
+const LEADING_UNIT = String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|(?<![\p{L}\p{N}])(?:${LOCAL_CURRENCY_ALT})|[$€£₹¥])`;
+const NOT_AN_AMOUNT = String.raw`${NUMBERED}${UNIT_GAP}${LEADING_UNIT}[^\S\n]?\d(?![\d,.]*${MAGNITUDE_ALT}?${OWN_UNIT})`;
+// The row is followed back 40 amounts: more than a CV lists, and a limit that keeps
+// the time linear in the length of the text.
+const ROW_FIGURE = String.raw`\d(?:[\d,.]*\d)?${MAGNITUDE_ALT}?`;
+const CLOSES = String.raw`(?<=(?<![\p{L}\d,.#/]|\p{L}-|${LEADING_UNIT}\s?)(?!${NOT_AN_AMOUNT})${ROW_FIGURE}(?:${UNIT_GAP}?${LEADING_UNIT}\s?${ROW_FIGURE}){0,40}${UNIT_GAP}?)`;
+const PRICED = String.raw`(?<=(?!${CLOSES})${LEADING_UNIT}\s?[\d,.]{0,15})\d[\d,.]*`;
+// A code or symbol that closes an earlier figure does not own the next one, when
+// that one has a unit of its own: "500 EUR 900 Kč" is not EUR 900, and "12 PLN 700
+// mln CHF" is not PLN 700m. Rows of codes and symbols without "mln" or "Mio" are
+// not guarded.
+const TRAILING_ROW = String.raw`(?!${CLOSES}(?:US\$|[$€£₹¥]|${CURRENCY_CODE_ALT})\s?\d[\d,.]*(?:\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|${anyCase('dollars?|euros?')})(?!\p{L}))|(?<![.,](?=\s))${MAGNITUDE_ALT}?${UNIT_GAP}?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})))`;
+// A figure with a currency in front is not read again with the next word, and a
+// unit does not reach back over the end of a sentence ("in 2023. Kč reserves").
+// "500,- Kč" is an amount.
+const LOCAL_AMOUNT_RE = new RegExp(
+  String.raw`\b(?!${PRICED}${MAGNITUDE_ALT}?${UNIT_GAP}(?:${LOCAL_CURRENCY_ALT})(?!\p{L}))(?!${NOT_AN_AMOUNT})\d[\d,.]*(?<![.,](?=\s))${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})` +
+  String.raw`|(?<![\p{L}\p{N}])(?:${LOCAL_CURRENCY_ALT})\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu');
+// The units above that are read only inside one paragraph or bullet (simpleMatches):
+// anywhere in a match, and right after a figure.
+const LOCAL_UNIT_RE = new RegExp(String.raw`(?<!\p{L})(?:${LOCAL_MAGNITUDE_ALT}|(?:${LOCAL_CURRENCY_ALT})(?!\p{L}))`, 'u');
+const LOCAL_UNIT_LEAD_RE = new RegExp(String.raw`^(?:\s?${LOCAL_MAGNITUDE_ALT}|${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L}))`, 'u');
 // Units a performance or infrastructure claim is stated in: latency, storage
 // and throughput. "p99 latency 80 ms" and "a 2 PB lake" produced no claim.
 // Case-sensitive, so "MS" (a degree) and "tb" are not read; a magnitude before
@@ -528,12 +609,16 @@ const EDUCATION_RES = [
 const ENTRY_END_RE = /\n|\\\\|(?<!\b(?:Sc|Tech|Eng|Ph|Hons|Univ|Inst|[A-Z]))\.\s|$/gu;
 const gpaKey = (figure) => `gpa ${Number(figure.replace(',', '.'))}`;
 
+const AMOUNT_PATTERNS = [
+  new RegExp(String.raw`(?<![\w$€£₹¥])${TRAILING_ROW}[$€£₹¥]\s?\d[\d,.]*${SYMBOL_MAGNITUDE_ALT}?`, 'gu'),
+  new RegExp(String.raw`\b${TRAILING_ROW}(?:${CURRENCY_CODE_ALT}|US\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
+  new RegExp(String.raw`\b(?!${PRICED}\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:${CURRENCY_CODE_ALT}|[Dd]ollars?|[Ee]uros?)\b)\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
+  LOCAL_AMOUNT_RE,
+];
 const SIMPLE_CLAIM_PATTERNS = [
   ...PERCENT_CLAIM_PATTERNS,
   ...GPA_CLAIM_PATTERNS,
-  new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbB]|Cr|L(?![\p{L}])))?`, 'gu'),
-  new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
-  new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
+  ...AMOUNT_PATTERNS,
   new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
   // "3×" is the same multiplier as "3x". The sign is not a word character,
   // so the x branch's \b cannot end it; a letter after it, or a number after
@@ -551,8 +636,16 @@ const CURRENCY_SYMBOLS = new Map([
   ['£', '£'], ['gbp', '£'],
   ['₹', '₹'], ['inr', '₹'],
   ['¥', '¥'],
+  ['zł', 'pln'], ['kč', 'czk'], ['czk', 'czk'],
 ]);
 const CURRENCY_KEY_ALT = escapeAlt([...CURRENCY_SYMBOLS.keys()].sort((a, b) => b.length - a.length)).join('|');
+
+// A comma before the last one or two digits is a decimal point, and the dots
+// before it group thousands: "7,4" -> "7.4", "1.234,56" -> "1234.56". A comma
+// before three digits is left to normalizeClaim, and a number that fits neither
+// shape ("1,2,3") is left as written, so it never equals a well-formed one.
+const DECIMAL_COMMA_RE = /(?<![\d.,])(\d{1,3}(?:\.\d{3})+|\d+),(\d{1,2})(?!\d|[.,]\d)/g;
+const pointDecimalComma = (raw) => raw.replace(DECIMAL_COMMA_RE, (_, whole, decimals) => `${whole.replace(/\./g, '')}.${decimals}`);
 
 /**
  * Fold one SIMPLE_CLAIM_PATTERNS match onto the key its other spellings share.
@@ -569,18 +662,21 @@ function canonicalMetric(raw) {
   if (percent) return (percent[1] ?? percent[2]).replace(',', '.') + '%';
   // The figure leads or closes the match; one in between is a note, "(4.0 scale)".
   if (new RegExp(GPA_WORD, 'i').test(raw)) return gpaKey(/^\d{1,2}[.,]\d{1,3}|\d{1,2}(?:[.,]\d{1,3})?$/.exec(raw)[0]);
-  const claim = normalizeClaim(raw);
+  const claim = normalizeClaim(pointDecimalComma(raw));
   const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|×|-? ?fold)$/.exec(claim);
   if (multiplier) return `${multiplier[1]}x`;
   const unit = new RegExp(String.raw`^(\d[\d.]*)(?: ?([kmb]))? ?(${UNIT_ALT.toLowerCase()})$`).exec(claim);
   if (unit) return `${unit[1]}${unit[2] ?? ''} ${unit[3].replace('μ', 'µ')}`;
-  const amount = String.raw`(\d[\d.]*)(?: ?(thousand|million|billion|lakhs?|crores?|cr|[kmbl]))?`;
+  const amount = String.raw`(\d[\d.]*)(?: ?(thousand|million|billion|lakhs?|crores?|mln|mio|cr|[kmbl])\.?)?`;
   const lead = new RegExp(String.raw`^(${CURRENCY_KEY_ALT}) ?${amount}$`).exec(claim);
   const trail = lead ? null : new RegExp(String.raw`^${amount} ?-? ?(${CURRENCY_KEY_ALT})$`).exec(claim);
   if (!lead && !trail) return claim;
   const [symbol, number, magnitude] = lead ? [lead[1], lead[2], lead[3]] : [trail[3], trail[1], trail[2]];
-  const suffix = magnitude ? (SPELLED_MAGNITUDES.get(magnitude) ?? magnitude) : '';
-  return `${CURRENCY_SYMBOLS.get(symbol)}${number}${suffix}`;
+  const suffix = magnitude ? (SPELLED_MAGNITUDES.get(magnitude) ?? LOCAL_MAGNITUDES.get(magnitude) ?? magnitude) : '';
+  // A sentence can end on the figure: "INR 1,25,000." is still 125000. After a
+  // trailing unit or a magnitude, a dot there means two sentences were joined.
+  const digits = lead && !suffix ? number.replace(/\.+$/, '') : number;
+  return `${CURRENCY_SYMBOLS.get(symbol)}${digits}${suffix}`;
 }
 
 // Spelled-out numbers, rewritten as digits before the claim patterns run, so
@@ -603,8 +699,13 @@ const NUMBER_WORD_VALUES = new Map([
 const UNIT_WORDS = 'one|two|three|four|five|six|seven|eight|nine';
 const TENS_WORDS = 'twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety';
 const TEEN_WORDS = 'ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen';
+// Marks a blank line, or the line break before a new bullet, in the text the amount
+// patterns read. stripMarkup turns any such character in a document into a space.
+const BLOCK_BREAK = '\u2029';
+// White space inside one paragraph or bullet: "twenty", a blank line and "five" is not 25.
+const NUMBER_WORD_SPACE = String.raw`[^\S${BLOCK_BREAK}]`;
 const SPELLED_NUMBER_RE = new RegExp(
-  String.raw`\b(?:(?<tens>${TENS_WORDS})(?:[-\s](?<tensUnit>${UNIT_WORDS}))?|(?<teen>${TEEN_WORDS})|(?<unit>two|three|four|five|six|seven|eight|nine)|(?<one>one)(?=\s+hundred\b))(?<hundred>\s+hundred)?\b`,
+  String.raw`\b(?:(?<tens>${TENS_WORDS})(?:(?:-|${NUMBER_WORD_SPACE})(?<tensUnit>${UNIT_WORDS}))?|(?<teen>${TEEN_WORDS})|(?<unit>two|three|four|five|six|seven|eight|nine)|(?<one>one)(?=${NUMBER_WORD_SPACE}+hundred\b))(?<hundred>${NUMBER_WORD_SPACE}+hundred)?\b`,
   'gi',
 );
 const SPELLED_FOLD_RE = /\b(four|five|six|seven|eight|nine|ten|twenty|fifty|hundred|thousand)-?fold\b/gi;
@@ -747,7 +848,7 @@ export function latexBody(text) {
 }
 
 /** Remove HTML, basic LaTeX commands, and excess whitespace from document text. */
-export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = false } = {}) {
+export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = false, markBlankLines = false } = {}) {
   text = latexBody(text);
   // An entity is the character it encodes, and a default-ignorable character
   // (zero-width space, joiner, soft hyphen, directional mark, variation
@@ -828,7 +929,8 @@ export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = fal
     // newline through `\s`, so extraction is unaffected either way.
     .replace(keepLineBreaks ? /[^\S\n]+/g : /\s+/g, ' ')
     // keepBlankLines keeps each newline of a run, so a blank line stays a blank line.
-    .replace(keepLineBreaks && keepBlankLines ? / *\n */g : / *\n+ */g, keepLineBreaks ? '\n' : ' ')
+    // markBlankLines collapses the run too, but to BLOCK_BREAK instead of a newline.
+    .replace(keepLineBreaks && keepBlankLines ? / *\n */g : / *\n+ */g, (run) => (!keepLineBreaks ? ' ' : markBlankLines && run.includes('\n\n') ? BLOCK_BREAK : '\n'))
     .trim();
 }
 
@@ -857,10 +959,15 @@ export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = fal
  * "1.250 million" reads as thousands - an ambiguity the comma branch already
  * carries in the mirror direction, and one no separator rule can resolve
  * without knowing the document's locale. allow_metrics covers the rest.
+ *
+ * Indian grouping puts two digits in every group but the last: "1,25,000" is
+ * 125,000. Its inner commas go first, and only when the whole number has that
+ * shape, so "1,25" and "1,25,00" are not joined.
  */
 export function normalizeClaim(claim) {
   return String(claim)
     .toLowerCase()
+    .replace(/(?<![\d.,])\d{1,2}(?:,\d{2})+(?=,\d{3}(?!\d|,\d))/g, (groups) => groups.replace(/,/g, ''))
     .replace(/(\d)[,.\s\u00a0\u202f](?=\d{3}(?!\d))/g, '$1')
     .replace(/[,\s]+/g, ' ')
     .trim();
@@ -4117,11 +4224,26 @@ function normalizeMetricNumbers(text) {
   return spellNumbers(text.replace(COVERAGE_SCHEDULE_RE, blankSpan));
 }
 
+const BULLET_BREAK_RE = /\n(?=[\n\u2029]|[-*+•‣◦⁃∙]\s|\d{1,2}[.)]\s)/gu;
+// "\item" and template macros such as "\resumeItem" are bullets too, and "\par" starts
+// a paragraph, on a line of their own or not. All are gone once the markup is stripped,
+// so a blank line in front of one marks it.
+const LATEX_BLOCK_RE = /\\(?:[a-zA-Z]*[iI]tem(?![a-z])|par(?![a-zA-Z]))/g;
+const withoutBlockBreaks = (marked) => marked.replaceAll(BLOCK_BREAK, '\n');
+
 /** The text the metric patterns read: markup stripped, spelled numbers as digits, unit compounds spaced. */
 function metricText(text) {
+  return withoutBlockBreaks(markedMetricText(text));
+}
+
+/** metricText with a BLOCK_BREAK for the newline at each blank line and new bullet. */
+function markedMetricText(text) {
+  // Comments go first: a line break inside "% \item ..." would end the comment.
+  const marked = stripMarkup(latexBody(text).replace(LATEX_BLOCK_RE, '\n\n$&'), { keepLineBreaks: true, markBlankLines: true })
+    .replace(BULLET_BREAK_RE, BLOCK_BREAK);
   // Expand only known count units in numeric compounds, then run the same
   // plan/disclosure filters as spaced counts. Product IDs remain untouched.
-  return normalizeMetricNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
+  return normalizeMetricNumbers(marked).replace(
     /(?<![\p{L}\p{N}-])(\d[\d,.]*)[-‑–]([\p{L}]+)(?![\p{L}])/gu,
     (whole, number, rawNoun) => {
       const noun = rawNoun.toLowerCase();
@@ -4147,8 +4269,34 @@ function gpaScores(clean) {
   return scores;
 }
 
-/** Unit-bearing claims in `clean`, with where each one starts. */
-function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
+/**
+ * Matches of one SIMPLE_CLAIM_PATTERNS entry. An amount is read inside its own
+ * paragraph or bullet: "7,4 mln", a blank line and "CHF reserves" is not CHF 7.4m.
+ * A match that crosses a break is kept only when it has no local unit in it
+ * ("7 million", a blank line and "USD").
+ */
+function simpleMatches(marked, pattern) {
+  const whole = [...withoutBlockBreaks(marked).matchAll(pattern)];
+  if (!AMOUNT_PATTERNS.includes(pattern) || !marked.includes(BLOCK_BREAK)) return whole;
+  const byStart = new Map();
+  let start = 0;
+  for (const block of marked.split(BLOCK_BREAK)) {
+    for (const match of block.matchAll(pattern)) {
+      match.index += start;
+      byStart.set(match.index, match);
+    }
+    start += block.length + BLOCK_BREAK.length;
+  }
+  for (const match of whole) {
+    const crosses = marked.slice(match.index, match.index + match[0].length).includes(BLOCK_BREAK);
+    if (crosses && !LOCAL_UNIT_RE.test(match[0])) byStart.set(match.index, match);
+  }
+  return [...byStart.values()];
+}
+
+/** Unit-bearing claims in `marked` (see markedMetricText), with where each one starts. */
+function unitClaims(marked, { keepPlanHorizons, zhOwned }) {
+  const clean = withoutBlockBreaks(marked);
   const found = [];
   const worded = GPA_CLAIM_PATTERNS.flatMap((pattern) => [...clean.matchAll(pattern)]);
   const scores = gpaScores(clean).filter(({ index }) => !worded.some((match) => index >= match.index && index < match.index + match[0].length));
@@ -4157,7 +4305,7 @@ function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
   const gpas = [...worded, ...scores];
   const numbers = gpas.length ? [...gpas, ...clean.matchAll(COUNT_CLAIM_RE)].sort((a, b) => a.index - b.index) : [];
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
-    for (const match of clean.matchAll(pattern)) {
+    for (const match of simpleMatches(marked, pattern)) {
       // A figure about the addressed employer asserts nothing about the
       // candidate, the same exemption countMatches gives a count.
       if (isEmployerSubjectFigure(clean, match)) continue;
@@ -4191,10 +4339,11 @@ function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
  * range end takes the unit of its other end when that one has one: "from 30
  * to 60%" claims 30% as well as 60%, and "40 → 400 deals" claims 40 deals.
  */
-function bareClaims(clean, options) {
+function bareClaims(marked, options) {
+  const clean = withoutBlockBreaks(marked);
   const spans = [];
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
-    for (const match of clean.matchAll(pattern)) spans.push([match.index, match.index + match[0].length]);
+    for (const match of simpleMatches(marked, pattern)) spans.push([match.index, match.index + match[0].length]);
   }
   for (const match of clean.matchAll(COUNT_CLAIM_RE)) spans.push([match.index, match.index + match[0].length]);
   const covered = (index) => spans.some(([from, to]) => index >= from && index < to);
@@ -4216,9 +4365,11 @@ function bareClaims(clean, options) {
     const lineEnd = clean.indexOf('\n', high.end);
     const tail = clean.slice(high.end, lineEnd === -1 ? clean.length : lineEnd);
     const gap = match[gapGroup] ?? '';
+    // "Hired 30", a blank line and "→ 500 zł" is not PLN 30.
+    const crosses = marked.slice(low.index, high.end).includes(BLOCK_BREAK);
     for (const [point, unitText] of [[low, tail], [high, gap]]) {
       if (covered(point.index)) continue;
-      const borrowed = unitText ? borrow(point.raw, unitText) : [];
+      const borrowed = unitText && !(crosses && LOCAL_UNIT_LEAD_RE.test(unitText)) ? borrow(point.raw, unitText) : [];
       for (const { claim } of borrowed) claims.add(claim);
       if (!borrowed.length) addBare(point.raw, point.index);
     }
@@ -4231,11 +4382,12 @@ function bareClaims(clean, options) {
 
 /** Extract metric-like claims that require source evidence. */
 export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
-  const clean = metricText(text);
+  const marked = markedMetricText(text);
+  const clean = withoutBlockBreaks(marked);
   const resolvedZhOwned = zhOwned ?? hanOwnedByZh(clean);
   const options = { keepPlanHorizons, zhOwned: resolvedZhOwned };
-  const claims = new Set(unitClaims(clean, options).map(({ claim }) => claim));
-  for (const claim of bareClaims(clean, options)) claims.add(claim);
+  const claims = new Set(unitClaims(marked, options).map(({ claim }) => claim));
+  for (const claim of bareClaims(marked, options)) claims.add(claim);
   for (const claim of zhCountClaims(clean, options)) claims.add(claim);
   return claims;
 }
@@ -4623,9 +4775,13 @@ function spellAtsCurrency(text) {
   return text.replace(/€/g, 'EUR ').replace(/£/g, 'GBP ');
 }
 
-/** "3-5 engineers" as "from 3 to 5 engineers", so each end takes the noun. */
+/**
+ * "3-5 engineers" as "from 3 to 5 engineers", so each end takes the noun. A dash
+ * that opens a line is a bullet, and stays a break for the amount patterns.
+ */
 function spellRanges(text) {
-  return text.replace(/(?<![\p{L}\p{N}.,-])(\d[\d,.]*)\s?[-‑–—]\s?(?=\d)/gu, 'from $1 to ');
+  return text.replace(/(?<![\p{L}\p{N}.,-])(\d[\d,.]*)(\s?)[-‑–—](\s?)(?=\d)/gu,
+    (_, low, before, after) => `from ${low}${before === '\n' && after ? '\n\n' : ' '}to `);
 }
 
 /**
