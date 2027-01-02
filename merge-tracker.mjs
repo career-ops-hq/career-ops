@@ -2591,7 +2591,11 @@ export async function mergeTracker(options = {}) {
           // this asymmetry reasons about. Only the same-day scored split below
           // treats that missing cell as proof of a different posting; the other
           // date branches still order the evaluations normally.
-          const candDataCells = String(cand.raw ?? '').split('|').length - 2;
+          // Count cells from the pipes: a row may omit the closing pipe, and
+          // split('|').length - 2 would then undercount by one.
+          const rawRow = String(cand.raw ?? '');
+          const pipeCount = (rawRow.match(/\|/g) || []).length;
+          const candDataCells = rawRow.trimEnd().endsWith('|') ? pipeCount - 1 : pipeCount;
           const legacyKeylessLayout = !candHasUrl && (COLMAP.url == null
             || (Number.isInteger(COLMAP.url) && candDataCells < COLMAP.url));
           // A pasted JD reference names one posting. It must match in both
