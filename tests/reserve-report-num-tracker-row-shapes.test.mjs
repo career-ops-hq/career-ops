@@ -151,6 +151,8 @@ for (const [shape, row, header] of [
   ['no Notes cell and a scan digest beside its report',
     shortRow('4.5/5', 'Evaluated', '❌', '[004], from [the scan](reports/2026-12-02.md)')],
   ['no Notes cell, below the table', `\n${shortRow('4.5/5', 'Evaluated', '❌', LINK)}`],
+  ['no URL cell and a scan digest in the title of its report link',
+    shortRow('4.5/5', 'Evaluated', '❌', '—', '[004](reports/004-beta-2026-12-02.md "from reports/2026-12-02.md")'), URL_HEADER],
   ['no Notes cell and no date, below the table',
     `\n${shortRow('4.5/5', 'Evaluated', '❌', '[004]').replace('2026-12-02', '—')}`],
   ['no URL cell, no status and the report in Notes, below the table',
@@ -174,6 +176,18 @@ for (const [shape, row, header] of [
   });
 }
 
+for (const [where, notes] of [
+  ['its report link in the place of Notes', LINK],
+  ['its report named in Notes', `see ${LINK}`],
+]) {
+  test(`a row with no URL cell and ${where} keeps its number in a tracker whose Status comes after Report`, async () => {
+    const header = '# Applications\n\n| # | Date | Company | Role | Score | PDF | Notes | Report | Status | URL |\n|---|---|---|---|---|---|---|---|---|---|\n';
+    const third = '| 3 | 2026-12-03 | Gamma | Engineer | N/A | ❌ | | — | Applied | |';
+    const row = `\n| 2 | 2026-12-02 | Beta | Accountant | 4.5/5 | ❌ | ${notes} | — | Evaluated |`;
+    assert.equal(await reserveWith([third, row], mergeNewJobAtBeta, header), 5);
+  });
+}
+
 const UNDATED = '| 2 | — | Beta | Accountant |';
 for (const [shape, row, header] of [
   ['that ends at its Role', UNDATED],
@@ -192,6 +206,14 @@ for (const [what, row, expected, header] of [
   ['another table that starts with a year', '\n| Year | Sent | A | B | C | Notes |\n|---|---|---|---|---|---|\n| 2026 | 12 | 5 | 3 | 2 | best year |', 2],
   ['another table that starts with a date', '\n| 2026-12-03 | 2026-12-04 | call | 30m | Ann | went well |', 2],
   ['another table with an ID and a date', '\n| 10234 | 2026-12-04 | Beta | recruiter |', 2],
+  ['another dated table that ends where Status is', '\n| 10234 | 2026-12-04 | Beta | recruiter | 5 | contacted |', 2],
+  ['another dated table that ends where Status is, without a closing pipe',
+    '\n| 10234 | 2026-12-04 | Beta | recruiter | 5 | contacted', 2],
+  ['another table with a scan digest in the place of Report',
+    '\n| 10234 | call | Beta | Ann | 5 | done | x | [2026](reports/2026-12-02.md) |', 2],
+  ['another dated table as wide as the tracker', '\n| 10234 | 2026-12-04 | Beta | recruiter | 5 | contacted | mail | yes |', 2],
+  ['another table with a year and a numbered web link', '\n| 2026 | [12](https://beta.example.test/list) | done |', 2],
+  ['another table with an ID and a number in brackets', '\n| 10234 | Beta | [1] |', 2],
   ['a line that is no table row', '2026 | 2026-12-02 | Beta | Accountant | 4.5/5 | Evaluated | ❌ | [2026] |', 2],
   ['a web link in a short row', shortRow('4.5/5', 'Evaluated', '❌', '[2026](https://beta.example.test/reports/annual)'), 3],
   ['a number in the role of a short row', shortRow('4.5/5', 'Applied').replace('Accountant', 'Accountant [2026]'), 3],
@@ -199,6 +221,8 @@ for (const [what, row, expected, header] of [
     shortRow('4.5/5', 'Evaluated', '❌', '—', 'found in [2026](reports/2026-12-02.md)'), 3, URL_HEADER],
   ['a scan digest in the Notes of a row without a Score cell',
     shortRow('Evaluated', '❌', '—', 'found in [2026](reports/2026-12-02.md)'), 3],
+  ['a scan digest as the Report of a row without a Score cell',
+    shortRow('Evaluated', '❌', '[2026](reports/2026-12-02.md)', 'good team'), 3],
   ['a report number in a short row that is too large', shortRow('4.5/5', 'Evaluated', '❌', '[99999999999999999999]'), 3],
   ['a row number in a short row that is too large', '| 99999999999999999999 | 2026-12-02 | Beta | Accountant |', 2],
 ]) {
