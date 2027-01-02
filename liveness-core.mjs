@@ -620,6 +620,12 @@ const EXPIRED_URL_PATTERNS = [
   /recruiting\.paylocity\.com\/recruiting\/jobs\/jobnotfound(?:\/|\?|#|$)/i,
 ];
 
+// A control label is its text, value, aria-label and title joined together, so a
+// whole-label pattern has to accept the same phrase more than once.
+function wholeLabel(phrase, flags = '') {
+  return new RegExp(`^(?:${phrase})(?: (?:${phrase}))*$`, flags);
+}
+
 const APPLY_PATTERNS = [
   /\bapply\b/i,
   /\bsolicitar\b/i,
@@ -699,20 +705,19 @@ const APPLY_PATTERNS = [
   // All are tied to the start of the label, and most to the whole of it, so that
   // help links and "my applications" menus do not count.
   /^(?:candidatar-se|candidate-se|quero me candidatar)(?![\p{L}\p{M}])/iu,
-  /^candidati(?: (?:ora|adesso|subito))?$/i,
-  /^(?:この求人に)?応募する$/,
-  // normalizeForMatch() decomposes Hangul into jamo, so the pattern must be too.
-  new RegExp('^(?:즉시 )?지원하기$'.normalize('NFD')),
   /^откликнуться(?![\p{L}\p{M}])/iu,
   /^відгукнутися(?![\p{L}\p{M}])/iu,
-  /^التقديم$/,
-  // "Başvur" and "Søg stillingen" arrive as "Basvur" and unchanged: NFD drops
-  // the cedilla but leaves "ø" alone.
-  /^(?:hemen )?basvur$/i,
-  /^s[øo]g stillingen(?: (?:her|nu))?$/i,
-  /^lamar(?: (?:sekarang|pekerjaan|lowongan))?$/i,
-  /^(?:我要|立即)?應徵$/,
-  /^(?:अभी )?आवेदन करें$/,
+  wholeLabel('candidati(?: (?:ora|adesso|subito))?', 'i'),
+  wholeLabel('(?:この求人に)?応募する'),
+  // normalizeForMatch() decomposes Hangul into jamo, so the pattern must be too.
+  wholeLabel('(?:즉시 )?지원하기'.normalize('NFD')),
+  wholeLabel('التقديم'),
+  // "Başvur" arrives as "Basvur": NFD drops the cedilla but leaves "ø" alone.
+  wholeLabel('(?:hemen )?basvur', 'i'),
+  wholeLabel('s[øo]g stillingen(?: (?:her|nu))?', 'i'),
+  wholeLabel('lamar(?: (?:sekarang|pekerjaan|lowongan))?', 'i'),
+  wholeLabel('(?:我要|立即)?應徵'),
+  wholeLabel('(?:अभी )?आवेदन करें'),
 ];
 
 // CareerViet prints the application deadline in the posting's info block as
