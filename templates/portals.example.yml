@@ -377,6 +377,7 @@
 #   personio         employment_type_slug and schedule_slug (careers page),
 #                    <employmentType> and <schedule> (XML feed); trainee
 #                    (an apprenticeship) stays unknown
+#   prospective      szas.sza_employment_type (Career Center feed only)
 #   recruitee        employment_type_code (fixed term counts as temporary)
 #   remotive         job_type ("freelance" counts as contract)
 #   smartrecruiters  typeOfEmployment.label; an experienceLevel of
@@ -1495,6 +1496,7 @@ search_queries:
 #   recruitee       <slug>.recruitee.com
 #   bamboohr        <tenant>.bamboohr.com               (or api: field)
 #   breezy          <tenant>.breezy.hr                  (or api: field)
+#   prospective     <tenant>.prospective.ch             (for a branded Career Center, set provider: prospective and api: as below)
 #   dvinci          <tenant>.dvinci-hr.com              (or provider: dvinci for a tenant on its own domain)
 #   taleez          <tenant>.taleez.com                 (or api: field)
 #   inhire          <tenant>.inhire.app                 (or api: field; Brazilian ATS, one list request per tenant)
@@ -1742,6 +1744,9 @@ search_queries:
 #
 # - name: Example Prospective Co
 #   careers_url: https://exampleco.prospective.ch/        # any <tenant>.prospective.ch host
+#   # For an employer-hosted page, use its own careers_url and set both fields below.
+#   # provider: prospective
+#   # api: https://ohws.prospective.ch/public/v1/medium/1234567/jobs  # ID from /careercenter/1234567/
 #   max_pages: 30          # optional page cap (default 30, max 100)
 #   enabled: true
 #
@@ -4053,6 +4058,12 @@ tracked_companies:
   - name: Pilatus Aircraft
     careers_url: https://pilatus.prospective.ch/
     notes: "Stans (Switzerland). Aircraft. prospective.ch classic paged list (22 pages of 10 on 2026-12-09)."
+    enabled: false
+
+  - name: University of Zurich
+    careers_url: https://jobs.uzh.ch/
+    provider: prospective
+    api: https://ohws.prospective.ch/public/v1/medium/1002007/jobs
     enabled: false
 
   - name: Alfred-Wegener-Institut

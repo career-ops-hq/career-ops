@@ -1636,6 +1636,7 @@ export function formatLiveOfferLine(job, source) {
     url: job.url,
     location: job.location || null,
     ...(job.geographyEvidence ? { geographyEvidence: job.geographyEvidence } : {}),
+    ...(job.matchedKeyword ? { matchedKeyword: job.matchedKeyword } : {}),
     postedAt,
     source: source || job.source || '',
   });
@@ -1663,7 +1664,12 @@ export function emitLiveOffer(job, source, { json } = {}) {
 }
 
 export function keepAndMaybeEmit(job, source, sink, blacklist, opts) {
-  const kept = { ...job, ...(opts.workplacePolicy ? { geographyEvidence: captureWorkplaceEvidence(job) } : {}), source, dateStatus: job.postedAt ? 'dated' : 'unknown' };
+  // The keyword that let this title through, named once here so the --json
+  // offers and live stderr lines carry it (#10610). Explore used to re-derive
+  // the label with a plain lowercase substring test and named the wrong
+  // keyword (or none) for word:/stem:/AND/short-acronym/accents.
+  const matched = opts?.titleFilterConfig ? matchedTitleKeywords(job.title, opts.titleFilterConfig)[0] : undefined;
+  const kept = { ...job, ...(matched ? { matchedKeyword: matched } : {}), ...(opts.workplacePolicy ? { geographyEvidence: captureWorkplaceEvidence(job) } : {}), source, dateStatus: job.postedAt ? 'dated' : 'unknown' };
   sink.push(kept);
   const live = filterBlacklistedOffers([kept], blacklist, { includeBlacklisted: opts.includeBlacklisted });
   if (live.offers.length) emitLiveOffer(live.offers[0], source, { json: opts.json });
@@ -2567,6 +2573,7 @@ async function main() {
             url: o.url,
             location: o.location || null,
             ...(o.geographyEvidence ? { geographyEvidence: o.geographyEvidence } : {}),
+            ...(o.matchedKeyword ? { matchedKeyword: o.matchedKeyword } : {}),
             postedAt: isoDay(o.postedAt),
             dateStatus: o.dateStatus || (o.postedAt ? 'dated' : 'unknown'),
             source: o.source,
@@ -3562,6 +3569,7 @@ async function main() {
         url: o.url,
         location: o.location || null,
         ...(o.geographyEvidence ? { geographyEvidence: o.geographyEvidence } : {}),
+        ...(o.matchedKeyword ? { matchedKeyword: o.matchedKeyword } : {}),
         postedAt: o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : null,
         dateStatus: o.dateStatus || (o.postedAt ? 'dated' : 'unknown'),
         blacklisted: Boolean(o.blacklisted),

@@ -277,6 +277,35 @@ export function reApplyWindowProblems(windows) {
   return problems;
 }
 
+/** True for a real calendar day written as YYYY-MM-DD (so not 2027-02-30). */
+function isIsoDay(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
+}
+
+/**
+ * The entries of `unavailable` that the evaluation modes cannot compare against
+ * a posting's dates. They skip those, so without a finding the warning the user
+ * asked for never appears.
+ *
+ * @param {unknown} periods - The profile's unavailable value.
+ * @returns {{key: string, message: string}[]}
+ */
+export function unavailableProblems(periods) {
+  if (periods == null) return [];
+  const example = 'Example: - from: 2027-02-01, with to: 2027-03-15 under it';
+  if (!Array.isArray(periods)) {
+    return [{ key: 'unavailable', message: `unavailable must be a list of periods, so none is applied. ${example}` }];
+  }
+  return periods.flatMap((period, i) => {
+    const key = `unavailable[${i}]`;
+    const problem = (what) => [{ key, message: `${key} ${what}, so this period is not applied. ${example}` }];
+    if (!isMapping(period) || !isIsoDay(period.from) || !isIsoDay(period.to)) return problem('needs a from and a to date as YYYY-MM-DD');
+    return period.to < period.from ? problem('ends before it starts') : [];
+  });
+}
+
 /**
  * Known keys whose readers silently substitute a default. Missing keys stay
  * valid, except the fields of a re-apply window, which needs them to work. A
@@ -352,7 +381,7 @@ function checkKnownValues(parsed, findings, file) {
     }
   }
 
-  for (const { key, message } of reApplyWindowProblems(parsed.re_apply_windows)) {
+  for (const { key, message } of [...reApplyWindowProblems(parsed.re_apply_windows), ...unavailableProblems(parsed.unavailable)]) {
     findings.push({ level: 'error', code: 'bad-value', key, message: `${file}: ${message}` });
   }
 }

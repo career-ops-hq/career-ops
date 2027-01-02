@@ -3376,7 +3376,16 @@ export function normalizeRoleForDedup(role) {
   // "エンジニア（東京）" and "エンジニア（大阪）" remain two keys. Teaching the
   // suffix vocabulary other scripts is a separate change (new vocabulary, not
   // a key fix) and is deliberately out of scope here.
-  let title = String(role ?? '').normalize('NFKC').toLowerCase();
+  // A board title is short; a string far past this is hostile padding. The
+  // suffix loop's trailed regex `^(.*)\s*[-–—,]\s+...` backtracks over a long
+  // whitespace run at every separator candidate (O(n^2)), so clamp up front.
+  // Whitespace runs collapse before the cut: padding would otherwise fill the
+  // 300-character window and push a real qualifier ("Engineer", 400 spaces,
+  // "- Platform") out of the key. prescore.mjs collapses runs for the same
+  // reason.
+  const MAX_ROLE_LENGTH = 300;
+  let title = String(role ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
+  if (title.length > MAX_ROLE_LENGTH) title = title.slice(0, MAX_ROLE_LENGTH);
   while (true) {
     // Bracketed: "Engineering Manager (Remote)", "… [US]".
     const bracketed = title.match(/\s*[\[(]([^[\]()]+)[\])]\s*$/);

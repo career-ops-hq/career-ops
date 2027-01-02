@@ -15,13 +15,27 @@ being silently dropped.
 slug). **Workday** is different: its board lives at
 `<tenant>.<instance>.myworkdayjobs.com/<site>`, and the site name is not
 derivable from a name (e.g. `NVIDIAExternalCareerSite` vs `External_Career_Site`).
-So Workday resolves from a **hint** the user supplies — a full careers URL, or
-`{tenant, site}` coordinates — which discover-ats then confirms live and adds. If
-only the instance (`wd5`, `wd12`, …) is missing, it is auto-probed from a small
-common-instance list.
+So Workday resolves from an **exact name match in the employer registry**
+(`employers/boards`, confirmed live like any other registry board) or from a
+**hint** the user supplies — a full careers URL, or `{tenant, site}` coordinates
+— which discover-ats then confirms live and adds. If only the instance (`wd5`,
+`wd12`, …) is missing, it is auto-probed from a small common-instance list. A
+site name is never guessed from the company name.
 
 This generalizes a one-off "which of these companies can I scan?" probe into a
 reusable tool that feeds the scanner.
+
+## Employer registry first
+
+Before guessing a board address from the company name, `discover-ats.mjs` looks
+for an exact name match (legal suffixes aside) in the employer registry
+(`employers/boards`), the same registry `employers-pick.mjs` reads. A matching
+board is confirmed live and used as-is (`source: "registry"`, `guessed: false`).
+When several registry boards match the name, they are listed in
+`registryBoards` instead of choosing one. A board found by slug probing is
+marked `guessed: true` (`source: "guess"`), and when the registry had no match
+the unresolved reason says so. To add a board the registry already lists without
+probing at all, use `node employers-pick.mjs <name> --write`.
 
 ## Inputs
 
@@ -111,8 +125,8 @@ Parse the JSON envelope:
 | Key | Contents |
 |-----|----------|
 | `metadata` | Counts (`resolved`, `unresolved`, `duplicatesSkipped`, `blacklistedSkipped`, `fresh`, `freshWritten`), `written` flag, `previewOnly`, `portalsPath`, `warnings` |
-| `resolved` | Per company: `name`, `vendor`, `slug`, `careers_url`, `api` (Greenhouse only), `provider` (Workday only), `jobCount`, and `smallBoard: true` on a board at or under the small-board threshold |
-| `unresolved` | Per company: `name`, `triedVendors`, `reason`, and (when present) `emptyBoards`, `errors`, `skippedUnsafeSlug`, `unsupportedSlugShape`, `website` |
+| `resolved` | Per company: `name`, `vendor`, `slug`, `careers_url`, `api` (Greenhouse guessed boards only), `provider` (Workday or an own-domain system), `jobCount`, `source` (`registry`, `guess` or `hint`), `guessed` (`true` for a board guessed from the name), `registryChecked`, `registryBoard` (on a guess: the registry board that matched the name but could not be confirmed), and `smallBoard: true` on a board at or under the small-board threshold |
+| `unresolved` | Per company: `name`, `triedVendors`, `reason`, `registryChecked`, and (when present) `registryBoards` (each registry board matching the name, with `status`: `live`, `empty` or `error`, and `jobCount` or `error`), `emptyBoards`, `errors`, `skippedUnsafeSlug`, `unsupportedSlugShape`, `website` |
 | `blacklisted` | Per company skipped for `data/blacklist.md`: `name`, `entry` (the matching blacklist company), `reason` |
 | `pendingEntries` | The rendered YAML block — present whenever nothing was written (i.e. on a preview run, the default) so the user can paste it manually |
 
@@ -133,6 +147,12 @@ careers_url) and the unresolved list with reasons. Call out:
   a `workday:` hint, then re-run. discover-ats confirms it live and adds it — no
   manual portals.yml editing. If you have the tenant + site but not the instance,
   give `workday: {tenant, site}` and the instance is auto-probed.
+- **Several registry boards** (`registryBoards` with more than one entry): the
+  name matches more than one board in `employers/boards`, so none was chosen.
+  Pick one with `employers-pick.mjs` or add it to `portals.yml` by hand.
+- **Guessed boards** (`guessed: true` in JSON, `[guess ...]` in `--summary`):
+  the board came from slug probing, not the registry. Check the company owns it
+  before relying on it.
 - **Unsupported slug shape** (`unsupportedSlugShape`): the slug is safe but the
   listed vendors' own contracts can't represent it, so they were never probed.
   Most often a dotted slug (`foo.bar`): the subdomain vendors (recruitee,
@@ -174,9 +194,14 @@ When the user wants other career-ops users to find a company too
 
 - **Zero-token:** all probing goes through the `providers/` HTTP/JSON layer.
   Never spawn LLM workers to resolve a company.
-- **Workday needs a hint, never a guess:** resolve Workday only from a
+- **Registry before guesses:** check `employers/boards` for an exact name match
+  and confirm the board live before probing slug vendors; list several matches
+  instead of picking one, and mark guessed boards `guessed: true`.
+- **Workday needs a hint or a registry entry, never a guess:** resolve Workday
+  from an exact name match in `employers/boards` (confirmed live) or from a
   user-supplied URL or `{tenant, site}` — never brute-force site names. The
-  instance (and only the instance) may be auto-probed from a bounded list.
+  instance (and only the instance) may be auto-probed from a bounded list, and
+  only when a hint leaves it out.
 - **portals.yml is user-layer — never auto-written:** the run is preview-only by
   default and touches nothing; only an explicit `--write` appends entries (via a
   comment-preserving, atomic text splice). Show the user the preview and let them
