@@ -332,7 +332,8 @@ export function PipelineView({
   }
 
   function saveCurrentView(name: string) {
-    const view = normalizeView({ name, tab: urlTab, q, min: minFilter, sort: sort.key, dir: sort.dir });
+    // The tab on screen: the board shows every stage, whatever tab the URL holds.
+    const view = normalizeView({ name, tab: visibleTab, q, min: minFilter, sort: sort.key, dir: sort.dir });
     if (!view) {
       setViewError(t("Name the view first."));
       return;

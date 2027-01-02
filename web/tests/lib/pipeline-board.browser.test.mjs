@@ -156,6 +156,20 @@ test("the Kanban view shows the whole pipeline and stays in the address", { skip
     await until(async () => await stageTab("EVALUATED").count() === 1 && await stageTab("EVALUATED").getAttribute("aria-pressed") === "true");
   });
 
+  await t.test("a view saved on the board opens on the board, whichever tab is in the address", async () => {
+    for (const [name, query] of [["Whole board", "view=kanban"], ["Board again", "tab=APPLIED&view=kanban"]]) {
+      await page.goto(`${origin}/pipeline?${query}`);
+      await column("Evaluated").getByText("Fixture Alpha").waitFor();
+      await page.getByRole("button", { name: "Save view" }).click();
+      await page.getByLabel("View name").fill(name);
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await page.getByRole("button", { name, exact: true }).click();
+      await page.waitForURL(/tab=ALL/);
+      assert.match(page.url(), /view=kanban/);
+      await column("Evaluated").getByText("Fixture Alpha").waitFor();
+    }
+  });
+
   await t.test("a quick change of mind about the view is kept", async () => {
     await page.goto(`${origin}/pipeline?tab=APPLIED`);
     await until(async () => await stageTab("APPLIED").count() === 1 && await stageTab("APPLIED").getAttribute("aria-pressed") === "true");
