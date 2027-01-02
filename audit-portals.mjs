@@ -65,6 +65,7 @@ import { mergeProviderPlugins } from './plugins/_engine.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { safeForTerminal } from './lib/terminal-safe.mjs';
 import { applyEntryResponseCap } from './lib/entry-response-cap.mjs';
 import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 import { DEFAULT_SMALL_THRESHOLD, isSmallBoard, smallBoardDetail } from './lib/small-board.mjs';
@@ -539,13 +540,13 @@ async function main() {
     console.log(`audit-portals: ${filePath}\n`);
     for (const r of rows) {
       if (summary) {
-        console.log(`  ${ICON[r.verdict] || '·'} ${r.name} — ${r.provider} (${r.detail})`);
+        console.log(`  ${ICON[r.verdict] || '·'} ${safeForTerminal(r.name)} — ${r.provider} (${safeForTerminal(r.detail)})`);
         continue;
       }
       if (r.verdict === 'ok') continue; // full mode reports only what needs a look
-      console.log(`  ${ICON[r.verdict] || '·'} ${r.name} — ${r.provider} (${r.detail})`);
-      for (const s of r.samples) console.log(`       ${s}`);
-      if (r.careers_url) console.log(`       ${r.careers_url}`);
+      console.log(`  ${ICON[r.verdict] || '·'} ${safeForTerminal(r.name)} — ${r.provider} (${safeForTerminal(r.detail)})`);
+      for (const s of r.samples) console.log(`       ${safeForTerminal(s)}`);
+      if (r.careers_url) console.log(`       ${safeForTerminal(r.careers_url)}`);
     }
 
     const tally = {};
