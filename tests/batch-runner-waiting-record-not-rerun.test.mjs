@@ -28,7 +28,7 @@ const ADDITION = '002-globex.tsv';
 // Offer 2 has a report and a tracker addition. `record` is a state change an
 // earlier run could not write. The first rewrite of the state file, the one that
 // applies the record, fails; every later one works, as after a short lock jam.
-function withRun({ offers = ['2'], state = [line('2', 'processing')], record }, verify) {
+function withRun({ offers = ['2'], state = [line('2', 'processing')], record, queue }, verify) {
   const root = mkdtempSync(join(tmpdir(), 'batch-waiting-record-'));
   try {
     const file = (name) => join(root, name);
@@ -36,7 +36,7 @@ function withRun({ offers = ['2'], state = [line('2', 'processing')], record }, 
     copyFileSync(join(ROOT, 'batch/batch-runner.sh'), file('batch/batch-runner.sh'));
     installHeadlessLaunch(root);
     writeFileSync(file('batch/batch-prompt.md'), 'Test prompt');
-    writeFileSync(file('batch/batch-input.tsv'), `id\turl\tsource\tnotes\n${offers.map((id) => `${id}\t${link(id)}\ttest\t-\n`).join('')}`);
+    writeFileSync(file('batch/batch-input.tsv'), queue ?? `id\turl\tsource\tnotes\n${offers.map((id) => `${id}\t${link(id)}\ttest\t-\n`).join('')}`);
     writeFileSync(file('batch/batch-state.tsv'), [HEADER, ...state, ''].join('\n'));
     writeFileSync(file('batch/batch-state-recovery.d/rec-test01'), `${record}\n`);
     writeFileSync(file(`batch/tracker-additions/${ADDITION}`), 'row\n');
@@ -88,8 +88,9 @@ test('a finished offer whose record could not be applied is not run again, and i
     assert.deepEqual(f.result(), KEPT);
     assert.deepEqual(f.records(), ['rec-test01']);
     assert.match(out, /SKIP #2: .*batch-state-recovery\.d/);
+    assert.match(out, /the result of offer #2 is not in .*batch-state\.tsv yet/);
     // The next start can write, so the offer is finished with its files in place.
-    f.run();
+    assert.match(f.run(), /Merging results that an earlier run left/);
     assert.equal(f.status('2'), 'completed');
     assert.deepEqual(f.workers(), []);
     assert.deepEqual(f.result(), KEPT);
@@ -141,6 +142,41 @@ test('a record holds only its own offer', () => {
     assert.deepEqual(f.workers(), ['2']);
   });
 });
+
+test('a record for another link does not hold a posting that was given the same id', () => {
+  // The queue can reuse the id of a removed offer that never got a state row.
+  withRun({ state: [], record: line('2', 'needs_confirmation', { num: '-' }).replace(link('2'), link('old')) }, (f) => {
+    f.run();
+    assert.deepEqual(f.workers(), ['2']);
+    assert.equal(f.status('2'), 'completed');
+  });
+});
+
+test('an offer with a state row stays held when its link in the queue was edited', () => {
+  withRun({ record: line('2', 'completed').replace(link('2'), `${link('2')}?ref=old`) }, (f) => {
+    f.run();
+    assert.deepEqual(f.workers(), []);
+    assert.deepEqual(f.result(), KEPT);
+  });
+});
+
+test('a queue with Windows line ends still matches the record', () => {
+  withRun({ record: line('2', 'completed'), queue: `id\turl\r\n2\t${link('2')}\r\n` }, (f) => {
+    f.run();
+    assert.deepEqual(f.workers(), []);
+  });
+});
+
+for (const args of [['--resume-paused'], ['--parallel', '2']]) {
+  test(`${args.join(' ')} leaves an offer with a waiting record alone`, () => {
+    const status = args[0] === '--resume-paused' ? 'paused_rate_limit' : 'processing';
+    withRun({ state: [line('2', status)], record: line('2', 'completed') }, (f) => {
+      f.run(...args);
+      assert.deepEqual(f.workers(), []);
+      assert.deepEqual(f.result(), KEPT);
+    });
+  });
+}
 
 test('a dry run lists the offer, since a real run first tries to apply the record', () => {
   withRun({ record: line('2', 'completed') }, (f) => {
