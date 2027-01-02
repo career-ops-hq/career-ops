@@ -322,6 +322,21 @@ test('a skipped_dup posted_at never becomes the posting date when no eligible ro
   assert.equal(facts.repostedAt, '2026-11-20');
 });
 
+test('the address an open posting was confirmed at is kept beside its own url until the next conclusive verdict', () => {
+  const url = 'https://a.example.com/o/1';
+  const postingUrl = 'https://a.recruitee.com/o/1';
+  let log = mergeLivenessLog('', [{ url, result: 'active', code: 'recruitee_board_open', postingUrl }], '2026-11-20');
+  log = mergeLivenessLog(log, [{ url, result: 'uncertain', code: 'blocked' }], '2026-11-21');
+  assert.deepEqual([...parseLivenessLog(log)], [[url, { result: 'active', day: '2026-11-20', at: '2026-11-20', postingUrl }]]);
+  const other = 'https://b.example.com/j/2';
+  assert.equal(mergeLivenessLog(log, [{ url: other, result: 'uncertain', code: 'blocked' }], '2026-11-21'),
+    `url\tchecked_at\tresult\tcode\tposting_url\n${url}\t2026-11-20\tactive\t\t${postingUrl}\n${other}\t2026-11-21\tuncertain\tblocked\n`);
+  assert.deepEqual(postingFactsForUrl(postingFactsIndex('', log), url).check, { result: 'active', day: '2026-11-20' });
+  for (const verdict of [{ result: 'active', code: 'ok' }, { result: 'expired', code: 'expired_body' }]) {
+    assert.equal(parseLivenessLog(mergeLivenessLog(log, [{ url, ...verdict }], '2026-11-22')).get(url).postingUrl, undefined);
+  }
+});
+
 // Listed again under a new URL (#10753): detect-reposts.mjs's rules.
 const listing = (url, day, { title = 'Widget Engineer', company = 'Acme', posted = '' } = {}) =>
   row({ url, first_seen: day, portal: 'x', title, company, status: 'added', posted_at: posted });
