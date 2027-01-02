@@ -193,6 +193,14 @@ const TITLE_ALIASES = Object.freeze([
   ['eng', 'engineer'],
   ['full time', 'fulltime'],
   ['part time', 'parttime'],
+  // One language or framework, two spellings ("Node.js" folds to "node js").
+  ['nodejs', 'node js'],
+  ['vuejs', 'vue js'],
+  ['reactjs', 'react js'],
+  // Before "golang", or a Golang target would overlap "Go-to-Market Manager".
+  // Keeps "market", so a "Market Manager" target still matches that posting.
+  ['go to market', 'gtm market'],
+  ['golang', 'go'],
 ]);
 
 // Kept out of TITLE_ALIASES because folding also loses matches: "Experience
@@ -202,6 +210,10 @@ const TITLE_ACRONYMS = Object.freeze([
   ['quality assurance', 'qa'],
   ['user experience', 'ux'],
   ['user interface', 'ui'],
+  // "React.js" and "Go-to-Market". Here, so "JS Developer" and "Market Manager"
+  // targets still match them unfolded.
+  ['react js', 'react'],
+  ['gtm market', 'gtm'],
 ]);
 
 // Level markers ("Engineer II", "Analyst III") say how senior a role is, not
