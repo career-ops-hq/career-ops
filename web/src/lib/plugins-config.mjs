@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveCodeRoot } from "./core/code-root.mjs";
+import { parseEnvFile } from "./saved-provider-env.mjs";
 
 /**
  * Dynamically load core plugin modules from `codeRoot` so Turbopack builds keep
@@ -39,6 +40,26 @@ function readPluginsConfigError(dataRoot, pluginConfigListError) {
 }
 
 /**
+ * Read `<dataRoot>/.env` fresh on each request without mutating `process.env`.
+ * Existing process environment variables keep precedence over file values.
+ *
+ * @param {string} dataRoot
+ * @param {Record<string, string | undefined>} [baseEnv]
+ * @returns {Record<string, string | undefined>}
+ */
+export function readPluginRequestEnv(dataRoot, baseEnv = process.env) {
+  const envFile = path.join(dataRoot, ".env");
+  /** @type {Record<string, string>} */
+  let fileVars = {};
+  try {
+    fileVars = parseEnvFile(fs.readFileSync(envFile, "utf8"));
+  } catch {
+    // Missing or unreadable .env leaves baseEnv untouched.
+  }
+  return { ...fileVars, ...baseEnv };
+}
+
+/**
  * Determine whether a plugin has already been consented/approved in the CLI
  * (`node plugins.mjs enable <id> --confirm` or `trust <id>`), recorded in
  * `plugins.lock` without unapproved capability expansion or local tampering.
@@ -69,7 +90,8 @@ export function isPluginApprovedForEnable(manifest, lockEntry, lock, source) {
 
 /**
  * Read discovered plugins, `config/plugins.yml` state via `pluginStatus()`,
- * and CLI approval state from `plugins.lock`.
+ * live `<dataRoot>/.env` status, CLI approval state from `plugins.lock`, and
+ * read-only runtime integrity refusals via `checkPluginIntegrity()`.
  *
  * @param {{ dataRoot: string; codeRoot?: string }} opts
  */
@@ -83,28 +105,33 @@ export async function listPluginStatuses({
     return { ok: false, status: 500, error: configError };
   }
 
-  await engine.loadDotenvOnce(dataRoot);
+  const requestEnv = readPluginRequestEnv(dataRoot, process.env);
   const cfg = await engine.loadPluginConfig(dataRoot);
   const overridden = engine.resolveSuccessorIds(codeRoot, dataRoot);
   const manifests = engine.discoverPlugins(engine.pluginRoots(codeRoot, dataRoot), overridden);
   const lockData = lock.readLock(dataRoot, codeRoot);
 
   const plugins = manifests.map((manifest) => {
-    const status = engine.pluginStatus(manifest, cfg);
+    const status = engine.pluginStatus(manifest, cfg, requestEnv);
     const source = engine.pluginSource(manifest, codeRoot);
     const lockEntry = lockData.plugins?.[manifest.id];
     const approved = isPluginApprovedForEnable(manifest, lockEntry, lock, source);
+    const integrity = status.enabled
+      ? engine.checkPluginIntegrity(manifest, codeRoot, dataRoot)
+      : { eligible: true, reason: null };
+    const active = status.enabled && integrity.eligible;
     return {
       id: manifest.id,
       name: manifest.name,
       description: manifest.description,
       enabled: status.configured,
-      active: status.enabled,
+      active,
       hooks: manifest.hooks,
       requiredEnv: manifest.requiredEnv,
       missingEnv: status.missingEnv,
       configured: status.missingEnv.length === 0,
       approved,
+      blockedReason: status.enabled && !integrity.eligible ? integrity.reason : null,
     };
   });
 

@@ -14,6 +14,7 @@ const { GET: getPlugins, POST: postPlugins } = await import("../../src/app/api/p
 async function withTempRoot(fn) {
   const root = mkdtempSync(path.join(tmpdir(), "career-ops-plugins-test-"));
   mkdirSync(path.join(root, "config"), { recursive: true });
+  writeFileSync(path.join(root, "plugins.lock"), JSON.stringify({ lockfileVersion: 1, plugins: {} }), "utf8");
   const prevRoot = process.env.CAREER_OPS_ROOT;
   const prevCodeRoot = process.env.CAREER_OPS_CODE_ROOT;
   process.env.CAREER_OPS_ROOT = root;

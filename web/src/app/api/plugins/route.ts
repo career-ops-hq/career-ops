@@ -18,6 +18,7 @@ export type PluginInfo = {
   missingEnv: string[];
   configured: boolean;
   approved: boolean;
+  blockedReason: string | null;
 };
 
 export async function GET() {

@@ -14,6 +14,7 @@ type Plugin = {
   missingEnv: string[];
   configured: boolean;
   approved: boolean;
+  blockedReason?: string | null;
 };
 
 export default function PluginsPage() {
@@ -123,15 +124,19 @@ export default function PluginsPage() {
                     className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide flex items-center gap-1 ${
                       plugin.active
                         ? "bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 dark:text-emerald-400"
-                        : plugin.enabled
-                          ? "bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-400"
-                          : "bg-surface-hover border border-border text-muted"
+                        : plugin.blockedReason
+                          ? "bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-400"
+                          : plugin.enabled
+                            ? "bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-400"
+                            : "bg-surface-hover border border-border text-muted"
                     }`}
                   >
                     {plugin.active ? (
                       <>
                         <CheckCircle2 className="size-3" /> Enabled
                       </>
+                    ) : plugin.blockedReason ? (
+                      "Integrity blocked"
                     ) : plugin.enabled ? (
                       "Missing env"
                     ) : (
@@ -141,6 +146,15 @@ export default function PluginsPage() {
                 </div>
 
                 <p className="text-xs text-muted leading-relaxed">{plugin.description}</p>
+
+                {plugin.blockedReason && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-[11px] text-red-700 dark:text-red-400"
+                  >
+                    {plugin.blockedReason}
+                  </div>
+                )}
 
                 {plugin.requiredEnv.length > 0 && (
                   <div className="space-y-1 pt-1">
