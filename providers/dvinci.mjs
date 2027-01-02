@@ -43,21 +43,21 @@ export const DVINCI_TIMEOUT_MS = 30_000;
  */
 export function resolveOrigin(entry) {
   if (!entry || typeof entry !== 'object') return null;
-  const rawApi = typeof entry.api === 'string' ? entry.api : '';
-  const rawCareers = typeof entry.careers_url === 'string' ? entry.careers_url : '';
-  const raw = (rawApi || rawCareers).trim();
-  if (!raw) return null;
-  let parsed;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return null;
+  for (const raw of [entry.api, entry.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let parsed;
+    try {
+      parsed = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) continue;
+    const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+    if (!host) continue;
+    if (!DVINCI_HOST_RE.test(host) && entry.provider !== 'dvinci') continue;
+    return `https://${host}`;
   }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
-  if (!host) return null;
-  if (!DVINCI_HOST_RE.test(host) && entry.provider !== 'dvinci') return null;
-  return `https://${host}`;
+  return null;
 }
 
 /**
