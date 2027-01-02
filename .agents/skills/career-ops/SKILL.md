@@ -112,6 +112,8 @@ If `$mode` is `help`, `menu`, or `all`, or the user asks for career-ops help, th
 
 **Auto-pipeline detection:** If `$mode` is not a known sub-command AND contains JD text (keywords: "responsibilities", "requirements", "qualifications", "about the role", "we're looking for", company name + role) or a URL to a JD, execute `auto-pipeline`.
 
+**House-rule modes (`modes/_custom.md`, fork-local):** If `$mode` is not a known sub-command AND does not look like a JD, check `modes/_custom.md` (User Layer, resolved against `DATA_ROOT`) for a `## \`$mode\`` heading (backticked headings mark invocable procedures; plain section headings do not). If found, read `modes/_profile.md` (if exists) and `modes/_custom.md`, and execute that procedure as a standalone mode — no `modes/{mode}.md` exists for it. If no such heading exists, fall through to discovery. Being User Layer, these modes survive system-layer updates.
+
 If `$mode` is not a sub-command AND doesn't look like a JD, show discovery.
 
 ---
