@@ -130,7 +130,7 @@ export default {
     const slug = board.slug ?? await discoverSlug(board.hex, ctx);
     const company = entry.name || slug;
     const entryMax = Number.isInteger(entry?.max_pages) && entry.max_pages > 0 ? Math.min(entry.max_pages, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-    const probeMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const probeMax = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0 ? Math.max(1, Math.floor(ctx.maxPages)) : Infinity;
     const maxPages = Math.min(entryMax, probeMax);
 
     const jobs = [];
