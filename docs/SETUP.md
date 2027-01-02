@@ -3,8 +3,9 @@
 ## Prerequisites
 
 - An AI coding CLI — [Claude Code](https://claude.ai/code), Codex, Qwen Code, OpenCode, Pi, Oh My Pi, GitHub Copilot CLI, Antigravity CLI, Grok Build CLI, or Hermes Agent (see [Supported CLIs](SUPPORTED_CLIS.md))
-- [Node.js](https://nodejs.org) 22.19+ (23.4+ on the 23.x line) and `git` (`npx` ships with Node — the installer refuses to run without them). 22.19 is the first release that undici, the scanner's HTTP client, supports; on 23.x, `node:sqlite`, used by the tracker index (see [tracker](SCRIPTS.md#tracker)), needs no flag only from 23.4
+- [Node.js](https://nodejs.org) 22.19+ (23.4+ on the 23.x line) and `git`. 22.19 is the first release that undici, the scanner's HTTP client, supports; on 23.x, `node:sqlite`, used by the tracker index (see [tracker](SCRIPTS.md#tracker)), needs no flag only from 23.4. The installer stops when `git` is missing, but it does not check your Node version, and on an older Node `npm install` only warns (`EBADENGINE`). Check with `node --version` before installing; `node doctor.mjs` fails on a Node below the floor
 - (Optional) Go 1.26+ (for the dashboard TUI)
+- (Optional, recommended) Poppler's `pdfinfo`, `pdffonts` and `pdftotext`, so each generated PDF is checked before it is indexed. Without them, PDFs are published unverified (see [Checking generated PDFs](#checking-generated-pdfs))
 
 ## Quick Start
 
@@ -74,16 +75,13 @@ Run the career-ops email mode for the latest evaluated role. Draft only; never s
 Run the career-ops tracker mode.
 ```
 
-For one-shot workers or batch tasks in Codex, use `codex exec`. See [docs/CODEX.md](CODEX.md) for the full guide.
+For one-shot workers in Codex, use `codex exec`. Its default sandbox is read-only, so a mode that writes files needs `--sandbox workspace-write`, and one that reads job boards also needs `-c sandbox_workspace_write.network_access=true`:
 
 ```bash
-codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"
-codex exec "Run career-ops scan mode in this repo."
-codex exec "Run career-ops pipeline mode for data/pipeline.md."
-codex exec "Run career-ops pdf mode for the latest evaluated role."
-codex exec "Run career-ops email mode for the latest evaluated role. Draft only; do not send, submit, or click anything."
-codex exec "Run career-ops tracker mode and summarize the current statuses."
+codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."
 ```
+
+[docs/CODEX.md](CODEX.md#one-shot-workers) has the command for each mode, and the modes that never run under `codex exec` because they render a CV PDF.
 
 ### Advanced — clone manually
 
@@ -134,6 +132,31 @@ The same setting applies to every command that launches a browser (scan, livenes
 
 On a machine with several displays, set `CAREER_OPS_BROWSER_WINDOW_POSITION` to an `x,y` point on a display you are not using (in your shell or the data-root `.env`), so the windows that apply and liveness checks open land there instead of on your main screen. Coordinates are in points from the top-left corner of the main display, so a display to its left has a negative `x`: `CAREER_OPS_BROWSER_WINDOW_POSITION=-3840,-143`, for example. macOS moves a window placed where no display exists back onto the main display.
 
+### Checking generated PDFs
+
+When Poppler is installed, `generate-pdf.mjs` reads every PDF back before it records it in `data/pdf-index.tsv`: the file must parse, not be encrypted, embed its fonts with Unicode maps, and carry selectable text. A PDF that fails is not written and not indexed, and the previous PDF at that path stays. Install Poppler once:
+
+```bash
+brew install poppler                 # macOS
+sudo apt install poppler-utils       # Debian / Ubuntu
+sudo dnf install poppler-utils       # Fedora
+winget install oschwartz10612.Poppler   # Windows (or: scoop install poppler)
+```
+
+On Windows, open a new terminal afterwards and check that `pdfinfo -v` runs. Xpdf's tools of the same names also work. The flake dev shell ([NIXOS.md](NIXOS.md)) already includes Poppler.
+
+Without Poppler, PDFs still render and are published unverified: that is the default (`auto`). Each one is written and indexed with a warning that it was not verified, `data/pdf-index.tsv` does not record which PDFs were checked, and `doctor` reports the missing tools. `CAREER_OPS_PDF_VERIFY` changes that, in your shell or the data-root `.env`; set it to `require` if an unverified PDF should never be published:
+
+| Value | Without Poppler | With Poppler |
+|---|---|---|
+| `auto` (default) | render, index, warn "not verified" | verify; a failure blocks the PDF |
+| `require` | refuse every PDF | verify; a failure blocks the PDF |
+| `off` | render and index without checking, with a warning | same: nothing is checked |
+
+A file's byte structure (header, `%%EOF`, cross-reference pointer) is checked in every mode except `off`, Poppler or not.
+
+If you point `CAREER_OPS_PDF_SOCKET` at a directory other accounts can open, the shared PDF browser looks for Poppler on its own PATH, not on yours. When it finds none, `auto` publishes the PDF unverified with a warning that says so, and `require` renders the PDF again in your own process, with your PATH. It also treats the `CAREER_OPS_PDF_VERIFY` it was started with (or the one in the data-root `.env`) as a minimum: a request can ask for a stricter check, not a looser one, and that also holds when `require` sends the PDF back to your own process. To have it use your PATH and your setting, make the directory private (`chmod 700`).
+
 Pages career-ops does not control (job boards, ATS pages, application forms) open in your installed Google Chrome when no browser is configured, because Google patches it faster than Playwright ships Chromium builds, and always with Chromium's sandbox on where it can start. On Linux the sandbox needs either the setuid `chrome-sandbox` helper that Google's Chrome package installs, or unprivileged user namespaces, and it never runs as root; where neither is available, career-ops launches without it and `doctor` warns. If a launch fails with "No usable sandbox", set `CAREER_OPS_BROWSER_SANDBOX=off` in your shell or the data-root `.env` to launch without it, as Playwright does by default; `doctor` warns while it is set.
 
 ### Scanning through an outbound proxy
@@ -153,7 +176,7 @@ The browser that the scanners, liveness checks and the dashboard's apply session
 | Process pending URLs | `/career-ops pipeline` or ask the agent to run `pipeline` |
 | Generate a PDF | `/career-ops pdf` or ask the agent to run `pdf` |
 | Draft application email | `/career-ops email` or ask the agent to run `email`; draft-only, never sends, submits, or clicks |
-| Batch evaluate | `/career-ops batch` or use `codex exec "Run career-ops batch mode ..."` |
+| Batch evaluate | `/career-ops batch` or ask the agent to run `batch` |
 | Check tracker status | `/career-ops tracker` or ask the agent to run `tracker` |
 | Fill application form | `/career-ops apply` or ask the agent to run `apply` |
 

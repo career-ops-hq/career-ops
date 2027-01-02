@@ -12,6 +12,7 @@ import { isIP } from 'node:net';
 import { isSinkholeAddress, isBlockedAddress } from './providers/_ip-guard.mjs';
 import { isPrivateUseName } from './lib/egress-proxy.mjs';
 import { browserLaunchOptions, withWindowPosition } from './lib/browser-launch.mjs';
+import { isTelegramPostPermalink } from './lib/telegram-url.mjs';
 
 const NAVIGATE_TIMEOUT_MS = 15_000;
 // Single-page-app ATS render the posting after domcontentloaded, so the page
@@ -709,6 +710,9 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
   const guardError = rejectPrivateOrInvalid(url);
   if (guardError) {
     return { result: 'uncertain', code: guardError.code, reason: guardError.reason };
+  }
+  if (isTelegramPostPermalink(url)) {
+    return { result: 'uncertain', code: 'non_employer_post_url', reason: 'Telegram post permalink — a channel message, not an employer posting page' };
   }
   if (page) {
     page._blockedByGuard = null;

@@ -171,6 +171,17 @@ test('a word-boundary negative rejects the whole word and keeps a longer word', 
   } finally { cleanup(ok.dir); }
 });
 
+test('a user negative rejects a user positive in its other hyphen spelling', () => {
+  for (const [negative, positive] of [['full stack', 'Full-Stack Developer'], ['full-stack', 'Full Stack Developer']]) {
+    const { dir, res } = run({ ...ANSWERS, portals: { ...ANSWERS.portals, positive: [positive], negative: [negative] } });
+    try {
+      assert.equal(res.status, 1, describeSpawn(res));
+      assert.ok(res.stderr.includes(`"${negative}" rejects the title "${positive}"`), res.stderr);
+      assert.equal(existsSync(join(dir, 'portals.yml')), false);
+    } finally { cleanup(dir); }
+  }
+});
+
 test('an accented negative rejects the same title without accents', () => {
   const answers = {
     ...ANSWERS,

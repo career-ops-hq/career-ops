@@ -310,11 +310,20 @@ try {
   // plugins.lock is a User Layer file despite the .lock suffix.
   const lockRoot = join(tmp, 'lock-root');
   put(lockRoot, 'plugins.lock', '{}');
+  put(lockRoot, 'templates.lock', JSON.stringify({ lockfileVersion: 1, checkouts: {} }));
   put(lockRoot, 'other.lock', 'x');
   const lockRun = b.runBackup({ dataRoot: lockRoot, dest: join(tmp, 'backup', 'lock') });
   assert.equal(existsSync(join(tmp, 'backup', 'lock', 'plugins.lock')), true);
+  assert.equal(existsSync(join(tmp, 'backup', 'lock', 'templates.lock')), true);
   assert.equal(existsSync(join(tmp, 'backup', 'lock', 'other.lock')), false);
   assert.equal(lockRun.failed.length, 0);
+  // A lock it cannot read could be hiding installed packs: report it, still copy the lock.
+  const badLockRoot = join(tmp, 'bad-lock-root');
+  put(badLockRoot, 'templates.lock', '{ not json');
+  const badLockRun = b.runBackup({ dataRoot: badLockRoot, dest: join(tmp, 'backup', 'bad-lock') });
+  assert.deepEqual(badLockRun.failed.map((f) => f.path), ['templates.lock']);
+  assert.match(badLockRun.failed[0].error, /could not list installed template packs/);
+  assert.equal(existsSync(join(tmp, 'backup', 'bad-lock', 'templates.lock')), true);
 
   // Agent-tool settings headed for a synced folder carry a warning.
   const warnHome = join(tmp, 'warn-home');

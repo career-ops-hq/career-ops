@@ -111,7 +111,7 @@ function doctorProfileWarning(t, profile) {
     cwd: dir,
     encoding: 'utf8',
     timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '' },
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '', CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' },
   });
   const line = r.stdout.split('\n').find((l) => l.includes('config/profile.yml: '));
   assert.ok(line, r.stdout + r.stderr);
@@ -142,7 +142,7 @@ test('doctor --target names the target profile even with CAREER_OPS_PROFILE set'
     cwd: dir,
     encoding: 'utf8',
     timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: elsewhere },
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: elsewhere, CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' },
   });
   const out = r.stdout + r.stderr;
   assert.match(out, /config\/profile\.yml: spend_tier/, out);
@@ -164,11 +164,40 @@ test('doctor names a CAREER_OPS_PROFILE outside the root in the warning summary'
     cwd: dir,
     encoding: 'utf8',
     timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: elsewhere },
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: elsewhere, CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' },
   });
   const out = r.stdout + r.stderr;
   const summary = out.split('\n').find((l) => l.includes('1 issue —'));
   assert.ok(summary, out);
   assert.ok(summary.includes(`${elsewhere}: 1 issue`), summary);
   assert.doesNotMatch(summary, /config\/profile\.yml/);
+});
+
+test('valid unavailable periods, and an absent or empty list, pass', () => {
+  for (const ok of [
+    'spend_tier: standard\n',
+    'unavailable:\n',
+    'unavailable: []\n',
+    'unavailable:\n  - from: 2027-02-01\n    to: 2027-03-15\n',
+    'unavailable:\n  - from: "2027-05-10"\n    to: "2027-05-10"\n',
+  ]) {
+    assert.deepEqual(validateProfile(ok, EXAMPLE, 'config/profile.yml').findings, [], ok);
+  }
+});
+
+test('a period the evaluation cannot compare is reported', () => {
+  assert.deepEqual(errorKeys('unavailable: 2027-02-01\n'), ['unavailable']);
+  const bad = [
+    'unavailable:',
+    '  - from: 2027-02-01',
+    '  - from: 2027-02-30',
+    '    to: 2027-03-15',
+    '  - from: 2027-03-15',
+    '    to: 2027-02-01',
+    '  - next spring',
+    '  - from: 2027-06-01',
+    '    to: 2027-06-30',
+    '',
+  ].join('\n');
+  assert.deepEqual(errorKeys(bad), ['unavailable[0]', 'unavailable[1]', 'unavailable[2]', 'unavailable[3]']);
 });

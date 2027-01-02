@@ -213,7 +213,7 @@ node pii-workspace.mjs scrub     # replace configured text values with tokens (n
 node pii-workspace.mjs restore   # put the real values back
 ```
 
-It covers `cv.md`, `config/profile.yml`, `modes/_profile.md`,
+It covers `cv.md`, `config/profile.yml`, `modes/_profile.md`, `modes/_brief.md`,
 `article-digest.md` and `data/career-profile.yml`; list your own files under a
 top-level `workspace_files:` in `config/privacy.yml` (not under `protected:`; a
 listed file that does not exist, or that leads outside the data root through a
@@ -236,7 +236,10 @@ still hold a value.
 > `cv.md`. By default it is `.pii-token-map.json` in the data root (gitignored),
 > which is the folder a CLI agent works in: set `PII_TOKEN_MAP` to a path
 > outside it (`status` warns while it is inside), and use the same value for
-> `scrub`, `status` and `restore`.
+> `scrub`, `status` and `restore`. `restore` keeps the map while a file that
+> `scrub` tokenized is missing or was skipped: put the file back or correct its
+> path and run `restore` again, or delete the map yourself once you no longer
+> need it.
 
 ---
 

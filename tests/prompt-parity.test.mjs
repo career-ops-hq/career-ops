@@ -54,6 +54,13 @@ try {
     'batch Block A uses the canonical four tier names in canonical order',
   );
 
+  const unavailableLine = /^`🗓️ \*\*Unavailable dates:\*\*.*`$/m;
+  assert(
+    unavailableLine.test(oferta)
+      && batchBlockA.match(unavailableLine)?.[0] === oferta.match(unavailableLine)?.[0],
+    'interactive and batch paths use the same unavailable-dates warning line',
+  );
+
   const ofertaBlockG = section(oferta, '## Block G — Posting Legitimacy', '### Output format:');
   const batchBlockG = section(batch, '#### Block G — Posting Legitimacy', '#### Risk Summary (after Block G)');
   const signalPattern = /^\*\*(\d+)\.\s+(.+?)\*\*/gm;

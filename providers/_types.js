@@ -38,6 +38,10 @@
  *                               otherwise as given. We Work Remotely gives the
  *                               flag in `<country>`, read as its ISO code.
  *                               Omitted when absent or null.
+ * @property {string[]} [locationCountryCodes]  ISO codes of the countries of `location`, set by
+ *                               a provider whose source gives the country in its own
+ *                               field (iCIMS): "DE" in a text may also be Delaware. location_filter and visa_filter.location_pass
+ *                               entries match them.
  * @property {string} [description] Job description text, populated ONLY when the
  *                               provider's list payload carries it for free (no
  *                               extra per-job request — the scanner is zero-token),
@@ -108,9 +112,11 @@
  *                               `department` is.
  * @property {number} [postedAt] Epoch ms when the posting was published.
  *                               Omitted when the source doesn't expose a
- *                               usable date. scan.mjs ignores it; consumers
- *                               like scan-ats-full.mjs use it for recency
- *                               filtering.
+ *                               usable date. The scanners store its UTC day and
+ *                               use it for recency filtering, so where the
+ *                               source gives a day and no time, it has to fall
+ *                               on that day in UTC (`postedDateMs` in
+ *                               `_posted-date.mjs`).
  * @property {number} [minAgeDays] A lower bound on the posting's age in days,
  *                               set only when postedAt is absent but the
  *                               source states one (Workday "Posted 30+ Days

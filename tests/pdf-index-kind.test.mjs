@@ -115,6 +115,25 @@ const kinds = (lines) => lines.map((l) => l.split('\t')[5]);
     : fail(`undeclared kind was written as ${JSON.stringify(kinds(out)[0])}`);
 }
 
+// Renders of one document can finish in another order than they started. The
+// later start keeps the report's row, whichever finishes last.
+{
+  const now = Date.now();
+  const other = 'output/cv-acme-2026-09-05.pdf';
+  const mine = 'output/cv-acme-2026-09-06.pdf';
+  const cases = [
+    ['a render that started later keeps the row', cvRow + '\t' + (now - 1000), now - 5000, [other]],
+    ['a render that started later takes the row', cvRow + '\t' + (now - 5000), now - 1000, [mine]],
+    ['a row with no start time is superseded', cvRow, now - 1000, [mine]],
+    ['a start time in the future does not hold the row', cvRow + '\t' + (now + 3_600_000), now - 1000, [mine]],
+    ['a later cover letter does not hold the CV row', coverRow + '\t' + (now - 1000), now - 5000, ['output/cover-acme-2026-09-05.pdf', mine]],
+  ];
+  for (const [label, existing, startedAt, expected] of cases) {
+    const p = paths(applyManifestRow([HEADER, existing], row({ pdf: mine, kind: 'cv', startedAt })));
+    JSON.stringify(p) === JSON.stringify(expected) ? pass(label) : fail(`${label}: ${JSON.stringify(p)}`);
+  }
+}
+
 // resolveArtifactKind: a caller that forgets to declare a cover is the normal
 // case, so the default is derived from the name rather than assumed to be cv.
 const kindCases = [

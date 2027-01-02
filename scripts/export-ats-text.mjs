@@ -100,7 +100,12 @@ function firstList(primary, fallback) {
 }
 
 function exportSectionKey(title) {
-  const plain = headingTextWithoutLinks(`## ${unwrapPandocLine(title)}`, 2) ?? title;
+  // A trailing colon ("## Kenntnisse:", "## 技能：", "## **Profil:**") is
+  // punctuation, not part of the name the alias table matches whole.
+  const plain = (headingTextWithoutLinks(`## ${unwrapPandocLine(title)}`, 2) ?? title)
+    .trim()
+    .replace(/[:\uFF1A](?=[*_`~]*$)/, '')
+    .trim();
   const alias = aliasSectionKey(plain);
   if (alias) return alias === 'competencies' ? 'skills' : alias;
   if (isExperienceHeading(plain)) return 'experience';
@@ -294,7 +299,9 @@ export function normalizeProfile(raw = {}, cvData = {}) {
   const name = candidate.full_name || raw.name || cvData.name || '';
   const email = candidate.email || raw.email || cvData.email || '';
   const phone = candidate.phone || raw.phone || cvData.phone || '';
-  const location = candidate.location || raw.location || cvData.location || '';
+  // The example profile uses top-level location for settings such as timezone and visa status.
+  const location = [candidate.location, raw.location, cvData.location]
+    .find(value => typeof value === 'string' && value.trim()) ?? '';
   const linkedin = candidate.linkedin || raw.linkedin || cvData.linkedin || '';
 
   let summary = raw.summary || '';

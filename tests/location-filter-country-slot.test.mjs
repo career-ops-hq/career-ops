@@ -42,6 +42,72 @@ test('each place in a joined location gets its own country-code check', () => {
   assert.equal(filter('Brooklyn, NY, NY · Toronto, Canada'), true, 'a state code written twice is still a state');
 });
 
+test('a country name or a postal code in the country slot keeps a foreign place blocked and a US place allowed', () => {
+  const block = buildLocationFilter({ always_allow: ['united states'], block: ['perth', 'chennai', 'milano', 'sydney', 'dresden', 'toronto'] });
+  for (const location of [
+    'Perth, WA, Australia',
+    'Perth, WA, AU, 6000',
+    'Perth, WA, Australia, 6000',
+    'Chennai, TN, India',
+    'Milano, MI, Italy, 20121',
+    'Sydney, Nova Scotia, Canada, B1P 7B4',
+    'Sydney, Nova Scotia, CA, B1P 7B4',
+    'Perth, WA, Australia · Milano, MI, Italy',
+    'Perth, WA, Australia / Milano',
+    'Dresden, SN, Germany, DE 01067',
+    'Toronto, ON, CA',
+    'Remote, Usa, Oita, JP, Toronto, ON, CA',
+  ]) {
+    assert.equal(block(location), false, `${location} stays blocked`);
+  }
+  const usBlock = buildLocationFilter({ always_allow: ['united states'], block: ['charlotte', 'coconut creek', 'perth', 'cambridge', 'toronto', 'atlanta', 'chicago', 'austin', 'palo alto', 'sunnyvale'] });
+  for (const location of [
+    'Charlotte, NC, US, 28262',
+    'Charlotte, NC, United States, 28262',
+    'Coconut Creek, FL 33073',
+    'Cambridge, Middlesex County, MA, 02139',
+    'Perth, WA, Australia · Charlotte, NC, United States',
+    'Austin, TX / Toronto, Canada',
+    'Atlanta, GA, Georgia, 30303',
+    'Chicago, USA, IL 60606',
+    'Austin, TX, USA, Waterloo, ON, Canada',
+    'Palo Alto, CA, USA, Bengaluru, Karnataka, India',
+    'Sunnyvale, CA, USA, United Kingdom',
+    'Austin, TX, U.S., Waterloo, ON, Canada',
+    'Austin, TX, U.S.A., Waterloo, ON, Canada',
+    'Austin, TX, U.S., Toronto, ON, CA',
+  ]) {
+    assert.equal(usBlock(location), true, `${location} passes as a US place`);
+  }
+});
+
+test('a work mode after a country name or a postal code does not hide the country', () => {
+  const block = buildLocationFilter({ always_allow: ['united states'], block: ['madrid', 'barcelona', 'perth', 'berlin'] });
+  for (const location of [
+    'Madrid, MD, Spain, Remote',
+    'Madrid, MD, Spain, Hybrid',
+    'Madrid, MD, Spain (Remote)',
+    'Madrid, MD, Spain - Remote',
+    'Barcelona, CT, Spain, Hybrid',
+    'Perth, WA, Australia, Remote',
+    'Perth, WA, Australia, 6000, Hybrid',
+    'Berlin, DE, Germany, Remote',
+  ]) {
+    assert.equal(block(location), false, `${location} stays blocked`);
+  }
+  const usBlock = buildLocationFilter({ always_allow: ['united states'], block: ['new york', 'plymouth', 'atlanta', 'cambridge', 'remote', 'hybrid'] });
+  for (const location of [
+    'New York, NY, United States, Remote',
+    'Plymouth, MI, United States, Hybrid',
+    'Atlanta, GA, Georgia, Remote',
+    'Cambridge, Middlesex County, MA, 02139, Hybrid',
+    'Cambridge, Middlesex County, MA, 02139 (Hybrid)',
+    'Cambridge, Middlesex County, MA, 02139-1234',
+  ]) {
+    assert.equal(usBlock(location), true, `${location} passes as a US place`);
+  }
+});
+
 test('US states still rescue City, ST and City, ST, Country forms', () => {
   for (const location of ['Dublin, OH', 'Austin, TX, US', 'Columbus, OH, USA', 'Portland, OR, United States']) {
     assert.equal(filter(location), true, `${location} passes`);

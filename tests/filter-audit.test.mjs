@@ -64,6 +64,56 @@ test('a duplicated keyword is audited once and does not zero its own unique', ()
   }
 });
 
+test('two spellings of one keyword are audited once, and the spaced one is kept', () => {
+  // Both match the offer (#10586), so audited apart each would take the other's
+  // unique hit and both would be called safe to delete. The spaced spelling is
+  // kept whichever comes first: it matches everything the hyphenated one does.
+  const offer = [{ url: 'https://x.example/1', title: 'Full-Stack Engineer' }];
+  for (const [positive, kept, duplicates] of [
+    [['full stack', 'full-stack'], 'full stack', ['full-stack']],
+    [['Full-Stack', 'Full Stack'], 'Full Stack', ['Full-Stack']],
+    [['full-stack', 'Full-Stack', 'full stack'], 'full stack', ['Full-Stack', 'full-stack']],
+    [['word:full-stack', 'word:full stack'], 'word:full stack', ['word:full-stack']],
+    [['full-stack + engineer', 'full stack + engineer'], 'full stack + engineer', ['full-stack + engineer']],
+  ]) {
+    const r = audit({ positive }, offer, new Map());
+    assert.deepEqual(
+      { rows: r.rows.map((x) => [x.keyword, x.unique]), duplicates: r.duplicates, redundant: r.redundant },
+      { rows: [[kept, 1]], duplicates, redundant: [] },
+      JSON.stringify(positive),
+    );
+  }
+});
+
+test('two spellings that each keep a hyphen are audited once, and the first is kept', () => {
+  // Audited apart, each would take the other's unique hits and both would be
+  // called safe to delete.
+  const r = audit({ positive: ['go-to market', 'go to-market'] }, [{ url: 'https://x.example/1', title: 'Go-to-Market Lead' }], new Map());
+  assert.deepEqual(
+    { rows: r.rows.map((x) => [x.keyword, x.unique]), duplicates: r.duplicates, redundant: r.redundant },
+    { rows: [['go-to market', 1]], duplicates: ['go to-market'], redundant: [] },
+  );
+});
+
+test('a title only the reported spelling matches is counted under the kept one', () => {
+  // A match on a written hyphen may start mid-word ("Ecommerce"), so here only
+  // the second spelling matches.
+  const r = audit(
+    { positive: ['commerce-platform engineering', 'commerce platform-engineering'] },
+    [{ url: 'https://x.example/1', title: 'Ecommerce Platform-Engineering Lead' }],
+    new Map(),
+  );
+  assert.equal(r.unmatchedRows, 0);
+  assert.deepEqual(r.rows.map((x) => [x.keyword, x.hits, x.unique]), [['commerce-platform engineering', 1, 1]]);
+});
+
+test('spellings that match different titles stay separate keywords', () => {
+  for (const positive of [['e-commerce', 'e commerce'], ['full stack', 'word:full-stack'], ['full stack', 'fullstack']]) {
+    const r = audit({ positive }, [{ url: 'https://x.example/1', title: 'Office Manager' }], new Map());
+    assert.deepEqual([r.keywords, r.duplicates], [2, []], JSON.stringify(positive));
+  }
+});
+
 test('skipped_title rows are left out, and a posting counts once', () => {
   const tsv = [
     HEADER,
@@ -114,6 +164,39 @@ test('the CLI reads the user layer under CAREER_OPS_ROOT', () => {
   }
 });
 
+test('the summary warns when deleting a duplicate can lose a title', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'filter-audit-warn-'));
+  try {
+    mkdirSync(join(dir, 'data'));
+    writeFileSync(join(dir, 'data', 'scan-history.tsv'), `${HEADER}\nhttps://x.example/1\t2026-10-01\tgh\tGo-to-Market Lead\tA\tadded\n`);
+    const env = { ...process.env, CAREER_OPS_ROOT: dir };
+    delete env.CAREER_OPS_PORTALS;
+    delete env.CAREER_OPS_SCAN_HISTORY;
+    const summary = (positive) => {
+      writeFileSync(join(dir, 'portals.yml'), JSON.stringify({ title_filter: { positive } }));
+      return execFileSync(process.execPath, [SCRIPT, '--summary'], { env, encoding: 'utf-8', timeout: 20000 });
+    };
+    // Neither spelling covers the other; the spaced one covers both.
+    assert.match(summary(['go-to market', 'go to-market']), /can match titles the kept one misses[^\n]*\n\s+go to market\n/);
+    assert.match(summary(['word:lead + go-to market', 'word:lead + go to-market']), /the kept one misses/);
+    // The kept spelling covers the other: it is the same one, it has a space
+    // wherever the other does, or the prefix makes both match at a word start.
+    for (const positive of [
+      ['go-to market', 'go to market'],
+      ['go-to market', 'Go-To Market'],
+      ['go to-market', 'go-to-market'],
+      ['word:go-to market', 'word:go to-market'],
+      ['stem:go-to market', 'stem:go to-market'],
+    ]) {
+      const text = summary(positive);
+      assert.match(text, /DUPLICATE \(1\)/);
+      assert.doesNotMatch(text, /the kept one misses/, JSON.stringify(positive));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a three-column history still counts', () => {
   // CodeRabbit on #2731: a headerless url / date / title row, read by the
   // current column order, had an empty title, so the audit saw zero offers.
@@ -129,4 +212,90 @@ test('a three-column history still counts', () => {
   assert.deepEqual(rows.map((r) => r.title), ['Senior Platform Engineer', 'Staff DevOps Engineer', 'Platform Lead']);
   assert.deepEqual(rows.map((r) => r.company), ['', '', 'Acme']);
   assert.equal(audit({ positive: ['Platform'] }, rows, new Map()).rows[0].hits, 2);
+});
+
+test('with no scan data, no keyword is called dead', () => {
+  // Before the first scan, or after scan-history.tsv is truncated, every
+  // keyword has zero hits for lack of data. The audit used to list them all
+  // under NEVER MATCHED. A history of only skipped_title rows is different:
+  // the scanner checked those titles and the filter rejected every one.
+  const r = audit(TF, [], new Map());
+  assert.equal(r.offers, 0);
+  assert.deepEqual(r.dead, []);
+  assert.deepEqual(audit(TF, [], new Map(), new Map(), { titleRejected: 2 }).dead, TF.positive);
+
+  const dir = mkdtempSync(join(tmpdir(), 'filter-audit-empty-'));
+  try {
+    mkdirSync(join(dir, 'data'));
+    writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - Inference\n    - Quantization\n');
+    const env = { ...process.env, CAREER_OPS_ROOT: dir };
+    for (const k of Object.keys(env)) if (k.startsWith('CAREER_OPS_') && k !== 'CAREER_OPS_ROOT') delete env[k];
+    const run = (history, ...args) => {
+      writeFileSync(join(dir, 'data', 'scan-history.tsv'), history);
+      return execFileSync(process.execPath, [SCRIPT, ...args], { env, encoding: 'utf-8', timeout: 20000 });
+    };
+    for (const history of ['', `${HEADER}\n`]) {
+      const json = JSON.parse(run(history));
+      assert.equal(json.offers, 0, JSON.stringify(history));
+      assert.deepEqual(json.dead, [], JSON.stringify(history));
+      const text = run(history, '--summary');
+      assert.doesNotMatch(text, /NEVER MATCHED/, JSON.stringify(history));
+      assert.match(text, /no keyword can be judged/, JSON.stringify(history));
+    }
+    // Only skipped_title rows: a scan ran and rejected every title, so every
+    // keyword is still reported as never matched.
+    const rejected = `${HEADER}\nhttps://x.example/1\t2026-10-01\tgh\tSales Lead\tA\tskipped_title\n`;
+    const json = JSON.parse(run(rejected));
+    assert.equal(json.offers, 0);
+    assert.deepEqual(json.dead, ['Inference', 'Quantization']);
+    const text = run(rejected, '--summary');
+    assert.match(text, /NEVER MATCHED \(2\)/);
+    assert.match(text, /rejected the one title/);
+    assert.doesNotMatch(text, /Run a scan first/);
+    // With no offer through the filter, the sections after NEVER MATCHED
+    // would only print headings with nothing under them.
+    assert.doesNotMatch(text, /CARRYING THE SEARCH/);
+    assert.doesNotMatch(text, /`unique` is the number/);
+
+    // A posting rejected on two scans is one title, not two.
+    const twice = `${HEADER}\n`
+      + 'https://x.example/1\t2026-10-01\tgh\tSales Lead\tA\tskipped_title\n'
+      + 'https://x.example/1\t2026-10-08\tgh\tSales Lead\tA\tskipped_title\n'
+      + 'https://x.example/2\t2026-10-08\tgh\tAccount Executive\tB\tskipped_title\n';
+    assert.equal(JSON.parse(run(twice)).titleRejected, 2);
+    assert.match(run(twice, '--summary'), /rejected all 2 titles/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a history with offers and skipped_title rows is audited as before', () => {
+  // The no-evidence branch must not leak into the normal path: one passing
+  // offer is enough for a zero-hit keyword to be dead again.
+  const tsv = `${HEADER}\n`
+    + 'https://x.example/1\t2026-10-01\tgh\tInference Engineer\tA\tadded\n'
+    + 'https://x.example/2\t2026-10-01\tgh\tSales Lead\tB\tskipped_title\n';
+  const stats = {};
+  const rows = readHistory(tsv, stats);
+  assert.equal(rows.length, 1);
+  assert.equal(stats.titleRejected, 1);
+  const r = audit({ positive: ['Inference', 'Quantization'] }, rows, new Map(), new Map(), stats);
+  assert.equal(r.offers, 1);
+  assert.deepEqual(r.dead, ['Quantization']);
+
+  const dir = mkdtempSync(join(tmpdir(), 'filter-audit-mixed-'));
+  try {
+    mkdirSync(join(dir, 'data'));
+    writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - Inference\n    - Quantization\n');
+    writeFileSync(join(dir, 'data', 'scan-history.tsv'), tsv);
+    const env = { ...process.env, CAREER_OPS_ROOT: dir };
+    for (const k of Object.keys(env)) if (k.startsWith('CAREER_OPS_') && k !== 'CAREER_OPS_ROOT') delete env[k];
+    const text = execFileSync(process.execPath, [SCRIPT, '--summary'], { env, encoding: 'utf-8', timeout: 20000 });
+    assert.match(text, /NEVER MATCHED \(1\)/);
+    assert.doesNotMatch(text, /rejected (all|the one)/);
+    assert.doesNotMatch(text, /no keyword can be judged/);
+    assert.match(text, /CARRYING THE SEARCH/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

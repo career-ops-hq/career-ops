@@ -525,7 +525,8 @@ section('buildSalaryFilter — validation (CodeRabbit hardening)');
     '"100k" string min → filter disabled (no-op)');
 
   // A currency that is not text used to throw, and that ended the whole scan.
-  for (const currency of [['USD', 'EUR'], 840]) {
+  // Text that is not one code dropped nearly every job that states a currency.
+  for (const currency of [['USD', 'EUR'], 840, 'USD, EUR', 'USD/EUR', 'US Dollar', '$']) {
     const label = JSON.stringify(currency);
     warnings = [];
     let filter = null;
@@ -542,6 +543,25 @@ section('buildSalaryFilter — validation (CodeRabbit hardening)');
   const blankCurrency = buildSalaryFilter({ min: 100000, currency: '' });
   assert(blankCurrency({ min: 1, max: 2, currency: 'USD' }) === false && warnings.length === 0,
     'empty currency → still filters on the amounts, no warning');
+
+  // Boards pass their own text through, so a code outside ISO 4217 ("NIS") can
+  // match a job: it keeps filtering, and the warning says what that drops.
+  for (const [currency, own, warned] of [[' eur ', 'EUR', 0], ['NIS', 'NIS', 1], ['yen', 'YEN', 1], ['any', 'ANY', 1]]) {
+    warnings = [];
+    const filter = buildSalaryFilter({ min: 100000, currency });
+    assert(filter({ min: 150000, max: 200000, currency: own }) === true
+      && filter({ min: 1, max: 2, currency: own }) === false
+      && filter({ min: 150000, max: 200000, currency: 'USD' }) === false,
+      `currency ${JSON.stringify(currency)} → still filters on ${own}`);
+    assert(warnings.length === warned && warnings.every((w) => w.includes(`salary_filter.currency "${own}"`)),
+      `currency ${JSON.stringify(currency)} → ${warned ? 'one warning that names it' : 'no warning'}`);
+  }
+
+  // With no amount to compare nothing is dropped, so there is nothing to warn about.
+  warnings = [];
+  const noAmounts = buildSalaryFilter({ currency: 'any' });
+  assert(noAmounts({ min: 1, max: 2, currency: 'USD' }) === true && warnings.length === 0,
+    'currency "any" without min and max → no filtering, no warning');
 
   // Restore console.error
   console.error = originalError;

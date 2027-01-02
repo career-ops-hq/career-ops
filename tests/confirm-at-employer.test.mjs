@@ -241,6 +241,21 @@ test('step 1: aggregators AGENTS.md names but the shared list lacks are not the 
   assert.equal(lookalike.verdict, 'employer_url', 'label boundary, not a substring');
 });
 
+test('step 1: a Telegram post permalink is a channel message, not the employer posting', async () => {
+  const r = await confirmAtEmployer(
+    { url: 'https://t.me/DotNetRuJobsFeed/5972', company: 'Acme', title: 'Senior .NET Developer' },
+    { checkLiveness: noLiveness, candidates: () => [] },
+  );
+  assert.equal(r.verdict, 'no_board');
+  assert.equal(r.employerUrl, '');
+  const origin = await confirmAtEmployer(
+    { url: AGG, origin: 'https://t.me/DotNetRuJobsFeed/5972', company: '', title: 'Senior .NET Developer' },
+    { checkLiveness: noLiveness, candidates: () => [] },
+  );
+  assert.equal(origin.verdict, 'unidentified');
+  assert.equal(origin.match, '');
+});
+
 test('step 1: listings from boards the scanner itself reads are not the employer (#8844)', async () => {
   for (const url of [
     'https://www.arbeitsagentur.de/jobsuche/jobdetail/15158-2026286309-S',
@@ -277,6 +292,26 @@ test('title matching ignores gender tags and Sr./Senior, and needs three words t
   assert.ok(!titleContains('Product Manager (Post-Sales)', 'Product Manager'), 'two words are too generic');
 });
 
+test('title matching treats Jnr/Jr as junior and Snr/Sr as senior', async () => {
+  assert.equal(titleSimilarity('Jnr Data Engineer', 'Junior Data Engineer'), 1);
+  assert.equal(titleSimilarity('Jnr. Data Engineer (m/w/d)', 'Junior Data Engineer (f/m/d)'), 1);
+  assert.equal(titleSimilarity('Jr. Data Engineer', 'Junior Data Engineer'), 1);
+  assert.equal(titleSimilarity('Snr Data Engineer', 'Senior Data Engineer'), 1);
+  assert.ok(titleSimilarity('Jnr Data Engineer', 'Senior Data Engineer') < 0.8);
+  assert.ok(titleContains('Jnr Data Engineer, Platform', 'Junior Data Engineer'));
+
+  const portalsText = 'tracked_companies:\n  - name: Acme\n    careers_url: https://jobs.ashbyhq.com/acme\n';
+  const { listBoard } = fakeBoards({ 'https://jobs.ashbyhq.com/acme': [
+    { title: 'Junior Data Engineer', url: 'https://jobs.ashbyhq.com/acme/12' },
+  ] });
+  const r = await confirmAtEmployer({ url: AGG, company: 'Acme', title: 'Jnr Data Engineer' }, {
+    portalsText, listBoard, checkLiveness: noLiveness, candidates: () => assert.fail('no probing when a board is known'),
+  });
+  assert.equal(r.verdict, 'found');
+  assert.equal(r.match, 'exact');
+  assert.equal(r.employerUrl, 'https://jobs.ashbyhq.com/acme/12');
+});
+
 test('boardOfPosting maps posting links to the board the providers read', () => {
   assert.equal(boardOfPosting('https://boards.greenhouse.io/grover/jobs/8042949003'), 'https://job-boards.greenhouse.io/grover');
   assert.equal(boardOfPosting('https://job-boards.eu.greenhouse.io/acme/jobs/123'), 'https://job-boards.eu.greenhouse.io/acme');
@@ -289,9 +324,10 @@ test('boardOfPosting maps posting links to the board the providers read', () => 
 });
 
 test('companySlugs drops legal suffixes and gives hyphenated and joined forms', () => {
-  assert.deepEqual(companySlugs('Acme Labs GmbH'), ['acme-labs', 'acmelabs']);
-  assert.deepEqual(companySlugs('Foo (m/w/d) AG'), ['foo']);
-  assert.deepEqual(companySlugs('Café Müller'), ['cafe-muller', 'cafemuller'], 'accents folded, not dropped');
+  assert.deepEqual(companySlugs('Acme Labs GmbH'), ['acme-labs', 'acmelabs', 'Acme-Labs']);
+  assert.deepEqual(companySlugs('Foo (m/w/d) AG'), ['foo', 'Foo']);
+  assert.deepEqual(companySlugs('Café Müller'), ['cafe-muller', 'cafemuller', 'Cafe-Muller'], 'accents folded, not dropped');
+  assert.deepEqual(companySlugs('Acme™ GmbH'), ['acme', 'Acme'], 'trademark signs dropped, not spelled out');
 });
 
 test('CLI: bad input exits 2 without touching the network', () => {

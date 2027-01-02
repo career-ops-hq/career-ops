@@ -1,6 +1,6 @@
 /**
  * @typedef {{ type: "text", text: string } | { type: "tool", name: string } | { type: "status", label: string }} JobProgress
- * @typedef {{ status: "done", tokens?: number, costUsd?: number, reportN?: number } | { status: "gated", reason: (typeof EVALUATION_GATE_REASONS)[number], message: string, confirmationRequired: boolean, tokens?: number, costUsd?: number } | { status: "error", message: string }} JobCompletion
+ * @typedef {{ status: "done", tokens?: number, costUsd?: number, reportN?: number, verdict?: string } | { status: "gated", reason: (typeof EVALUATION_GATE_REASONS)[number], message: string, confirmationRequired: boolean, tokens?: number, costUsd?: number } | { status: "error", message: string }} JobCompletion
  */
 
 /**
@@ -62,6 +62,8 @@ async function readCompletion(stream, onProgress) {
         ...(typeof event.tokens === "number" ? { tokens: event.tokens } : {}),
         ...(typeof event.costUsd === "number" ? { costUsd: event.costUsd } : {}),
         ...(typeof event.reportN === "number" ? { reportN: event.reportN } : {}),
+        // A whole VERDICT line, sent when the saved report is not the one this run wrote.
+        ...(typeof event.verdict === "string" ? { verdict: event.verdict } : {}),
       };
     }
     if (event?.type === "text" && typeof event.text === "string") onProgress(event);

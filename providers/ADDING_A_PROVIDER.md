@@ -208,10 +208,15 @@ file's header comment must name the target list — reference
 An optional `async enrichDate(job, ctx)` fetches one posting's detail page
 to fill `postedAt` (and opportunistically `location`) for a source whose
 list page carries no date (`icims`). It is **not** in the core contract,
-and `_registry.mjs` never calls it. Its only caller is `scan-ats-full.mjs`,
-the reverse-ATS sweep, and only for a job that passed the title/location
-filters but came back undated — so the undated-drop policy has a date to
-judge.
+and `_registry.mjs` never calls it. Two scripts do, and only for a job that
+passed the title/location filters but came back undated:
+
+- **`scan.mjs`**, for every provider reached through `portals.yml`, one
+  request for each new posting. If the hook fills `location`, the location
+  filter runs again on it. After three failed reads in a row the rest of
+  the board stays undated.
+- **`scan-ats-full.mjs`**, the reverse-ATS sweep, so the undated-drop policy
+  has a date to judge.
 
 `scan-ats-full.mjs` reaches a provider in one of two ways, and both call
 `enrichDate`:
@@ -230,13 +235,11 @@ judge.
   `ATS_HOST_PATTERNS` in `ats-vendor.mjs` and whose `detect()` accepts the
   derived board URL.
 
-A provider reached by neither can define `enrichDate` and nothing will ever
-call it. The hook also overlaps the `fetchDetails` opt-in above, which
-already fetches the detail page on the normal `scan.mjs` path. Pick one:
-`fetchDetails` for a provider reached through `portals.yml`; `enrichDate`
-only when `scan-ats-full.mjs` reaches the provider (or is being changed to).
-Don't ship both. If you add it, test it, and if the provider is not reached
-yet, say in the header comment that the hook is inert until it is.
+The hook overlaps the `fetchDetails` opt-in above, which also fetches the
+detail page on the normal `scan.mjs` path. Pick one: `enrichDate` when only
+the date (and an empty location) is missing from the list; `fetchDetails`
+when the user should choose to pay for more of the page. Don't ship both. If
+you add it, test it.
 
 ## 2. Mandatory guards
 
@@ -421,6 +424,12 @@ surface instead of reading as `0` jobs forever. Three outcomes:
     return Number.isNaN(parsed) ? undefined : parsed;
   }
   ```
+
+  That is for a timestamp. A source that prints a day and no time
+  ("December 24, 2026"), or stamps the day at its own midnight
+  (`2026-12-24T00:00:00+01:00`), needs `postedDateMs` from
+  [`_posted-date.mjs`](_posted-date.mjs): the scan stores the UTC day of
+  `postedAt`, and east of UTC `Date.parse` gives the day before for both.
 
 - Rows missing a required field (`title`, `url`) — filter them out, don't
   throw.
@@ -871,7 +880,7 @@ Notes:
 | Rate-limit error in a 200 body, retried through the shared helper | `providers/join.mjs` (`rateLimitAware`) |
 | Empty board vs a broken selector, told apart | `providers/ashby.mjs` (array shape), `providers/avature.mjs` (regex scraper) |
 | Wildcard-tenant host allowlisting (anchored, not a `Set`) | `providers/bamboohr.mjs`, `providers/workday.mjs` |
-| RSS parsed in-process | `providers/larajobs.mjs` |
+| RSS parsed in-process | `providers/nodesk.mjs` |
 | `job.url` from a host-controlled `id` / `slug` via `safeEncodeURIComponent` | `providers/phenom.mjs`, `providers/bamboohr.mjs` |
 | Retry/backoff via the shared helper, default policy | `providers/a16z-speedrun-talent.mjs`, `providers/getro.mjs` |
 | Retry/backoff via the shared helper, policy override | `providers/workday.mjs`, `providers/oraclecloud.mjs` |
@@ -938,9 +947,8 @@ provider whose tuning needs differ from the shared default
       or fail loud) that doesn't misfire the "raise `max_pages`" warning.
 - [ ] A `fetchDetails` detail-fetch loop is paced and retry-wrapped the
       same way, even when the provider does not paginate.
-- [ ] No `enrichDate` unless `scan-ats-full.mjs` reaches the provider
-      (or is being changed to); not shipped alongside the `fetchDetails`
-      opt-in.
+- [ ] `enrichDate` only when the list carries no date; not shipped alongside
+      the `fetchDetails` opt-in.
 - [ ] `tests/providers/{name}.test.mjs` covers everything in section 3.
 - [ ] `node test-all.mjs` — the full suite is green (not just `--only`).
 - [ ] A row is added to

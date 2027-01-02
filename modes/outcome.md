@@ -30,7 +30,7 @@ Record the outcome of an application conversationally, archive per-application a
 | `hired` | `Hired` | Offer accepted |
 | `offer_declined` | `Discarded` | Offer declined by candidate |
 | `rejected` | `Rejected` | Application rejected |
-| `no_response` | `Discarded` | No response / ghosted |
+| `no_response` | `Timeout` | No response / ghosted |
 | `interview_only` | `Interview` (or `Discarded`/`Rejected` if process concluded) | Interview process completed |
 
 ## Execution Procedure

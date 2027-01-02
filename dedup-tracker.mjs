@@ -20,6 +20,7 @@ import {
   mkdirSync,
   statSync,
   openSync,
+  readFileSync,
   readSync,
   unlinkSync,
 } from 'fs';
@@ -30,15 +31,17 @@ import { relatePostingLanguageKeys, postingLanguageKey, normalizeUrl } from './u
 import {
   openTrackerTransaction, rebuildRow, normalizeCompany, corporateFormTokensMatch,
   MIN_STEM_CHARS, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
-  stripStatusDecoration, appendLedgerRows, statusLogPath, writeFileAtomic, backupFileAtomically,
+  stripStatusDecoration, appendLedgerRows, statusLogPath, readUserText, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
   statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import {
-  resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
+  resolveColumns, parseTrackerRow, splitTrackerRow, EXTRA_CELL_NOTICE, isUnsetUrlCell, normalizeVia, extractReqNumber,
   extractTrackerReportLinks, markedNotesReportLinks, splitNoteSegments, parseScore, normalizeTextKey,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
+import { namesDifferentCities, trackerRowLocation } from './lib/location-normalize.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 // Support both layouts: data/applications.md (boilerplate) and applications.md
@@ -134,7 +137,7 @@ function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file', { follow
       }
       chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
     }
-    return Buffer.concat(chunks, total).toString('utf-8');
+    return readUserText(filePath, Buffer.concat(chunks, total));
   } finally {
     closeSync(fd);
   }
@@ -151,6 +154,8 @@ const STATUS_RANK = {
   // Evaluated must not outrank Rejected. A higher score used to promote a
   // rejection to Evaluated, or delete the rejected row, on a title match.
   'rejected': 2,
+  'timeout': 2,
+  'offline': 2,
   'evaluated': 2,
   // A pitch that went out outranks a report that is still only evaluated, so a
   // later evaluation of the same role cannot demote it. Below Applied: nothing
@@ -211,6 +216,11 @@ function statusRank(status) {
   return id !== null && Object.hasOwn(STATUS_RANK, id) ? STATUS_RANK[id] : 0;
 }
 
+/** A row's cells by column, or null when it has a cell too many and can't be merged safely. */
+function rowCells(row) {
+  return splitTrackerRow(row.raw, COLMAP, null);
+}
+
 /**
  * Check whether a status represents a real application already in motion.
  *
@@ -234,7 +244,8 @@ function isAdvancedStatus(status) {
  * @returns {boolean}
  */
 function isRejectedStatus(status) {
-  return resolveCanonicalStateId(status, CANONICAL_STATES) === 'rejected';
+  const id = resolveCanonicalStateId(status, CANONICAL_STATES);
+  return id === 'rejected' || id === 'timeout' || id === 'offline';
 }
 
 /**
@@ -420,6 +431,35 @@ function languageOnOneSide(a, b) {
   return relatePostingLanguageKeys(cachedLanguageKey(a), cachedLanguageKey(b)) === 'one-sided-language';
 }
 
+const statedLocations = new Map();
+
+/** A row's work location, else the `posting_location` its report records. */
+function statedLocation(row) {
+  if (!statedLocations.has(row)) {
+    let location = trackerRowLocation(row);
+    const report = location ? null : containedReportFile(row.report, REPORTS_ROOT);
+    if (report) location = loadMachineSummary(readFileSync(report, 'utf-8'))?.posting_location;
+    statedLocations.set(row, typeof location === 'string' ? location : '');
+  }
+  return statedLocations.get(row);
+}
+
+/**
+ * Check whether two tracker rows are one title in two cities, the rule
+ * merge-tracker.mjs applies as `cityDiffers` before it folds two rows. One
+ * report or one posting URL is stronger evidence than how a city is written, so
+ * those rows still merge. A tracker number is not: two rows can share one.
+ *
+ * @param {object} a - First parsed applications.md row.
+ * @param {object} b - Second parsed applications.md row.
+ * @returns {boolean} True when both rows state a city and the cities differ.
+ */
+function citiesConflict(a, b) {
+  if (a.reportTarget != null && a.reportTarget === b.reportTarget) return false;
+  if (relatePostingLanguageKeys(cachedLanguageKey(a), cachedLanguageKey(b)) === 'same') return false;
+  return namesDifferentCities(statedLocation(a), statedLocation(b));
+}
+
 /**
  * Check whether two tracker rows carry two different requisition ids in Notes.
  *
@@ -463,7 +503,8 @@ function reqNumsConflict(a, b) {
  * report identity still merges it, but it blocks the role-title match.
  * Two present-and-different requisition ids in Notes (`Job id 8157736` vs
  * `Job id 8157738`, the #1524 rule) veto every tier the same way, so one title
- * posted once per city or country keeps one row per posting.
+ * posted once per city or country keeps one row per posting. Two different
+ * cities say the same without an id, unless the rows share a report or a URL.
  * Blocking fails toward a duplicate the user can see; merging on a conflict
  * deletes a real application.
  *
@@ -474,10 +515,13 @@ function reqNumsConflict(a, b) {
 function roleMatch(a, b) {
   if (urlsConflict(a, b)) return false;
   if (reqNumsConflict(a, b)) return false;
+  // Reads both reports, so only for a pair the title could merge.
+  const sameTitle = normalizeRole(a.role) === normalizeRole(b.role);
+  if (sameTitle && citiesConflict(a, b)) return false;
 
   if (sameReportIdentity(a, b)) return true;
   if (languageOnOneSide(a, b)) return false;
-  if (normalizeRole(a.role) !== normalizeRole(b.role)) return false;
+  if (!sameTitle) return false;
 
   // Exact-title duplicates that have entered the real application pipeline are
   // kept separate. A user may already have applied to one row; deleting it
@@ -727,11 +771,23 @@ for (const [company, companyEntries] of groups) {
       }
     }
 
+    // Merging rewrites the kept row and deletes the others. A row with a cell too
+    // many stays out of it when that could drop text, which no column would carry
+    // over, when its Status may be another cell, or when it may have a job link that
+    // is read as part of the note.
+    if (cluster.length > 1) {
+      for (const row of cluster.filter(r => !rowCells(r))) {
+        console.warn(`⚠️  Not merging #${row.num}: it ${EXTRA_CELL_NOTICE}`);
+        cluster.splice(cluster.indexOf(row), 1);
+      }
+    }
     if (cluster.length < 2) continue;
 
     // Keep the one with highest score
     cluster.sort((a, b) => parseScore(b.score) - parseScore(a.score));
     const keeper = cluster[0];
+
+    const parts = rowCells(keeper).map(s => s.trim());
 
     // A second report belongs in Notes. Without that column, keep the group
     // intact before promoting status or redirecting the removed rows' history.
@@ -748,12 +804,18 @@ for (const [company, companyEntries] of groups) {
     let bestStatus = keeper.status;
     for (let k = 1; k < cluster.length; k++) {
       const rank = statusRank(cluster[k].status);
-      // Rejected and Evaluated share a rank. The higher score must not leave
-      // the surviving same-report row as Evaluated.
-      const rejectionWins = rank === bestStatusRank
-        && isRejectedStatus(cluster[k].status)
-        && !isRejectedStatus(bestStatus);
-      if (rank > bestStatusRank || rejectionWins) {
+      // Rejected/Timeout/Offline outrank pre-response states (Evaluated,
+      // Speculative, Applied — all ranks < responded) on a same-report merge
+      // regardless of row order. Responded and later stages still advance.
+      const candidateId = resolveCanonicalStateId(cluster[k].status, CANONICAL_STATES);
+      const bestId = resolveCanonicalStateId(bestStatus, CANONICAL_STATES);
+      const candidateIsTerminal = isRejectedStatus(cluster[k].status);
+      const bestIsTerminal = isRejectedStatus(bestStatus);
+      const isTimeoutOrOffline = (id) => id === 'timeout' || id === 'offline';
+      const rejectionWins = rank === bestStatusRank && candidateIsTerminal && !bestIsTerminal;
+      const terminalBeatsPreResponse = isTimeoutOrOffline(candidateId) && bestStatusRank < STATUS_RANK.responded && !bestIsTerminal;
+      const preResponseBlockedByTerminal = isTimeoutOrOffline(bestId) && rank < STATUS_RANK.responded && !candidateIsTerminal;
+      if ((rank > bestStatusRank && !preResponseBlockedByTerminal) || rejectionWins || terminalBeatsPreResponse) {
         bestStatusRank = rank;
         bestStatus = cluster[k].status;
       }
@@ -788,7 +850,6 @@ for (const [company, companyEntries] of groups) {
         // the row's last real transition, and the Applied/Interview hooks below
         // never ran.
         const promoted = stripStatusDecoration(bestStatus);
-        const parts = lines[lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.status] = promoted;
         lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
         const donorNum = cluster.find(e => e.status === bestStatus)?.num;
@@ -877,7 +938,6 @@ for (const [company, companyEntries] of groups) {
     if (mergedNotes !== originalNotes) {
       const lineIdx = keeper.lineIdx;
       if (lineIdx !== undefined) {
-        const parts = lines[lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.notes] = mergedNotes;
         lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
         keeper.notes = mergedNotes;
@@ -895,8 +955,7 @@ for (const [company, companyEntries] of groups) {
     if (COLMAP.url != null && !normalizeUrl(keeper.url) && keeper.lineIdx !== undefined) {
       const donor = cluster.slice(1).find(e => e.lineIdx !== undefined && normalizeUrl(e.url));
       if (donor) {
-        const parts = lines[keeper.lineIdx].split('|').map(s => s.trim());
-        parts[COLMAP.url] = lines[donor.lineIdx].split('|').map(s => s.trim())[COLMAP.url];
+        parts[COLMAP.url] = rowCells(donor)[COLMAP.url].trim();
         lines[keeper.lineIdx] = rebuildRow(parts) + (lines[keeper.lineIdx].endsWith('\r') ? '\r' : '');
         keeper.url = donor.url;
         console.log(`  🔗 #${keeper.num}: posting URL kept from #${donor.num}`);
@@ -946,14 +1005,14 @@ if (!DRY_RUN) {
 }
 
 if (!DRY_RUN && pendingValid && removed > 0) {
-  const backupPath = `${APPS_FILE}.bak`;
+  const backupPath = `${APPS_FILE}.pre-dedup.bak`;
   const bakStat = lstatOrNull(backupPath);
   if (bakStat && (bakStat.isSymbolicLink() || !bakStat.isFile())) {
     console.error(`Refusing unsafe backup target (symlink or non-regular file): ${backupPath}`);
     process.exitCode = 1;
     throw new Error(`Refusing unsafe backup target: ${backupPath}`);
   }
-  backupFileAtomically(APPS_FILE);
+  backupFileAtomically(APPS_FILE, '.pre-dedup.bak');
   // Loaded only when a status moves, so a run that just drops duplicates keeps
   // the import closure it always had.
   if (promotions.length > 0) {
@@ -1098,7 +1157,7 @@ try {
     for (const p of promotions) {
       const to = resolveCanonicalState(p.to, CANONICAL_STATES);
       const keeper = { ...p.keeper, status: p.to };
-      if (to === 'Applied') await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE });
+      if (to === 'Applied') await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE, expectRow: keeper });
       if (to === 'Interview') statusHooks.archiveJdOnInterview(keeper, { trackerPath: APPS_FILE });
     }
   }

@@ -40,15 +40,16 @@ import { withPipelineLock } from './pipeline-lock.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { scorePosting } from './lib/inbox-rank.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { readRememberedCli } from './lib/agent-cli.mjs';
 import { resolveCliLaunch } from './lib/agent-launch.mjs';
+import { cliBin, headlessCommand, WORKERS } from './lib/headless-launch.mjs';
 import { SCORE_MAX, SCORE_MIN } from './lib/score-action.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
+import { entryLabels, pipelineEntries, pipelineSection, setEntryChecked, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
-const PIPELINE_PATH = join(DATA_ROOT, 'data', 'pipeline.md');
+const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 const CV_PATH = join(DATA_ROOT, 'cv.md');
 
 const DEFAULT_LIMIT = 20;
@@ -60,52 +61,18 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 const RANK_LABEL = '| rank: ';
 const REASON_MAX = 140;
 
-// Headless invocations exactly as AGENTS.md documents them — this table applies
-// that reference, it does not invent commands. Hermes stays out: rank prompts
-// contain untrusted posting text and Hermes has no verified child-permission boundary.
-//
-// Ranking needs one answer, not an agent. Left with tools, an agent CLI opens
-// each posting URL itself (grok ran curl and MCP scrapers on every row), which
-// spends the timeout and feeds untrusted pages to a shell. Where a CLI has a
-// documented switch, the call turns tools off. For claude, --tools "" drops
-// the built-in tools and --disallowedTools "*" drops MCP tools as well. grok
-// has no switch that removes every tool, and --max-turns stops it before it
-// answers, so it denies the tools that run commands, fetch, write, or reach
-// MCP servers. opencode has no flag, so its inline config denies every
-// permission, and pi takes --no-tools. copilot drops an empty
-// --available-tools, so the call lists one name that matches no tool. A
-// configured MCP server with that name would match it, so --disable-mcp-server
-// turns that server off. --deny-tool still blocks read, write, shell, url, and
-// memory if a later copilot ignores the unknown name. The = form keeps these
-// variadic options from swallowing the prompt. codex refuses to start outside a git
-// repository without --skip-git-repo-check, and every call runs in an empty
-// temp dir.
-const GROK_DENIED_TOOLS = [
-  'run_terminal_command', 'web_fetch', 'use_tool', 'search_tool', 'spawn_subagent', 'workflow',
-  'monitor', 'scheduler_create', 'write', 'search_replace', 'read_file', 'list_dir', 'grep',
-].join(',');
-
-const COPILOT_NO_TOOLS = 'career-ops-no-tools';
-
-export const CLI_CANDIDATES = [
-  { bin: 'claude', args: p => ['-p', p, '--tools', '', '--disallowedTools', '*'] },
-  { bin: 'opencode', args: p => ['run', p], env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: 'deny' }) } },
-  { bin: 'codex', args: p => ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', p] },
-  {
-    bin: 'copilot',
-    args: p => [
-      '-p', p, '-s',
-      `--available-tools=${COPILOT_NO_TOOLS}`,
-      `--disable-mcp-server=${COPILOT_NO_TOOLS}`,
-      '--deny-tool=read,write,shell,url,memory',
-    ],
-  },
-  { bin: 'qwen', args: p => ['-p', p] },
-  { bin: 'agy', id: 'antigravity', args: p => ['-p', p] },
-  { bin: 'grok', args: p => ['-p', p, '--disable-web-search', '--disallowed-tools', GROK_DENIED_TOOLS] },
-  { bin: 'pi', args: p => ['--no-tools', '-p', p] },
-  { bin: 'omp', args: p => ['--no-tools', '-p', p] },
-];
+// The ranking worker's command per CLI lives in lib/headless-launch.mjs
+// (worker kind `rank`): one answer, no tools, and no Hermes. The order of
+// WORKERS.rank is the auto-detection order. Every call runs in an empty temp dir.
+export const CLI_CANDIDATES = Object.keys(WORKERS.rank).map((id) => {
+  const { env } = headlessCommand({ worker: 'rank', cli: id, prompt: '' });
+  return {
+    bin: cliBin(id),
+    ...(cliBin(id) === id ? {} : { id }),
+    args: (prompt, model) => headlessCommand({ worker: 'rank', cli: id, prompt, model }).args,
+    ...(env ? { env } : {}),
+  };
+});
 
 const USAGE = `
   rank-pipeline.mjs — opt-in LLM relevance re-ranker (annotates, never filters)
@@ -183,25 +150,20 @@ export function heuristicSegment(entry, targets) {
 
 /**
  * Pending, not-yet-ranked rows, in file order. `- [x]` rows (already processed)
- * are structurally excluded, and a row already carrying `| rank: ` is skipped so
- * re-runs are idempotent without any state file.
+ * and struck-out rows (expired postings) are excluded, and a row already
+ * carrying `| rank: ` is skipped so re-runs are idempotent without any state file.
  */
 export function parsePendingEntries(text) {
-  const out = [];
-  const lines = String(text ?? '').split('\n');
-  lines.forEach((raw, index) => {
-    if (!raw.startsWith('- [ ] ')) return;
-    if (raw.includes(RANK_LABEL)) return;
-    const cells = raw.slice(6).split('|').map(c => c.trim());
-    out.push({
+  return pipelineEntries(text)
+    .filter(entry => !entry.checked && !entry.indented && !entry.expired
+      && !entry.line.includes(RANK_LABEL) && entryLabels(entry).rank === undefined)
+    .map(({ index, line, cells }) => ({
       index,
-      raw,
-      url: cells[0] ?? '',
+      raw: line,
+      url: unescapeMarkdownField(cells[0]),
       company: cells[1] ?? '',
       title: cells[2] ?? '',
-    });
-  });
-  return out;
+    }));
 }
 
 /**
@@ -242,7 +204,7 @@ export function applyAnnotations(text, pending, originalText = text) {
       // A ranked CRLF row keeps its CR after the segment; the key keeps it too,
       // so it matches the same row before it was ranked.
       const cr = line.includes(` ${RANK_LABEL}`) && line.endsWith('\r') ? '\r' : '';
-      const raw = line.split(` ${RANK_LABEL}`)[0].replace(/^- \[x\] /, '- [ ] ') + cr;
+      const raw = setEntryChecked(line.split(` ${RANK_LABEL}`)[0], false) + cr;
       if (!groups.has(raw)) groups.set(raw, []);
       groups.get(raw).push(index);
     });
@@ -274,25 +236,25 @@ export function applyAnnotations(text, pending, originalText = text) {
 
 /**
  * Line range of the first Pending section: from its heading to the next `##`
- * heading, the rows sync-batch-input.mjs queues and the dashboard Inbox lists.
+ * or `#` heading, the rows sync-batch-input.mjs queues and the dashboard Inbox lists.
  * A file with no Pending heading is one plain list, so every line counts.
  * Only --url reads through it: a run without --url ranks every unchecked row,
  * which is what the web inbox lists.
  */
 export function pendingSection(lines) {
-  const heading = lines.findIndex(line => sectionKind(line) === 'pending');
-  if (heading < 0) return { start: 0, end: lines.length };
-  const next = lines.findIndex((line, i) => i > heading && /^##\s/.test(line));
-  return { start: heading + 1, end: next < 0 ? lines.length : next };
+  const { start, end } = pipelineSection(lines, 'pending') ?? { start: 0, end: lines.length };
+  return { start, end };
 }
 
 /**
- * The row --url asks for: the first unranked entry whose URL cell is exactly
+ * The row --url asks for: the first unranked entry whose URL is exactly
  * `url`, so one posting never widens to another. A URL listed twice is one row
  * in the dashboard Inbox, which shows the first, so only the first is ranked.
+ * A URL copied out of pipeline.md, with scan.mjs's escapes, finds its row too.
  */
 export function selectByUrl(entries, url) {
-  const hit = entries.find(e => e.url === url);
+  const hit = entries.find(e => e.url === url)
+    ?? entries.find(e => e.url === unescapeMarkdownField(url));
   return hit ? [hit] : [];
 }
 
@@ -326,7 +288,8 @@ export function resolveForcedCli(raw) {
       ? { ...candidate, bin: trimmed }
       : candidate;
   }
-  return { bin: trimmed, args: p => ['-p', p] };
+  // A binary career-ops does not know: the common `-p <prompt>` form.
+  return { bin: trimmed, args: (p, model) => ['-p', p, ...(model ? ['--model', model] : [])] };
 }
 
 /** First installed CLI in priority order wins. `probe` is injectable so tests touch no binaries. */
@@ -405,8 +368,7 @@ export function resolveRankTimeoutMs(raw = process.env.CAREER_OPS_RANK_TIMEOUT_M
 }
 
 function callCli(cli, prompt, model, timeout) {
-  const args = cli.args(prompt);
-  if (model) args.push('--model', model);
+  const args = cli.args(prompt, model);
   // An empty directory gives an agent CLI nothing to read, and keeps it out of
   // the user's CV, reports and tracker.
   const launch = resolveCliLaunch(cli.bin, args);

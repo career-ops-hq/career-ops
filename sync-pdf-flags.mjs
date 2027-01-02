@@ -25,7 +25,7 @@
 
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
-import { extractTrackerReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { extractTrackerReportLinks, resolveColumns, parseTrackerRow, splitTrackerRow, EXTRA_CELL_NOTICE } from './tracker-parse.mjs';
 import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -56,11 +56,8 @@ const USAGE = 'Usage: node sync-pdf-flags.mjs [--dry-run] [--json]\n       node 
  * @param {{dryRun?: boolean, json?: boolean, prune?: boolean, write?: boolean}} [options.flags]
  * @param {string} [options.lockDir] - Tracker lock; defaults to the one derived from appsFile.
  * @param {{timeoutMs?: number, retryMs?: number, staleMs?: number}} [options.lock] - Lock timing.
- * @param {boolean} [options.keepExistingBackup] - The caller already saved the
- *   pre-write tracker. A flag update must not replace that backup.
- * @param {string} [options.expectedText] - Tracker text the caller just wrote.
- *   The saved backup is kept only when the locked file still matches it.
- * @param {{log: Function, error: Function}} [options.logger=console]
+ * @param {{log: Function, error: Function, warn?: Function}} [options.logger=console]
+ *   Warnings go to `error` when the logger has no `warn`.
  * @returns {Promise<number>} The exit code the CLI exits with.
  */
 export async function syncTrackerPdfFlags(options = {}) {
@@ -69,6 +66,7 @@ export async function syncTrackerPdfFlags(options = {}) {
   // Shadows the global for the rest of this function, so every message reaches
   // the caller's logger unchanged.
   const console = logger;
+  const warn = (message) => (console.warn ?? console.error).call(console, message);
   const APPS_FILE = appsFile;
   const PDF_MANIFEST = pdfManifest;
   const DATA_ROOT = options.dataRoot ?? resolveWorkspaceRoot(APPS_FILE);
@@ -250,7 +248,7 @@ export async function syncTrackerPdfFlags(options = {}) {
     }
     // A manifest row only means PDF-ready when a CV PDF it names is still on
     // disk. merge-tracker.mjs asks the same question the same way (#4777).
-    const live = livePdfIndex(parsePdfIndex(content), DATA_ROOT, (message) => console.warn(`⚠️  ${message}`));
+    const live = livePdfIndex(parsePdfIndex(content), DATA_ROOT, (message) => warn(`⚠️  ${message}`));
     for (const report of live.keys()) {
       if (/^\d+$/.test(report) && Number(report) > 0) manifestReports.add(Number(report));
     }
@@ -306,14 +304,18 @@ export async function syncTrackerPdfFlags(options = {}) {
       const links = extractTrackerReportLinks(row.report);
       for (const link of links) {
         if (link.label != null && link.label !== link.target) {
-          console.warn(`⚠️  #${row.num} ${row.company} — ${row.role}: Report cell labels report ${link.label} but links report ${link.target}; the PDF flag follows the link target`);
+          warn(`⚠️  #${row.num} ${row.company} — ${row.role}: Report cell labels report ${link.label} but links report ${link.target}; the PDF flag follows the link target`);
         }
       }
       const hasPdf = links.some(link => manifestReports.has(link.target));
 
       if (hasPdf) {
         if (row.pdf !== '✅') {
-          const parts = lines[i].split('|').map(s => s.trim());
+          const parts = splitTrackerRow(lines[i], colmap, ['pdf'])?.map(s => s.trim());
+          if (!parts) {
+            warn(`⚠️  #${row.num} ${row.company} — ${row.role} ${EXTRA_CELL_NOTICE}`);
+            continue;
+          }
           // parts includes leading empty string, so its length is at least colmap max + 1
           while (parts.length <= colmap.pdf) parts.push('');
           parts[colmap.pdf] = '✅';
@@ -333,15 +335,7 @@ export async function syncTrackerPdfFlags(options = {}) {
     if (updated > 0 && !flags.dryRun) {
       try {
         const next = lines.join('\n');
-        // The caller may already have saved the bytes from before its own
-        // write. Trust that backup only while the locked tracker is still the
-        // text the caller wrote. Another writer can replace both after the
-        // caller released the lock, and skipping the backup then would drop
-        // that writer's rows on restore. When this sync is the change, save first.
-        const ownsBackup = options.keepExistingBackup
-          && typeof options.expectedText === 'string'
-          && content === options.expectedText;
-        if (next !== content && !ownsBackup) backupFileAtomically(APPS_FILE);
+        if (next !== content) backupFileAtomically(APPS_FILE, '.pre-pdf-sync.bak');
         transaction.replace(next);
       } catch (err) {
         transaction.close();

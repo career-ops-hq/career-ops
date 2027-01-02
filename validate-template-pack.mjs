@@ -6,7 +6,9 @@
 // It invents no template policy. Placeholders come from validateTemplate, the
 // ATS rules from atsLint (applied only to a template that claims `ats: true`),
 // and the render rules from renderLint, where every finding fails the pack: a
-// pack that needs a script or a remote asset is not a template pack. Design
+// pack that needs a script or a remote asset is not a template pack. Its own rules
+// follow from the installer copying only the HTML: no local file beside the
+// template (the shipped fonts excepted) and no section partials. Design
 // conventions beyond these (accent contrast, font floors) belong to the pack's
 // own authoring guide and CI.
 //
@@ -14,11 +16,11 @@
 
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { atsLint, renderLint, validateTemplate } from './cv-templates.mjs';
+import { atsLint, localReferences, parseMeta, renderLint, validateTemplate } from './cv-templates.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
-const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+export const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const NAME_PREFIX = 'career-ops-template-';
 const KINDS = new Set(['cv', 'cover', 'both']);
 const ATS_RISKS = new Set(['none', 'design-forward']);
@@ -158,6 +160,15 @@ function lintTemplate(abs, kind, entry, where) {
   const render = renderLint(abs);
   if (render.error) problems.push(`${where}: render check could not read the file: ${render.error}`);
   for (const f of render.findings) problems.push(`${where}: ${f.id}: ${f.detail}`);
+  // Section partials live in a sections/ folder beside the template: declared and
+  // missing, the template cannot be resolved; undeclared, it renders without them.
+  // Only the CV renderer reads them, so a folder beside a cover template is not
+  // one of its partials.
+  if (parseMeta(abs).sections !== undefined || (kind === 'cv' && existsSync(path.join(path.dirname(abs), 'sections')))) {
+    problems.push(`${where}: sections: a pack template cannot use section partials (only the template HTML is installed)`);
+  }
+  // Only the declared HTML is installed, so a file beside it never arrives.
+  for (const url of localReferences(abs)) problems.push(`${where}: local-file: ${url} (only the template HTML is installed)`);
   if (entry.ats === true) {
     const ats = atsLint(abs, kind);
     if (ats.error) problems.push(`${where}: ATS check could not run: ${ats.error}`);

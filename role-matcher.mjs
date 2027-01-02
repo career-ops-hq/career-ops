@@ -193,8 +193,9 @@ export function extractLevels(title) {
   return levels;
 }
 
-// "Jr."/"Sr."/"Snr" count as the words they stand for, so an abbreviated
-// junior title meets the same seniority gate as a spelled-out one.
+// "Jr."/"Jnr"/"Sr."/"Snr" count as the words they stand for, so an abbreviated
+// junior title meets the same seniority gate as a spelled-out one, and an
+// "Internship" meets the same gate as an "Intern".
 function extractSeniorities(title) {
   return statedSeniorities(title);
 }
@@ -207,7 +208,7 @@ function extractSeniorities(title) {
  * opening from two (two different boards), so the title is the only evidence.
  *
  * An aggregator often abbreviates the employer's title, so "Sr."/"Snr" and
- * "Jr." count as the words they stand for here, as they do in roleFuzzyMatch.
+ * "Jr."/"Jnr" count as the words they stand for here, as they do in roleFuzzyMatch.
  *
  * @param {string} a - First role title.
  * @param {string} b - Second role title.
@@ -219,14 +220,27 @@ export function senioritiesAgree(a, b) {
   return senA.size === senB.size && [...senA].every(s => senB.has(s));
 }
 
-const SENIORITY_ABBREVIATIONS = new Map([['sr', 'senior'], ['snr', 'senior'], ['jr', 'junior']]);
+// Other spellings of a seniority word. The tokenizer drops all of them (by
+// length, or "internship" as a stopword), so one missing here is invisible to
+// the whole match: "Data Analyst Internship" folded into "Data Analyst".
+const SENIORITY_ALIASES = new Map([
+  ['sr', 'senior'], ['snr', 'senior'], ['jr', 'junior'], ['jnr', 'junior'],
+  ['internship', 'intern'],
+]);
+
+// "Internship Program Director", "Internship Coordinator" and "Program Manager,
+// Internship Programs" run internships, they are not one, so the word states no
+// level there. Matched before punctuation goes: "Summer Internship, Director of
+// Product" is still an internship.
+const INTERNSHIP_AS_SUBJECT_RE = /\binternship(?=\s+program(?:me)?s\b|\s+(?:program(?:me)?\s+)?(?:administrator|advis[eo]r|coordinator|director|manager|recruiter|supervisor)\b)/gu;
 
 function statedSeniorities(title) {
   return new Set(
     normalizeTitle(title)
+      .replace(INTERNSHIP_AS_SUBJECT_RE, ' ')
       .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
       .split(/\s+/)
-      .map(w => SENIORITY_ABBREVIATIONS.get(w) ?? w)
+      .map(w => SENIORITY_ALIASES.get(w) ?? w)
       .filter(w => SENIORITY_TOKENS.has(w))
   );
 }
@@ -240,7 +254,7 @@ function statedSeniorities(title) {
 // noise list holds capitalised words that carry no requisition identity.
 const SHORT_ACRONYM_NOISE = new Set([
   'ALL', 'AND', 'FOR', 'THE', 'NEW', 'FTE', 'PTE', 'LLC', 'INC', 'LTD',
-  'SR', 'JR', 'II', 'III', 'IV', 'VI',
+  'SR', 'SNR', 'JR', 'JNR', 'II', 'III', 'IV', 'VI',
 ]);
 
 export function extractShortAcronyms(title) {

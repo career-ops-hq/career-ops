@@ -4,7 +4,9 @@
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
+import { postedDateMs } from './_posted-date.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { isPublicNamedHost } from './_public-host.mjs';
 
 // rexx systems provider — the server-rendered job portal ("Jobportal") that
 // rexx systems' recruiting suite hosts for each customer. Single-company:
@@ -47,8 +49,9 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 //
 // Dates: the cards carry none. Most portals advertise an Atom feed in the
 // page head (<link rel="alternate" type="application/atom+xml">, served by
-// rss_generator-rss0.php) whose <entry><updated> equals the posting's
-// JSON-LD datePosted on the detail page (checked live). When the list page
+// rss_generator-rss0.php) whose <entry><updated> is the posting's JSON-LD
+// datePosted from the detail page (checked live), stamped at the portal's
+// midnight ("2026-12-18T00:00:00+01:00"). When the list page
 // links one on the portal's own host, it is read once per scan, after the
 // walk, and its dates are joined onto the cards by job id. The feed carries
 // no location, which is why the list page and not the feed is the inventory.
@@ -114,22 +117,6 @@ export function resolveListUrl(entry) {
   return { host, listUrl: `https://${host}${path}` };
 }
 
-/**
- * A rexx portal is a public https site on the employer's named domain. Branded
- * hosts cannot be allowlisted, so the check is the one providers/successfactors.mjs
- * applies to branded RMK domains: no single-label name, no IP literal in any
- * spelling, no localhost/internal-style suffix. Private resolved addresses are
- * still the shared IP guard's job; this refuses the obvious ones before any
- * request, without DNS.
- * @param {string} host - lowercased, trailing dot removed
- */
-export function isPublicNamedHost(host) {
-  if (!host || !host.includes('.') || host.startsWith('[')) return false; // single-label or IPv6 literal
-  if (/^\d+(?:\.\d+){0,3}$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return false; // IPv4 in any spelling
-  if (/(^|\.)(localhost|local|internal|localdomain|home\.arpa|lan)$/.test(host)) return false;
-  return true;
-}
-
 /** Page URL for a 0-based posting offset. */
 function pageUrl(listUrl, start) {
   return start > 0 ? `${listUrl}?start=${start}` : listUrl;
@@ -140,14 +127,6 @@ export function resolveMaxPages(entry) {
   const v = entry?.max_pages;
   if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
   return DEFAULT_MAX_PAGES;
-}
-
-// NaN-safe: `Date.parse(s) || undefined` would also drop a valid epoch 0.
-/** @param {string | undefined} value */
-export function toEpochMs(value) {
-  if (!value) return undefined;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? undefined : parsed;
 }
 
 /**
@@ -287,7 +266,7 @@ export function parseFeedDates(xml, baseUrl, host) {
     }
     if (!link) continue;
     const dateText = (tag) => block.match(new RegExp(`<${tag}\\b[^>]*>([^<]+)</${tag}>`, 'i'))?.[1].trim();
-    const postedAt = toEpochMs(dateText('updated') ?? dateText('published') ?? dateText('pubDate'));
+    const postedAt = postedDateMs(dateText('updated') ?? dateText('published') ?? dateText('pubDate'));
     if (postedAt === undefined || dates.has(link.id)) continue;
     dates.set(link.id, postedAt);
   }

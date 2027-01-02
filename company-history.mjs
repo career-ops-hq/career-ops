@@ -394,7 +394,7 @@ export function computeResponsiveness(rows, followupCountsByAppNum, opts = {}) {
     if (!row || typeof row !== 'object') continue;
     const normalized = normalizeStatus(String(row.status || ''));
 
-    if (normalized === 'applied') {
+    if (normalized === 'applied' || normalized === 'timeout') {
       const { dateStr, dateBasis } = resolveAppliedDate(row, statusLogAppliedByNum);
       const appliedDate = parseDate(dateStr);
       if (!appliedDate) continue; // unusable date — no fact, no crash
@@ -590,7 +590,7 @@ export function buildCompanyCards(sources, opts = {}) {
     if (isAggregator && sourcesLoaded.scanHistory) explanations.push(AGGREGATOR_LINE);
 
     for (const f of responsiveness.facts) {
-      if ('silentDays' in f) {
+      if ('silentDays' in f && normalizeStatus(String(f.status || '')) === 'applied') {
         hygieneAgedApplied.push({ num: f.num, company: companyName, silentDays: f.silentDays });
       }
     }

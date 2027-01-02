@@ -16,7 +16,7 @@
  *   slug-mismatch  the company slug is neither equal to the report filename's slug
  *                  nor a hyphen-delimited leading part of it (or the reverse): the
  *                  report number is the key, so the role may be left out of the name
- *   unexpected-subdir  a subdirectory of output/ other than `diagnostics/`
+ *   unexpected-subdir  a subdirectory of output/ other than `diagnostics/` or `upload/`
  *                  (report only: nothing is renamed, moved or deleted)
  *
  * Usage:
@@ -31,8 +31,10 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { parseOutputName, reportSlugs as reportSlugsFor } from './lib/output-names.mjs';
 
-// Agent working files that are not deliverables live in this one subdirectory.
-const ALLOWED_SUBDIR = 'diagnostics';
+// diagnostics/ holds agent working files that are not deliverables. upload/
+// holds the recruiter-named CV copies generate-pdf.mjs writes for
+// --upload-copy or cv.upload_copy (#7582).
+const ALLOWED_SUBDIRS = new Set(['diagnostics', 'upload']);
 // The single named exception: scan outputs of github-evidence.mjs. Both it and
 // evidence-freshness.mjs find the newest scan by directory + this filename shape,
 // so it must not be renamed or moved. Exact shape only; near-misses are judged normally.
@@ -95,11 +97,11 @@ export function checkOutputNames(outputDir, reportsDir) {
   for (const entry of readdirSync(outputDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
     const file = entry.name;
     if (entry.isDirectory()) {
-      if (file !== ALLOWED_SUBDIR) {
+      if (!ALLOWED_SUBDIRS.has(file)) {
         findings.push({
           file,
           code: 'unexpected-subdir',
-          message: `output/ holds deliverables plus one "${ALLOWED_SUBDIR}/" subdirectory; "${file}/" is neither`,
+          message: `output/ holds deliverables plus the ${[...ALLOWED_SUBDIRS].map((d) => `"${d}/"`).join(' and ')} subdirectories; "${file}/" is not one of them`,
         });
       }
       continue;
