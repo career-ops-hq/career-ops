@@ -298,8 +298,12 @@ export default {
 
   async fetch(entry, ctx) {
     const entryMax = resolveMaxPages(entry);
-    // A positive ctx.maxPages (probe budget) also caps the walk.
-    const ctxMax = typeof ctx?.maxPages === 'number' && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    // A positive ctx.maxPages (probe budget) also caps the walk. A positive
+    // fractional bound (e.g. 0.5) asks for the narrowest walk there is: floor
+    // it to one page instead of reading none.
+    const ctxMax = typeof ctx?.maxPages === 'number' && ctx.maxPages > 0
+      ? Math.max(1, Math.floor(ctx.maxPages))
+      : Infinity;
     const pages = Math.min(entryMax, ctxMax);
     const jobs = [];
     let stoppedAtEmpty = false;
