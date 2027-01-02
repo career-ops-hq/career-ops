@@ -1302,6 +1302,67 @@ export async function mergeTracker(options = {}) {
   // 9-cell rows. Such rows are unparseable by set-status.mjs (its column map is
   // header-derived), so those applications became unaddressable: the status could
   // no longer be changed through the supported path.
+  // A `|` typed into Notes splits that cell and shifts every column to its
+  // right. parseTrackerRow already folds the surplus back into Notes; the
+  // merge read the raw split instead, so `C++` became the URL and then an
+  // extra column on the way back out (#10319). Same rule here: only the cells
+  // past the header's own width fold, and only when Notes is a real column.
+  // A header with no Notes column, and a cell past a header that already
+  // accounts for every declared column, stays a cell of its own.
+  function foldStrayNote(parts, line) {
+    const notesAt = COLMAP.notes;
+    if (notesAt == null) return parts;
+    const physical = HEADER_WIDTH != null
+      ? HEADER_WIDTH - 2
+      : Math.max(...Object.values(COLMAP));
+    const closed = String(line).trimEnd().endsWith('|');
+    const expected = physical + (closed ? 2 : 1);
+    if (parts.length <= expected) return parts;
+    const trailing = physical - notesAt;
+    const tailStart = parts.length - (closed ? 1 : 0) - trailing;
+    if (trailing < 0 || tailStart <= notesAt) return parts;
+    const folded = [
+      ...parts.slice(0, notesAt),
+      parts.slice(notesAt, tailStart).join(' | '),
+      ...parts.slice(tailStart),
+    ];
+    // Do not assume every surplus cell originated in Notes. When a row has an
+    // extra trailing cell past declared columns (`note | url | email | keep-me`),
+    // folding shifts aligned columns right and corrupts the posting key (#10331).
+    const looksLikeUrl = (v) => /^https?:\/\//i.test(extractCellUrl(v));
+    const looksLikeDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v ?? '').trim());
+    // Match parseAppLine and usedNumbers, which accept numeric-prefix and hex
+    // cells like `42draft` or `0x2a` via bare parseInt(...) while ignoring 0 and NaN.
+    const looksLikeNum = (v) => {
+      const n = parseInt(v);
+      return !Number.isNaN(n) && n !== 0;
+    };
+    const urlIdx = COLMAP.url;
+    if (urlIdx != null && urlIdx !== notesAt) {
+      // Preserve rows when the raw URL slot already looks like a real URL and
+      // folding would replace it with any non-empty cell (including another URL
+      // such as a Contact link), or when an unset URL slot would be overwritten
+      // by a non-URL cell. Still allow folding a URL-shaped Notes fragment out
+      // of the raw URL slot when the shifted URL cell is empty/unset.
+      if (looksLikeUrl(parts[urlIdx]) && !isUnsetUrlCell(folded[urlIdx])) {
+        return parts;
+      }
+      if (isUnsetUrlCell(parts[urlIdx]) && !looksLikeUrl(folded[urlIdx]) && !isUnsetUrlCell(folded[urlIdx])) {
+        return parts;
+      }
+    }
+    for (const [key, matches] of [
+      ['score', looksLikeScoreCell],
+      ['date', looksLikeDate],
+      ['num', looksLikeNum],
+    ]) {
+      const idx = COLMAP[key];
+      if (idx == null || idx === notesAt) continue;
+      if (matches(parts[idx]) && !matches(folded[idx])) return parts;
+    }
+    return folded;
+  }
+
   function buildRow(o) {
     const width = HEADER_WIDTH ?? (Math.max(...Object.values(COLMAP)) + 2);
     // index 0 is the empty string left of the leading pipe; index `width - 1` is
@@ -1316,13 +1377,18 @@ export async function mergeTracker(options = {}) {
     // overwrite only the fields career-ops owns. New rows pass no `raw` and keep
     // the plain '—' fill.
     if (o.raw) {
-      const prev = String(o.raw).split('|').map(s => s.trim());
+      const raw = String(o.raw);
+      // A pipe typed into Notes splits that cell. Fold those pieces back before
+      // copying, or the overflow push below keeps the tail (`C++`) as a column
+      // the header never declared (#10319). A cell past a header with no Notes
+      // column is still the user's and is left where it is.
+      const prev = foldStrayNote(raw.split('|').map(s => s.trim()), raw);
       for (let i = 0; i < cells.length; i++) {
         if (prev[i + 1] !== undefined) cells[i] = prev[i + 1];
       }
       // A row can run wider than its header. Those cells are the user's too, and
       // no field of ours claims them, so the rebuild has no reason to drop them.
-      const closed = String(o.raw).trimEnd().endsWith('|');
+      const closed = raw.trimEnd().endsWith('|');
       cells.push(...prev.slice(cells.length + 1, closed ? -1 : undefined));
     }
     const put = (key, value) => {
@@ -1402,7 +1468,7 @@ export async function mergeTracker(options = {}) {
    * @returns {object|null} Parsed tracker row, or null for non-data rows.
    */
   function parseAppLine(line) {
-    const parts = line.split('|').map(s => s.trim());
+    const parts = foldStrayNote(line.split('|').map(s => s.trim()), line);
     const maxIdx = Math.max(...Object.values(COLMAP));
     if (parts.length <= maxIdx) return null;
     const num = parseInt(parts[COLMAP.num]);
@@ -2034,8 +2100,8 @@ export async function mergeTracker(options = {}) {
       // the problem this sort exists to solve. The sentinels that matter (`N/A`,
       // `—`, `-`) are NaN under both readings and land at the end either way.
       const numOf = (line) => {
-        const parts = line.split('|').map(s => s.trim());
-        const n = parseInt(parts[COLMAP.num], 10);
+        const parts = foldStrayNote(line.split('|').map(s => s.trim()), line);
+        const n = parseInt(parts[COLMAP.num]);
         return Number.isNaN(n) ? null : n;
       };
       const decorated = block.map((line, i) => ({ line, i, num: numOf(line) }));
@@ -2204,7 +2270,7 @@ export async function mergeTracker(options = {}) {
     const MAX_COL_IDX = Math.max(...Object.values(COLMAP));
     for (const line of appLines) {
       if (!line.startsWith('|')) continue;
-      const parts = line.split('|').map(s => s.trim());
+      const parts = foldStrayNote(line.split('|').map(s => s.trim()), line);
       if (parts.length <= MAX_COL_IDX) continue;
       const n = parseInt(parts[COLMAP.num]);
       if (!isNaN(n) && n !== 0) {
