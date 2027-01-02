@@ -121,7 +121,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { createHash } from 'node:crypto';
-import { extractTrackerReportNumbers, parseMarkdownLinks, soleMarkdownLink, resolveColumns, parseTrackerRow, normalizeTextKey, splitTrackerCells, splitTrackerRow, EXTRA_CELL_NOTICE, trackerRowSeparator, trackerRowIdentity } from './tracker-parse.mjs';
+import { extractTrackerReportNumbers, parseMarkdownLinks, soleMarkdownLink, resolveColumns, parseTrackerRow, normalizeTextKey, splitTrackerCells, splitTrackerRow, EXTRA_CELL_NOTICE, NUMBER_CELL_RE, trackerRowSeparator, trackerRowIdentity } from './tracker-parse.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
@@ -892,8 +892,14 @@ try {
   // Rebuild only the matched line: change the Status cell, append the note, keep
   // every other cell exactly as parsed.
   const setsStatus = !flags.keepStatus && !undoneAlready;
-  const parts = splitTrackerRow(rawLine, colmap, setsStatus ? ['status'] : [], parseOptions);
-  if (!parts) failWith(EXIT_AMBIGUOUS, 'malformed-row', `Tracker #${target.num} ${EXTRA_CELL_NOTICE}`);
+  const parts = splitTrackerRow(rawLine, colmap, setsStatus ? ['status'] : [], {
+    ...parseOptions, isState: (cell) => resolveCanonicalState(stripStatusDecoration(cell), states) !== null,
+  });
+  if (!parts) {
+    failWith(EXIT_AMBIGUOUS, 'malformed-row', `Tracker #${target.num} ${NUMBER_CELL_RE.test(oldStatus)
+      ? `has "${oldStatus}" where its status should be. Check that row for an extra or a missing "|" and run this again`
+      : EXTRA_CELL_NOTICE}`);
+  }
   while (parts.length <= Math.max(colmap.status, colmap.notes ?? 0)) parts.push('');
 
   const replaceCellValue = (index, value) => {

@@ -354,6 +354,75 @@ describe('a tracker writer leaves a cell alone that may be another one', () => {
   });
 });
 
+// The cells right of the company or the role stand one place off then, so the score is
+// in the Status cell.
+describe('a pipe typed left of Notes, in the company or the role', () => {
+  const NO_NOTES = '| # | Date | Company | Role | Score | Status | PDF | Report |';
+  const STATUS_FIRST = '| # | Date | Company | Role | Status | Score | PDF | Report | Notes |';
+  const FEW = '| # | Date | Company | Role | Score | Status | Notes |';
+  const START = '| 7 | 2026-12-01 | Acme |';
+  const WIDE = /#7 (?:\(line \d+\) )?has a cell too many, and it is not clear which one/;
+  const NO_STATUS = /#7 has "[^"]+" where its status should be/;
+
+  for (const [name, header, row, message] of [
+    ['the company', SHIPPED, `| 7 | 2026-12-01 | Acme|Labs | Engineer | TBD | Evaluated | ❌ | — | n | ${JOB} |`, WIDE],
+    ['the role', SHIPPED, `${START} Dev|Ops | 4/5 | Evaluated | ❌ | — | n | ${JOB} |`, NO_STATUS],
+    ['the role, twice', SHIPPED, `${START} Dev|Ops|QA | 4/5 | Evaluated | ❌ | — | n | ${JOB} |`, WIDE],
+    ['the role, in a row that is not closed', SHIPPED, `${START} Dev|Ops | TBD | Evaluated | ❌ | — | n | ${JOB}`, WIDE],
+    ['the role, with no score yet', SHIPPED, `${START} Dev|Ops |  | Evaluated | ❌ | — |  |  |`, WIDE],
+    ['the role, with few other values', SHIPPED, `${START} Dev|Ops | TBD | Evaluated | — | — | n | ${JOB} |`, WIDE],
+    ['the role, with a score out of 10', SHIPPED, `${START} Dev|Ops | 8/10 | Evaluated | — | — | n | ${JOB} |`, NO_STATUS],
+    ['the role, in a table without Notes', NO_NOTES, `${START} Dev|Ops | TBD | Evaluated | ❌ | — |`, WIDE],
+    ['the role, in a table with few columns', FEW, `${START} Dev|Ops | TBD | Evaluated | n |`, WIDE],
+    ['the role, with Status left of Score', STATUS_FIRST, `${START} Dev|Ops | Evaluated |  | — | 7 | n |`, WIDE],
+    // As wide as the table, since another cell is missing.
+    ...['4/5', '4.2', '**4/5**', '~4/5 (est.)'].map((score) => [`the role, with the job link left out and ${score}`,
+      SHIPPED, `${START} Dev|Ops | ${score} | Evaluated | ❌ | — | n |`, NO_STATUS]),
+  ]) {
+    test(`set-status leaves the row alone: ${name}`, () => {
+      const { rows, log, out } = run('set-status.mjs', ['--row', '7', 'Applied'], header, [row], { status: 3 });
+      assert.deepEqual(rows, [row]);
+      assert.equal(log, '');
+      assert.match(out, message);
+    });
+  }
+
+  for (const [name, header, row, status = 'Evaluated'] of [
+    ['a split note, and a score and a PDF cell in words', SHIPPED, `${START} Engineer | TBD | Evaluated | pending | — | C|C++ | ${JOB} |`],
+    ['a split note and a score out of 10', SHIPPED, `${START} Engineer | 8/10 | Evaluated | yes | 7 | C|C++ | ${JOB} |`],
+    ['a split note and a status in bold with a date', SHIPPED, `${START} Engineer | 4/5 | **Interview** 2026-12-03 | ❌ | — | C|C++ | ${JOB} |`, '**Interview** 2026-12-03'],
+    ['a cell typed at the end of a table without Notes', NO_NOTES, `${START} Engineer | TBD | Evaluated | ❌ | — | ask Sam |`],
+    ['the usual width and a status nobody knows', SHIPPED, `${START} Engineer | 4/5 | Ghosted | ❌ | — | n | ${JOB} |`, 'Ghosted'],
+  ]) {
+    test(`set-status still writes a row with ${name}`, () => {
+      const { rows } = run('set-status.mjs', ['--row', '7', 'Applied'], header, [row]);
+      assert.deepEqual(rows, [row.replace(status, 'Applied')]);
+    });
+  }
+
+  test('normalize-statuses does not discard the job for a score that is not there', () => {
+    for (const score of ['—', '', 'DUP']) {
+      const row = `${START} Dev|Ops | ${score} | Applied | ❌ | — | n | ${JOB} |`;
+      const { rows, out } = run('normalize-statuses.mjs', [], SHIPPED, [row]);
+      assert.deepEqual(rows, [row]);
+      assert.match(out, WIDE);
+    }
+  });
+
+  test('dedup-tracker keeps both rows, also when the job link is left out', () => {
+    const report = '[40](reports/040-acme.md)';
+    for (const end of ['|  |  |', '| sent CV |']) {
+      const all = [
+        `| 1 | 2026-10-01 | Acme | Platform Engineer|Core | 3.9/5 | Applied | ❌ | ${report} ${end}`,
+        `| 2 | 2026-10-02 | Acme | Platform Engineer | 4.4/5 | Evaluated | ❌ | ${report} | early |  |`,
+      ];
+      const { rows, out } = run('dedup-tracker.mjs', [], SHIPPED, all);
+      assert.deepEqual(rows, all);
+      assert.match(out, /Not merging #1: it has a cell too many/);
+    }
+  });
+});
+
 // A link inside a split note with the last cell left blank looks like a link in
 // its own cell with a blank typed after it. Taking it for the row's own link acted
 // on another application, so the row is read as a split note.

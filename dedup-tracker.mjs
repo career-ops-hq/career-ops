@@ -218,7 +218,9 @@ function statusRank(status) {
 
 /** A row's cells by column, or null when it has a cell too many and can't be merged safely. */
 function rowCells(row) {
-  return splitTrackerRow(row.raw, COLMAP, null);
+  return splitTrackerRow(row.raw, COLMAP, null, {
+    isState: (cell) => resolveCanonicalStateId(cell, CANONICAL_STATES) !== null,
+  });
 }
 
 /**
