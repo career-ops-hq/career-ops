@@ -457,7 +457,7 @@ function joinNotes(parts, notesAt, joined, joiner) {
  * A cell with only a link in Notes, and no posting in URL, is taken for the job link
  * and counts as two, unless `hasPosting` knows the posting another way: then it can
  * be a note. Without that, a note that is only a link can't be told from a job link.
- * Text with no space before or after the link, as in `**[Beta](…)**`, goes with it.
+ * The cell is one link and nothing else, or has no space in it: `**[Beta](…)**`.
  *
  * parseTrackerRow refuses every short row. This is for a script that updates them.
  *

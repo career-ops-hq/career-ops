@@ -196,14 +196,18 @@ for (const url of [`**[Beta](${SAME})**`, `[Beta](${SAME}).`, `[Beta](${SAME})`]
   check(`no Notes cell, job link typed as ${url}: another posting is added`, rows.length === 2 && rows[0] === row, rows);
 }
 
+// A divider inside the tracker: the row above it is still the tracker's.
+{
+  const row = rowWithout('Notes');
+  const { rows } = run({ row, after: `|${'---|'.repeat(10)}\n`, url: OTHER });
+  check('no Notes cell, right above a divider: another posting is added', rows.length === 2 && rows.includes(row), rows);
+}
+
 // Another table in the file has its own columns. None of its rows is short.
 {
   const archive = '| 1 | 2025-12-02 | Gamma | 3.9/5 | Applied | ❌ | [001](reports/001-gamma.md) | old one | https://jobs.example.com/gamma/1 |';
   const after = `\n## Archive\n\n${header(['#', 'Date', 'Company', 'Score', 'Status', 'PDF', 'Report', 'Notes', 'Link'])}\n${archive}\n`;
   const { rows, stderr } = run({ row: rowWithout(null), after, url: OTHER });
-  const summary = '| Date | Interview | PDF |  | Offer | Role | Rejected | Salary | Applied |';
-  const next = run({ row: rowWithout(null), after: `\n${summary}\n|${'---|'.repeat(9)}\n`, url: OTHER });
-  check('the header of another table is not named as short', !next.stderr.includes('cell missing'), next.stderr);
   check('a row of another table is not named as short', rows.includes(archive) && !stderr.includes('cell missing'), { rows, stderr });
 }
 

@@ -2107,13 +2107,13 @@ export async function mergeTracker(options = {}) {
       }
       return null;
     })();
-    // The tracker's table ends above the header of the next one, the line before its
-    // separator row. Without a header, the first table is the tracker's.
+    // The tracker's table ends at the next separator row. Without a header, the
+    // first table is the tracker's.
     const separators = appLines.flatMap((line, i) => (SEPARATOR_ROW_RE.test(line) ? [i] : []));
     const headerAt = appLines.findIndex(line => line.startsWith('|') && isHeaderRow(line));
     const tableStart = headerAt >= 0 ? headerAt : (separators[0] ?? 0);
     const tableEnd = separators.find(i => i > tableStart + 1) ?? Infinity;
-    OTHER_TABLE_ROWS = new Set(appLines.filter((_, i) => i < tableStart || i >= tableEnd - 1));
+    OTHER_TABLE_ROWS = new Set(appLines.filter((_, i) => i < tableStart || i >= tableEnd));
     if (COLMAP.location != null) console.log('🧭 Detected Location column.');
     if (COLMAP.via != null) console.log('🧭 Detected Via column.');
     if (COLMAP.url != null) console.log('🧭 Detected URL column (deterministic dedup active).');
