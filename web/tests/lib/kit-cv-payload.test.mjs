@@ -622,3 +622,26 @@ Example University
 2021
 `), /"MS Statistics" has two dates, 2019 and 2021/);
 });
+
+test("a trailing italic qualifier stays in the role", () => {
+  const p = payloadOf(`# Jane Doe\n\n**Location:** Example City, EX\n
+## Experience
+
+### Globex -- Remote
+
+**Analyst** *(contract)*
+2020 - 2021
+
+- Built the dashboard
+`);
+  assert.equal(p.experience[0].role, "Analyst (contract)");
+  assert.equal(p.experience[0].dates, "2020 - 2021");
+  assert.equal(p.experience[0].context, undefined);
+});
+
+test("a date range in an Education line is its dates, not the institution", () => {
+  const edu = (line) => payloadOf(`# Jane Doe\n\n**Location:** Example City, EX\n${EXPERIENCE_TAIL}\n## Education\n\n- ${line}\n`).education;
+  assert.deepEqual(edu("MS Statistics | Example University | 2019 - 2021"), [{ title: "MS Statistics", org: "Example University", year: "2019 - 2021" }]);
+  assert.deepEqual(edu("MS Statistics | Example University | (2023 – Present)"), [{ title: "MS Statistics", org: "Example University", year: "2023 – Present" }]);
+  assert.deepEqual(edu("MS Statistics | Example University | 2021"), [{ title: "MS Statistics", org: "Example University", year: "2021" }]);
+});

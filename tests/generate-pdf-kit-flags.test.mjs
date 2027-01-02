@@ -11,13 +11,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT } from './helpers.mjs';
 
 function run(args) {
-  const dir = mkdtempSync(join(tmpdir(), 'gen-pdf-kit-flags-'));
+  // Resolved: on macOS the temp directory is behind a symlink (/var ->
+  // /private/var), and generate-pdf refuses an output path outside the
+  // workspace when the two spellings differ.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gen-pdf-kit-flags-')));
   try {
     mkdirSync(join(dir, 'output'));
     writeFileSync(join(dir, 'in.html'), '<html><head><title>x</title></head><body><h1>Jane</h1></body></html>');
@@ -40,7 +43,12 @@ test('without --no-report-inference, a three-digit token in the file name is tak
 });
 
 test('--no-report-inference takes no report number from the file name', () => {
-  assert.doesNotMatch(run(['--no-report-inference']).out, /using report/);
+  const { out } = run(['--no-report-inference']);
+  // The run got past argument handling and the inference step: generate-pdf
+  // prints the input path only after both. Without this, a child that failed
+  // before reading its arguments would pass the check below (#8918 review).
+  assert.match(out, /📄 Input:/);
+  assert.doesNotMatch(out, /using report/);
 });
 
 test('--no-upload-copy with --upload-copy or --upload-role is refused before any work', () => {

@@ -241,7 +241,13 @@ function experienceEntry(block, cvMarkdown) {
   const extra = [];
   for (const line of block.text) {
     const bold = boldLineText(line);
-    if (!entry.role && bold) entry.role = bold;
+    // boldLineText() leaves out a trailing italic qualifier, and
+    // `**Analyst** *(contract)*` must keep "(contract)" as
+    // `**Analyst (contract)**` does (#8918 review).
+    if (!entry.role && bold) {
+      const qualifier = /\s+(?:\*([^*\s][^*]*)\*|_([^_\s][^_]*)_)\s*$/.exec(line);
+      entry.role = qualifier ? `${bold} ${toPlainText(qualifier[1] ?? qualifier[2]).trim()}` : bold;
+    }
     else if (!entry.dates && isDateLine(line, cvMarkdown)) entry.dates = toPlainText(line);
     else extra.push(toPlainText(line));
   }
@@ -313,9 +319,15 @@ function educationEntries(text, cvMarkdown) {
   const { toPlainText } = cvMarkdown;
   const plain = toPlainText(text);
   const years = plain.match(YEAR);
-  const year = years ? years[years.length - 1] : "";
+  // A part that is only a range ("2019 - 2021", "2023 - Present") is the
+  // line's dates, kept whole as educationFromHeading() keeps one, and never
+  // the institution (#8918 review). A part that is only a year is its year.
+  const DATE_PART = /^\(?\s*(?:19|20)\d{2}(?:\s*(?:[-–—]+|to)\s*(?:(?:19|20)\d{2}|present|current|now))?\s*\)?$/i;
+  const all = plain.split("|").map((p) => p.trim());
+  const range = all.find((p) => DATE_PART.test(p) && /[-–—]|\bto\b/i.test(p));
+  const year = range ? range.replace(/^\(\s*|\s*\)$/g, "") : years ? years[years.length - 1] : "";
   const withYear = (entry) => (year ? { ...entry, year } : entry);
-  const parts = plain.split("|").map((p) => p.trim()).filter((p) => p && !/^\(?\s*(?:19|20)\d{2}\s*\)?$/.test(p));
+  const parts = all.filter((p) => p && !DATE_PART.test(p));
   if (parts.length >= 2) {
     const [org, ...where] = parts.pop().split(",").map((p) => p.trim());
     return parts.map((title) => withYear({ title, org, ...(where.length ? { location: where.join(", ") } : {}) }));
