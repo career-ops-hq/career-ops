@@ -1,0 +1,20 @@
+name: pally-tmp
+on: push
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - name: Apply patch
+        run: python3 pally_patch.py
+      - name: Commit
+        run: |
+          git config user.email tummalamohanaditya119@gmail.com
+          git config user.name "T Mohan Aditya"
+          git add -A
+          git commit -m "fix(tiktok): read one page for a positive fractional caller bound"
+          git push origin HEAD:refs/heads/${GITHUB_REF_NAME}
