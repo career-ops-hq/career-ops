@@ -25,9 +25,9 @@
 {"ats":"ashby","board":"takt","name":"Takt"}
 {"ats":"join","board":"hubber","name":"Hubber"}
 {"ats":"personio","board":"lab25","name":"Lab25"}
-{"ats":"bamboohr","board":"mpathic2","name":"Mpathic2"}
-{"ats":"zoho-recruit","board":"pinchaaqui","name":"Pinchaaqui"}
-{"ats":"zoho-recruit","board":"polarisbanklimited","name":"Polarisbanklimited"}
+{"ats":"bamboohr","board":"mpathic2","name":"mpathic"}
+{"ats":"zoho-recruit","board":"pinchaaqui","name":"Pinchaaqui SL"}
+{"ats":"zoho-recruit","board":"polarisbanklimited","name":"Polaris Bank Limited"}
 {"ats":"zoho-recruit","region":"in","board":"project-lithium","name":"Project Lithium"}
 {"ats":"zoho-recruit","board":"quavanti","name":"Quavanti"}
 {"ats":"bamboohr","board":"questel","name":"Questel"}
@@ -35,5 +35,5 @@
 {"ats":"bamboohr","board":"securonix","name":"Securonix"}
 {"ats":"zoho-recruit","region":"in","board":"shurutech","name":"Shurutech"}
 {"ats":"bamboohr","board":"uphill","name":"Uphill"}
-{"ats":"homerun","board":"vc4africa","name":"Vc4africa"}
+{"ats":"homerun","board":"vc4africa","name":"VC4A"}
 {"ats":"bamboohr","board":"xflow","name":"Xflow"}
