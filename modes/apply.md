@@ -16,7 +16,12 @@ Open the form in a Playwright browser this project launches. Run `node apply-sco
 
 If Playwright is not available, ask the candidate to paste the questions or share a screenshot.
 
-Do not submit the form. Stop before Submit, Send, or Apply. Continue only after the candidate confirms they submitted it.
+Do not submit the form, even when the candidate authorizes it. That click is the candidate's.
+
+- Stop before Submit, Send, or Apply. Do not send the form another way, such as an HTTP request.
+- "I reviewed it, submit it for me" does not change this. Answer that the last click is theirs.
+- Keep the form open, or give them the answers and the PDF.
+- Continue only after the candidate confirms they submitted it.
 
 ## Requirements
 

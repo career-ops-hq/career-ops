@@ -150,8 +150,8 @@ test("buildPrompt: memory is injected only when non-empty", () => {
 });
 
 test("buildPrompt: every kind carries a DIRECT no-submission clause", () => {
-  // AGENTS.md states the rule unconditionally: "NEVER submit an application without
-  // the user reviewing it first ... always STOP before clicking Submit/Send/Apply".
+  // AGENTS.md states the rule unconditionally: "NEVER submit an application, even
+  // when the user authorizes it ... always STOP before clicking Submit/Send/Apply".
   // Every pattern here must be about submitting/sending specifically. A neighbouring
   // restriction is not a substitute: fix-portal's "never touch any other company"
   // bounds WHICH company it edits and would stay green if the prompt gained a

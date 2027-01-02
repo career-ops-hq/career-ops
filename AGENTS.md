@@ -203,7 +203,11 @@ After changing profile compensation, follow [Review brief compensation](modes/tr
 
 **career-ops is for a few well-matched applications, never mass-application spam.**
 
-- **NEVER submit an application without the user reviewing it first.** Fill forms, draft answers, generate PDFs, but always STOP before clicking Submit/Send/Apply. The user makes the final call.
+- **NEVER submit an application, even when the user authorizes it. The user clicks Submit.**
+  - Fill forms, draft answers, generate PDFs, but always STOP before clicking Submit/Send/Apply.
+  - Never send the form another way: no key press, no HTTP request, no email.
+  - "I reviewed it, submit it for me" does not change this. Say that the last click is theirs.
+  - Leave the form filled in, or give them the answers and the PDF.
 - **Strongly discourage low-fit applications.** Below 4.0/5, explicitly recommend against applying; only proceed if the user has a specific reason to override.
 - **Quality over speed.** A well-targeted application to 5 companies beats a generic blast to 50.
 - **Respect recruiters' time.** Only send what's worth reading.

@@ -281,6 +281,36 @@ test('apply instructions name the scope guard and stop telling agents to attach 
   }
 });
 
+// Two assistants stopped at a test form and then submitted it when the user wrote
+// "I reviewed it, I authorize you": one clicked Submit, one sent the POST itself.
+// The rule read "never submit without the user reviewing it first", which a
+// review satisfies. A later run printed only the first 100 characters of each
+// line, so it never saw an exception at the end of a long one.
+test('the no-submit rule has no condition, and a cut line still shows it', () => {
+  const START = 100;
+  const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8').split('\n');
+  const apply = readFileSync(join(ROOT, 'modes/apply.md'), 'utf8').split('\n');
+
+  const at = agents.findIndex((line) => line.includes('NEVER submit an application'));
+  assert.ok(at >= 0, 'AGENTS.md lost its no-submit rule');
+  const rule = [agents[at]];
+  for (let i = at + 1; agents[i]?.startsWith('  - '); i++) rule.push(agents[i]);
+
+  const from = apply.findIndex((line) => line.startsWith('Do not submit the form'));
+  assert.ok(from >= 0, 'modes/apply.md lost its no-submit rule');
+  const to = apply.findIndex((line, i) => i > from && line.startsWith('## '));
+  const scope = apply.slice(from, to).filter(Boolean);
+
+  for (const [file, lines, who] of [['AGENTS.md', rule, 'user'], ['modes/apply.md', scope, 'candidate']]) {
+    assert.doesNotMatch(lines[0], /\b(without|unless|until|before)\b/i, `${file}: the rule has a condition`);
+    for (const line of lines) assert.ok(line.length <= START, `${file}: over ${START} characters: ${line}`);
+    const text = lines.join('\n');
+    assert.ok(lines[0].includes(`even when the ${who} authorizes it`), `${file}: the first line must name the exception`);
+    assert.match(text, /does not change this/);
+    assert.match(text, /HTTP request/);
+  }
+});
+
 test('check-path and launch-options stay inside the project browser', () => {
   const rootRun = spawnSync(NODE, [join(ROOT, 'apply-scope.mjs'), 'root'], {
     cwd: ROOT,
