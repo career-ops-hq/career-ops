@@ -47,10 +47,16 @@ import { BASE_CV_TEMPLATE } from "../run-prompts.mjs";
  *
  * @param {string} coreRoot Absolute path to the career-ops code checkout (resolveCodeRoot()), not the data root.
  * @param {string} [dataRoot] Absolute path to the data root (careerOpsRoot()), the worker's cwd.
+ * @param {{profilePath?: string}} [opts] `profilePath`: the profile the caller
+ *   already resolved (getProfilePath(dataRoot)), used in place of resolving
+ *   CAREER_OPS_PROFILE against `coreRoot`. A caller that reads its other
+ *   settings from that profile passes it, so the template and those settings
+ *   come from one file on a split-layout install. Only consulted when
+ *   CAREER_OPS_PROFILE is set; without it the core's own default stands.
  * @returns {Promise<string>} Template path, forward-slashed: checkout-relative for a
  *   system template, data-root-relative for one in the user layer.
  */
-export async function resolveCvTemplate(coreRoot, dataRoot) {
+export async function resolveCvTemplate(coreRoot, dataRoot, { profilePath } = {}) {
   const file = path.join(coreRoot, "cv-templates.mjs");
   try {
     const mod = await import(/* webpackIgnore: true */ pathToFileURL(file).href);
@@ -60,7 +66,7 @@ export async function resolveCvTemplate(coreRoot, dataRoot) {
       fallback: true,
       // undefined keeps cv-templates.mjs's own default, rather than restating it
       // here where it would drift.
-      profilePath: profile ? path.resolve(coreRoot, profile) : undefined,
+      profilePath: profile ? (profilePath || path.resolve(coreRoot, profile)) : undefined,
     });
     if (typeof abs !== "string" || !abs) return BASE_CV_TEMPLATE;
     // Whether the file is in the user layer is the core's call: its own directory,
