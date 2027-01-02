@@ -231,17 +231,54 @@ describe('tracker.mjs: a duplicate row keeps its observed history when its id mo
     }
   });
 
+  // delete refuses a # on two rows and lists the hash of each.
+  function deleteRow(sb, note) {
+    const env = { ...process.env, CAREER_OPS_ROOT: sb.dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '', CAREER_OPS_TRACKER_DB: '' };
+    const script = join(ROOT, 'tracker.mjs');
+    const refused = spawnSync(process.execPath, [script, 'delete', '--num', '42'], { cwd: sb.dir, encoding: 'utf-8', timeout: 60_000, env });
+    assert.equal(refused.status, 3, describeSpawn(refused));
+    const hashes = [...refused.stderr.matchAll(/--expect-row ([a-f0-9]{64})/g)].map(m => m[1]);
+    const at = readFileSync(sb.tracker, 'utf-8').split('\n').filter(l => l.startsWith('| 42 |')).findIndex(l => l.endsWith(`| ${note} |`));
+    run(sb, 'tracker.mjs', ['delete', '--num', '42', '--expect-row', hashes[at]]);
+  }
+
+  for (const [gone, events] of [['first', ['Applied', 'Interview*']], ['second', ['Evaluated', 'Discarded*']]]) {
+    test(`delete --expect-row on the ${gone} of two rows alike in number, date, company and role keeps the other's history`, () => {
+      const sb = twinsByHand();
+      try {
+        deleteRow(sb, gone);
+        assert.deepEqual(history(sb, 42), { company: 'Acme', events });
+        sync(sb);
+        assert.deepEqual(history(sb, 42), { company: 'Acme', events });
+      } finally {
+        rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+      }
+    });
+  }
+
+  test('deleting one of two rows alike in every cell but Status drops the history instead of moving it', () => {
+    const b = TWIN_B.replace('| second |', '| first |');
+    const sb = twinsByHand(TWIN_A, b);
+    try {
+      edit(sb, `${TWIN_A}\n`, '');
+      sync(sb);
+      assert.deepEqual(history(sb, 42), { company: 'Acme', events: ['Interview'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
   for (const [name, a, b] of [
     ['identical rows', TWIN_A, TWIN_B],
     ['#01 and #1 on one date', TWIN_A.replace('| 42 |', '| 01 |'), TWIN_B.replace('| 42 |', '| 1 |')],
   ]) {
-    test(`deleting one of ${name} drops the history instead of moving it`, () => {
+    test(`deleting one of ${name} by hand keeps the other's history when its notes tell it apart`, () => {
       const sb = twinsByHand(a, b);
       try {
         edit(sb, `${a}\n`, '');
         sync(sb);
         const id = Number(b.split('|')[1]);
-        assert.deepEqual(history(sb, id), { company: 'Acme', events: ['Interview'] });
+        assert.deepEqual(history(sb, id), { company: 'Acme', events: ['Applied', 'Interview*'] });
       } finally {
         rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
       }
@@ -261,13 +298,14 @@ describe('tracker.mjs: a duplicate row keeps its observed history when its id mo
     });
   }
 
-  test('a date edit that makes #01 and #1 alike never swaps their histories', () => {
+  test('a date edit that makes #01 and #1 alike keeps each row\'s own history', () => {
     const sb = paddedAndPlainByHand();
     try {
       edit(sb, '| 01 | 2026-09-01 |', '| 01 | 2026-09-05 |');
       sync(sb);
-      assert.deepEqual(history(sb, 1), { company: 'Acme', events: ['Discarded'] });
-      assert.deepEqual(history(sb, 2), { company: 'Acme', events: ['Interview'] });
+      // #1 is unchanged, so it pairs with itself and leaves only #01 to pair.
+      assert.deepEqual(history(sb, 1), { company: 'Acme', events: ['Evaluated', 'Discarded*'] });
+      assert.deepEqual(history(sb, 2), { company: 'Acme', events: ['Applied', 'Interview*'] });
     } finally {
       rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
     }

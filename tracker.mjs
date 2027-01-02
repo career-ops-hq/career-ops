@@ -987,17 +987,20 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  *
  * Each step looks only at the rows the steps before it left unpaired.
  *
- * 1. Same number, date, company and role, when both sides have equally many
+ * 1. Every cell the same but Status, when exactly one row on each side has
+ *    them. It tells rows alike in number, date, company and role apart by their
+ *    other cells, so deleting one leaves the other with its history.
+ * 2. Same number, date, company and role, when both sides have equally many
  *    such rows; those pair in file order. With a different count, one of them
  *    left or arrived and nothing says which. The number is the parsed one, and
  *    a malformed # cell compares as written.
- * 2. Same date, company and role, when each such row's number is now the id the
+ * 3. Same date, company and role, when each such row's number is now the id the
  *    index gave the row in its place: `export --out` writes the ids into the
  *    # cells. Rows indexed before `num_cell` existed have no number on record,
  *    so for them equal counts are enough.
- * 3. Same number, company and role, when exactly one row on each side has them:
+ * 4. Same number, company and role, when exactly one row on each side has them:
  *    a corrected date.
- * 4. Same number, date and either company or role, when that number belongs to
+ * 5. Same number, date and either company or role, when that number belongs to
  *    one row on both sides: a corrected company or role. The number alone is
  *    not enough, since a deleted row's number can go to a new application.
  *
@@ -1005,9 +1008,9 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  * apart from another, and its events are dropped rather than given to a
  * different application.
  *
- * @param {{id: number, num_cell: string|null, date: string, company: string, role: string}[]} previous
+ * @param {{id: number, num_cell: string|null, date: string, company: string, role: string, score: string, pdf: string, report: string, notes: string, extras: string}[]} previous
  *   The indexed rows before this sync, in file order.
- * @param {{id: number, numCell: string, date: string, company: string, role: string}[]} apps
+ * @param {{id: number, numCell: string, date: string, company: string, role: string, score: string, pdf: string, report: string, notes: string, extras: string}[]} apps
  *   This sync's rows, in file order.
  * @returns {Map<number, number>} This sync's id → the previous id of that row.
  */
@@ -1036,6 +1039,8 @@ function pairPreviousRows(previous, apps) {
     }
   };
 
+  pairGroups((row) => [row.num_cell ?? row.numCell, row.date, row.company, row.role, row.score, row.pdf, row.report, row.notes, row.extras],
+    (before) => before.length === 1);
   pairGroups((row, number) => [number, row.date, row.company, row.role], () => true);
   pairGroups((row) => [row.date, row.company, row.role], (before, now) =>
     now.every((a, i) => before[i].num_cell === null || numberOf(a.numCell) === before[i].id));
@@ -1115,7 +1120,7 @@ function rebuildIndex(db, states, ctx) {
   // The observations only a sync made, read before the rebuild and handed to
   // the row they belong to (see pairPreviousRows). Rows that left the
   // markdown lose their events (the index never outlives its source).
-  const previous = db.prepare('SELECT id, num_cell, date, company, role FROM applications ORDER BY pos').all();
+  const previous = db.prepare('SELECT id, num_cell, date, company, role, score, pdf, report, notes, extras FROM applications ORDER BY pos').all();
   const observedByPrevious = new Map();
   for (const { app_id, status, date, source } of db.prepare("SELECT app_id, status, date, source FROM status_events WHERE source <> 'ledger' ORDER BY id").all()) {
     if (!observedByPrevious.has(app_id)) observedByPrevious.set(app_id, []);

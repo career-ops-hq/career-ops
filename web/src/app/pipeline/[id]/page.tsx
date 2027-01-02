@@ -19,6 +19,9 @@ export default async function ReportPage({ params, searchParams }: {
   const { id } = await params;
   const query = pipelineQuery(await searchParams);
   const app = findApplication(id);
+  // Right after the read above, before the slower lookups below, so both see the same tracker.
+  const canDelete = trackerCanDelete();
+  const rowIdentity = app && canDelete ? await displayedRowIdentity(app) : null;
   const report = readReport(id);
   if (missingTrackedJob({ hasApplication: !!app, hasReport: !!report })) notFound();
   // Resolved here rather than in the component so the link is only rendered when
@@ -32,8 +35,6 @@ export default async function ReportPage({ params, searchParams }: {
   const reportNum = reportNumberFor(id, app, report?.file ?? null);
   const disk = await readCvDiskState(id, companyName, (app?.pdf ?? "").includes("✅"), reportNum);
   const pdfFileReady = disk.exists;
-  const canDelete = trackerCanDelete();
-  const rowIdentity = app && canDelete ? await displayedRowIdentity(app) : null;
   return (
     <ReportView
       id={id}
