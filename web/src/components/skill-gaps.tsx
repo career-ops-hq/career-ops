@@ -22,7 +22,7 @@ const TIER_CLASS: Record<string, string> = {
   Low: "text-muted",
 };
 
-export function SkillGaps() {
+export function SkillGaps({ showUnavailableError = false }: { showUnavailableError?: boolean } = {}) {
   const [model, setModel] = useState<SkillGapModel | null>(null);
   // One counter for every in-flight load, not a per-call `alive` flag. Each
   // call owning its own flag meant two saves in quick succession raced: the
@@ -66,8 +66,36 @@ export function SkillGaps() {
   }
 
   // Silent when the script is absent — the CV editor is the page, and this is
-  // context beside it.
-  if (!model.available) return null;
+  // context beside it. On the dedicated /upskill page (`showUnavailableError`),
+  // surface the error with a retry action instead of rendering a blank panel.
+  if (!model.available) {
+    if (!showUnavailableError) return null;
+    const reasonText =
+      model.reason && model.reason !== "unavailable"
+        ? model.reason
+        : "Unable to load skill gap analysis right now.";
+    return (
+      <section role="alert" className="mt-8 rounded-2xl border border-red-500/30 bg-red-500/10 p-5 space-y-3">
+        <div className="flex items-start gap-2.5 text-sm text-red-700 dark:text-red-400">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+          <div className="space-y-1">
+            <p className="font-semibold">Failed to load skill gap analysis</p>
+            <p className="text-xs opacity-90">{reasonText}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setModel(null);
+            load();
+          }}
+          className="rounded-lg border border-red-500/30 bg-surface px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-surface-hover"
+        >
+          Retry
+        </button>
+      </section>
+    );
+  }
 
   if (model.gaps.length === 0) {
     return (

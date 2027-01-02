@@ -1056,6 +1056,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Updating the report": "Oppdaterer rapporten",
   "Updating your tracker…": "Oppdaterer trackeren din…",
   "Upload CV file": "Last opp CV-fil",
+  "Upskilling": "Kompetanseheving",
   "Upload PDF / TeX": "Last opp PDF / TeX",
   "Upload your CV, review the conversion, then update cv.md.": "Last opp CV-en din, sjekk konverteringen og oppdater deretter cv.md.",
   "Urgency": "Haster",
