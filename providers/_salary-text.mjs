@@ -347,7 +347,7 @@ export function parseAmount(raw) {
 // An annual marker that describes a review ("révision annuelle", "annual
 // review") is timing prose, not the pay period of the figure.
 const ANNUAL_WORD = String.raw`(?:annual(?:ly)?|yearly|(?:a|per)\s+(?:year|yr)|annuel(?:le|lement)?|anual(?:mente)?|j[äa]hrlich(?:e|en)?|annuo|annuale|jaarlijks(?:e)?|rocznie)`;
-const REVIEW_WORD = String.raw`(?:r[ée]vision|revisi[óo]n|revisione|review(?:ed|s)?|raise|increase|adjustment|erh[öo]hung|anpassung|aumento|herziening)`;
+const REVIEW_WORD = String.raw`(?:r[ée]vision|revisi[óo]n|revisione|review(?:ed|s)?|raises?|rises?|increase|adjustment|erh[öo]hung|anpassung|aumento|herziening)`;
 // A review cadence can be one word ("twice a year") or a frequency phrase
 // ("two times a year", "several times a year"), so allow both before the
 // annual word.
@@ -475,9 +475,12 @@ export function joinPcmWraps(text) {
 // "8 hours daily", "3 days a week") names working time, not the pay period.
 const WORK_SCHEDULE_RE = /(?:\d\s*h|\b(?:hours?|hrs?|std\.?|stunden|uur|heures?|horas?|days?|tage?n?|dag(?:en)?|jours?|d[ií]as?))\s*(?:\/|\b(?:an?|per|pro|par|por|je)\b)\s*(?:(?:the|la|le|el|il|der|die|das|de|het)\s+)?(?:weeks?|wk|woche|semaine|semana|settimana|uke|uge|vecka|tydzie[ńn]|days?|tag|jour|d[ií]a|dag|giorno|months?|years?|monat|jahr|mois|an|ann[ée]e|mes|m[êe]s|a[ñn]o|ano|maand|jaar|mese|anno)(?![\p{L}\p{N}])/giu;
 const WORK_SCHEDULE_ADVERB_RE = /(?<!\d[.,]?)\d(?:[\d.,]*\d)?\s*(?:h|hours?|hrs?|std\.?|stunden|uur|heures?|horas?|days?|tage?n?|dag(?:en)?|jours?|d[ií]as?)\s*(?:weekly|daily|w[öo]chentlich|t[äa]glich|wekelijks|dagelijks|hebdomadaire|semanal(?:mente)?|settimanale)(?![\p{L}\p{N}])/giu;
-// A holiday or leave allowance ("five weeks holiday a year") says how much
-// time off is given, not the period the figure is paid in.
-const LEAVE_FREQUENCY_YEAR_RE = /\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off)\b[^.;)\d£$€]{0,30}?\b(?:a|per)\s+(?:year|yr)\b/giu;
+// A holiday or leave allowance ("five weeks holiday a year", "a week off a
+// year", "vacation of 4 weeks a year") says how much time off is given, not
+// the period the figure is paid in. A numeric allowance is part of the note,
+// but the cleanup must not cross a salary amount ("Paid leave, £50,000 a
+// year", "Paid leave, 50,000 a year").
+const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off|(?:days?|weeks?|months?)\s+off)\b(?:[^.;)£$€\d]|\b\d{1,2}\b(?!\s*[.,]?\d)){0,30}?\b(?:a|per)\s+(?:year|yr)\b`, 'giu');
 
 /**
  * The pay period a compensation string names, or null when it names none.
@@ -526,7 +529,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   // bonus is paid, not the salary period, so blank it before the weak a-year
   // hint can turn monthly or hourly pay into annual pay. A bare "paid once a
   // year" describes the salary payout itself and stays annual.
-  const FREQUENCY_YEAR_RE = /\b(?:bonuse?s?\b[^.;)]{0,30}?(?:once|twice|(?:\d+|one|two|three|four|five|six|several|multiple)\s+times?)|(?:\d+|one|two|three|four|five|six|several|multiple)\s+bonuse?s?)\s+(?:a|per)\s+(?:year|yr)\b/gi;
+  const FREQUENCY_YEAR_RE = /\b(?:(?:bonuse?s?|1[34]th(?:\s+month)?\s+salary|1[34]th\s+month)\b[^.;)]{0,30}?(?:once|twice|(?:\d+|one|two|three|four|five|six|several|multiple)\s+times?)|(?:\d+|one|two|three|four|five|six|several|multiple)\s+bonuse?s?)\s+(?:a|per)\s+(?:year|yr)\b/gi;
   // A tenure note ("after a year of service", "one year of service") says when
   // pay or a benefit starts, not the period the figure is quoted in, so it must
   // not feed the weak a-year hint either.
