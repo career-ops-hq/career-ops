@@ -707,6 +707,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Pipeline view mode": "Visningsmodus for pipeline",
   "Plain-English summary of the role": "Enkelt og forståelig sammendrag av rollen",
   "Planning the steps": "Planlegging av trinnene",
+  "Plugins": "Programtillegg",
   "Portals": "Portaler",
   "posted": "lagt ut",
   "Posted {date}": "Publisert {date}",

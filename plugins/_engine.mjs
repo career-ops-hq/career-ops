@@ -489,12 +489,13 @@ export function pluginRoots(root, dataRoot = root) {
  * AND every requiredEnv var present in process.env.
  * @param {PluginManifestNormalized} manifest
  * @param {object} cfg   Parsed config/plugins.yml.
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
  * @returns {{ enabled: boolean, configured: boolean, missingEnv: string[] }}
  */
-export function pluginStatus(manifest, cfg) {
+export function pluginStatus(manifest, cfg, env = process.env) {
   const entry = cfg?.plugins?.[manifest.id];
   const configured = entry?.enabled === true;
-  const missingEnv = manifest.requiredEnv.filter(name => !process.env[name]);
+  const missingEnv = manifest.requiredEnv.filter(name => !env[name]);
   return { enabled: configured && missingEnv.length === 0, configured, missingEnv };
 }
 
@@ -793,9 +794,13 @@ export function lockGate(manifest, root, dataRoot = root, io = {}) {
   const repin = () => {
     try {
       const tree = hashPluginTree(manifest.dir);
+      const acceptedAt = typeof entry?.consent?.acceptedAt === 'string' && entry.consent.acceptedAt.trim()
+        ? entry.consent.acceptedAt
+        : undefined;
+      const consent = acceptedAt ? { ...consentSurface(manifest), acceptedAt } : consentSurface(manifest);
       writeLockEntry(dataRoot, manifest.id, {
         source, version: manifest.version || '0.0.0',
-        integrity: tree.integrity, files: tree.files, consent: consentSurface(manifest),
+        integrity: tree.integrity, files: tree.files, consent,
       }, root);
     } catch { /* best-effort; never block load on a write failure */ }
   };
@@ -813,6 +818,49 @@ export function lockGate(manifest, root, dataRoot = root, io = {}) {
       return { load: false };
     default: return { load: true };
   }
+}
+
+/**
+ * Read-only runtime integrity check mirroring `lockGate` without migrating or
+ * rewriting `plugins.lock`. Unpinned (absent entry) stays eligible here so
+ * missing CLI approval is kept separate from runtime integrity refusals.
+ *
+ * @param {PluginManifestNormalized} manifest
+ * @param {string} root
+ * @param {string} [dataRoot]
+ * @returns {{ eligible: boolean, reason: string | null }}
+ */
+export function checkPluginIntegrity(manifest, root, dataRoot = root) {
+  const source = pluginSource(manifest, root);
+  let lock;
+  try {
+    lock = readLockForUpdate(dataRoot, root);
+  } catch (err) {
+    return {
+      eligible: false,
+      reason: `plugins.lock is damaged, so this plugin will not load until it is repaired — ${err.message}`,
+    };
+  }
+  const entry = lock.plugins?.[manifest.id];
+  let d;
+  try {
+    d = diffPlugin(manifest, entry);
+  } catch (err) {
+    return { eligible: false, reason: `Integrity check failed — ${err.message}` };
+  }
+  if (d.status === 'drift-nobump' && source !== 'bundled') {
+    return {
+      eligible: false,
+      reason: `Files changed since approval without a version bump (${describeDrift(d)}). Review, then run \`node plugins.mjs trust ${manifest.id}\`.`,
+    };
+  }
+  if (d.status === 'surface-widened') {
+    return {
+      eligible: false,
+      reason: `Capability surface expanded since consent (${[...d.addedHosts, ...d.addedEnv].join(', ')}${manifest.allowsLocalhost ? ', localhost' : ''}) — re-run \`node plugins.mjs enable ${manifest.id} --confirm\`.`,
+    };
+  }
+  return { eligible: true, reason: null };
 }
 
 export async function loadPlugins(kind, { root, dataRoot = root, dryRun = false, pluginId = null }) {
