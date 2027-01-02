@@ -326,6 +326,9 @@ export function findCaptureForUrl(jdsDir, url, { extensions = ['.md', '.txt', '.
     .filter(extension => CAPTURE_EXTENSIONS.has(extension));
   const identitySuffix = new RegExp(`_${identity}(?:-(?:[2-9]|[1-9]\\d+))?$`);
   const matches = entries.filter(name => {
+    // On a disk without extended attributes (exFAT), macOS keeps them in a
+    // `._<name>` file beside each file. That is metadata, not a capture.
+    if (name.startsWith('._')) return false;
     const extension = extname(name).toLowerCase();
     if (!CAPTURE_EXTENSIONS.has(extension) || !preferredExtensions.includes(extension)) return false;
     const stem = name.slice(0, -extname(name).length);

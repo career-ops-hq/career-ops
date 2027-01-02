@@ -8,6 +8,7 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 // vetoes "Sales &amp; Marketing Lead". Shared decoder, same as softgarden and
 // radancy (#2487, #2921).
 import { decodeEntities } from './_html-entities.mjs';
+import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
@@ -150,6 +151,8 @@ export function parseRefineSearch(json, cfg) {
     if (encodedId === null) continue;
     rows.push({
       id,
+      // Only reqId can match the same opening on another board (e.g. Workday).
+      requisitionId: coerceId(job.reqId),
       title,
       url: `${cfg.origin}/${cfg.urlPrefix}/job/${encodedId}/${slugify(title)}`,
       location: jobLocation(job),
@@ -267,6 +270,7 @@ export default {
         seen.add(row.id);
         fresh++;
         const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
+        if (row.requisitionId) job.requisitionId = row.requisitionId;
         if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
         jobs.push(job);
       }

@@ -60,15 +60,15 @@
  */
 
 import { captureWorkplaceEvidence } from './providers/_country.mjs';
-import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
+import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream, writeFileSync, linkSync } from 'fs';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import path from 'path';
 import { includeBlocklisted } from './lib/blocklist-path.mjs';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
+import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
 import { makeHttpCtx, httpReplyCount, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
@@ -94,6 +94,7 @@ import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { everyTargetFailed } from './lib/scan-exit.mjs';
 import { EMPTY_BOARD_RECHECK_DAYS, emptyBoardRestorer, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
 import { boardKey, boardRestorer, DEAD_BOARD_MISSES, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
 import { clearUnreachableBoard, formatCauseCounts, isRetiringFailure, loadUnreachableBoards, recordUnreachableBoard, saveUnreachableBoards } from './unreachable-boards.mjs';
@@ -276,6 +277,12 @@ export function checkpointMismatch(cp, opts) {
   const optUndated = Boolean(opts?.includeUndated);
   if (cpUndated !== optUndated) {
     reasons.push(`includeUndated changed (was ${cpUndated}, now ${optUndated})`);
+  }
+
+  // Only this direction: a liveness run verifies every match it saves, the
+  // carried ones included.
+  if (cp.liveness && !opts?.liveness) {
+    reasons.push('the checkpoint holds matches awaiting --liveness verification');
   }
 
   return reasons.length > 0 ? reasons.join('; ') : null;
@@ -2115,6 +2122,36 @@ export function resumeRejected(cp, opts, filters, { freshOnMismatch = false } = 
 // then on, the --json SIGTERM handler in main() leaves the result as it is.
 let mainSettled = false;
 
+// Creates `file` only when there is none, and only once its content is whole.
+// Returns false when one is already there.
+function createWholeFile(file, data) {
+  // A random name opened exclusively: a symlink planted beforehand is not followed.
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  let ours = true;
+  try {
+    try {
+      writeFileSync(tmp, data, { flag: 'wx' });
+    } catch (err) {
+      ours = err.code !== 'EEXIST';
+      throw err;
+    }
+    try {
+      linkSync(tmp, file);
+    } catch (err) {
+      if (err.code === 'EEXIST') return false;
+      // exFAT and some network shares have no hard links: move the finished file
+      // into place instead, unless a digest is already there.
+      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(err.code)) throw err;
+      if (existsSync(file)) return false;
+      renameSyncWithRetry(tmp, file);
+      ours = false;
+    }
+    return true;
+  } finally {
+    if (ours) try { unlinkSync(tmp); } catch { /* never created */ }
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv);
   if (!existsSync(PORTALS_PATH)) {
@@ -2128,6 +2165,7 @@ async function main() {
   // there. filterFingerprints() above is what this path actually applies.
   const ignoredScanSettings = ignoredSettings(config, 'scan-ats-full.mjs');
   warnIgnoredSettings(ignoredScanSettings, 'scan-ats-full.mjs');
+  noteAgentSearchQueries(config, 'scan-ats-full.mjs');
   let checkpoint = null;
   if (opts.resume || opts.resumeIfCompatible) {
     const cp = loadCheckpoint();
@@ -2147,7 +2185,8 @@ async function main() {
   // Resume reuses the ORIGINAL cutoff so the date window stays consistent
   // across the interruption instead of silently sliding forward. A discarded
   // checkpoint resets this below to the current --since window.
-  let cutoff = checkpoint ? checkpoint.cutoffMs : Date.now() - opts.sinceDays * 86_400_000;
+  const runStartMs = Date.now();
+  let cutoff = checkpoint ? checkpoint.cutoffMs : runStartMs - opts.sinceDays * 86_400_000;
   // In --json mode, stdout is reserved for the single machine-readable result,
   // so every human-facing line goes to stderr instead.
   const log = opts.json ? (...a) => console.error(...a) : (...a) => console.log(...a);
@@ -2393,6 +2432,8 @@ async function main() {
   let totalCompaniesScanned = cc.totalCompaniesScanned || 0;
   let totalCompaniesAvailable = 0;
   let totalErrors = cc.totalErrors || 0;
+  // Boards counted in totalErrors whose first pass had already read them.
+  let partlyReadBoards = cc.partlyReadBoards || 0;
   let totalRateLimitedBoards = cc.totalRateLimitedBoards || 0;
   let totalRetiredBoardsSkipped = cc.totalRetiredBoardsSkipped || 0;
   // Unreachable boards by failureCause() label, and how many of them answered
@@ -2604,7 +2645,7 @@ async function main() {
 
 
   const snapshotCounters = () => ({
-    totalCompaniesScanned, totalErrors, totalRateLimitedBoards, totalRetiredBoardsSkipped,
+    totalCompaniesScanned, totalErrors, partlyReadBoards, totalRateLimitedBoards, totalRetiredBoardsSkipped,
     unreachableByCause, totalRetiringBoards,
     droppedNoDate, droppedContent,
     droppedEmploymentType: employmentTypeGate.dropped,
@@ -2629,6 +2670,7 @@ async function main() {
     includeUndated: opts.includeUndated,
     // Recorded only when set, so an unshuffled sweep's checkpoint keeps its shape.
     ...(opts.shuffle ? { shuffle: true } : {}),
+    ...(opts.liveness ? { liveness: true } : {}),
     filters,
     completedSources: [...completedSources],
     ...(parkedSources.size || carriedCurrent.size
@@ -3118,6 +3160,7 @@ async function main() {
       log(`\n  ↻ retrying ${truncated.length} truncated board(s) sequentially...`);
       for (const entry of truncated) {
         let retrySignal;
+        const errorsBefore = errors;
         try {
           await boardScope(source, `${name}/${entry.name} (retry)`, COMPANY_TIMEOUT_MS, async (signal) => {
             retrySignal = signal;
@@ -3167,6 +3210,8 @@ async function main() {
           const partial = deferred.get(entry)?.jobs;
           if (partial && !retrySignal?.aborted) await processJobs(partial, name, source.provider, entry.name);
         }
+        // Only a board the first pass read is retried.
+        if (errors > errorsBefore) partlyReadBoards++;
         pendingRetries.delete(entry);
         deferred.delete(entry);
       }
@@ -3261,6 +3306,7 @@ async function main() {
   }
 
   // ── VC portfolio seed sources (--seeds flag) ───────────────────────
+  let seedUnavailable = false;
   if (!stoppedByOutage) {
     for (const seedId of opts.seeds) {
       const seedSource = SEED_SOURCES[seedId];
@@ -3276,6 +3322,8 @@ async function main() {
         liveSeedCounters.rateLimitedBoards = 0;
         const found = result.offers.length - before;
         log(`  done — ${result.total} companies probed, ${found} matches (${result.errors} errors, ${result.noBoard} with no board found)`);
+      } else {
+        seedUnavailable = true;
       }
     }
   }
@@ -3362,6 +3410,7 @@ async function main() {
 
   // Persist (unless dry-run, or nothing to save).
   let saved = false;
+  let reportError = null;
   if (offers.length && !opts.dryRun) {
     const added = await appendToPipeline(offers);
     const recorded = await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(offers, date));
@@ -3372,29 +3421,52 @@ async function main() {
     log(`\nResults saved to ${PIPELINE_PATH}${recorded ? ' and data/scan-history.tsv' : ''}`);
     if (already) log(`  ${already} of ${offers.length} already in the pipeline`);
     if (unsafe) log(`  ${unsafe} of ${offers.length} dropped: no safe http(s) URL`);
+  }
 
-    if (opts.mdOut) {
-      try {
-        mkdirSync(opts.mdOut, { recursive: true });
-        assertNotSymlink(opts.mdOut);
-        const mdFile = path.join(opts.mdOut, `${date}.md`);
-        assertNotSymlink(mdFile);
-        const digest = [
-          `# Reverse ATS Scan — ${date}`,
-          `> ${offers.length} jobs | since ${opts.sinceDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
-          '',
-          ...offers.map(o => {
-            const posted = o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : 'n/a';
-            return `- [${o.title} @ ${o.company}](${o.url}) — ${o.location || 'N/A'} | ${o.source} | ${posted}`;
-          }),
-          '',
-        ].join('\n');
-        writeFileAtomic(mdFile, digest);
-        log(`Markdown digest saved to ${mdFile}`);
-      } catch (err) {
-        console.error(`⚠️  Could not write markdown digest: ${err.message}`);
-      }
+  // A completed sweep with no matches still gets its report. A stopped one does
+  // not, and neither does one whose company list or seed portfolio could not be
+  // loaded, since
+  // "0 jobs" would read as a finished search.
+  const searched = !stoppedByOutage && !seedUnavailable && !Object.values(datasetStatus).includes('empty');
+  // A sweep that read no board found nothing out: a digest must not report zero matches.
+  const boardsRead = Math.max(0, totalCompaniesScanned - totalErrors) + partlyReadBoards;
+  const nothingRead = !stoppedByOutage && everyTargetFailed({ attempted: totalCompaniesScanned, read: boardsRead });
+  if (opts.mdOut && !opts.dryRun && !nothingRead && (offers.length || searched)) {
+    try {
+      mkdirSync(opts.mdOut, { recursive: true });
+      assertNotSymlink(opts.mdOut);
+      const mdFile = path.join(opts.mdOut, `${date}.md`);
+      assertNotSymlink(mdFile);
+      // A continued sweep keeps its first run's cutoff, which can be older than --since.
+      // Measured from the start of this run, so a long sweep does not widen it.
+      // This run's own window keeps the --since value: rounding would print 0.001 as 0.
+      const ownWindow = Math.abs(runStartMs - cutoff - opts.sinceDays * 86_400_000) < 1000;
+      const windowDays = ownWindow ? opts.sinceDays : Number(((runStartMs - cutoff) / 86_400_000).toFixed(2));
+      const digest = [
+        `# Reverse ATS Scan — ${date}`,
+        `> ${offers.length} jobs | since ${windowDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
+        ...(cappedBoards ? [`> Partial coverage: ${cappedBoards} board${cappedBoards === 1 ? '' : 's'} hit the page cap; later postings were not scanned.`] : []),
+        ...(partlyReadBoards ? [`> Partial coverage: ${partlyReadBoards} board${partlyReadBoards === 1 ? ' was' : 's were'} only partly read.`] : []),
+        ...(searched ? [] : ['> Incomplete search: the sweep stopped early, or a company list or seed portfolio could not be loaded.']),
+        '',
+        ...offers.map(o => {
+          const posted = o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : 'n/a';
+          return `- [${o.title} @ ${o.company}](${o.url}) — ${o.location || 'N/A'} | ${o.source} | ${posted}`;
+        }),
+        '',
+      ].join('\n');
+      // An empty run must not replace the matches an earlier run listed today.
+      let written = true;
+      if (offers.length) writeFileAtomic(mdFile, digest);
+      else written = createWholeFile(mdFile, digest);
+      if (written) log(`Markdown digest saved to ${mdFile}`);
+    } catch (err) {
+      reportError = err.message;
+      console.error(`⚠️  Could not write markdown digest: ${err.message}`);
     }
+  } else if (opts.mdOut && !opts.dryRun && !stoppedByOutage && !nothingRead) {
+    reportError = 'a company list or seed portfolio could not be loaded, so the search was incomplete';
+    log(`No markdown digest: ${reportError}`);
   }
 
   // Sweep completed — the checkpoint's job is done. A run the breaker stopped
@@ -3404,6 +3476,8 @@ async function main() {
     const cpStat = lstatSync(CHECKPOINT_PATH, { throwIfNoEntry: false });
     if (cpStat && !cpStat.isSymbolicLink()) unlinkSync(CHECKPOINT_PATH);
   }
+
+  if (nothingRead && opts.mdOut && !opts.dryRun) log(`No markdown digest: every board failed (${totalErrors} of ${totalCompaniesScanned}).`);
 
   // A sweep that reached nothing exits 2, as scan.mjs does when every target
   // failed: exiting 0 told cron and the web scheduler that an outage was a
@@ -3435,6 +3509,8 @@ async function main() {
       date,
       sources: opts.ats,
       resumed: Boolean(checkpoint),
+      ...(reportError ? { reportError } : {}),
+      ...(searched ? {} : { incompleteSearch: true }),
       sinceDays: opts.sinceDays,
       companiesAvailable: totalCompaniesAvailable,
       companiesScanned: totalCompaniesScanned,
@@ -3457,6 +3533,10 @@ async function main() {
       postingsDroppedEmploymentType: employmentTypeGate.dropped,
       postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
       unreachableBoards: totalErrors,
+      // Boards that returned data, whole or in part.
+      boardsRead,
+      // Boards in unreachableBoards whose results are only part of their postings.
+      partlyReadBoards,
       rateLimitedBoards: totalRateLimitedBoards,
       // A subset of unreachableBoards: boards answering 404 on their way to
       // retirement, and the whole count split by failureCause() label.

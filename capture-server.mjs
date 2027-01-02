@@ -53,6 +53,7 @@ import { captureJd } from './capture-jd.mjs';
 import { guardPosting, integrityLine } from './posting-guard.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { AGENT_CLIS } from './lib/agent-cli.mjs';
+import { headlessCommand } from './lib/headless-launch.mjs';
 import { resolveCliLaunch } from './lib/agent-launch.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { CAPTURE_EVAL_CLIS, captureEvalTask, persistCaptureEvaluation } from './lib/capture-evaluation.mjs';
@@ -245,11 +246,18 @@ function startDetachedEvaluation({ url, dataRoot, bin, logPath, platform = proce
 
   const prompt = `career-ops auto-pipeline ${url} - load the career-ops skill first`;
   const promptArg = useShell ? `"${prompt}"` : prompt;
-  const args = bin === 'opencode' ? ['run', promptArg] : ['-p', promptArg];
+  let launch;
+  try {
+    launch = headlessCommand({ worker: 'evaluate', cli: bin, prompt: promptArg });
+  } catch (err) {
+    if (err?.code !== 'ERR_HEADLESS_LAUNCH') throw err;
+    return { started: false, reason: err.message, log: logPath };
+  }
+  const { bin: command, args } = launch;
 
   try {
     const fd = openSync(logPath, 'a');
-    const child = spawnFn(bin, args, {
+    const child = spawnFn(command, args, {
       cwd: dataRoot,
       detached: true,
       stdio: ['ignore', fd, fd],
@@ -267,7 +275,7 @@ function startDetachedEvaluation({ url, dataRoot, bin, logPath, platform = proce
     });
     child.unref();
     closeSync(fd);
-    return { started: true, command: `${bin} ${args[0]}`, log: logPath };
+    return { started: true, command: `${command} ${args[0]}`, log: logPath };
   } catch (err) {
     return { started: false, reason: err?.message || 'spawn failed', log: logPath };
   }
@@ -332,8 +340,10 @@ function startReadOnlyEvaluation({
     writeFileSync(taskPath, captureEvalTask({ url, guarded, today, dataRoot, codeRoot }));
     cwd = fence.emptyCwd ? mkdtempSync(path.join(tmpdir(), 'career-ops-capture-')) : dataRoot;
     const prompt = `Read the file ${taskPath} completely, then do exactly what it says. It is your whole task.`;
-    const args = fence.args({ prompt, dataRoot, codeRoot });
-    const launch = resolveCliLaunch(bin, args, { platform });
+    // modes/ is outside the data root in a split checkout.
+    const addDir = path.resolve(codeRoot) === path.resolve(dataRoot) ? undefined : codeRoot;
+    const headless = headlessCommand({ worker: 'evaluate', cli: bin, prompt, addDir });
+    const launch = resolveCliLaunch(headless.bin, headless.args, { platform });
     child = spawnFn(launch.command, launch.args, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
