@@ -51,7 +51,7 @@ function assertAtarashiftUrl(url) {
  */
 function resolveMaxPages(entry, ctx) {
   const raw = ctx?.maxPages ?? entry?.max_pages;
-  if (Number.isInteger(raw) && raw > 0) return Math.min(raw, MAX_PAGES_CAP);
+  if (Number.isFinite(raw) && raw > 0) return Math.min(Math.max(1, Math.floor(raw)), MAX_PAGES_CAP);
   return DEFAULT_MAX_PAGES;
 }
 
