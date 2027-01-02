@@ -2,6 +2,7 @@ name: pally tmp 10775 fix
 on:
   push:
     branches: [fix/salary-paid-cadence]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -22,20 +23,20 @@ jobs:
           p = Path('providers/_salary-text.mjs')
           s = p.read_text(encoding='utf-8')
           old = r'''// A holiday or leave allowance ("five weeks holiday a year", "a week off a
-// year", "vacation of 4 weeks a year") says how much time off is given, not
-// the period the figure is paid in. A numeric allowance is part of the note,
-// but the cleanup must not cross a salary amount ("Paid leave, £50,000 a
-// year", "Paid leave, 50,000 a year").
-const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off|(?:days?|weeks?|months?)\s+off)\b(?:[^.;)£$€\d]|\b\d{1,2}\b(?!\s*[.,]?\d)){0,30}?\b(?:a|per)\s+(?:year|yr)\b`, 'giu');'''
+          // year", "vacation of 4 weeks a year") says how much time off is given, not
+          // the period the figure is paid in. A numeric allowance is part of the note,
+          // but the cleanup must not cross a salary amount ("Paid leave, £50,000 a
+          // year", "Paid leave, 50,000 a year").
+          const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off|(?:days?|weeks?|months?)\s+off)\b(?:[^.;)£$€\d]|\b\d{1,2}\b(?!\s*[.,]?\d)){0,30}?\b(?:a|per)\s+(?:year|yr)\b`, 'giu');'''
           new = r'''// A holiday or leave allowance ("five weeks holiday a year", "a week off a
-// year", "vacation of 4 weeks a year") says how much time off is given, not
-// the period the figure is paid in. A numeric allowance is part of the note,
-// but the cleanup must not cross a clause ("Paid leave, salary: 50 k a year",
-// "paid leave, paid monthly for a year") or a salary amount ("Paid leave,
-// £50,000 a year", "Paid leave, 50,000 a year"), so the gap stops at clause
-// punctuation and only lets through a short count a time unit follows
-// ("25 days holiday", "4 weeks").
-const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off|(?:days?|weeks?|months?)\s+off)\b(?:[^.;,:)£$€\d]|\b\d{1,2}\b(?=\s*(?:days?|weeks?|months?|hours?|hrs?)\b)){0,30}?\b(?:a|per)\s+(?:year|yr)\b`, 'giu');'''
+          // year", "vacation of 4 weeks a year") says how much time off is given, not
+          // the period the figure is paid in. A numeric allowance is part of the note,
+          // but the cleanup must not cross a clause ("Paid leave, salary: 50 k a year",
+          // "paid leave, paid monthly for a year") or a salary amount ("Paid leave,
+          // £50,000 a year", "Paid leave, 50,000 a year"), so the gap stops at clause
+          // punctuation and only lets through a short count a time unit follows
+          // ("25 days holiday", "4 weeks").
+          const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off|(?:days?|weeks?|months?)\s+off)\b(?:[^.;,:)£$€\d]|\b\d{1,2}\b(?=\s*(?:days?|weeks?|months?|hours?|hrs?)\b)){0,30}?\b(?:a|per)\s+(?:year|yr)\b`, 'giu');'''
           if old not in s:
               raise SystemExit('leave regex block not found')
           s = s.replace(old, new, 1)
@@ -45,20 +46,20 @@ const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?
           marker = "test('a year in a paid-leave note does not hide a paid monthly cadence'"
           if marker not in ts:
               ts += r'''
-
-test('a comma-separated salary after a leave label keeps its annual marker', () => {
-  assert.equal(compensationPeriod('Paid leave, salary: 50 k a year'), 'annual');
-  assert.equal(mid('Paid leave, salary: 50 k a year'), 50000);
-  assert.equal(parseAnnualCompensation('Paid leave, salary: 50 k a year')?.mid, 50000);
-});
-
-test('a year in a paid-leave note does not hide a paid monthly cadence', () => {
-  const raw = '$4,000 (with paid leave, paid monthly for a year)';
-  assert.equal(compensationPeriod(raw), 'monthly');
-  assert.equal(parseAmount(raw), null);
-  assert.equal(parseAnnualCompensation(raw), null);
-});
-'''
+          
+          test('a comma-separated salary after a leave label keeps its annual marker', () => {
+            assert.equal(compensationPeriod('Paid leave, salary: 50 k a year'), 'annual');
+            assert.equal(mid('Paid leave, salary: 50 k a year'), 50000);
+            assert.equal(parseAnnualCompensation('Paid leave, salary: 50 k a year')?.mid, 50000);
+          });
+          
+          test('a year in a paid-leave note does not hide a paid monthly cadence', () => {
+            const raw = '$4,000 (with paid leave, paid monthly for a year)';
+            assert.equal(compensationPeriod(raw), 'monthly');
+            assert.equal(parseAmount(raw), null);
+            assert.equal(parseAnnualCompensation(raw), null);
+          });
+          '''
           t.write_text(ts, encoding='utf-8')
           PY
           git diff --stat
