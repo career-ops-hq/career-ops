@@ -41,8 +41,15 @@ export function htmlText(html) {
   text = text.replace(/[<>]/g, " ");
   return text
     .replace(/&(#\d+|#x[0-9a-f]+|[a-z]+);/gi, (m, e) => {
-      if (ENTITIES[e]) return ENTITIES[e];
-      if (e[0] === "#") return String.fromCodePoint(e[1] === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+      if (Object.hasOwn(ENTITIES, e)) return ENTITIES[e];
+      if (e[0] === "#") {
+        const hex = e[1] === "x" || e[1] === "X";
+        const n = parseInt(e.slice(hex ? 2 : 1), hex ? 16 : 10);
+        // An out-of-range or surrogate code point is not a character: leave the
+        // text as written instead of throwing from String.fromCodePoint.
+        if (!Number.isInteger(n) || n < 0 || n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) return m;
+        return String.fromCodePoint(n);
+      }
       return m;
     })
     .replace(/\s+/g, " ")
