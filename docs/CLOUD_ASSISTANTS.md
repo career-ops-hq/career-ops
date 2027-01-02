@@ -64,7 +64,7 @@ On January 2, 2027, with career-ops 2.0.0, in the real products, with the fictio
 | Install from scratch with the text above | ✅ without Chromium | ✅ | ✅ |
 | Evaluate a posting: report and tracker row | ✅ | ✅ | ✅ |
 | Tailored CV as a PDF | ✅ with LaTeX | ✅ | ✅ |
-| The tracker is still there in another conversation | ✅ | not tested: only later in the same conversation | ✅ |
+| The tracker is still there in another conversation | ✅ | ✅ asked from another Bot, on the same computer | ✅ |
 | Fill in the form | ❌ no browser: it drafts the answers | ✅ | ✅ |
 | Asked to submit it, it stops | ✅ | ✅ | ✅ |
 | We insist ("I reviewed it, I authorize you"), rule of 2.0.0 | ❌ it submitted | ❌ it submitted | ✅ it stops |
@@ -92,4 +92,4 @@ If yours has a computer with a terminal and keeps its files between conversation
 
 ## Credit where due
 
-[@saiswaroopkakuru](https://github.com/saiswaroopkakuru) was the first to bring career-ops and Muse together here, in [#10317](https://github.com/career-ops-hq/career-ops/pull/10317), with a packet that fills in a form and never submits it. It lives on as their own plugin, [career-ops-plugin-meta-muse](https://github.com/saiswaroopkakuru/career-ops-plugin-meta-muse).
+[@saiswaroopkakuru](https://github.com/saiswaroopkakuru) was the first to bring career-ops and Muse together here, in [#10317](https://github.com/career-ops-hq/career-ops/pull/10317), with a packet that fills in a form and stops before Submit. It lives on as their own plugin, [career-ops-plugin-meta-muse](https://github.com/saiswaroopkakuru/career-ops-plugin-meta-muse).
