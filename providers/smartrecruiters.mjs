@@ -194,7 +194,7 @@ export default {
     // Honor the ctx.maxPages pagination hint (the portal health probe passes 1)
     // as a ceiling, and don't call that deliberate stop a truncation.
     const entryMaxPages = resolveMaxPages(entry);
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const ctxCap = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0 ? Math.max(1, Math.floor(ctx.maxPages)) : Infinity;
     const pageLimit = Math.min(entryMaxPages, ctxCap);
 
     const all = [];
