@@ -6,7 +6,8 @@ import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback, type 
 import { careerOpsRoot } from "@/lib/career-ops";
 import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, claudeScopeFlags, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { headlessCommand } from "@/lib/core/headless-launch.mjs";
 import { grantWithSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
@@ -161,25 +162,12 @@ export async function POST(req: Request) {
     ADVISOR_SCOPE,
     isClaude ? codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot()) : undefined,
   );
-  const buildArgs = (p: string) => isClaude
-    ? [
-        "-p",
-        p,
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--permission-mode",
-        "acceptEdits",
-        // Required for a non-writing worker — see cli-fencing.mjs (#2507).
-        "--strict-mcp-config",
-        "--allowedTools",
-        scope.allowed,
-        "--disallowedTools",
-        scope.disallowed,
-        ...addDirArgs(scope.addDir),
-      ]
-    : spec.args(p);
+  // core/headless-launch.mjs's `chat` worker, with Claude's tool scope appended.
+  // A non-writing worker needs --strict-mcp-config: see cli-fencing.mjs (#2507).
+  const buildArgs = (p: string) => [
+    ...headlessCommand({ worker: "chat", cli: cliId, prompt: p }).args,
+    ...(isClaude ? [...claudeScopeFlags(scope), ...addDirArgs(scope.addDir)] : []),
+  ];
 
   let child;
   let spill: ReturnType<typeof spillOversizedPrompt> | undefined;

@@ -41,6 +41,7 @@ import path from "node:path";
 import { CODEX_REQUIRED_EXEC_FLAGS, CODEX_REQUIRED_GLOBAL_FLAGS, GEMINI_MIN_VERSION, PI_MIN_VERSION } from "./cli-fencing.mjs";
 import { OPENCODE_MIN_VERSION, OPENCODE_UNVERIFIED_VERSION } from "./cli-fencing.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
+import { cliSubcommand } from "./core/headless-launch.mjs";
 
 /**
  * The stat fields that together say "this is still the same executable".
@@ -271,7 +272,7 @@ function readBothHelps(binPath, identity) {
 
   /** @type {ProbeCacheEntry} */
   let entry;
-  const help = Promise.all([readCliHelp(binPath, ["--help"]), readCliHelp(binPath, ["exec", "--help"])])
+  const help = Promise.all([readCliHelp(binPath, ["--help"]), readCliHelp(binPath, [cliSubcommand("codex"), "--help"])])
     .then(([globalHelp, execHelp]) => {
       // Either half empty means the binary never told us anything — evict, so
       // this is retried rather than remembered as a verdict. Guarded on identity

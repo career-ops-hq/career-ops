@@ -1,6 +1,7 @@
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, claudeScopeFlags, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { headlessCommand } from "@/lib/core/headless-launch.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { plannerSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
@@ -106,9 +107,8 @@ export function runPlanner(opts: {
   const buildArgs = (p: string) =>
     isClaude
       ? [
-          "-p", p, "--permission-mode", "acceptEdits", "--strict-mcp-config",
-          "--allowedTools", scope.allowed,
-          "--disallowedTools", `${scope.disallowed},${secrets.deny}`,
+          ...headlessCommand({ worker: "text", cli: "claude", prompt: p }).args,
+          ...claudeScopeFlags({ allowed: scope.allowed, disallowed: `${scope.disallowed},${secrets.deny}` }),
           ...addDirArgs(secrets.addDir),
         ]
       : spec.args(p);

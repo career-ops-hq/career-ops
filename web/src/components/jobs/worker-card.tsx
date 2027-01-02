@@ -7,7 +7,7 @@ import { workerIdentity } from "@/lib/worker-feedback.mjs";
 import { evaluationGateForJob, jobStateLabel } from "@/lib/job-gate.mjs";
 import { jobErrorHint } from "@/lib/job-error-hint.mjs";
 import { cn } from "@/lib/cn";
-import { isFencingNotice } from "@/lib/cli-fencing.mjs";
+import { isFencingNotice } from "@/lib/fencing-notice.mjs";
 import { useT } from "@/components/i18n-provider";
 import type { T } from "@/lib/i18n";
 

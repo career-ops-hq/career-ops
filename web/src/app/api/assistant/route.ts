@@ -9,7 +9,8 @@ import { profileRef } from "@/lib/core/profile-path.mjs";
 import { readFollowupsEnabled } from "@/lib/followups-server";
 import { buildSystemPreamble } from "@/lib/assistant-preamble.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, claudeScopeFlags, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { headlessCommand } from "@/lib/core/headless-launch.mjs";
 import { grantWithSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
@@ -113,28 +114,13 @@ export async function POST(req: Request) {
     ADVISOR_SCOPE,
     isClaude ? codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot()) : undefined,
   );
-  const argsFor = (p: string) => (isClaude
-    ? [
-        "-p",
-        p,
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--permission-mode",
-        "acceptEdits",
-        // --strict-mcp-config with no --mcp-config loads ZERO MCP servers, so the
-        // tool lists here describe everything this agent can reach. Required for a
-        // non-writing worker: without it a user MCP server could supply a write tool
-        // the capability record forbids, and cli-fencing refuses to certify that (#2507).
-        "--strict-mcp-config",
-        "--allowedTools",
-        scope.allowed,
-        "--disallowedTools",
-        scope.disallowed,
-        ...addDirArgs(scope.addDir),
-      ]
-    : spec.args(p));
+  // The argv is core/headless-launch.mjs's `chat` worker; Claude's tool scope is
+  // appended (claudeScopeFlags) so the advisor can read (and WebFetch) but never
+  // blind-writes or shells out.
+  const argsFor = (p: string) => [
+    ...headlessCommand({ worker: "chat", cli: cliId, prompt: p }).args,
+    ...(isClaude ? [...claudeScopeFlags(scope), ...addDirArgs(scope.addDir)] : []),
+  ];
 
   // The advisor reads and fetches but must never write — the same intent the
   // Claude branch spells as Read,WebFetch,Glob,Grep with Bash/Write/Edit denied.

@@ -44,6 +44,10 @@ const KNOWN = new Map([
   // the gap #2876 tracks, and the fix is the harness rendering the PDF, not a
   // flag. batch (batch-runner's evaluate worker) under claude and grok: also #2876.
   ['lib/headless-launch.mjs', { '--dangerously-skip-permissions': 2, '--always-approve': 1 }],
+  // The web's byte copy of that table (tests/headless-launch.test.mjs). The web
+  // launches only its own worker kinds, none of which carries a grant:
+  // web/tests/lib/headless-launch-web.test.mjs checks both.
+  ['web/src/lib/core/headless-launch.mjs', { '--dangerously-skip-permissions': 2, '--always-approve': 1 }],
   // Not a spawner: names the Codex flags in order to refuse them.
   ['web/src/lib/cli-fencing.mjs', { '--dangerously-bypass-approvals-and-sandbox': 1, '--yolo': 1, '--full-auto': 1 }],
 ]);
