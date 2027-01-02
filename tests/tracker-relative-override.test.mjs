@@ -57,7 +57,7 @@ try {
     'followup-cadence.mjs', 'funnel-stages.mjs', 'role-matcher.mjs',
     'session-activity.mjs', 'check-jd-archive.mjs', 'jd-capture.mjs', 'templates/states.yml',
     'providers/_salary-text.mjs',
-    'web/src/lib/core/tracker-files.mjs', 'web/src/lib/core/code-root.mjs',
+    'web/src/lib/core/tracker-files.mjs', 'web/src/lib/core/code-root.mjs', 'validate-profile.mjs',
   ]) {
     mkdirSync(dirname(join(code, file)), { recursive: true });
     copyFileSync(join(ROOT, file), join(code, file));
