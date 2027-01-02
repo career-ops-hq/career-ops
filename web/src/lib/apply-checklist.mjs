@@ -288,8 +288,9 @@ function decodeEntities(text) {
       const hex = body[1] === "x" || body[1] === "X";
       return decodePoint(body.slice(hex ? 2 : 1), hex ? 16 : 10);
     }
-    const named = NAMED_ENTITIES[body.toLowerCase()];
-    return named === undefined ? entity : named;
+    const key = body.toLowerCase();
+    if (!Object.hasOwn(NAMED_ENTITIES, key)) return entity;
+    return NAMED_ENTITIES[key];
   });
 }
 
