@@ -305,10 +305,7 @@ func (m ViewerModel) renderHeader() string {
 		if m.scrollOffset >= maxScroll {
 			return "End"
 		}
-		return func() string {
-			s := pct
-			return string(rune('0'+s/10%10)) + string(rune('0'+s%10)) + "%"
-		}()
+		return fmt.Sprintf("%d%%", pct)
 	}())
 
 	return oneLine(m.width, style, fitTitleBar(m.width, title, scroll))
