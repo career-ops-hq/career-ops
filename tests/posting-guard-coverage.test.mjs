@@ -62,6 +62,8 @@ const AGENT_EXCLUSIONS = new Map([
   ['doctor.mjs', 'checks which agent CLIs are installed; spawns no session'],
   ['remember-cli.mjs', 'records the user\'s preferred CLI; spawns no session'],
   ['rank-pipeline.mjs', 'sends pipeline row fields (company, role, URL), never a posting body'],
+  ['scan.mjs', 'runs the user\'s own search_queries through a WebSearch worker; sends query text, never a posting body'],
+  ['lib/websearch-queries.mjs', 'spawns the search_queries worker; sends query text, never a posting body'],
   ['batch-tailor.mjs', 'spawns tailoring workers over reports whose archived JD the evaluator already guarded'],
 ]);
 
