@@ -17,6 +17,7 @@ import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 import { canonicalLockPath } from './lib/lock-path.mjs';
 import { walkTree } from './lib/walk-tree.mjs';
 import {
+  readUserText,
   replaceUserFile,
   writeFileAtomic,
 } from './tracker-utils.mjs';
@@ -149,9 +150,10 @@ function workspaceFiles(config, map) {
  * returns the values themselves. walkTree() skips
  * symlinks and nested checkouts; this also skips .git, node_modules, the token
  * map, other file types, files over STATUS_MAX_BYTES and the absolute paths in
- * `skip` (the privacy config, which holds the values by design).
+ * `skip` (the privacy config, which holds the values by design). A file saved as
+ * UTF-16 cannot be searched: its path is added to the `unread` set.
  */
-function findReadableValues(guard, dataRoot = root, { skip = [] } = {}) {
+function findReadableValues(guard, dataRoot = root, { skip = [], unread = new Set() } = {}) {
   const skipped = new Set(skip.map((f) => path.resolve(f)));
   const values = [...(guard?.textValues ?? [])].filter((v) => v.length >= 5);
   const numbers = (guard?.digitStrings?.size ?? 0) + (guard?.digitRuns?.size ?? 0) > 0;
@@ -165,11 +167,13 @@ function findReadableValues(guard, dataRoot = root, { skip = [] } = {}) {
     const name = path.basename(full);
     if (full === tokenMapPath || name === TOKEN_MAP_NAME || skipped.has(path.resolve(full))) continue;
     if (!STATUS_TEXT_EXT.has(path.extname(name).toLowerCase())) continue;
+    const file = path.relative(dataRoot, full).split(path.sep).join('/');
     let text;
     try {
       if (fs.statSync(full).size > STATUS_MAX_BYTES) continue;
-      text = fs.readFileSync(full, 'utf8');
-    } catch {
+      text = readUserText(file, fs.readFileSync(full));
+    } catch (err) {
+      if (err.code === 'NOT_UTF8') unread.add(file);
       continue;
     }
     let count = res.reduce((n, re) => n + (text.match(re)?.length ?? 0), 0);
@@ -180,7 +184,7 @@ function findReadableValues(guard, dataRoot = root, { skip = [] } = {}) {
         if (guard.inspect(line).some((f) => f.category === CATEGORY.CONFIGURED_NUMBER)) count++;
       }
     }
-    if (count > 0) found.push({ file: path.relative(dataRoot, full).split(path.sep).join('/'), count });
+    if (count > 0) found.push({ file, count });
   }
   return found.sort((a, b) => a.file.localeCompare(b.file));
 }
@@ -463,6 +467,9 @@ async function main() {
     const map = loadTokenMap();
     let hasUnresolved = false;
     const restoredTokens = new Set();
+    // Files saved as UTF-16. No token or value can be found in one, so it never
+    // counts as restored, scrubbed or clean.
+    const unread = new Set();
 
     const { files, listed, refused } = workspaceFiles(config, mode === 'restore' ? map : null);
     for (const file of files) {
@@ -471,7 +478,20 @@ async function main() {
         if (listed.has(file)) console.warn(`[privacy] WARNING: workspace_files entry "${file}" does not exist; skipped.`);
         continue;
       }
-      const content = fs.readFileSync(filePath, 'utf8');
+      let content;
+      try {
+        content = readUserText(file, fs.readFileSync(filePath));
+      } catch (err) {
+        if (err.code !== 'NOT_UTF8') throw err;
+        unread.add(file);
+        if (mode === 'status') {
+          console.log(`[privacy] ${file}: not checked (saved as UTF-16)`);
+        } else {
+          const skipped = mode === 'scrub' ? 'not scrubbed, any private value in it is still readable' : 'not restored';
+          console.warn(`[privacy] WARNING: ${file}: ${skipped}. ${err.message}`);
+        }
+        continue;
+      }
 
       if (mode === 'scrub') {
         const scrubbed = scrub(content, guard, map);
@@ -535,12 +555,19 @@ async function main() {
         // The config has to hold the values, and scrub never changes it, so it
         // is named once below instead of listed as a file to fix.
         const configPath = config?.present && config.path ? path.resolve(config.path) : null;
-        const readable = findReadableValues(guard, root, { skip: configPath ? [configPath] : [] });
+        const readable = findReadableValues(guard, root, { skip: configPath ? [configPath] : [], unread });
         if (readable.length === 0) {
-          console.log('[privacy] No configured text value is readable in any text file under the data root.');
+          console.log(unread.size === 0
+            ? '[privacy] No configured text value is readable in any text file under the data root.'
+            : '[privacy] No configured text value was found in the text files that could be checked.');
         } else {
           console.log(`[privacy] Configured values still readable under the data root (${readable.length} file(s)):`);
           for (const { file, count } of readable) console.log(`  ${file}: ${count}`);
+        }
+        if (unread.size > 0) {
+          console.log(`[privacy] Not checked, because they are saved as UTF-16 ("Unicode") and may hold configured values (${unread.size} file(s)):`);
+          for (const file of [...unread].sort()) console.log(`  ${file}`);
+          console.log('[privacy] Make a copy of each first, then save it with the encoding UTF-8 and run status again.');
         }
         if (configPath && isInside(root, configPath)) {
           console.log(`[privacy] Not listed: ${path.relative(root, configPath).split(path.sep).join('/')} holds the configured values by design; scrub never changes it.`);
@@ -564,6 +591,12 @@ async function main() {
           `[privacy] WARNING: ${refused.size} tokenized file(s) skipped (${[...refused].join(', ')}); ` +
             `retaining the token map at ${tokenMapPath}, which still holds the real values. ` +
             `Correct the path and run restore again. Delete the token map only if you no longer need it: tokens left in a file cannot be restored without it.`
+        );
+      } else if (unread.size > 0 && fs.existsSync(tokenMapPath)) {
+        console.warn(
+          `[privacy] WARNING: ${unread.size} file(s) could not be read (${[...unread].join(', ')}); ` +
+            `retaining the token map at ${tokenMapPath}, which still holds the real values. ` +
+            `Save them with the encoding UTF-8 and run restore again. Delete the token map only if you no longer need it: tokens left in a file cannot be restored without it.`
         );
       } else if (unrestored.length > 0) {
         console.warn(

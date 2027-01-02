@@ -230,6 +230,10 @@ symbolic links, and skips `.git`, `node_modules` and nested checkouts. A clean
 report covers those files only: a PDF, a larger file or a linked folder can
 still hold a value.
 
+None of the three can read a file saved as UTF-16 (Notepad's "UTF-16", or `>` in
+Windows PowerShell 5). They name it, leave it as it is and go on with the other
+files: save it with the encoding UTF-8 and run the command again.
+
 > **`scrub` mutates your CV and profile in place.** A crash or a forgotten
 > `restore` leaves those files tokenized. Always run `restore` when the session
 > ends. The token map holds your real values, so treat it exactly as you treat
@@ -237,9 +241,9 @@ still hold a value.
 > which is the folder a CLI agent works in: set `PII_TOKEN_MAP` to a path
 > outside it (`status` warns while it is inside), and use the same value for
 > `scrub`, `status` and `restore`. `restore` keeps the map while a file that
-> `scrub` tokenized is missing or was skipped: put the file back or correct its
-> path and run `restore` again, or delete the map yourself once you no longer
-> need it.
+> `scrub` tokenized is missing or was skipped, or while one of the files it covers
+> is saved as UTF-16: put the file back, correct its path or save it as UTF-8, and
+> run `restore` again, or delete the map yourself once you no longer need it.
 
 ---
 
