@@ -17,6 +17,7 @@ import { canReviewIngest, planIngestSave } from "@/lib/cv-ingest-base.mjs";
 import { savedCvHash } from "@/lib/cv-hash.mjs";
 import { DEFAULT_FILTERS, filtersToParams } from "@/lib/explore";
 import { CV_UPLOAD_ACCEPT, cvUploadError } from "@/lib/cv/upload.mjs";
+import { parseCvTextToMarkdown } from "@/lib/cv/pdf-parser";
 import { useT } from "@/components/i18n-provider";
 
 type Phase = "input" | "parsing" | "review" | "saving" | "error";
@@ -184,8 +185,18 @@ export function CvIngest({ onSaved, onSavingChange, variant = "onboarding" }: { 
     // (PDF/DOCX still need a CLI below.)
     const id = cliId();
     if (!id) {
-      setSeed(null);
-      setMd(trimmed);
+      if (/^#{1,3}\s+/m.test(trimmed)) {
+        setSeed(null);
+        setMd(trimmed);
+      } else {
+        const parsed = parseCvTextToMarkdown(trimmed);
+        setMd(parsed.markdown || trimmed);
+        setSeed(
+          parsed.candidate.title || parsed.targetRoles.length || parsed.candidate.location
+            ? { title: parsed.candidate.title, roles: parsed.targetRoles, location: parsed.candidate.location }
+            : null,
+        );
+      }
       enterReview();
       return;
     }
@@ -211,8 +222,19 @@ export function CvIngest({ onSaved, onSavingChange, variant = "onboarding" }: { 
             setPhase("error");
             return;
           }
-          setSeed(null);
-          setMd(text.trim());
+          const body = text.trim();
+          if (/\.txt$/i.test(file.name) && !/^#{1,3}\s+/m.test(body)) {
+            const parsed = parseCvTextToMarkdown(body);
+            setMd(parsed.markdown || body);
+            setSeed(
+              parsed.candidate.title || parsed.targetRoles.length || parsed.candidate.location
+                ? { title: parsed.candidate.title, roles: parsed.targetRoles, location: parsed.candidate.location }
+                : null,
+            );
+          } else {
+            setSeed(null);
+            setMd(body);
+          }
           enterReview();
         })
         .catch(() => {
