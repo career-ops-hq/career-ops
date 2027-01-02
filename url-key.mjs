@@ -1256,6 +1256,9 @@ export function canonicalJobKey(raw) {
     out.pathname = out.pathname.replace(/^(\/p\/[^/]+)\/apply$/, '$1');
   }
   if (out.hostname === 'ats.rippling.com') {
+    // `/en-GB/<board>` and `/embed/<board>` are the same board, as ripplingBoardSlug()
+    // in providers/_rippling-board.mjs reads them.
+    out.pathname = out.pathname.replace(/^(?:\/[a-z]{2}-[a-z]{2})?(?:\/embed)?(?=\/[^/]+\/jobs\/[^/]+)/, '');
     out.pathname = out.pathname.replace(/^(\/[^/]+\/jobs\/[^/]+)\/apply$/, '$1');
   }
   if (/\.pinpointhq\.com$/.test(out.hostname)) {
