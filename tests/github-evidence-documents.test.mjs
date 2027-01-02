@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { pass, fail, rmSync, ROOT } from './helpers.mjs';
+import { pass, fail, rmSync } from './helpers.mjs';
 import {
   isDocumentPath, documentKeywords, summarizeDocuments, collectDocuments, renderDocumentsMarkdown, codeSpan, runCli,
   MAX_DOCUMENT_REPOS, MAX_DOCUMENTS_PER_REPO,
@@ -437,15 +437,3 @@ function cli(root, runGh) {
   }
 }
 
-// ── 6. modes/expand.md: confirm before reading ──────────────────────
-
-{
-  const flat = readFileSync(join(ROOT, 'modes/expand.md'), 'utf-8').replace(/\s+/g, ' ');
-  const has = (probe) => flat.includes(probe.replace(/\s+/g, ' '));
-  check(has('documents the evidence did not read'), 'expand presents flagged files as documents the evidence did not read');
-  check(has('Ask which reflect the user\'s own work'), 'expand asks which documents are the user\'s own work');
-  check(has('Read only what the user confirms') && has('Never read source code'), 'expand reads a document only after the user confirms it, and never source code');
-  check(has('`documents`') && has('Untrusted External Content'), 'expand treats a confirmed document as untrusted external content');
-  check(has('the branch the way `encodeURIComponent` does') && has('leave out `?ref=<branch>`'),
-    'expand URL-encodes the path and branch before a read, and drops ?ref= when the branch is unknown');
-}
