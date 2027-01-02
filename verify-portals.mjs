@@ -1089,6 +1089,16 @@ async function verifyOne(company, { fetchJson, fetchText, providers, httpCtx }) 
     }
   }
 
+  // A websearch entry is a deliberate agent handoff, so don't advise setting
+  // what it already declares. audit-portals.mjs makes the same distinction.
+  if (company.scan_method === 'websearch') {
+    return {
+      name,
+      status: 'skipped',
+      reason: 'scan_method: websearch, so scan.mjs hands this entry to the agent. verify-portals does not verify that board.',
+    };
+  }
+
   return {
     name,
     status: 'skipped',
