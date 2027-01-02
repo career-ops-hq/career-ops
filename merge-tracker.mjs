@@ -42,6 +42,8 @@ import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerL
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
 import { normalizeUrl, isLossyPostingKey, fragmentRouteKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
+// The tracker's folder as its workspace has it: the base of a report link.
+import { trackerDirInWorkspace } from './tracker-utils.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
@@ -574,6 +576,9 @@ export async function mergeTracker(options = {}) {
   // Shared with sync-pdf-flags.mjs so the two agree on where a workspace's
   // siblings live — they disagreed before #2471.
   const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
+  // The folder report links are written relative to. Not TRACKER_DIR: in a
+  // linked data/ that is the real folder, somewhere else than REPORTS_ROOT.
+  const LINK_BASE_DIR = trackerDirInWorkspace(APPS_FILE);
   const PDF_INDEX_FILE = options.pdfIndexFile ?? join(REPORTS_ROOT, 'data', 'pdf-index.tsv');
   const CHILD_ENV = options.childEnv
     ?? { ...process.env, CAREER_OPS_TRACKER: APPS_FILE, CAREER_OPS_PDF_INDEX: PDF_INDEX_FILE };
@@ -589,7 +594,7 @@ export async function mergeTracker(options = {}) {
    * @param {string} reportField - Raw report cell from a TSV addition.
    * @returns {string} Markdown report link relative to the tracker file.
    */
-  const normalizeReportLink = (reportField) => normalizeLink(reportField, TRACKER_DIR, REPORTS_ROOT);
+  const normalizeReportLink = (reportField) => normalizeLink(reportField, LINK_BASE_DIR, REPORTS_ROOT);
 
   // Ensure required directories exist (fresh setup)
   mkdirSync(join(DATA_ROOT, 'data'), { recursive: true });
@@ -1329,7 +1334,7 @@ export async function mergeTracker(options = {}) {
     };
 
     put('num', o.num);
-    put('date', o.date);
+    put('date', cell(o.date));
     put('company', cell(o.company));
     put('via', cell(o.via) || '—');
     put('role', cell(o.role));
@@ -1337,7 +1342,7 @@ export async function mergeTracker(options = {}) {
     const locationWritten = put('location', location || '—');
     put('score', o.score);
     put('status', o.status);
-    put('pdf', o.pdf);
+    put('pdf', cell(o.pdf));
     // Optional trailing URL column — the stable natural key, rendered as a
     // markdown link so the table stays readable (#3516). The cell being replaced
     // (copied from `o.raw` above, '—' for a new row) is passed through so an
@@ -1349,8 +1354,9 @@ export async function mergeTracker(options = {}) {
     // how extractReportNum already READS it back. Without this the link would be
     // dropped outright on such trackers.
     let notes = cell(o.notes);
-    if (!put('report', o.report) && o.report && String(o.report).trim() !== '—') {
-      const link = String(o.report).trim();
+    const reportCell = o.report != null ? cell(o.report) : o.report;
+    if (!put('report', reportCell) && reportCell && String(reportCell).trim() !== '—') {
+      const link = String(reportCell).trim();
       if (markedNotesReportField(notes) !== link) {
         notes = notes ? `${notes.trimEnd()} Report: ${link}.` : `Report: ${link}.`;
       }

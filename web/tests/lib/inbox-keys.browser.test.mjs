@@ -119,3 +119,55 @@ test("x on the last row keeps the cursor row in view", { skip: liveServerSkip("I
   const box = await cursorRow.boundingBox();
   assert.ok(box.y >= 0 && box.y + box.height <= 400, `cursor row is off screen at y=${box.y}`);
 });
+
+test("a key pressed in the assistant panel leaves the inbox behind it alone", { skip: liveServerSkip("INBOX_KEYS_TEST_URL", "INBOX_KEYS_TEST_ROOT"), timeout: 60_000 }, async (t) => {
+  const origin = new URL(url);
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
+  const relative = path.relative(os.tmpdir(), fs.realpathSync(root));
+  assert.ok(relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+  assert.equal(fs.readFileSync(path.join(root, ".inbox-undo-fixture"), "utf8").trim(), "fictional-only");
+  const pipeline = path.join(root, "data/pipeline.md");
+  const original = fs.readFileSync(pipeline, "utf8");
+  const rows = Array.from({ length: 3 }, (_, i) => `- [ ] https://example.com/panel-row-${i} | Fixture Panel ${i} | Engineer`);
+  const pending = `## Pending\n\n${rows.join("\n")}\n`;
+  t.after(() => fs.writeFileSync(pipeline, original));
+  fs.writeFileSync(pipeline, pending);
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(`${origin.origin}/pipeline`);
+  const items = page.locator("li").filter({ hasText: "Fixture Panel" });
+  await items.nth(2).waitFor();
+  await page.locator("h1").first().click();
+  await page.keyboard.press("j");
+  await page.locator('li.ring-2[data-triage-index="0"]').waitFor();
+
+  // The panel is not a dialog, and it stays open over the list. A key on one
+  // of its buttons is not for the posting under the cursor.
+  await page.getByRole("button", { name: "Ask the assistant", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Assistant", exact: true });
+  await panel.getByRole("textbox", { name: "Message to assistant", exact: true }).waitFor();
+  const close = panel.getByRole("button", { name: "Close assistant", exact: true });
+  await close.focus();
+  assert.equal(await close.evaluate((el) => el === document.activeElement), true);
+  await page.keyboard.press("x");
+  await page.keyboard.press("j");
+  await page.waitForTimeout(400);
+  assert.equal(fs.readFileSync(pipeline, "utf8"), pending, "x in the panel skips nothing");
+  assert.equal(await items.count(), 3);
+  assert.equal(await page.locator('li.ring-2[data-triage-index="0"]').count(), 1, "j in the panel does not move the cursor");
+
+  // Closing the panel puts focus back on the page, where the keys act again.
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  await page.keyboard.press("x");
+  const start = Date.now();
+  while (!fs.readFileSync(pipeline, "utf8").includes("[x] https://example.com/panel-row-0")) {
+    if (Date.now() - start > 15_000) assert.fail("x did not skip the cursor row once the panel was closed");
+    await page.waitForTimeout(50);
+  }
+  assert.deepEqual(errors, []);
+});

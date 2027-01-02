@@ -1282,9 +1282,10 @@ if (statusLogMissing) {
   console.warn(`⚠ #${target.num} is Applied, but the status log does not show that move. To record it: ${retryCommand} --repair-status-log --on ${flags.on || `${askDay})`}`);
 }
 if (followupMissing) {
-  // Without a day the follow-up is counted from the row's own date, which is
-  // often the day it was evaluated. The ledger may hold the --on of the killed
-  // run or just the day of the edit, so when the row says another day, ask.
+  // Without a day the follow-up is counted from the ledger, else from the row's
+  // own date, often the day it was evaluated. The ledger may hold the --on of
+  // the killed run or just the day of the edit, so when the row says another
+  // day, ask.
   const { parseAppliedDate } = await import('./followup-cadence.mjs');
   const rowDay = parseAppliedDate(await notesForRepair(target.num, authoredNotes), { requireValidCalendarDate: true }) || cellAppliedDate;
   const conflict = !flags.on && rowDay && loggedAppliedDate && rowDay !== loggedAppliedDate;

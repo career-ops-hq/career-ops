@@ -2459,7 +2459,13 @@ process_offer() {
       # closure text on the page, an ATS delisting flag). Do not fall back to
       # WebFetch, which could read the JD from the page and score a closed role.
       # The evidence is page text, so keep it to one short printable line.
-      jd_closed_note="posting closed (fetch-jd): $(head -c 160 "$jd_api_tmp" | tr -c '[:print:]' ' ' | sed 's/^CLOSED_POSTING //; s/  */ /g')"
+      # The cut at 160 bytes can land inside a multi-byte letter, and macOS tr
+      # works on characters: at bytes that are no character in the user's
+      # locale it prints the text before them and exits 1 ("Illegal byte
+      # sequence"), which ended the offer's process here. Its exit status is
+      # ignored, so the note ends where tr stopped. GNU tr works on bytes and
+      # never fails on one.
+      jd_closed_note="posting closed (fetch-jd): $(head -c 160 "$jd_api_tmp" | { tr -c '[:print:]' ' ' 2>/dev/null || true; } | sed 's/^CLOSED_POSTING //; s/  */ /g')"
     elif [[ "$jd_api_rc" -eq 0 ]]; then
       jd_api_words=$(wc -w < "$jd_api_tmp" 2>/dev/null) || jd_api_words=0
       jd_api_words="${jd_api_words//[^0-9]/}"
@@ -3192,11 +3198,18 @@ process_offer() {
           if (lines.length !== 2) process.exit(1);
           const head = lines[0].split("\t");
           const row = lines[1].split("\t");
+          // A worker can drop the one tab between the last two columns, so the
+          // url ends the field before it, right after the closing quote of the
+          // notes. Split there, then check as usual.
+          const glued = row.length === head.length - 1 && head.at(-1) === "url" && row.at(-1) !== url && row.at(-1).endsWith(`"${url}`);
+          if (glued) row.push(row.pop().slice(0, -url.length), url);
           const field = (name) => row[head.indexOf(name)] ?? "";
           if (field("status") !== "SKIP" || field("url") !== url || !field("notes").startsWith("Dealbreaker: \"")) process.exit(1);
           // merge-tracker keeps the TSV num as the row id, so it must be the
           // number this runner reserved (zero padding aside).
           if (!/^\d+$/.test(field("num")) || Number(field("num")) !== Number(reserved)) process.exit(1);
+          // The merge reads this file, so it has to get the repaired row.
+          if (glued) fs.writeFileSync(tsv, `${lines[0]}\n${row.join("\t")}\n`);
           process.stdout.write(flat(result.rule));
         ' "$worker_result_json" "$url" "$id" "$skip_tracker" "$report_num" 2>/dev/null) || skip_rule=""
       fi

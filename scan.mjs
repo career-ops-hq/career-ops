@@ -566,6 +566,9 @@ const LOCATION_WORD_CP = /^[\p{L}\p{M}\p{N}]$/u;
 const UNSPACED_SCRIPT_CP = /^[\p{Script=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]$/u;
 const needsLocationBoundary = (cp) => LOCATION_WORD_CP.test(cp ?? '') && !UNSPACED_SCRIPT_CP.test(cp ?? '');
 
+// "USA" ending a place, bounded like TRAILING_ALPHA3 in providers/_country.mjs.
+const TRAILING_USA = /,\s*USA(?=\s*(?:$|[;·|()]|\s[/–—-]\s))/u;
+
 // Boards ship locations with no-break spaces and doubled spaces: joinup.ch
 // returns "St.\u00a0Gallen", and `&#160;` decodes to a raw U+00A0. A
 // multi-word keyword is a literal sequence, so "st. gallen" missed it, allow
@@ -1027,7 +1030,15 @@ export function buildLocationFilter(locationFilter) {
     const original = typeof location === 'string' ? foldLocationWhitespace(location).trim() : '';
     const lower = original.toLowerCase();
     // "Pune, IN" and "Toronto, ON, CA" name their country by its code.
-    const countryCodes = placeCountryCodes(original);
+    // "St Louis, MO, USA" names the US as "..., US" does. trailingCountryCodes
+    // leaves USA to text matching, which misses a list that says "United States".
+    // "Remote, USA (Oita, JP)" is the Japanese city, so an address in
+    // parentheses that names another country wins over the trailing USA.
+    const foreignAddress = [...original.matchAll(/\(([^()]*)\)/g)]
+      .some(([, inner]) => placeCountryCodes(inner.trim()).some((code) => code !== 'US'));
+    const countryCodes = TRAILING_USA.test(original) && !foreignAddress
+      ? [...placeCountryCodes(original), 'US']
+      : placeCountryCodes(original);
     const hint = locationHintFromUrl(url);
     // Nothing to judge on either field → pass (don't penalize missing data),
     // unless the config opted into strict mode: a location-restricted sweep
@@ -3315,6 +3326,15 @@ function isRoleLocationSuffix(tag) {
 // next to "f": "(H/W)" is hardware, a discipline that does tell roles apart.
 const ROLE_GENDER_TAG_RE = /^(?:[mwfdx](?:\s*\/\s*(?:[mwfdx]|div|divers)){1,3}|(?:h\s*\/\s*f|f\s*\/\s*h)(?:\s*\/\s*[xd])?|all genders?)$/;
 
+// The signs in "C++", "C#" and "F#" are part of the name, not punctuation: with
+// them dropped, a company's C, C++ and C# openings were one role and only the
+// first was added. Spaces and markdown backslashes inside the name do not count
+// ("C ++", "C\#"), so a row saved that way is still recognized. A Latin letter or
+// digit in front ("SOC#") or a number after the "#" ("Team C #2") means it is not
+// a language name.
+const ROLE_LANGUAGE_NAME_RE = /(?<![\p{Script=Latin}\p{N}])(?:c[\s\\]*\+[\s\\]*\+|[cf][\s\\]*#(?!\s*\p{N}))/gu;
+const roleLanguageWord = (name) => (name.endsWith('+') ? ' cpp ' : ` ${name[0]}sharp `);
+
 /**
  * Normalize a role title for stable scan-time duplicate identity.
  *
@@ -3325,7 +3345,7 @@ const ROLE_GENDER_TAG_RE = /^(?:[mwfdx](?:\s*\/\s*(?:[mwfdx]|div|divers)){1,3}|(
  * The normalizer lowercases the title, strips trailing location/remote
  * parenthetical/bracketed tags such as "(Berlin)" and "[Remote]", then
  * collapses punctuation and whitespace so em dash vs hyphen or double spaces do
- * not split a key.
+ * not split a key. The signs in C++, C# and F# are kept, as words.
  *
  * This helper does not infer posting churn or detect repost clusters. Those
  * post-tracking facts remain the responsibility of detect-reposts.mjs and the
@@ -3381,7 +3401,7 @@ export function normalizeRoleForDedup(role) {
   // every non-Latin title to '', so バックエンドエンジニア and フロントエンド
   // エンジニア at one company shared a dedupe key and the scan dropped the
   // second as already-seen. Space separator keeps the word-collapsing shape.
-  return normalizeTextKey(title, ' ');
+  return normalizeTextKey(title.replace(ROLE_LANGUAGE_NAME_RE, roleLanguageWord), ' ');
 }
 
 /**

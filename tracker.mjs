@@ -70,6 +70,7 @@ import {
   resolveCanonicalState, stripStatusDecoration, statusDateInCell, statusTextAfterDate,
 } from './tracker-utils.mjs';
 import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
+import { trackerDirInWorkspace, workspaceRootAsWritten } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import {
@@ -173,7 +174,9 @@ const SCHEMA_FIELDS = {
 // the one whose id it takes over (#9101). 7: a dated Status cell
 // (`Applied 2026-08-03`) is read as the state it names, so an index stamped 6
 // can hold it as Evaluated. 8: the shift_* columns are filled from each report.
-const SCHEMA_VERSION = '8';
+// 9: a lead generation role no longer has the level Lead, so an index stamped 8
+// can hold it as Lead.
+const SCHEMA_VERSION = '9';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
@@ -367,8 +370,8 @@ function missingCompColumns(db) {
 }
 
 /** comp_*, salary_*, pay_* and shift_* values for one tracker row from its report, in COMP_FIELDS then SALARY_COLUMNS order. */
-export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(getCareerOpsRoot()) } = {}) {
-  const path = reportFileFor(reportCell, mdPath);
+export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(getCareerOpsRoot()), lookup = reportLookup(mdPath) } = {}) {
+  const path = reportFileFor(reportCell, lookup);
   let md = null;
   if (path) {
     try { md = readFileSync(path, 'utf-8'); } catch { md = null; }
@@ -407,15 +410,27 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
   ];
 }
 
+// Where a tracker's report links are looked up: the folders a link may be
+// relative to, in the order tried, and the folders a report may be in. In a
+// linked data/ that keeps its workspace (see resolveWorkspaceRoot), the real
+// folder comes first, then the tracker's folder in that workspace. Worked out
+// once for all rows.
+function reportLookup(mdPath) {
+  const dataRoot = getCareerOpsRoot();
+  return {
+    bases: [...new Set([dirname(mdPath), trackerDirInWorkspace(mdPath), dataRoot])],
+    roots: [...new Set([workspaceRootAsWritten(mdPath), resolveWorkspaceRoot(mdPath), dataRoot])],
+  };
+}
+
 // The report cell is a markdown link, relative to the tracker file
 // (`../reports/...`) or to the data root (`reports/...`).
-function reportFileFor(reportCell, mdPath) {
+function reportFileFor(reportCell, { bases, roots }) {
   const target = firstLinkTarget(reportCell);
   if (!target || !/\.md$/i.test(target)) return null;
   // The report cell is user-editable: only a file inside the workspace is read,
   // symlinks resolved.
-  const roots = [resolveWorkspaceRoot(mdPath), getCareerOpsRoot()];
-  for (const base of [dirname(mdPath), getCareerOpsRoot()]) {
+  for (const base of bases) {
     const p = resolve(base, target);
     if (existsSync(p)) return roots.some((root) => pathIsInsideCanonical(p, root)) ? p : null;
   }
@@ -432,10 +447,11 @@ function reportFileFor(reportCell, mdPath) {
 function payInputsHash(reportCells, mdPath, profile = readProfileTarget()) {
   const h = createHash('sha256');
   h.update(JSON.stringify([profile.currency, Object.entries(profile.fxRates).sort()]));
+  const lookup = reportLookup(mdPath);
   for (const cell of [...new Set(reportCells)].sort()) {
     let state = '';
     if (firstLinkTarget(cell)) {
-      const file = reportFileFor(cell, mdPath);
+      const file = reportFileFor(cell, lookup);
       state = 'missing';
       if (file) {
         try {
@@ -1074,7 +1090,7 @@ function rebuildIndex(db, states, ctx) {
 
   const derivedCols = [...COMP_FIELDS, ...SALARY_COLUMNS, 'title_level'];
   const insertApp = db.prepare(`INSERT INTO applications (id, pos, num_cell, date, company, role, score, status, pdf, report, notes, extras, ${derivedCols.join(', ')}) VALUES (${Array(12 + derivedCols.length).fill('?').join(', ')})`);
-  const payCtx = { profile: payProfile, mdPath: ctx.mdPath };
+  const payCtx = { profile: payProfile, mdPath: ctx.mdPath, lookup: reportLookup(ctx.mdPath) };
   for (const a of apps) insertApp.run(a.id, a.pos, a.numCell, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx), deriveTitleLevel(a.role) || null);
 
   // Status history, rebuilt per row from the ledger plus the observations

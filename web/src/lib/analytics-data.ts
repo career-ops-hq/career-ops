@@ -8,7 +8,7 @@ export type AnalyticsApplication = Application & {
   location: string;
   workMode: string;
   payMax: number;
-  paySource: "POSTED" | "est" | "";
+  paySource: "POSTED" | "";
 };
 
 // Keep suffixes token-bound so a requisition such as `340741BR` cannot be
@@ -25,9 +25,12 @@ function moneyNumber(value: string, suffix = ""): number {
   return numeric;
 }
 
-function highestMoney(text: string): { value: number; source: "POSTED" | "est" | "" } {
+// Pay is only what the posting states: a note figure counts only when the note
+// marks it as posted. An estimate, a market figure or an unlabelled amount is
+// no pay value.
+function highestMoney(text: string): { value: number; source: "POSTED" | "" } {
   let highest = 0;
-  let source: "POSTED" | "est" | "" = "";
+  let source: "POSTED" | "" = "";
   for (const match of text.matchAll(MONEY)) {
     const before = text.slice(Math.max(0, (match.index ?? 0) - 8), match.index ?? 0);
     const after = text.slice((match.index ?? 0) + match[0].length, (match.index ?? 0) + match[0].length + 8);
@@ -37,10 +40,14 @@ function highestMoney(text: string): { value: number; source: "POSTED" | "est" |
     const value = Math.max(moneyNumber(match[1], match[2]), moneyNumber(match[3] ?? "0", match[4] ?? ""));
     const trailingText = text.slice((match.index ?? 0) + match[0].length);
     if (/^\s*(?:valuation|(?:total\s+)?raised|series\s|round\b)/i.test(trailingText)) continue;
+    // A marker qualifies only the amount in its own clause.
+    const lead = text.slice(Math.max(0, (match.index ?? 0) - 24), match.index ?? 0).split(/[;|\n]/).pop() ?? "";
+    const tail = trailingText.slice(0, 40).split(/[;|\n]/)[0];
+    const context = `${lead}${match[0]}${tail}`.toLowerCase();
+    if (!/posted/.test(context) || /\bnot[\s-]+posted\b|\bunposted\b|\best\b|estimat|market/.test(context)) continue;
     if (value > highest) {
       highest = value;
-      const context = text.slice(Math.max(0, (match.index ?? 0) - 24), Math.min(text.length, (match.index ?? 0) + match[0].length + 40)).toLowerCase();
-      source = /posted/.test(context) ? "POSTED" : /\best\b|estimate|market/.test(context) ? "est" : "";
+      source = "POSTED";
     }
   }
   return { value: highest, source };

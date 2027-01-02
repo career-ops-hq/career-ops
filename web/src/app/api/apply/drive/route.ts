@@ -1,6 +1,7 @@
 import { getSession, finalizeDrivenSession, extractCurrent, isApplicationFormFn, handoffSession, fillSession, refusedDestination } from "@/lib/apply/session";
 import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { driveSession } from "@/lib/apply/drive";
+import { watchFrame, type FrameWatch } from "@/lib/apply/drive-action.mjs";
 import { classifyEmpty, verifyFill } from "@/lib/apply/diagnose";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
 import { answersForRefreshedFields, fillIssue, handoffDecision } from "@/lib/apply/handoff-gate.mjs";
@@ -56,6 +57,7 @@ export async function POST(req: Request) {
           /* client gone */
         }
       };
+      let watch: FrameWatch | undefined;
       try {
         const page = s.page;
         const isFormReady = async () => {
@@ -66,11 +68,23 @@ export async function POST(req: Request) {
           }
         };
         const budget = goal === "full" ? 16 : 7;
+        // The AI types into the main frame. On the way to a form, moving on is the point.
+        // A refusal closes the window, and so does the end of the session: no move.
+        if (goal === "full") watch = watchFrame(page, page.mainFrame(), () => getSession(s.id) !== s);
+        // The page went somewhere that no press of the AI asked for, in this fill or an
+        // earlier one. Asked again after every wait.
+        const moved = () => !!watch && !!(s.moved || watch.moved);
         // A refused host (Workday, iCIMS, UKG or apply.handoff_hosts) ends the
         // drive with the same refusal panel the session open shows; its window
-        // is already closed by then.
-        const refuse = (hit: { vendor: string; label: string; postingUrl: string }) => emit({ t: "unsupported", ...unsupportedSessionJson(hit, body.application, true) });
-        const result = await driveSession(page, cliId, goal, isFormReady, (step) => emit({ t: "step", ...step }), budget, safeAnswers, () => refusedDestination(s.id));
+        // is already closed by then, so the refusal has to say itself when the
+        // application may have been sent.
+        const refuse = (hit: { vendor: string; label: string; postingUrl: string }) => {
+          const answer = unsupportedSessionJson(hit, body.application, true);
+          emit({ t: "unsupported", ...answer, message: moved() ? `${fillIssue("page-moved").message} ${answer.message}` : answer.message });
+        };
+        const result = await driveSession(page, cliId, goal, isFormReady, (step) => emit({ t: "step", ...step }), budget, safeAnswers, () => refusedDestination(s.id), watch);
+        // Whatever the page does from here on, no press of the AI asked for it.
+        if (watch) watch.pressed = false;
         if (result.unsupported) {
           refuse(result.unsupported);
           return;
@@ -78,21 +92,35 @@ export async function POST(req: Request) {
 
         if (goal === "full") {
           // What the person has to know about the page, however the drive ended. Asked
-          // again after every wait: another fill can start.
+          // again after every wait: the page can move, or another fill can start.
           const aboutPage = (): ApplyIssue[] => [
-            ...(s.moved ? [fillIssue("page-moved")] : []),
+            ...(moved() ? [fillIssue("page-moved")] : []),
             ...(result.takenOver?.() ? [fillIssue("fill-ended")] : []),
             ...(result.unblockable ? [fillIssue("submit-unblockable")] : []),
             ...(result.held ? [fillIssue("submit-held")] : []),
           ];
-          const notFilled = (reason: string, before: ApplyIssue[] = []) =>
-            emit({ t: "done", filled: false, turns: result.turns, reason, gaps: [...before, ...aboutPage()] });
-          // A page that is still blocked may never answer, so it is not read again.
+          // Nothing to review. A page that moved on during this fill is shown all the same,
+          // as after a plain fill: the person has to see whether the application was sent.
+          // Not on a site that is never filled, and not while another fill has the page:
+          // asked again after the wait for that check.
+          const notFilled = async (reason: string, before: ApplyIssue[] = []) => {
+            const shows = () => !!watch?.moved && !result.held && !result.unblockable && !result.takenOver?.();
+            const movedTo = shows() ? await refusedDestination(s.id) : null;
+            if (movedTo) {
+              refuse(movedTo);
+              return;
+            }
+            const blocked = shows() && (await handoffSession(s.id)) === false;
+            emit({ t: "done", filled: false, turns: result.turns, reason, gaps: [...before, ...aboutPage(), ...(blocked ? [fillIssue("submit-held")] : [])] });
+          };
+          // A page that is still blocked may never answer, so it is not read again. It
+          // is not opened either.
           if (!result.reached || result.held) {
-            notFilled(result.reason);
+            await notFilled(result.reason);
             return;
           }
-          // Open the window only when required screening answers have values and a claimed résumé file landed.
+          // Open the window only when required screening answers have values and a claimed
+          // résumé file landed, or when the page moved: then the person has to see it.
           const company = typeof body.company === "string" ? body.company : undefined;
           const application = typeof body.application === "string" ? body.application : undefined;
           // A throw here used to skip the gate and return t:error. The résumé is
@@ -115,12 +143,12 @@ export async function POST(req: Request) {
           }
           if (!fin) {
             const unread = { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." };
-            notFilled(result.reason, cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }, unread] : [unread]);
+            await notFilled(result.reason, cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }, unread] : [unread]);
             return;
           }
           // Attaching the CV would end the fill that has the page now.
           if (result.takenOver?.()) {
-            notFilled("ended");
+            await notFilled("ended");
             return;
           }
           const cvUploadName = cvPath ? uploadNameForCv({ application, title: s.title }) : undefined;
@@ -130,7 +158,7 @@ export async function POST(req: Request) {
           // the résumé only. `supplied` is what read-back compares.
           const attached = cvPath
             ? await fillSession(s.id, {}, s.fields, cvPath, cvUploadName, supplied)
-            : { steps: [], movedNow: false, issues: [...await verifyFill(s.frame, s.fields, supplied), ...aboutPage()] };
+            : { steps: [], movedNow: false, takenOver: result.takenOver, issues: [...await verifyFill(s.frame, s.fields, supplied), ...aboutPage()] };
           const unmetLabels = (attached.issues ?? []).flatMap((issue) =>
             issue.code === "required-empty" && Array.isArray(issue.labels) ? issue.labels : [],
           );
@@ -141,10 +169,21 @@ export async function POST(req: Request) {
             steps: attached.steps,
             unmetLabels,
             issues: attached.issues,
+            movedNow: attached.movedNow || watch?.moved,
           });
-          const handedOff = decision.handoff && (await handoffSession(s.id)) !== false;
+          // As after a plain fill: a page that moved may be on a site that is never
+          // filled by now, and another fill can have started during that check.
+          const movedTo = decision.handoff && (attached.movedNow || watch?.moved) ? await refusedDestination(s.id) : null;
+          if (movedTo) {
+            refuse(movedTo);
+            return;
+          }
+          const takenOver = decision.handoff && !!attached.takenOver?.();
+          const handedOff = decision.handoff && !takenOver && (await handoffSession(s.id)) !== false;
           const readback = readbackIssues(attached.issues);
-          if (decision.handoff && !handedOff) readback.push(fillIssue("submit-held"));
+          if (decision.handoff && !handedOff) readback.push(fillIssue(takenOver ? "fill-ended" : "submit-held"));
+          // The page can also move after the last look at it, until its window is open.
+          if (moved() && !readback.some((issue) => issue.code === "page-moved")) readback.push(fillIssue("page-moved"));
           const dropped = Array.isArray(refreshed.dropped) ? refreshed.dropped : [];
           const unmatched = dropped.length
             ? [{
@@ -195,8 +234,13 @@ export async function POST(req: Request) {
         const why = await classifyEmpty(page, s.url).catch(() => ({ message: "Couldn't reach a fillable form on this page." }));
         emit({ t: "error", reason: result.reason, message: result.reason === "stuck" ? result.steps.at(-1)?.detail || why.message : why.message });
       } catch (e) {
-        emit({ t: "error", message: e instanceof Error ? e.message.slice(0, 160) : "drive failed" });
+        const failure = e instanceof Error ? e.message.slice(0, 160) : "drive failed";
+        // Whatever failed after that, a page that moved by itself may have sent the application.
+        emit({ t: "error", message: watch && (s.moved || watch.moved) ? `${fillIssue("page-moved").message} (${failure})` : failure });
       } finally {
+        // Later fills repeat it, whichever way this one ended.
+        if (watch?.moved) s.moved = true;
+        watch?.stop();
         controller.close();
       }
     },

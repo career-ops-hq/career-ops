@@ -2,11 +2,11 @@
  * reply-matcher.mjs — deterministic matcher that maps email reply candidates to application tracker entries.
  */
 
-import { cancellationReadings, inviteEvidence, joinWrappedLines, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { cancellationReadings, inviteEvidence, joinWrappedLines, refusedInviteSpans, undecidedInvites } from './lib/invite-evidence.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
-import { normalizeTextKey } from './tracker-parse.mjs';
+import { normalizeTextKey, plainTypography } from './tracker-parse.mjs';
 
 export function extractDomain(emailStr) {
   if (!emailStr) return null;
@@ -152,9 +152,11 @@ function caselessForm(s) {
 export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, allowUppercaseSpacing = true } = {}) {
   if (!company || !text || isPlaceholderCompany(company)) return false;
   // An accented letter can arrive precomposed (NFC) or decomposed (NFD); some
-  // mail clients send NFD while the tracker usually holds NFC. Compare one form.
-  text = text.normalize('NFC');
-  company = company.trim().normalize('NFC');
+  // mail clients send NFD while the tracker usually holds NFC. Mail programs also
+  // put a curly apostrophe for ' and a no-break hyphen for -. Compare one form.
+  const written = text.normalize('NFC');
+  text = plainTypography(written);
+  company = plainTypography(company.trim().normalize('NFC'));
 
   // Count marks and supplementary-plane characters as word material when
   // deciding whether to allow spacing variants or an attached suffix.
@@ -186,7 +188,9 @@ export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, a
   }
 
   // Corporate form: the tracker says "Acme Inc." and the mail says "Acme".
-  return corporateFormStems(company).some(stem => textHasTokenRun(text, stem));
+  // normalizeTextKey() reads every one of these marks as a separator, so this
+  // takes the text as written: a plain apostrophe would end a web address early.
+  return corporateFormStems(company).some(stem => textHasTokenRun(written, stem));
 }
 
 // Legal suffixes only. The shared rule's default set also treats generic
@@ -350,8 +354,9 @@ export function checkRoleMatch(text, role) {
 const ROLE_SEPARATORS = /[\s_\\/()-]+/;
 
 // What part of a role title the text holds, when not the whole of it:
-// 'word' for one plain Latin word, 'title' for any other part, which can be the
-// whole title behind a code ("PY01_python开发工程师"), null for neither.
+// 'word' for one word, 'title' for a part in a script that writes no spaces
+// between words, which can be the whole title behind a code
+// ("PY01_python开发工程师"), null for neither.
 function partialRoleMatch(text, role) {
   if (!role || !text) return null;
 
@@ -414,17 +419,24 @@ function partialRoleMatch(text, role) {
     // straight onto the noun ("개발자" + "를" -> "개발자를"), so a boundary rule
     // silently stops matching a genuinely mentioned Korean title. Both of those
     // were real false negatives in earlier drafts of this fix, found one script
-    // at a time — which is the argument for not enumerating scripts at all.
+    // at a time — which is the argument for not enumerating scripts for a
+    // boundary rule at all.
     //
     // Restricting the stricter rule to Latin fixes the reported bug and leaves
-    // every other script byte-identical to its previous behaviour.
+    // how a part of every other script is found byte-identical to its previous
+    // behaviour. What such a find counts as is decided where it is made.
     if (!LATIN_WORD_RE.test(bare) || stripped.length > MAX_BOUNDARY_NEEDLE) {
       // Deliberately the raw `part`, mirroring the pre-existing condition
       // exactly. Every word in GENERIC_ROLE_WORDS is pure Latin and would have
       // routed to the branch below, so this can never fire here — it is kept so
       // the two paths can be read as "unchanged" and "new" rather than
       // diffed for silent omissions.
-      if (!GENERIC_ROLE_WORDS.has(part.toLowerCase()) && tNorm.includes(normalizeStr(part))) return 'title';
+      if (!GENERIC_ROLE_WORDS.has(part.toLowerCase()) && tNorm.includes(normalizeStr(part))) {
+        // Where words have spaces between them, one part is one word of the
+        // title ("данных", "Node.js"), however it was found.
+        if (CJK_NAME_RE.test(part) || JOINED_NAME_RE.test(part)) return 'title';
+        found = 'word';
+      }
       continue;
     }
 
@@ -1106,6 +1118,23 @@ const liveFrenchInvite = (ctx) => {
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// Where each keyword stands in `text`, matched case-insensitively.
+const keywordHits = (text, keywords) => keywords.flatMap((kw) => [...text.matchAll(new RegExp(escapeRegExp(kw), 'gi'))]
+  .map((m) => ({ start: m.index, end: m.index + m[0].length })));
+
+// `text` with the spans blanked to spaces, offsets kept.
+function blankSpans(text, spans) {
+  let out = '';
+  let at = 0;
+  for (const { start, end } of [...spans].sort((a, b) => a.start - b.start)) {
+    if (end <= at) continue;
+    const from = Math.max(start, at);
+    out += text.slice(at, from) + ' '.repeat(end - from);
+    at = end;
+  }
+  return out + text.slice(at);
+}
+
 /**
  * `text` with every refused invitation blanked to spaces, offsets kept.
  *
@@ -1131,23 +1160,13 @@ const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * @returns {string}
  */
 function withoutRefusedInvites(text, keywords, subject, subjectKeywords = keywords, options = {}) {
-  const find = (kws) => kws.flatMap((kw) => [...text.matchAll(new RegExp(escapeRegExp(kw), 'gi'))]
-    .map((m) => ({ start: m.index, end: m.index + m[0].length })));
+  const find = (kws) => keywordHits(text, kws);
   const refused = refusedInviteSpans(text, find(keywords), options);
   if (!refused.length) return text;
   const inSubject = (r) => r.start >= subject.start && r.end <= subject.end;
   const refusedInvitation = refused.some((r) => !inSubject(r))
     && refusedInviteSpans(text, find(subjectKeywords), options).some((r) => !inSubject(r));
-  const blank = refusedInvitation ? [...refused, subject] : refused;
-  let out = '';
-  let at = 0;
-  for (const { start, end } of blank.sort((a, b) => a.start - b.start)) {
-    if (end <= at) continue;
-    const from = Math.max(start, at);
-    out += text.slice(at, from) + ' '.repeat(end - from);
-    at = end;
-  }
-  return out + text.slice(at);
+  return blankSpans(text, refusedInvitation ? [...refused, subject] : refused);
 }
 
 export function classifyReply(cand) {
@@ -1369,7 +1388,11 @@ export function classifyReply(cand) {
     };
   }
 
-  const hasInterviewKeywords = check(interviewKeywords, liveLower)
+  // "If selected, a recruiter will contact you to schedule an interview" says
+  // what may happen later, as FRENCH_CONDITIONAL does for French. A promise to
+  // "reach out" under the same condition is no answer yet either.
+  const decided = (reading, keywords) => blankSpans(reading, undecidedInvites(reading, keywordHits(reading, keywords))).toLowerCase();
+  const hasInterviewKeywords = check(interviewKeywords, decided(live, interviewKeywords))
     || checkFrench(frenchInvitePatterns, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW)
     || (frenchBodyRefuses && checkFrench(FRENCH_INVITATION_NEW_SLOT, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW));
   const isInterview = signal === 'interview_invite' || hasInterviewKeywords || invite.invite;
@@ -1382,7 +1405,7 @@ export function classifyReply(cand) {
     };
   }
 
-  const hasRespondedKeywords = check(respondedKeywords);
+  const hasRespondedKeywords = check(respondedKeywords, decided(replyText, respondedKeywords));
   const isResponded = signal === 'update' || hasRespondedKeywords;
   if (isResponded) {
     if (signal === 'update' && !evidence.includes('update')) evidence.push('update');
