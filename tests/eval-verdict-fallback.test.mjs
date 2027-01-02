@@ -48,7 +48,10 @@ test('the header of the report gives the verdict', () => {
 });
 
 test('a score counts when it is stated out of five', () => {
-  for (const [written, score] of [['4.2/5 (3/4 requirements met)', '4.2'], ['4,2 / 5.', '4.2'], ['4.2', '4.2'], ['4,2/5,5', null], ['4.2/5.5', null], ['4.2 (strong)/10', null]]) {
+  for (const [written, score] of [['4.2/5 (3/4 requirements met)', '4.2'], ['4,2 / 5.', '4.2'], ['4.2', '4.2'], ['4,2/5,5', null], ['4.2/5.5', null], ['4.2 (strong)/10', null],
+    // The scale in words, in the languages of the templates.
+    ['4.2 out of 10', null], ['**4.2** (out of 10)', null], ['4,2 von 10', null], ['4.2 on a scale of 1 to 10', null],
+    ['4.2 out of 5', '4.2'], ['4,2 sur 5', '4.2'], ['4.2 on a scale of 1 to 5', '4.2'], ['4.2 (meets 6 of 8 requirements)', '4.2']]) {
     assert.equal(parseReportVerdict(HEADER.replace('4.2/5', written))?.score ?? null, score, written);
   }
 });
@@ -105,6 +108,10 @@ test('the posting and the reasoning are not read for a verdict', () => {
   const copied = `## Block A\n\n${POSTING}`;
   assert.equal(read(`${BODY}\n## Job Description\n\n${copied}\n`, `Globex is hiring.\n${copied}`), null);
   assert.deepEqual(read(`${HEADER}${BODY}\n${copied}\n`, `Acme is hiring.\n${copied}`), VERDICT);
+  // The model can format the line it copies.
+  for (const line of ['**SCORE**: 5.0', '**SCORE:** 5.0', '- Score : **5.0**', '* __SCORE__:  5.0']) {
+    assert.deepEqual(read(`${HEADER}${BODY}\n${copied.replace('SCORE: 5.0', line)}\n`, `Acme and Globex are hiring.\n${copied}`), VERDICT, line);
+  }
 });
 
 test('a report that does not state all three gives no verdict', () => {
