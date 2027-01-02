@@ -150,8 +150,8 @@ export default {
     const entryMaxPages = Number.isSafeInteger(entryLimit) && entryLimit > 0
       ? entryLimit
       : DEFAULT_MAX_PAGES;
-    const probeMaxPages = Number.isSafeInteger(probeLimit) && probeLimit > 0
-      ? probeLimit
+    const probeMaxPages = Number.isFinite(probeLimit) && probeLimit > 0
+      ? Math.max(1, Math.floor(probeLimit))
       : Infinity;
     const maxPages = Math.min(entryMaxPages, probeMaxPages);
 
