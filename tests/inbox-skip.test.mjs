@@ -54,6 +54,9 @@ try {
     skipped.ok && skipped.matched === 1 && skipped.changed === 1 && skipped.text === SKIPPED);
   const undone = applyInboxSkip(SKIPPED, BETA, false);
   check('undo restores the file exactly', undone.ok && undone.changed === 1 && undone.text === FIXTURE);
+  const legacyX = ['## Pending', `- [X] ${BETA} | Beta | Platform Engineer | NYC`, ''].join('\n');
+  check('undo of a legacy unnoted [X] row restores [ ]',
+    applyInboxSkip(legacyX, BETA, false).text === legacyX.replace('- [X]', '- [ ]'));
   const again = applyInboxSkip(SKIPPED, BETA, true);
   check('skipping a skipped row matches it and changes nothing', again.ok && again.matched === 1 && again.changed === 0 && again.text === SKIPPED);
   check('a row under Processed is never flipped', skipped.text.split('\n').includes(BETA_PROCESSED));
@@ -97,6 +100,26 @@ try {
   } else {
     pass('dashboard/ not present; the Inbox row-shape check is skipped');
   }
+
+  // scan.mjs stores `[`, `]` and `\` in a URL with a backslash in front. The
+  // inboxes send the posting's own URL; a person may paste the cell as stored.
+  for (const [stored, own] of [
+    [String.raw`https://careers.example.com/\[eng\]/5`, 'https://careers.example.com/[eng]/5'],
+    [String.raw`https://careers.example.com/jobs?team\[\]=a\\b`, String.raw`https://careers.example.com/jobs?team[]=a\b`],
+  ]) {
+    const open = ['## Pending', `- [ ] ${stored} | Acme | Engineer`, BETA_PENDING, ''].join('\n');
+    const closed = open.replace('- [ ]', '- [x]');
+    for (const target of [own, stored]) {
+      check(`skip and undo find ${stored} by ${target}, changing only its checkbox`,
+        applyInboxSkip(open, target, true).text === closed && applyInboxSkip(closed, target, false).text === open);
+    }
+  }
+
+  // One posting's own address can be the stored text of another.
+  const twins = ['## Pending', String.raw`- [ ] https://careers.example.com/?q=\\\[a\\\] | Acme | One`,
+    String.raw`- [ ] https://careers.example.com/?q=\[a\] | Acme | Two`, ''].join('\n');
+  check('skip takes the posting with that address, not one stored under the same text',
+    applyInboxSkip(twins, String.raw`https://careers.example.com/?q=\[a\]`, true).text === twins.replace('- [ ]', '- [x]'));
 
   const trap = `- [ ] ${new URL(`https://evil.example/${BETA}`).href} | Evil | Trap`;
   const trapText = ['## Pending', trap, BETA_PENDING, ''].join('\n');

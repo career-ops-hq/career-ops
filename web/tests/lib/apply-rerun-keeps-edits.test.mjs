@@ -1,5 +1,5 @@
 // A second fill must not replace a value the person typed on the form.
-// Served only on 127.0.0.1:3166. The unlabeled-radio test uses 3165.
+// Served only on 127.0.0.1, on a free port, so two test runs can overlap.
 //
 // Run from web/: node --experimental-strip-types --test tests/lib/apply-rerun-keeps-edits.test.mjs
 
@@ -14,7 +14,6 @@ import "../helpers/web-ts-alias-loader.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, "../fixtures/apply-rerun-salary.html"));
-const PORT = 3166;
 
 test("a second fill keeps a salary the person changed by hand", async () => {
   const server = createServer((req, res) => {
@@ -23,13 +22,14 @@ test("a second fill keeps a salary the person changed by hand", async () => {
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(PORT, "127.0.0.1", resolve);
+    server.listen(0, "127.0.0.1", resolve);
   });
+  const port = server.address().port;
   let browser;
   try {
     browser = await chromium.launch({ channel: "chrome", headless: true });
     const page = await browser.newPage();
-    await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "domcontentloaded" });
+    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
     const { extractForm } = await import("../../src/lib/apply/extract.ts");
     const { fillSession } = await import("../../src/lib/apply/session.ts");
     const form = await extractForm(page.mainFrame());

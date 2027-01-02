@@ -128,8 +128,8 @@ export function pdfFingerprint(file) {
  * this render has a new identity, one that was kept or never written has the
  * old one (or none). Every caller reads `delivered`, so the judgement lives
  * here and not in one of them.
- * `noReport` is for a render with no report behind it (an application kit's
- * CV): it passes `--no-report` in place of `--report`, so generate-pdf.mjs
+ * `noReportInference` is for a render with no report behind it (an application
+ * kit's CV): it passes `--no-report-inference` in place of `--report`, so generate-pdf.mjs
  * neither takes a report number from the file name nor replaces a report's
  * row in data/pdf-index.tsv. `strictPages` passes `--strict-pages`, making a
  * page-budget overflow a failed exit rather than a warning. `noUploadCopy`
@@ -137,10 +137,10 @@ export function pdfFingerprint(file) {
  * second copy of a draft the caller may still roll back. `env` replaces
  * process.env as the child's base environment, for a caller that has to hand
  * the child a resolved CAREER_OPS_PROFILE (coreProfileEnv()).
- * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum?: string, noReport?: boolean, strictPages?: boolean, noUploadCopy?: boolean, dataRoot?: string, env?: NodeJS.ProcessEnv}} args
+ * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum?: string, noReportInference?: boolean, strictPages?: boolean, noUploadCopy?: boolean, dataRoot?: string, env?: NodeJS.ProcessEnv}} args
  * @returns {Promise<{ok: boolean, delivered: boolean, stderr: string}>}
  */
-export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, noReport = false, strictPages = false, noUploadCopy = false, dataRoot, env: baseEnv = process.env }) {
+export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, noReportInference = false, strictPages = false, noUploadCopy = false, dataRoot, env: baseEnv = process.env }) {
   if (dataRoot && !fs.existsSync(dataRoot)) {
     return Promise.resolve({ ok: false, delivered: false, stderr: dataFolderMissingMessage(dataRoot) });
   }
@@ -156,7 +156,7 @@ export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, 
       // applies manually via the CLI when this diverges.
       [
         path.join(coreRoot, "generate-pdf.mjs"), html, finalPdf, `--format=${format}`,
-        ...(noReport ? ["--no-report"] : [`--report=${reportNum}`]),
+        ...(noReportInference ? ["--no-report-inference"] : [`--report=${reportNum}`]),
         "--allow-reorder",
         ...(strictPages ? ["--strict-pages"] : []),
         ...(noUploadCopy ? ["--no-upload-copy"] : []),
@@ -390,6 +390,11 @@ export function failureReason(stderr) {
  */
 export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, format, reportNum, dataRoot, ats = null }) {
   const warnings = [];
+  const atsTarget = ats?.html && ats.finalPdf && ats.finalPdf !== pdfPaths.finalPdf ? ats.finalPdf : null;
+  // Read before either render starts: only the ATS PDF already here was built
+  // from the CV this run replaces.
+  const previousAts = atsTarget ? pdfFingerprint(atsTarget) : null;
+  let atsAdvisories = "";
 
   // A render over a warn-only page budget exits 0 but writes nothing to the
   // final path (#6377): there is then no PDF to keep an HTML beside or to mark
@@ -398,19 +403,37 @@ export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, 
   // delivery from the file itself.
   const render = await spawnGeneratePdf({ spawnFn, execPath, coreRoot, html: pdfPaths.html, finalPdf: pdfPaths.finalPdf, format, reportNum, dataRoot });
   if (render.delivered) keepTailoredHtml(pdfPaths, warnings);
-  const atsTarget = ats?.html && ats.finalPdf && ats.finalPdf !== pdfPaths.finalPdf ? ats.finalPdf : null;
   if (render.delivered && atsTarget) {
     const atsRender = await spawnAtsPdf({ spawnFn, execPath, coreRoot, html: ats.html, finalPdf: atsTarget, format, dataRoot });
-    if (!atsRender.delivered) {
-      try {
-        fs.rmSync(atsTarget, { force: true });
-      } catch (err) {
-        warnings.push(`Could not remove the previous ATS PDF ${path.basename(atsTarget)}: ${err.message}`);
+    if (atsRender.delivered) {
+      atsAdvisories = atsRender.stderr;
+    } else {
+      // The ATS PDF from before this run goes: it was built from the CV the
+      // styled render just replaced. A refused render's stderr says that file
+      // was left unchanged, true when generate-pdf exited, so the warning names
+      // the removal that came after. A file that appeared or changed since is
+      // not that one: another generator may have finished it while this run was
+      // busy, so it stays and the warning names it.
+      const name = path.basename(atsTarget);
+      const leftBehind = pdfFingerprint(atsTarget);
+      let headline = "ATS PDF was not created";
+      let fate = "";
+      if (leftBehind !== null && leftBehind !== previousAts) {
+        // Whoever wrote it, an ATS PDF is there, so do not call it missing.
+        headline = "ATS PDF render did not succeed";
+        fate = ` ${name} was written while this run was rendering, so it was kept.`;
+      } else if (leftBehind !== null) {
+        try {
+          fs.rmSync(atsTarget);
+          fate = ` ${name} was then removed, because the ATS PDF there before this run was built from the earlier CV.`;
+        } catch (err) {
+          if (err.code !== "ENOENT") warnings.push(`Could not remove the previous ATS PDF ${name}: ${err.message}`);
+        }
       }
       const why = atsRender.ok
         ? undeliveredRenderError(atsRender, atsTarget)
         : (atsRender.stderr || "render failed");
-      warnings.push(`ATS PDF was not created: ${why}. Apply will use the styled PDF.`);
+      warnings.push(`${headline}: ${why.replace(/\.\s*$/, "")}.${fate} Apply will use the styled PDF.`);
     }
   }
   cleanupPdfScratch(path.dirname(pdfPaths.html), `cv-web-${reportNum}.`);
@@ -428,6 +451,12 @@ export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, 
   for (const line of render.stderr.split("\n")) {
     const text = line.trim();
     if (text) warnings.push(text);
+  }
+  // The ATS PDF is a file of its own, and data/pdf-index.tsv does not record
+  // whether it was verified, so its advisories are reported too, under its name.
+  for (const line of atsAdvisories.split("\n")) {
+    const text = line.trim();
+    if (text) warnings.push(`${path.basename(atsTarget)}: ${text}`);
   }
 
   // The PDF is the real deliverable and it already rendered successfully — a

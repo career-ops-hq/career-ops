@@ -8,6 +8,7 @@ import { useJobs } from "@/components/jobs/job-store";
 import { CostBadge } from "@/components/cost/cost-badge";
 import { CvPdfFileActions } from "@/components/cv-pdf-file-actions";
 import { pdfButtonState, pdfJobRefreshesReport, type PdfFailure } from "@/lib/pdf-button-state.mjs";
+import { pdfViewHref } from "@/lib/cv-pdf-query.mjs";
 import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
 import { useT } from "@/components/i18n-provider";
 
@@ -16,7 +17,10 @@ const quietPill =
 
 // Fires the real career-ops `pdf` mode (worker kind "pdf") to generate an
 // ATS-optimized CV tailored to THIS offer → output/cv-… + marks the tracker.
-export function GeneratePdfButton({ n, company, onDisk }: { n: string; company: string; onDisk: boolean }) {
+// n is the tracker row number, or the report number when the report has no row:
+// the job and CV Studio take it. The CV links take reportNum, because a row and
+// its report can have different numbers.
+export function GeneratePdfButton({ n, reportNum, company, onDisk }: { n: string; reportNum: number | null; company: string; onDisk: boolean }) {
   const { jobs, startJob } = useJobs();
   const t = useT();
   const router = useRouter();
@@ -31,7 +35,7 @@ export function GeneratePdfButton({ n, company, onDisk }: { n: string; company: 
   }, [n, router]);
   const jobQuery = listQuery ? `?${listQuery}` : "";
   const studioHref = `/pipeline/${encodeURIComponent(n)}/cv-studio${jobQuery}`;
-  const viewHref = `/api/cv-pdf?n=${encodeURIComponent(n)}&company=${encodeURIComponent(company)}`;
+  const viewHref = pdfViewHref(reportNum, company);
   const job = useMemo(
     () => jobs.filter((j) => j.kind === "pdf" && j.input === n).sort((a, b) => b.startedAt - a.startedAt)[0],
     [jobs, n],

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot, readMemory } from "@/lib/career-ops";
+import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { profileRef } from "@/lib/core/profile-path.mjs";
 import { getSession } from "@/lib/apply/session";
 import { resolveSessionCv } from "@/lib/apply/cv";
@@ -110,6 +111,9 @@ export async function POST(req: Request) {
         prompt,
         fieldCount: s.fields.length,
         cwd: careerOpsRoot(),
+        // The code root on a split-root install, as every data-root worker gets it;
+        // runPlanner grants it only beside an absolute .env deny for it (#8433).
+        addDir: codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot()),
         t0,
         log,
       });

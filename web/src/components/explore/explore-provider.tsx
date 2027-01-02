@@ -451,12 +451,12 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ offers: fresh }),
       });
-      const d = (await r.json()) as { added?: number; error?: string };
+      const d = (await r.json()) as { added?: number; error?: string; historyError?: string };
       if (d.error || !r.ok) {
         setError(d.error ? rawMsg(d.error) : msg("Couldn't add roles to Inbox ({status}).", { status: r.status }));
         return 0;
       }
-      setError(null);
+      setError(d.historyError ? msg("The scan history could not be updated.") : null);
       // A posting the core's dedup skipped is already in the pipeline, so the
       // card is marked either way; only a real write needs a refresh.
       setAdded((s) => new Set([...s, ...fresh.map((o) => o.url)]));

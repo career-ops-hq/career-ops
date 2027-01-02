@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
-import { spawnHeadlessCli } from "../../src/lib/spawn-cli.mjs";
+import { spawnHeadlessCli, spawnDetachedCli } from "../../src/lib/spawn-cli.mjs";
 import { CAPS } from "../../src/lib/worker-capabilities.mjs";
 import { claudeCliArgs } from "../../src/lib/claude-invocation.mjs";
 import { CLAUDE_TIER_MODELS } from "../../src/lib/spend-tier-model.mjs";
@@ -120,7 +120,7 @@ test("spawnHeadlessCli refuses to spawn without a fencing declaration", () => {
   assert.throws(() => spawnHeadlessCli(...spawnArgs, { capabilities: CAPS.localReadOnly }), /without \{cliId, capabilities\}/);
 });
 
-test("spawnHeadlessCli never lets a child inherit the server's console (windowsHide)", () => {
+test("spawnHeadlessCli never lets a child inherit the server's console (windowsHide)", (t) => {
   // Given: on Windows a child attaches to the parent's console, and a long-lived
   // dev server whose console has gone stale makes EVERY such child die at DLL
   // init with 0xC0000142, in ~20 ms and with no output at all (#3809). The flag
@@ -128,6 +128,8 @@ test("spawnHeadlessCli never lets a child inherit the server's console (windowsH
   // handed: record them instead of starting a process. spawn-cli.mjs holds a
   // live ESM binding to node:child_process, which syncBuiltinESMExports()
   // repoints at the recorder.
+  const isolatedCwd = mkdtempSync(join(tmpdir(), "spawn-cli-cwd-"));
+  t.after(() => rmSync(isolatedCwd, { recursive: true, force: true }));
   const realSpawn = childProcess.spawn;
   const calls = [];
   childProcess.spawn = (command, args, options) => {
@@ -138,7 +140,7 @@ test("spawnHeadlessCli never lets a child inherit the server's console (windowsH
   try {
     // When: a caller spawns through the shared spawner, once with no opinion
     // and once explicitly asking for the console back.
-    const base = { cwd: process.cwd(), env: process.env };
+    const base = { cwd: isolatedCwd, env: process.env };
     spawnHeadlessCli(process.execPath, ["-e", ""], base, PASSTHROUGH);
     spawnHeadlessCli(process.execPath, ["-e", ""], { ...base, windowsHide: false }, PASSTHROUGH);
   } finally {
@@ -152,7 +154,7 @@ test("spawnHeadlessCli never lets a child inherit the server's console (windowsH
   for (const { options } of calls) {
     assert.equal(options.windowsHide, true);
     assert.equal(options.detached, process.platform !== "win32");
-    assert.equal(options.cwd, process.cwd());
+    assert.equal(options.cwd, isolatedCwd);
     assert.equal(options.env, process.env);
   }
 });
@@ -307,6 +309,101 @@ test("a detached descendant that ignores SIGTERM still gets the follow-up SIGKIL
   }
 });
 
+// Windows ends a Node CLI's helper with the CLI unless it is detached, and has no
+// process group to signal.
+const skipHelpers = process.platform === "win32" ? "needs a helper that outlives its CLI, and process groups" : false;
+
+/**
+ * Spawn a stand-in CLI that starts a helper on its own stdout and stderr and runs
+ * `then` once the helper is up. The CLI prints the helper's pid first. The helper
+ * ends by itself after 15 s, so a failed test cannot leave it behind. A test that
+ * must not wait for it has a shorter limit. By default it leads its own process
+ * group, out of reach of a signal to the CLI's group.
+ */
+function spawnWithHelper(t, { helper = "", then, detached = true }) {
+  const helperScript = [
+    "setTimeout(() => process.exit(), 15000);",
+    "process.stdout.on('error', () => {});",
+    "process.send('ready');",
+    helper,
+  ].join("");
+  const script = [
+    "const { spawn } = require('node:child_process');",
+    `const helper = spawn(process.execPath, ['-e', ${JSON.stringify(helperScript)}],`,
+    `  { stdio: ['ignore', 'inherit', 'inherit', 'ipc'], detached: ${detached} });`,
+    `helper.once('message', () => { process.stdout.write(\`helper=\${helper.pid};\`); ${then} });`,
+  ].join("\n");
+  const child = spawnHeadlessCli(process.execPath, ["-e", script], { cwd: process.cwd(), env: process.env }, PASSTHROUGH);
+  const run = { child, out: "", closed: false, helperPid: () => Number(/helper=(\d+);/.exec(run.out)?.[1]) };
+  child.stdout.on("data", (chunk) => { run.out += chunk; });
+  child.stderr.resume();
+  run.close = new Promise((resolve) => child.once("close", (code) => { run.closed = true; resolve(code); }));
+  t.after(() => {
+    const pid = run.helperPid();
+    if (pid && pidAlive(pid)) process.kill(pid, "SIGKILL");
+  });
+  return run;
+}
+
+test("a CLI that exits by itself closes while its helper still holds the output", { timeout: 12_000, skip: skipHelpers }, async (t) => {
+  // The long last answer checks that nothing written before the exit is lost.
+  const run = spawnWithHelper(t, { then: "process.stdout.write('x'.repeat(300000) + 'END', () => process.exit(3));" });
+  assert.equal(await run.close, 3, "close must carry the CLI's own exit code");
+  assert.equal(pidAlive(run.helperPid()), true, "the run must not wait for the helper to end");
+  assert.ok(run.out.endsWith("END"), "the whole answer must be read before the output is closed");
+});
+
+test("a helper that keeps printing cannot hold the run open", { timeout: 12_000, skip: skipHelpers }, async (t) => {
+  const run = spawnWithHelper(t, {
+    helper: "setInterval(() => process.stdout.write('.'), 100);",
+    then: "process.stdout.write('', () => process.exit(0));",
+  });
+  assert.equal(await run.close, 0);
+  assert.equal(pidAlive(run.helperPid()), true, "the run must not wait for the helper to end");
+});
+
+test("a helper in the CLI's process group is stopped when the run ends", { timeout: 20_000, skip: skipHelpers }, async (t) => {
+  const started = Date.now();
+  const run = spawnWithHelper(t, { detached: false, then: "process.stdout.write('', () => process.exit(0));" });
+  assert.equal(await run.close, 0);
+  assert.equal(await waitDead(run.helperPid(), 7_000), true, "the helper must not outlive the run");
+  assert.ok(Date.now() - started < 14_000, "the helper must be stopped, not end by itself");
+});
+
+test("output that arrives while the server is busy is read before the output is closed", { timeout: 20_000, skip: skipHelpers }, async (t) => {
+  const run = spawnWithHelper(t, {
+    helper: "setTimeout(() => process.stdout.write('LATE'), 200);",
+    then: "process.stdout.write('', () => process.exit(0));",
+  });
+  // Longer than both waits: their timers are already due when the loop resumes,
+  // and Node runs due timers before it reads the pipe.
+  run.child.once("exit", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5_500));
+  await run.close;
+  assert.match(run.out, /LATE/);
+});
+
+test("a stopped CLI still waits for every process that holds its output", { timeout: 20_000, skip: skipHelpers }, async (t) => {
+  // A launcher can die from Stop while the CLI it started is still writing. The
+  // helper leads its own group, so Stop does not reach it.
+  const run = spawnWithHelper(t, { then: "setInterval(() => {}, 500);" });
+  while (!run.helperPid()) await sleep(20);
+  const exited = new Promise((resolve) => run.child.once("exit", resolve));
+  run.child.kill("SIGTERM");
+  await exited;
+  await sleep(2_500);
+  assert.equal(run.closed, false, "the run must stay open while the helper can still write");
+  process.kill(run.helperPid(), "SIGKILL");
+  await run.close;
+});
+
+test("a stop after the CLI has exited does not make the run wait for its helper", { timeout: 12_000, skip: skipHelpers }, async (t) => {
+  // Closing the tab stops the run, also when the CLI has just finished.
+  const run = spawnWithHelper(t, { then: "process.stdout.write('', () => process.exit(0));" });
+  run.child.once("exit", () => run.child.kill("SIGTERM"));
+  assert.equal(await run.close, 0);
+  assert.equal(pidAlive(run.helperPid()), true, "the run must not wait for the helper to end");
+});
+
 /**
  * Write a stand-in `pi` that reports `version` to `--version` and, for any other
  * argv, logs it and prints it back as JSON.
@@ -397,4 +494,31 @@ test("a comment-only profile.yml does not stop a Claude spawn", posixOnly, async
   // Then it runs on the standard tier, as with no profile at all
   assert.equal(code, 0);
   assert.equal(stdout, CLAUDE_TIER_MODELS.standard);
+});
+
+test("spawnDetachedCli enforces windowsHide and platform-aware detached without fencing", () => {
+  const realSpawn = childProcess.spawn;
+  const calls = [];
+  childProcess.spawn = (command, args, options) => {
+    calls.push({ command, args, options });
+    return { unref() {}, once() {} };
+  };
+  syncBuiltinESMExports();
+  try {
+    spawnDetachedCli(process.execPath, ["auth", "login"], {
+      cwd: process.cwd(),
+      windowsHide: false,
+      detached: process.platform === "win32",
+    });
+  } finally {
+    childProcess.spawn = realSpawn;
+    syncBuiltinESMExports();
+  }
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, process.execPath);
+  assert.deepEqual(calls[0].args, ["auth", "login"]);
+  assert.equal(calls[0].options.windowsHide, true);
+  assert.equal(calls[0].options.detached, process.platform !== "win32");
+  assert.equal(calls[0].options.stdio, "ignore");
 });

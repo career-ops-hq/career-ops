@@ -57,8 +57,8 @@ node plugins.mjs new my-plugin     # scaffolds plugins.local/my-plugin/
 
 A plugin is a directory with a `manifest.json` (validated before any code is
 imported), an `index.mjs` (default-exports your hooks), and optionally a
-`skill.md` + `_helpers`. Hooks: **provider / ingest / search / notify / export**
-— there is no auto-submit hook. Producers **return** `Job[]`; the engine writes
+`skill.md` + `_helpers`. Hooks: **provider / ingest / search / enrich / notify /
+export** — there is no auto-submit hook. Producers **return** `Job[]`; the engine writes
 them. Before it does, an `ingest` or `search` result already in the tracker,
 the pipeline or `data/scan-history.tsv` (compared by normalized URL) is dropped.
 A plugin whose manifest sets `"jobPostings": true` also gets the scanner's
@@ -80,14 +80,25 @@ of its own (a cursor, a saved posting), build its path from `ctx.dataRoot`, the
 absolute path of the user's data root; a bare relative path lands in whichever
 directory the command was run from.
 
+`enrich(url, ctx)` returns the facts about one posting as a plain object that can
+be written as JSON, or `null` when nothing is known.
+`node plugins.mjs run <id> enrich "<url>"` prints it and writes nothing to the
+pipeline. An older career-ops skips a plugin that lists `enrich`, with all its
+hooks, so say in your release notes which version it needs.
+
+`ingest` has 15 seconds. If a full run needs longer, set `"ingestTimeoutMs"`
+in the manifest, a whole number from 15000 to 120000. Stop and save before your
+limit: at the limit the command exits, and unsaved work is lost. An older
+career-ops ignores the field and still stops `ingest` at 15 seconds.
+
 See `plugins/README.md` for the full contract + the honest trust model (plain
 ESM has no hard sandbox — bundled plugins are code-reviewed; your own are your
 trust).
 
 For human-confirmed tracker transitions, #3333 proposes a separate local
 drop-file bridge read by `reply-watch.mjs`: see the draft
-[reply proposal contract](REPLY_PROPOSALS.md). It adds no hook kind and grants
-no tracker-write permission to plugins. The directory and row format are
+[reply proposal contract](REPLY_PROPOSALS.md). It adds no hook kind and grants no
+tracker-write permission to plugins. The directory and row format are
 accepted as a v1 draft: they may change until a real producer writes to the
 directory.
 
@@ -166,6 +177,10 @@ Every community plugin in the registry is reviewed and pinned to an exact commit
 | [career-ops-plugin-recruiter-signal](https://github.com/cgenicq-spec/career-ops-plugin-recruiter-signal) | Recruiter signal: which search firms and agencies post roles in your niche, from your own scan history, with the mandates they told you about. Local, no LLM, no network. | export | None | @cgenicq-spec |
 
 To add your own plugin to the registry, follow the [Publishing + getting approved](#publishing--getting-approved) flow above.
+
+### Remote MCP access
+
+The `workspace-mcp` plugin serves a workspace over local stdio only. For a remote client reaching a privately operated workspace, [Private remote MCP access](REMOTE_MCP.md) describes a provider-neutral, operator-managed bridge to that stdio process: keep the workspace on your own machine, authenticate at the bridge, expose only read-only tools, and test against synthetic data first. Networking and hosted infrastructure stay out of core.
 
 ## Not a plugin
 

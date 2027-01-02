@@ -7,10 +7,11 @@
  *   node plugins.mjs run <id> [hook] [args…]    # run one hook of one plugin
  *   node plugins.mjs run gmail                  # ingest (the plugin's only hook)
  *   node plugins.mjs run notion search "staff platform engineer"
+ *   node plugins.mjs run <id> enrich "<posting url>"
  *   node plugins.mjs run notion export [--dry-run]
  *
  * Provider plugins are NOT run here — they ride `node scan.mjs` via a
- * `provider: <id>` entry in portals.yml. Keeping ingest/search/notify/export
+ * `provider: <id>` entry in portals.yml. Keeping ingest/search/enrich/notify/export
  * behind this explicit CLI is deliberate: a plain `node scan.mjs` never silently
  * hits email/Notion/a paid API, and this file (not the plugin) OWNS every write
  * to the web-facing data files, so a plugin can't break their format.
@@ -32,7 +33,7 @@ import {
 import { loadRegistry, findInRegistry, classifySource, sourceBadge, successorFor } from './plugins/_registry.mjs';
 import { readLock, readLockForUpdate, writeLockEntry, removeLockEntry, hashPluginTree, consentSurface } from './plugins/_lock.mjs';
 import { installFromRepo, scaffoldNew, parseRepoArg } from './plugin-install.mjs';
-import { appendToPipeline, appendToScanHistory, PORTALS_PATH } from './scan.mjs';
+import { appendToPipeline, appendToScanHistory, saveOrWarn, safePostingUrl, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { canonicalJobKey } from './url-key.mjs';
@@ -252,7 +253,12 @@ async function cmdRun(args) {
   }
 
   // Pick the hook: explicit 2nd arg, else the single runnable hook.
-  let hook = positional[1] && HOOK_KINDS.includes(positional[1]) ? positional[1] : null;
+  // `enrich` is newer than the others, so `run <id> enrich` may be a query or a
+  // message for a plugin without that hook. Not for ingest or export: they take
+  // no text and would run on a mistyped hook name.
+  const enrichIsText = !manifest.hooks.includes('enrich') && runnable.length === 1 && ['search', 'notify'].includes(runnable[0]);
+  const namesHook = HOOK_KINDS.includes(positional[1]) && !(positional[1] === 'enrich' && enrichIsText);
+  let hook = namesHook ? positional[1] : null;
   const hookArgStart = hook ? 2 : 1;
   if (!hook) {
     if (runnable.length === 1) hook = runnable[0];
@@ -300,13 +306,42 @@ async function cmdRun(args) {
     console.log(`${id} ${hook}: ${found.length} found, ${jobs.length} new${skipped ? ` (skipped: ${skipped})` : ''}.`);
     if (dryRun) { jobs.slice(0, 20).forEach(j => console.log(`  • ${j.title} — ${j.url}`)); console.log('(--dry-run: pipeline not written)'); return; }
     if (jobs.length) {
-      await appendToPipeline(jobs, { pipelinePath: PIPELINE_PATH });
+      const added = await appendToPipeline(jobs, { pipelinePath: PIPELINE_PATH });
       // Recorded so the next ingest, and every scanner, sees these as known.
       // Only postings: an interview event in scan-history would read as a
       // scanned job everywhere scan-history is counted.
-      if (manifest.jobPostings) await appendToScanHistory(jobs, localToday(), 'added');
-      console.log(`→ Appended ${jobs.length} to ${PIPELINE_LABEL}. Run /career-ops pipeline to evaluate.`);
+      if (manifest.jobPostings) await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(jobs, localToday(), 'added'));
+      // Fewer rows than jobs: another scan added some first, or a link was refused.
+      const unsafe = jobs.filter(j => !safePostingUrl(j.url)).length;
+      const already = jobs.length - unsafe - added;
+      const left = [already && `${already} already there`, unsafe && `${unsafe} dropped: no safe http(s) URL`].filter(Boolean).join(', ');
+      console.log(`→ Appended ${added} to ${PIPELINE_LABEL}${left ? ` (${left})` : ''}. Run /career-ops pipeline to evaluate.`);
     }
+    return;
+  }
+
+  if (hook === 'enrich') {
+    const urls = positional.slice(hookArgStart);
+    const [url] = urls;
+    if (urls.length !== 1 || !/^https?:\/\/\S+$/i.test(url) || !URL.canParse(url)) {
+      console.error(`enrich needs exactly one posting URL: node plugins.mjs run ${id} enrich "<url>"`);
+      process.exit(1);
+    }
+    const results = filterResultsForId(await runHook('enrich', url, { root: ROOT, dataRoot: DATA_ROOT, dryRun, pluginId: id }), id);
+    exitIfPluginDidNotRun(results, id, 'enrich');
+    let failed = false;
+    for (const r of results) {
+      try {
+        if (!r.ok) throw new Error(r.error);
+        const facts = formatFacts(r.result);
+        if (facts) console.log(`${r.id} enrich: ${facts}${dryRun ? ' (--dry-run)' : ''}`);
+        else console.log(dryRun ? `${r.id} enrich: no result (--dry-run).` : `${r.id} enrich: nothing known for this posting.`);
+      } catch (err) {
+        console.error(`${r.id} enrich failed: ${err.message}`);
+        failed = true;
+      }
+    }
+    if (failed) process.exit(1);
     return;
   }
 
@@ -349,6 +384,18 @@ async function cmdRun(args) {
     if (failed) process.exit(1);
     return;
   }
+}
+
+/** An enrich result as one line of JSON, or null when the plugin knows nothing. Throws on anything else. */
+function formatFacts(result) {
+  if (result === null) return null;
+  // A Map or a class instance would print as {} or lose fields without a word.
+  const proto = typeof result === 'object' ? Object.getPrototypeOf(result) : undefined;
+  if (proto !== Object.prototype && proto !== null) throw new Error('expected an object of facts or null');
+  // Its own toJSON can still turn the facts into something else.
+  const text = JSON.stringify(result);
+  if (!text?.startsWith('{')) throw new Error('expected an object of facts or null');
+  return text;
 }
 
 // An empty result list means the selected plugin never ran. The integrity
@@ -433,12 +480,24 @@ export function parsePluginConfig(raw, file) {
   if (typeof cfg !== 'object' || Array.isArray(cfg)) {
     throw new Error(`${file} does not contain a YAML mapping — refusing to overwrite it. Nothing was changed.`);
   }
+  if (Object.hasOwn(cfg, 'plugins') && cfg.plugins != null) {
+    const isMapping = value => value !== null && typeof value === 'object'
+      && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+    if (!isMapping(cfg.plugins)) {
+      throw new Error(`${file}: plugins must be a YAML mapping — refusing to overwrite it. Nothing was changed.`);
+    }
+    for (const [id, entry] of Object.entries(cfg.plugins)) {
+      if (entry != null && !isMapping(entry)) {
+        throw new Error(`${file}: plugins.${id} must be a YAML mapping — refusing to overwrite it. Nothing was changed.`);
+      }
+    }
+  }
   return cfg;
 }
 
 /**
  * Why `list` and `run` stop. Scan keeps loadPluginConfig's fail-open read.
- * Null when the file is absent, empty, or a YAML mapping.
+ * Null when the file is absent, empty, or has valid plugin mappings.
  * @param {string|null} raw
  * @param {string} [file]
  * @returns {string|null}
@@ -451,7 +510,7 @@ export function pluginConfigListError(raw, file = 'config/plugins.yml') {
   } catch (err) {
     const first = String(err.message).split('\n')[0];
     const yaml = first.match(/valid YAML \((.*)\) —/);
-    const detail = yaml ? yaml[1] : (first.includes('YAML mapping') ? 'the file is not a YAML mapping' : first);
+    const detail = yaml ? yaml[1] : first.slice(file.length).replace(/^: ?/, '').split(' — ')[0].trim();
     return `${file}: ${detail}. A broken file is not the same as every plugin being off. Fix ${file}, then run: node plugins.mjs list`;
   }
 }
@@ -485,8 +544,8 @@ export function setPluginEnabled(root, id, on, settings) {
     if (err?.code !== 'ENOENT') throw err;
   }
   const cfg = parsePluginConfig(raw, file);
-  if (!cfg.plugins || typeof cfg.plugins !== 'object') cfg.plugins = {};
-  const prev = (cfg.plugins[id] && typeof cfg.plugins[id] === 'object') ? cfg.plugins[id] : {};
+  if (!Object.hasOwn(cfg, 'plugins') || cfg.plugins == null) cfg.plugins = {};
+  const prev = Object.hasOwn(cfg.plugins, id) ? cfg.plugins[id] : {};
   cfg.plugins[id] = { ...prev, ...(settings || {}), enabled: on };
   mkdirSync(path.join(root, 'config'), { recursive: true });
   const text = '# career-ops plugin activation — see config/plugins.example.yml\n' + yaml.dump(cfg);
@@ -712,6 +771,8 @@ function cmdEnable(args) {
     console.log(`\n  This grants the capabilities above. To confirm, run:\n    node plugins.mjs enable ${id} --confirm\n`);
     return;
   }
+  const problem = readPluginConfigListError(DATA_ROOT);
+  if (problem) throw new Error(problem);
   const tree = hashPluginTree(m.dir);
   writeLockEntry(DATA_ROOT, id, {
     source: source === 'bundled' ? 'bundled' : 'local',
@@ -765,6 +826,11 @@ function cmdRemove(args) {
     }
   }
   if (!ID_RE.test(id)) { console.error(`✗ Invalid plugin id ${JSON.stringify(id)} (need ^[a-z0-9][a-z0-9-]*$)`); process.exit(1); }
+  // Refuse a torn lock before changing activation, just as before removal.
+  readLockForUpdate(DATA_ROOT, ROOT);
+  // Retire the shared activation switch before exposing a bundled fallback.
+  // A malformed file must leave the installation and its pin untouched.
+  setEnabled(id, false);
   // Order matters twice over. The pin must outlive anything that could still
   // load the files, or a plugin run in that gap would repin tampered files as
   // new. And a failed step must leave remove runnable again. So the folder is
@@ -803,19 +869,7 @@ function cmdRemove(args) {
     console.error(`✗ could not delete ${hidden}: ${err.message}\n  The plugin is already unloadable and unpinned; fix the folder and run remove again.`);
     process.exit(1);
   }
-  // The files and the lock entry are already gone, so a config problem must not
-  // fail the command — but it must not be invisible either. This catch used to
-  // swallow nothing worth seeing; now it can catch a real, actionable one, and
-  // a user told "disabled" while the config still says enabled: true has been
-  // told the wrong thing.
-  let disabled = true;
-  try {
-    setEnabled(id, false);
-  } catch (err) {
-    disabled = false;
-    console.error(`⚠ ${id} was removed, but config/plugins.yml could not be updated: ${err.message}`);
-  }
-  console.log(`✓ Removed ${id} (plugins.local + lock${disabled ? ' + disabled' : ''}).`);
+  console.log(`✓ Removed ${id} (plugins.local + lock + disabled).`);
 }
 
 function cmdNew(args) {
@@ -854,6 +908,10 @@ async function cmdAdd(args) {
   } catch (err) {
     console.error(`✗ ${err.message}`);
     process.exit(1);
+  }
+  if (confirm) {
+    const problem = readPluginConfigListError(DATA_ROOT);
+    if (problem) throw new Error(problem);
   }
   console.log(`Cloning ${url} @ ${String(useSha).slice(0, 10)} …`);
   let installed;

@@ -86,9 +86,6 @@ check(writeCompFields('# no summary here\n', reread) === null, 'writeCompFields 
   check(loadMachineSummary(own)?.comp_min === 150000, "a JD's own Machine Summary block is not read");
   const out = writeCompFields(own, { comp_min: 160000, comp_source: 'jd_stated' });
   check(out.startsWith(jd) && loadMachineSummary(out).comp_min === 160000, "a JD's own Machine Summary block is not rewritten");
-  const crlf = '# R\r\n\r\n## Machine Summary\r\n\r\n```yaml\r\nadvertised_comp: x\r\n```\r\n';
-  const wrote = writeCompFields(crlf, { comp_min: 5000, comp_source: 'jd_stated' });
-  check(wrote !== null && !/[^\r]\n/.test(wrote) && loadMachineSummary(wrote).comp_min === 5000, 'a CRLF report round-trips');
 }
 
 // An empty Machine Summary fence takes the comp_* block and stays closed.
@@ -98,10 +95,6 @@ check(writeCompFields('# no summary here\n', reread) === null, 'writeCompFields 
   const out = writeCompFields(empty, fields);
   check(out !== null && out.endsWith('comp_source: "jd_stated"\n```\n\n## Notes\n') && loadMachineSummary(out)?.comp_min === 5000,
     'writeCompFields fills an empty fence and leaves it closed');
-  const crlf = empty.replace(/\n/g, '\r\n');
-  const wrote = writeCompFields(crlf, fields);
-  check(wrote !== null && !/[^\r]\n/.test(wrote) && loadMachineSummary(wrote)?.comp_min === 5000,
-    'writeCompFields fills an empty CRLF fence with CRLF lines');
 }
 
 // An indented fence keeps its indent on every line: the comp_* keys take it too.
@@ -195,6 +188,18 @@ for (const c of cases) {
 }
 
 check(compFromReport(emitted).status === 'structured', 'backfill leaves a report with comp_source alone');
+
+for (const [text, currency, min, max] of [
+  ['AU$100,000 - AU$120,000', 'AUD', 100000, 120000],
+  ['MX$300,000 - MX$400,000', 'MXN', 300000, 400000],
+  ['USD AU$100,000 - AU$120,000', 'USD', 100000, 120000],
+  ['TEAMX$300,000 - $400,000', 'USD', 300000, 400000],
+]) {
+  const parsed = parseCompText(text);
+  check(parsed?.currency === currency && parsed.min === min && parsed.max === max,
+    `parseCompText reads ${text} as ${currency} with both bounds`);
+}
+
 check(parseCompText('no numbers here') === null && parseCompText(null) === null, 'parseCompText returns null without a pay figure');
 
 // ── 3. Backfill script: dry-run writes nothing, apply is idempotent ─

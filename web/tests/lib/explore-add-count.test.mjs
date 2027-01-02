@@ -10,7 +10,8 @@
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +26,8 @@ before(async () => {
   process.env.CAREER_OPS_ROOT = dataRoot;
   process.env.CAREER_OPS_DATA_DIR = "";
   process.env.CAREER_OPS_TRACKER = "";
+  // These point past the data root.
+  for (const name of ["CAREER_OPS_PIPELINE", "CAREER_OPS_SCAN_HISTORY", "CAREER_OPS_PORTALS"]) delete process.env[name];
   ({ addOffersToPipeline } = await import("../../src/lib/core/pipeline.ts"));
 });
 
@@ -52,4 +55,63 @@ test("a mixed batch counts only the new rows", async () => {
   assert.deepEqual(await addOffersToPipeline([sameJobOtherLink, offer("4444")]), { added: 1 });
   assert.equal(rows("/acme/3333"), 1);
   assert.equal(rows("/acme/4444"), 1);
+});
+
+/** A data root of its own, with a folder where one of the two files belongs. */
+function rootWithFolderAt(t, file) {
+  const root = mkdtempSync(join(tmpdir(), "co-explore-add-blocked-"));
+  mkdirSync(join(root, "data", file), { recursive: true });
+  process.env.CAREER_OPS_ROOT = root;
+  t.after(() => {
+    process.env.CAREER_OPS_ROOT = dataRoot;
+    rmSync(root, { recursive: true, force: true });
+  });
+  return root;
+}
+
+test("a role that was saved counts as added when only the scan history fails", async (t) => {
+  const root = rootWithFolderAt(t, "scan-history.tsv");
+  const { historyError, ...result } = await addOffersToPipeline([offer("5555")]);
+  assert.deepEqual(result, { added: 1 }, "the add itself did not fail");
+  assert.ok(historyError, "but the history failure is reported");
+  assert.match(readFileSync(join(root, "data", "pipeline.md"), "utf8"), /^- \[ \] .*\/acme\/5555/m);
+});
+
+test("an add whose pipeline write fails is still an error", async (t) => {
+  rootWithFolderAt(t, "pipeline.md");
+  const { error, ...result } = await addOffersToPipeline([offer("6666")]);
+  assert.deepEqual(result, { added: 0 });
+  assert.ok(error);
+});
+
+// Explore's own addToPipeline callback, taken from the provider and run with
+// stand-ins for React's setters, so the test sees what a user would.
+async function addInExplore(answer) {
+  const provider = readFileSync(join(WEB, "src", "components", "explore", "explore-provider.tsx"), "utf8");
+  const source = /const addToPipeline = useCallback\((async [\s\S]*?\n  \}), \[added, router\]\);/.exec(provider)?.[1];
+  assert.ok(source, "addToPipeline changed shape; update this test");
+  const seen = { added: new Set(), refreshed: 0, error: undefined };
+  const stubs = {
+    added: new Set(),
+    setAdding: () => {},
+    setAdded: (next) => { seen.added = next(seen.added); },
+    setError: (error) => { seen.error = error; },
+    msg: (text) => text,
+    rawMsg: (text) => text,
+    router: { refresh: () => { seen.refreshed += 1; } },
+    window: undefined,
+    fetch: async () => Response.json(answer),
+  };
+  const code = stripTypeScriptTypes(`const add = ${source};`);
+  const add = new Function(...Object.keys(stubs), `${code}\nreturn add;`)(...Object.values(stubs));
+  const count = await add([offer("7777")]);
+  return { count, marked: seen.added.has(offer("7777").url), refreshed: seen.refreshed, error: seen.error };
+}
+
+test("Explore marks a saved role as added and only notes the history failure", async () => {
+  const note = "The scan history could not be updated.";
+  assert.deepEqual(await addInExplore({ added: 1 }), { count: 1, marked: true, refreshed: 1, error: null });
+  assert.deepEqual(await addInExplore({ added: 1, historyError: "disk full" }), { count: 1, marked: true, refreshed: 1, error: note });
+  assert.deepEqual(await addInExplore({ added: 0, historyError: "disk full" }), { count: 0, marked: true, refreshed: 0, error: note });
+  assert.deepEqual(await addInExplore({ added: 0, error: "locked" }), { count: 0, marked: false, refreshed: 0, error: "locked" });
 });

@@ -182,7 +182,7 @@ export async function renderKitCvPdf({ markdown, coreRoot, dataRoot, cvTemplate,
       finalPdf: paths.finalPdf,
       format,
       strictPages: true,
-      noReport: true,
+      noReportInference: true,
       // The kit record publishes this PDF and a failed record rolls it back;
       // an upload copy from cv.upload_copy would survive that rollback.
       noUploadCopy: true,

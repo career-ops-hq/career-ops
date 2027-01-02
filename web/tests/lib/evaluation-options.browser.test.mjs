@@ -116,3 +116,37 @@ test("scoring a saved shortlist leaves a stopped evaluation in review", {
   assert.deepEqual(requests, [beta]);
   assert.equal(await page.getByRole("button", { name: /^Score \d/ }).count(), 0);
 });
+
+test("a run that finished an earlier save shows the kept report's score", {
+  skip: liveServerSkip("EVALUATION_OPTIONS_TEST_URL"), timeout: 60_000,
+}, async (t) => {
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname));
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+  await page.addInitScript(() => {
+    localStorage.setItem("career-ops:config", JSON.stringify({ cliId: "fixture-cli" }));
+    localStorage.setItem("career-ops:first-score-seen", "1");
+  });
+  await page.route("**/api/**", (route) => route.request().method() === "GET"
+    ? route.continue() : route.abort());
+  await page.route("**/api/clis", (route) => route.fulfill({ json: { clis: [{ id: "fixture-cli", installed: true }] } }));
+  await page.route("**/api/run", (route) => route.fulfill({
+    contentType: "application/x-ndjson",
+    body: [
+      { type: "text", text: "VERDICT: 3.1/5 — Second opinion\n" },
+      { type: "done", tokens: 10, reportN: 1, verdict: "VERDICT: 4.2/5 — Earlier evaluation kept, report 001" },
+    ].map((event) => JSON.stringify(event) + "\n").join(""),
+  }));
+  await page.route("**/api/runs/save", (route) => route.fulfill({ json: { ok: true } }));
+
+  await page.goto(url);
+  await page.getByPlaceholder("Paste a job URL to evaluate…").fill("https://example.com/fixture-kept");
+  const saved = page.waitForRequest("**/api/runs/save");
+  await page.getByRole("button", { name: "Evaluate", exact: true }).click();
+  const { result } = (await saved).postDataJSON();
+  assert.equal(result.score, 4.2);
+  assert.equal(result.summary, "Earlier evaluation kept, report 001");
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("career-ops:jobs") || "[]")[0]?.result?.score === 4.2);
+});

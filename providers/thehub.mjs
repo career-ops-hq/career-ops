@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { resolvePageBound } from './_page-bound.mjs';
 
 // The Hub provider — board-wide aggregator feed (Nordic / EU startups):
 // https://thehub.io/api/v2/jobsandfeatured
@@ -32,6 +33,7 @@
 
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const FEED_BASE = 'https://thehub.io/api/v2/jobsandfeatured';
@@ -42,10 +44,8 @@ const DEFAULT_MAX_PAGES = 3;
 const MAX_PAGES_CAP = 67;
 
 /** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
+function resolveMaxPages(entry, ctx) {
+  return resolvePageBound(entry, ctx, { defaultMax: DEFAULT_MAX_PAGES, cap: MAX_PAGES_CAP });
 }
 
 /**
@@ -75,13 +75,16 @@ export function parseThehubConfig(entry) {
  *               "The Hub".
  *   - location: `location.address`, else assembled from `location.locality` /
  *               `location.country`; "Remote" is appended when `isRemote` is true.
+ *   - workplaceType: `'remote'` when `isRemote` is true; otherwise unset, so a
+ *               posting the feed does not mark remote stays unknown to
+ *               workplace_filter (the feed carries no hybrid/on-site signal).
  *   - externalId: `id`, the feed's own posting id. Every returned row has a
  *               usable id (rows without one are dropped above), so it is
  *               always set here.
  *
  * @param {any} j
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, externalId?: string } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote', externalId?: string } | null}
  */
 export function normalizeHubJob(j, fallbackCompany) {
   if (!j || typeof j !== 'object') return null;
@@ -113,7 +116,14 @@ export function normalizeHubJob(j, fallbackCompany) {
   const location = [base, j.isRemote === true ? 'Remote' : ''].filter(Boolean).join(', ');
 
   const externalId = coerceId(j.id);
-  return { title, url, company, location, ...(externalId ? { externalId } : {}) };
+  return {
+    title,
+    url,
+    company,
+    location,
+    ...workplaceField(j.isRemote === true ? 'remote' : undefined),
+    ...(externalId ? { externalId } : {}),
+  };
 }
 
 /**
@@ -173,7 +183,7 @@ export default {
   id: 'thehub',
 
   async fetch(entry, ctx) {
-    const maxPages = resolveMaxPages(entry);
+    const maxPages = resolveMaxPages(entry, ctx);
     const { countryCode, includeRemote } = parseThehubConfig(entry);
     const fallbackCompany = entry?.name;
     const byUrl = new Map();

@@ -1,5 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { resolvePageBound } from './_page-bound.mjs';
+import { normalizeWorkplaceType, workplaceField } from './_workplace-type.mjs';
 
 // 4 Day Week provider — board-wide aggregator of 4-day-week / reduced-hours
 // roles. Public, zero-auth JSON API: https://4dayweek.io/api/v2/jobs
@@ -64,10 +66,8 @@ function assertFourDayUrl(url) {
 }
 
 /** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
+function resolveMaxPages(entry, ctx) {
+  return resolvePageBound(entry, ctx, { defaultMax: DEFAULT_MAX_PAGES, cap: MAX_PAGES_CAP });
 }
 
 // NaN-safe: `posted_at` is an ISO string, a legacy `posted` is epoch SECONDS;
@@ -99,7 +99,7 @@ function toEpochMs(j) {
  *
  * @param {any} j
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, postedAt?: number } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', postedAt?: number } | null}
  */
 export function normalize4dwJob(j, fallbackCompany) {
   if (!j || typeof j !== 'object') return null;
@@ -127,9 +127,12 @@ export function normalize4dwJob(j, fallbackCompany) {
   const base = [city, country].filter(Boolean).join(', ');
   const remote = j.work_arrangement === 'remote' || first.work_arrangement === 'remote';
   const location = [base, remote ? 'Remote' : ''].filter(Boolean).join(', ');
+  // work_arrangement enum: onsite / hybrid / remote; fall back to the first
+  // location's copy when the job omits it.
+  const arrangement = normalizeWorkplaceType(j.work_arrangement) ?? normalizeWorkplaceType(first.work_arrangement);
 
-  /** @type {{ title: string, url: string, company: string, location: string, postedAt?: number }} */
-  const job = { title, url, company, location };
+  /** @type {{ title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', postedAt?: number }} */
+  const job = { title, url, company, location, ...workplaceField(arrangement) };
   const postedAt = toEpochMs(j);
   if (postedAt !== undefined) job.postedAt = postedAt;
   return job;
@@ -143,7 +146,7 @@ export default {
 
   async fetch(entry, ctx) {
     assertFourDayUrl(FEED_BASE);
-    const maxPages = resolveMaxPages(entry);
+    const maxPages = resolveMaxPages(entry, ctx);
     const fallbackCompany = entry?.name;
     const out = [];
 

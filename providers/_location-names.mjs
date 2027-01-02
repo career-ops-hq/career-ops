@@ -7,10 +7,14 @@
 //
 // Each group is one place or one idea: a keyword that names any member of a
 // group matches every member. Members are lower-case, as scan.mjs lower-cases
-// the location before matching, and an unaccented spelling is listed next to
-// each accented one because boards drop diacritics too ("Munchen", "Zurich").
+// the location before matching. Accents are ignored on both sides, so an
+// unaccented spelling ("Munchen") needs no entry of its own; a respelling
+// ("Muenchen") does.
 // Only names that cannot mean another place are listed: "Georgia", "Paris,
-// TX" and the like are left to the English matcher.
+// TX" and the like are left to the English matcher. "UK" and "UAE" are here
+// because boards print them anywhere in a place ("UK - London", "Remote - UAE").
+
+import { foldNonDecomposingLatin } from '../lib/ascii-fold.mjs';
 
 /** @type {ReadonlyArray<readonly string[]>} */
 export const LOCATION_NAME_GROUPS = Object.freeze([
@@ -31,11 +35,13 @@ export const LOCATION_NAME_GROUPS = Object.freeze([
   ['finland', 'finnland', 'finlandia', 'finlande', 'finlândia', 'finlandia', 'finland', 'suomi', 'finlandia'],
   ['ireland', 'irland', 'irlanda', 'irlande', 'ierland', 'irlandia'],
   ['czech republic', 'czechia', 'tschechien', 'república checa', 'republica checa', 'république tchèque', 'republique tcheque', 'repubblica ceca', 'tsjechië', 'tsjechie', 'tjeckien', 'czechy', 'česko', 'cesko'],
-  ['united kingdom', 'vereinigtes königreich', 'vereinigtes konigreich', 'reino unido', 'royaume-uni', 'royaume uni', 'regno unito', 'verenigd koninkrijk', 'storbritannien', 'wielka brytania'],
+  ['united kingdom', 'vereinigtes königreich', 'vereinigtes konigreich', 'reino unido', 'royaume-uni', 'royaume uni', 'regno unito', 'verenigd koninkrijk', 'storbritannien', 'wielka brytania', 'uk', 'u.k.'],
+  ['united arab emirates', 'uae', 'u.a.e.'],
   ['greece', 'griechenland', 'grecia', 'grèce', 'grece', 'griekenland', 'grekland', 'grecja', 'grécia'],
   ['hungary', 'ungarn', 'hungría', 'hungria', 'hongrie', 'ungheria', 'hongarije', 'ungern', 'węgry', 'wegry', 'magyarország', 'magyarorszag'],
   ['romania', 'rumänien', 'rumanien', 'rumania', 'roumanie', 'romênia', 'romenia', 'roemenië', 'roemenie', 'rumänien', 'rumunia', 'românia'],
   ['brazil', 'brasilien', 'brasil', 'brésil', 'bresil', 'brasile', 'brazilië', 'brazilie', 'brazylia'],
+  ['turkey', 'türkiye', 'türkei', 'turquie', 'turquía', 'turchia', 'turkije', 'turkiet', 'turcja', 'turquia'],
   // cities
   ['munich', 'münchen', 'munchen', 'muenchen', 'monaco di baviera', 'múnich', 'munique', 'monachium'],
   ['cologne', 'köln', 'koln', 'koeln', 'colonia', 'colonge', 'keulen', 'kolonia'],
@@ -65,6 +71,10 @@ export const LOCATION_NAME_GROUPS = Object.freeze([
   ['remote', 'homeoffice', 'home office', 'home-office', 'telearbeit', 'remoto', 'teletrabajo', 'teletrabalho', 'trabajo remoto', 'trabalho remoto', 'télétravail', 'teletravail', 'à distance', 'a distance', 'lavoro da remoto', 'da remoto', 'thuiswerk', 'thuiswerken', 'op afstand', 'distansarbete', 'hemarbete', 'på distans', 'pa distans', 'praca zdalna', 'zdalnie'],
 ]);
 
+// "TÜRKİYE" lowercases to a "türki̇ye" with a combining dot, so a group is looked
+// up by its folded name.
+const fold = (name) => foldNonDecomposingLatin(name.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+
 const dedupe = (names) => [...new Set(names)];
 
 /** @type {ReadonlyMap<string, readonly string[]>} */
@@ -74,7 +84,7 @@ for (const raw of LOCATION_NAME_GROUPS) {
   for (const name of group) {
     // A name used by two groups (a city spelled the same in two languages
     // that is also a country) keeps its first group: no cross-over.
-    if (!GROUP_BY_NAME.has(name)) GROUP_BY_NAME.set(name, group);
+    if (!GROUP_BY_NAME.has(fold(name))) GROUP_BY_NAME.set(fold(name), group);
   }
 }
 
@@ -86,7 +96,7 @@ for (const raw of LOCATION_NAME_GROUPS) {
  */
 export function locationNameVariants(keyword) {
   const key = keyword.trim().toLowerCase();
-  const group = GROUP_BY_NAME.get(key);
+  const group = GROUP_BY_NAME.get(fold(key));
   if (!group) return [keyword];
   return [keyword, ...group.filter((n) => n !== key)];
 }

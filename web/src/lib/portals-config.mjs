@@ -113,6 +113,42 @@ export function mergePortalFilters(doc, roles, locations) {
   return merged;
 }
 
+const isBlank = (value) => value === undefined || value === null
+  || (typeof value === "string" && value.trim() === "")
+  || (Array.isArray(value) && value.every(isBlank))
+  || (isMapping(value) && Object.values(value).every(isBlank));
+
+/**
+ * Which scan targets a save may set without replacing one the user has.
+ *
+ * Titles are free when title_filter.positive holds nothing, or exactly the list
+ * the shipped template holds: a copied, unedited example, not a choice. Any
+ * other value is the user's, also a shape the scanner does not read. The
+ * location filter is free under the same rule, but only together with the
+ * titles: no location filter means "everywhere", so adding one next to titles
+ * the user chose would hide jobs they see today.
+ *
+ * @param {Record<string, unknown>} doc portals.yml
+ * @param {Record<string, unknown>} template the shipped example; {} when it cannot be read
+ * @returns {{ titles: boolean, locations: boolean }}
+ */
+export function unsetPortalFilters(doc, template) {
+  const titlesOf = (from) => (isMapping(from.title_filter) ? from.title_filter.positive : from.title_filter);
+  const free = (value, example) => isBlank(value) || isDeepStrictEqual(value, example);
+  const titles = free(titlesOf(doc), titlesOf(template));
+  return { titles, locations: titles && free(doc.location_filter, template.location_filter) };
+}
+
+/** @param {string} templateFile */
+function readTemplateDocument(templateFile) {
+  try {
+    const parsed = loadYaml(fs.readFileSync(templateFile, "utf8"));
+    return isMapping(parsed) ? parsed : {};
+  } catch {
+    return {}; // Nothing to compare with, so every saved value counts as the user's.
+  }
+}
+
 const isTopLevelKey = (line) => /^[^\s#-]/.test(line);
 const isNote = (line) => line.trim() === "" || line.trim().startsWith("#");
 const indentOf = (line) => line.length - line.trimStart().length;
@@ -121,9 +157,10 @@ const indentOf = (line) => line.length - line.trimStart().length;
  * Replace (or add) one list, `section.key`, in portals.yml text, line by line,
  * so every other line, comments included, stays byte-for-byte. Returns null
  * for a shape this edit does not handle (a flow-style section, a scalar
- * value), so the caller can fall back.
+ * value), so the caller can fall back. The new text is built as an array: a
+ * long list spread into push() or splice() exceeds the engine's argument limit.
  *
- * @param {string[]} lines - edited in place.
+ * @param {string[]} lines
  * @param {string} section
  * @param {string} key
  * @param {string[]} items
@@ -134,8 +171,7 @@ function setListInText(lines, section, key, items) {
   if (head < 0) {
     if (lines.some((l) => l.startsWith(`${section}:`))) return null; // flow style or a value on the same line
     while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
-    lines.push(`${section}:`, `  ${key}:`, ...items.map((i) => `    - ${JSON.stringify(i)}`), "");
-    return lines;
+    return [...lines, `${section}:`, `  ${key}:`, ...items.map((i) => `    - ${JSON.stringify(i)}`), ""];
   }
   let end = head + 1;
   while (end < lines.length && !isTopLevelKey(lines[end])) end++;
@@ -143,8 +179,12 @@ function setListInText(lines, section, key, items) {
   const childIndent = child ? " ".repeat(indentOf(child)) : "  ";
   const at = lines.findIndex((l, i) => i > head && i < end && l.startsWith(`${childIndent}${key}:`));
   if (at < 0) {
-    lines.splice(head + 1, 0, `${childIndent}${key}:`, ...items.map((i) => `${childIndent}  - ${JSON.stringify(i)}`));
-    return lines;
+    return [
+      ...lines.slice(0, head + 1),
+      `${childIndent}${key}:`,
+      ...items.map((i) => `${childIndent}  - ${JSON.stringify(i)}`),
+      ...lines.slice(head + 1),
+    ];
   }
   const value = lines[at].slice(childIndent.length + key.length + 1).replace(/\s+#.*$/, "").trim();
   if (value !== "" && !/^\[.*\]$/.test(value)) return null;
@@ -161,8 +201,13 @@ function setListInText(lines, section, key, items) {
   const body = lines.slice(at + 1, last + 1);
   const firstItem = body.find((l) => !isNote(l));
   const itemIndent = firstItem ? " ".repeat(indentOf(firstItem)) : `${childIndent}  `;
-  lines.splice(at, last - at + 1, `${childIndent}${key}:`, ...body.filter(isNote), ...items.map((i) => `${itemIndent}- ${JSON.stringify(i)}`));
-  return lines;
+  return [
+    ...lines.slice(0, at),
+    `${childIndent}${key}:`,
+    ...body.filter(isNote),
+    ...items.map((i) => `${itemIndent}- ${JSON.stringify(i)}`),
+    ...lines.slice(last + 1),
+  ];
 }
 
 /**
@@ -198,24 +243,41 @@ export function patchPortalFiltersText(source, roles, locations) {
  */
 
 /**
- * The companies in tracked_companies, scanned ones first, so the Portals page
- * can list them before any health check runs.
+ * The entries in tracked_companies and job_boards, scanned ones first, so the
+ * Portals page can list everything a scan reads before any health check runs.
+ *
+ * Both sections feed scan.mjs and the verify-portals.mjs sweep, so listing only
+ * tracked_companies hid every job_boards entry (Remotive, Platsbanken, The Hub)
+ * until "Check portal health" replaced the list, and it reset on the next visit
+ * (#9751). `host` is the board's URL host when the entry has one, otherwise the
+ * provider id a job_boards entry names, so a provider board is not a blank cell.
  *
  * @param {Record<string, unknown>} doc
  * @returns {WatchedCompany[]}
  */
 export function watchedCompanies(doc) {
-  const list = Array.isArray(doc.tracked_companies) ? doc.tracked_companies : [];
-  const hostOf = (url) => {
-    try {
-      return new URL(String(url)).host;
-    } catch {
-      return "";
+  const list = [
+    ...(Array.isArray(doc.tracked_companies) ? doc.tracked_companies : []),
+    ...(Array.isArray(doc.job_boards) ? doc.job_boards : []),
+  ];
+  /**
+   * @param {Record<string, unknown>} entry
+   * @returns {string}
+   */
+  const hostOf = (entry) => {
+    for (const url of [entry.careers_url, entry.api, entry.url]) {
+      try {
+        const host = new URL(String(url)).host;
+        if (host) return host;
+      } catch {
+        // Not a URL: try the next field, then the provider id.
+      }
     }
+    return typeof entry.provider === "string" ? entry.provider.trim() : "";
   };
   return list
     .filter((c) => isMapping(c) && typeof c.name === "string" && c.name.trim())
-    .map((c) => ({ name: c.name.trim(), enabled: c.enabled !== false, host: hostOf(c.careers_url ?? c.api) }))
+    .map((c) => ({ name: c.name.trim(), enabled: c.enabled !== false, host: hostOf(c) }))
     .sort((a, b) => Number(b.enabled) - Number(a.enabled));
 }
 
@@ -227,21 +289,33 @@ export function watchedCompanies(doc) {
  * is not lost. Without it (a code root with no pipeline-lock.mjs, where no
  * core writer can run), the save runs unlocked, as before.
  *
+ * With `onlyIfUnset`, a filter the user already has is left as it is
+ * (unsetPortalFilters), decided from the same read the write is based on.
+ * `filled` then says which ones were written; when it is neither, the file is
+ * not touched.
+ *
  * @param {string} file portals.yml
  * @param {string} templateFile the template seeded when portals.yml is absent
  * @param {string[]} roles
  * @param {string[] | undefined} locations
- * @param {{ write: (file: string, text: string) => unknown, lockModule?: string, timeoutMs?: number }} options
- * @returns {Promise<{ ok: true } | { ok: false, error: "busy" }>} Throws what
+ * @param {{ write: (file: string, text: string) => unknown, lockModule?: string, timeoutMs?: number, onlyIfUnset?: boolean }} options
+ * @returns {Promise<{ ok: true, filled?: { titles: boolean, locations: boolean } } | { ok: false, error: "busy" }>} Throws what
  *   loadPortalsDocument() throws, and the write's own error.
  */
-export async function savePortalFilters(file, templateFile, roles, locations, { write, lockModule, timeoutMs } = {}) {
+export async function savePortalFilters(file, templateFile, roles, locations, { write, lockModule, timeoutMs, onlyIfUnset = false } = {}) {
   const save = () => {
     const { doc, source } = loadPortalsDocument(file, templateFile);
+    let filled;
+    if (onlyIfUnset) {
+      const unset = unsetPortalFilters(doc, readTemplateDocument(templateFile));
+      filled = { titles: unset.titles, locations: unset.locations && Boolean(locations?.length) };
+      if (!filled.titles) return { ok: /** @type {const} */ (true), filled };
+      if (!filled.locations) locations = undefined;
+    }
     const text = patchPortalFiltersText(source, roles, locations)
       ?? yaml.dump(mergePortalFilters(doc, roles, locations), { lineWidth: 100, noRefs: true });
     write(file, text);
-    return /** @type {{ ok: true }} */ ({ ok: true });
+    return { ok: /** @type {const} */ (true), ...(filled && { filled }) };
   };
   if (!lockModule) return save();
   const mod = await import(/* webpackIgnore: true */ pathToFileURL(lockModule).href);

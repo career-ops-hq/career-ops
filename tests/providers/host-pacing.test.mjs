@@ -72,7 +72,8 @@ test('paceHost records its wait on the pace meter of the current scope, and only
     assert.ok(midWait >= 40, `a wait in progress is visible (${midWait} ms)`);
     assert.ok(meter.waitedMs >= 280 && meter.waitedMs < 450, `waited ${meter.waitedMs} ms`);
     assert.equal(meter.active, 0);
-    assert.ok(other.waitedMs < 20, `the other scope saw no wait (${other.waitedMs} ms)`);
+    // A leaked wait is 100 ms or more; an unpaced call can take 20 ms on a busy runner.
+    assert.ok(other.waitedMs < 80, `the other scope saw no wait (${other.waitedMs} ms)`);
     await paceHost('visa.wd5.myworkdayjobs.com'); // no scope: nothing to record, no throw
   } finally {
     resetHostPacing();

@@ -55,5 +55,4 @@ stays coherent. That is a routing decision, not a judgement on the work.
 
 This app runs a recent Next.js whose APIs and conventions may differ from your
 training data: read the relevant guide in `node_modules/next/dist/docs/` before
-writing code. `agentRules: false` in `next.config.mjs` stops `next dev` from
-rewriting this file.
+writing code. `next.config.mjs` stops `next dev` from rewriting this file.

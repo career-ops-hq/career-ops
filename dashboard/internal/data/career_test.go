@@ -1114,6 +1114,91 @@ func TestParseApplicationsKeepsColumnsOfPipeRowWithEmptyNumber(t *testing.T) {
 	}
 }
 
+// A pipe typed into Notes splits the cell, and the columns to its right moved: the
+// note was cut and the row lost its posting URL. The cases are those of
+// tests/tracker-parse-stray-pipe.test.mjs, apart from Notes left of #, which
+// foldNotesPipes leaves alone, and rows with a cell typed after the link.
+func TestParseApplicationsKeepsAStrayPipeInNotes(t *testing.T) {
+	const (
+		shipped = "| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |"
+		row     = "| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | [1](reports/1-acme.md) | "
+		jobURL  = "https://acme.test/jobs/1"
+	)
+	for name, tc := range map[string]struct{ header, row, notes, url string }{
+		"shipped layout":          {shipped, row + "asked about C|C++ | " + jobURL + " |", "asked about C | C++", jobURL},
+		"no closing pipe":         {shipped, row + "asked about C|C++ | " + jobURL, "asked about C | C++", jobURL},
+		"no header":               {"", row + "asked about C|C++ |", "asked about C | C++", ""},
+		"two pipes":               {shipped, row + "remote|hybrid|onsite | " + jobURL + " |", "remote | hybrid | onsite", jobURL},
+		"no stray pipe":           {shipped, row + "asked about C++ | " + jobURL + " |", "asked about C++", jobURL},
+		"a link in the note":      {shipped, row + "see|https://acme.test/faq | " + jobURL + " |", "see | https://acme.test/faq", jobURL},
+		"an empty cell too many":  {shipped, row + "called | " + jobURL + " | |", "called", jobURL},
+		"a cell after the link":   {shipped, row + "called | " + jobURL + " | ask Sam |", "called", jobURL},
+		"a column no field reads": {strings.Replace(shipped, "URL", "Contact", 1), row + "called | Sam |", "called", ""},
+		"a pipe beside a column no field reads": {
+			strings.Replace(shipped, "URL", "Contact", 1), row + "asked about C|C++ | Sam |", "asked about C | C++", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tempDir, _ := writeTracker(t, tc.header+"\n"+tc.row+"\n")
+			apps := mustParseApplications(t, tempDir)
+			if len(apps) != 1 {
+				t.Fatalf("expected 1 application, got %d", len(apps))
+			}
+			got := apps[0]
+			if got.Notes != tc.notes || got.JobURL != tc.url {
+				t.Errorf("notes %q url %q, want %q and %q", got.Notes, got.JobURL, tc.notes, tc.url)
+			}
+			if got.Number != 1 || got.ReportNumber != "1" || got.Status != "Applied" {
+				t.Errorf("row parsed as #%d report %q %q, want #1 report 1 Applied", got.Number, got.ReportNumber, got.Status)
+			}
+		})
+	}
+}
+
+// With Status right of Notes, set-status.mjs finds the row by its folded cells but
+// writes by position in the unfolded line, over the score. The status shown is sent
+// as --expect-status, and the moved one gets this write refused.
+func TestStatusWriteLeavesARowWithAStrayPipeLeftOfStatus(t *testing.T) {
+	tempDir, path := writeTracker(t, strings.Join([]string{
+		"| # | Date | Company | Role | Notes | Score | Status | PDF | Report |",
+		"|---|---|---|---|---|---|---|---|---|",
+		"| 7 | 2026-12-01 | Acme | Engineer | C|C++ | 4/5 | Evaluated | ❌ | — |",
+		"",
+	}, "\n"))
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps := mustParseApplications(t, tempDir)
+	if len(apps) != 1 {
+		t.Fatalf("expected 1 application, got %d", len(apps))
+	}
+	refused := UpdateApplicationStatus(tempDir, apps[0], "Interview")
+	if refused == nil || !strings.Contains(refused.Error(), "reloaded, pick the status again") {
+		t.Errorf("the status write must be refused, got %v", refused)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("tracker changed:\n%s", after)
+	}
+}
+
+// Each cell a status write is addressed or checked with keeps its row unfolded when
+// it is right of Notes.
+func TestFoldNotesPipesNeedsTheWriteCellsLeftOfNotes(t *testing.T) {
+	row := []string{"C", "C++", "7"}
+	for _, name := range []string{"num", "status", "report", "company", "role"} {
+		if got := foldNotesPipes(row, map[string]int{"notes": 0, name: 1}, 2); !reflect.DeepEqual(got, row) {
+			t.Errorf("%s right of Notes: got %q, want the row as it is", name, got)
+		}
+	}
+	if got := foldNotesPipes(row, map[string]int{"notes": 0, "url": 1}, 2); !reflect.DeepEqual(got, []string{"C | C++", "7"}) {
+		t.Errorf("only URL right of Notes: got %q, want the note folded", got)
+	}
+}
+
 // describeTrackerLock reports whether a lock directory is still present, and
 // who owns it if so.
 //

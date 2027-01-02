@@ -54,10 +54,11 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { fetchJdFromPage } from './lib/jd-page-fetch.mjs';
+import { reportBodyWords } from './lib/jd-parse.mjs';
 import { fetchJson } from './providers/_http.mjs';
 import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
-import { HTML_TAG_RE, stripHtmlComments } from './providers/_html-to-text.mjs';
+import { HTML_TAG_RE, stripHtmlComments, replaceScriptStyleBlocks, firstAtOrAfter } from './providers/_html-to-text.mjs';
 import { isWorkModelOnly } from './providers/greenhouse.mjs';
 import { buildLocation } from './providers/hirehive.mjs';
 import { isZohoRecordClosed, parseZohoDetailPage } from './providers/zoho-recruit.mjs';
@@ -243,8 +244,7 @@ const BLOCK_END_RE = /<\/(p|div|ul|ol|h[1-6]|tr|section|article|blockquote)\s*>/
  */
 export function jdHtmlToText(html) {
   if (typeof html !== 'string' || !html) return '';
-  const stripped = stripHtmlComments(decodeEntities(html))
-    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+  const stripped = replaceScriptStyleBlocks(stripHtmlComments(decodeEntities(html)), ' ')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<li[^>]*>/gi, '\n- ')
     .replace(BLOCK_END_RE, '\n')
@@ -315,7 +315,7 @@ export function normalizeWorkdayJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   // facts ride along: read-known-jd.mjs records them as the closure's evidence.
   if (info.canApply === false) return { ...closedPosting(postingUrl, title, 'Workday canApply: false', text), sourceFacts };
   if (!body) return null;
-  return { url: postingUrl, title, text, sourceFacts };
+  return { url: postingUrl, title, text, ...(meta.length && { header: meta.join('\n') }), sourceFacts };
 }
 
 /**
@@ -429,6 +429,7 @@ export function normalizeAshbyJob(json, jobId, postingUrl, textCap = JD_TEXT_CAP
     url: postingUrl,
     title: compactText(str(job.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    ...(meta.length && { header: meta.join('\n') }),
     // An unlisted posting can still accept applications. Preserve the observed
     // value as evidence, not a closure verdict.
     sourceFacts,
@@ -519,6 +520,7 @@ export function normalizeGreenhouseJob(json, postingUrl, textCap = JD_TEXT_CAP) 
     url: postingUrl,
     title: compactText(str(json?.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    ...(meta.length && { header: meta.join('\n') }),
   };
 }
 
@@ -609,13 +611,39 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   if (!body) return null;
 
   const meta = [];
-  if (str(json?.categories?.location)) meta.push(`Location: ${str(json.categories.location)}`);
+  // `location` holds one city, and can be empty; every city of a multi-location
+  // req is in `allLocations`, which repeats the primary.
+  const all = Array.isArray(json?.categories?.allLocations) ? json.categories.allLocations : [];
+  const places = new Map();
+  for (const place of [json?.categories?.location, ...all].map(str)) {
+    if (place && !places.has(place.toLowerCase())) places.set(place.toLowerCase(), place);
+  }
+  const [primary, ...extra] = places.values();
+  if (primary) meta.push(`Location: ${primary}`);
+  // Capped: dozens of offices would count toward the thin-posting word and
+  // character floors, and use up the text cap meant for the description.
+  if (extra.length > 5) extra.splice(5, Infinity, `+${extra.length - 5} more`);
+  if (extra.length) meta.push(`Additional locations: ${extra.join(' | ')}`);
   if (str(json?.categories?.team)) meta.push(`Team: ${str(json.categories.team)}`);
+  const workplaceType = str(json.workplaceType);
+  if (workplaceType && workplaceType.toLowerCase() !== 'unspecified') meta.push(`Work model: ${workplaceType}`);
+
+  // The added lines must never be what pushes a posting over the cap: a cut text
+  // is refused as a partial JD, so near the cap only Location and Team are written.
+  const compose = (lines) => [lines.join('\n'), body].filter(Boolean).join('\n\n');
+  // By length: a description that itself ends in `…` can equal its own cut text.
+  const fits = (text) => compactText(text, Number.MAX_SAFE_INTEGER).length <= textCap;
+  const short = meta.filter((line) => /^(Location|Team): /.test(line));
+  // Last resort: no Location taken from `allLocations` either.
+  const own = str(json?.categories?.location) ? short : short.filter((line) => line.startsWith('Team: '));
+  const written = [meta, short].find((lines) => fits(compose(lines))) ?? own;
+  const text = compose(written);
 
   return {
     url: postingUrl,
     title: compactText(str(json.text), 300),
-    text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    text: compactText(text, textCap),
+    ...(written.length && { header: written.join('\n') }),
   };
 }
 
@@ -721,7 +749,7 @@ export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_
   if (json?.active === false) return closedPosting(postingUrl, title, 'SmartRecruiters active: false', text);
   if (!blocks.length) return null;
 
-  return { url: postingUrl, title, text };
+  return { url: postingUrl, title, text, ...(meta.length && { header: meta.join('\n') }) };
 }
 
 async function fetchSmartRecruitersJd(apiUrl, postingUrl, textCap, timeoutMs) {
@@ -774,7 +802,7 @@ export function normalizeZohoJob(html, id, postingUrl, textCap = JD_TEXT_CAP) {
   if (isZohoRecordClosed(record)) return closedPosting(postingUrl, title, 'Zoho Recruit shows the posting as filled', text);
   if (!body) return null;
 
-  return { url: postingUrl, title, text };
+  return { url: postingUrl, title, text, ...(meta.length && { header: meta.join('\n') }) };
 }
 
 async function fetchZohoJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
@@ -826,6 +854,7 @@ export function normalizeHireHiveJob(json, id, postingUrl, textCap = JD_TEXT_CAP
     url: postingUrl,
     title: compactText(str(json.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    ...(meta.length && { header: meta.join('\n') }),
   };
 }
 
@@ -880,6 +909,7 @@ export function normalizePeopleForceJob(json, id, postingUrl, textCap = JD_TEXT_
     url: postingUrl,
     title: compactText(str(json.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    ...(meta.length && { header: meta.join('\n') }),
   };
 }
 
@@ -1010,7 +1040,7 @@ export function normalizeUltiproJob(html, id, postingUrl, textCap = JD_TEXT_CAP)
   if (record.OpportunityIsClosed === true) return closedPosting(postingUrl, title, 'UKG OpportunityIsClosed: true', text);
   if (!body) return null;
 
-  return { url: postingUrl, title, text };
+  return { url: postingUrl, title, text, ...(meta.length && { header: meta.join('\n') }) };
 }
 
 async function fetchUltiproJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
@@ -1075,6 +1105,7 @@ export function normalizeHibobJob(json, postingUrl, textCap = JD_TEXT_CAP) {
     url: postingUrl,
     title: compactText(str(ad.title), 300),
     text: compactText([meta.join('\n'), ...blocks].filter(Boolean).join('\n\n'), textCap),
+    ...(meta.length && { header: meta.join('\n') }),
   };
 }
 
@@ -1097,6 +1128,44 @@ async function fetchHibobJd(resolved, postingUrl, textCap, timeoutMs) {
   }
 }
 
+/**
+ * Remove <nav>, <header> and <footer> blocks in one linear pass. The lazy
+ * regex this replaces (`/<(nav|header|footer)\b[^>]*>[\s\S]*?<\/\1>/gi`)
+ * rescanned the rest of the string at every unclosed opener — quadratic on
+ * hostile input. An opener with no closer is left in place, as before.
+ * Closers are collected once and looked up by binary search, so a run of
+ * openers followed by one closer stays linear too. An opener whose tag never
+ * ends (`<nav ` with no `>`) is skipped in O(1): the next `>` is looked up
+ * once, as replaceScriptStyleBlocks() does, so a run of such openers does not
+ * rescan the text for a `>` that is not there.
+ * @param {string} text
+ * @returns {string}
+ */
+function stripChromeBlocks(text) {
+  const closers = {};
+  for (const tag of ['nav', 'header', 'footer']) {
+    closers[tag] = [...text.matchAll(new RegExp(`</${tag}\\s*>`, 'gi'))].map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  }
+  const openers = /<(nav|header|footer)\b/gi;
+  let out = '';
+  let from = 0;
+  // The first `>` at or after the last opener's name. Openers only move
+  // forward, so each stretch of text is searched for `>` once.
+  let gt = -2;
+  for (let m = openers.exec(text); m; m = openers.exec(text)) {
+    const afterName = m.index + m[0].length;
+    if (gt === -2 || (gt !== -1 && gt < afterName)) gt = text.indexOf('>', afterName);
+    if (gt === -1) break;
+    const close = firstAtOrAfter(closers[m[1].toLowerCase()], gt + 1);
+    if (!close) continue;
+    out += `${text.slice(from, m.index)} `;
+    from = close.end;
+    openers.lastIndex = close.end;
+    gt = -2;
+  }
+  return from === 0 ? text : out + text.slice(from);
+}
+
 /** Workable full-body JD, independent of liveness state and listing text caps. */
 export function normalizeWorkableJob(json, shortcode, postingUrl, textCap = JD_TEXT_CAP) {
   if (!json || typeof json !== 'object' || json.shortcode !== shortcode ||
@@ -1107,7 +1176,7 @@ export function normalizeWorkableJob(json, shortcode, postingUrl, textCap = JD_T
   for (const [key, label] of [['description', 'Description'], ['requirements', 'Requirements'], ['benefits', 'Benefits']]) {
     const html = typeof json[key] === 'string' ? json[key] : '';
     // Decode before removing chrome: the API can entity-escape its HTML tags.
-    const body = jdHtmlToText(decodeEntities(html).replace(/<(nav|header|footer)\b[^>]*>[\s\S]*?<\/\1>/gi, ' '));
+    const body = jdHtmlToText(stripChromeBlocks(decodeEntities(html)));
     if (/[\p{L}\p{N}]/u.test(body)) blocks.push(`${label}:\n${body}`);
   }
   if (!blocks.length) return null;
@@ -1404,9 +1473,10 @@ function emitJd(result, maxChars, status = 0) {
     process.exitCode = 1;
     return;
   }
-  // bodyText exists only for jdFailure(); drop it so the documented success
+  reportBodyWords(result);
+  // bodyText exists only for jdFailure(), header for the line above; drop both so the documented success
   // shape `{ url, title, text }` is unchanged.
-  const { bodyText: _bodyText, closed: _closed, evidence: _evidence, ...emitted } = result;
+  const { bodyText: _bodyText, closed: _closed, evidence: _evidence, header: _header, ...emitted } = result;
   process.stdout.write(JSON.stringify(emitted));
 }
 

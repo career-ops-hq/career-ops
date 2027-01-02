@@ -122,7 +122,7 @@ try {
     fail(`kariyerPostedAt showTime = ${new Date(kariyerPostedAt({ showTime: '2026-11-16T08:40' })).toISOString()}`);
   }
 
-  if (new Date(kariyerPostedAt({ postingDate: '2026-11-12' })).toISOString() === '2026-11-11T21:00:00.000Z') {
+  if (new Date(kariyerPostedAt({ postingDate: '2026-11-12' })).toISOString() === '2026-11-12T00:00:00.000Z') {
     pass('kariyerPostedAt falls back to the date-only postingDate');
   } else {
     fail(`kariyerPostedAt postingDate = ${new Date(kariyerPostedAt({ postingDate: '2026-11-12' })).toISOString()}`);

@@ -23,6 +23,7 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, sleep } from './_http.mjs';
 import { ripplingBoardSlug } from './_rippling-board.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const CAREERS_HOST = 'ats.rippling.com';
 const API_BASE = `https://${CAREERS_HOST}/api/v2/board`;
@@ -160,6 +161,24 @@ function formatLocation(l) {
   return remote && !containsWholeWord(base, 'remote') ? (base ? `${base}, Remote` : 'Remote') : base;
 }
 
+// Each location carries its own work model as ON_SITE, REMOTE or HYBRID.
+// A posting that lists places with different models (or none) has no single
+// workplaceType, the same rule Recruitee's mixed flags follow (#10695).
+const WORKPLACE_TYPES = new Map([
+  ['ON_SITE', 'onsite'],
+  ['REMOTE', 'remote'],
+  ['HYBRID', 'hybrid'],
+]);
+
+/**
+ * Map a location's workplaceType code to 'remote' | 'hybrid' | 'onsite'.
+ * @param {unknown} raw
+ * @returns {'remote' | 'hybrid' | 'onsite' | undefined}
+ */
+function ripplingWorkplaceType(raw) {
+  return typeof raw === 'string' ? WORKPLACE_TYPES.get(raw.trim().toUpperCase()) : undefined;
+}
+
 function parseRipplingPageInto(json, companyName, slug, byUrl) {
   if (!json || typeof json !== 'object' || !Array.isArray(json.items)) {
     const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
@@ -181,7 +200,8 @@ function parseRipplingPageInto(json, companyName, slug, byUrl) {
     }
     if (!url) continue;
 
-    const locs = Array.isArray(j?.locations) ? j.locations.map(formatLocation).filter(Boolean) : [];
+    const rawLocs = Array.isArray(j?.locations) ? j.locations : [];
+    const locs = rawLocs.map(formatLocation).filter(Boolean);
     const listingIdentity = ripplingListingIdentity(slug, j?.id);
     let entry = byUrl.get(url);
     if (!entry) {
@@ -189,6 +209,7 @@ function parseRipplingPageInto(json, companyName, slug, byUrl) {
         job: { title, url, location: '', company: companyName, ...(listingIdentity ? { listingIdentity } : {}) },
         locs: [],
         seenLocs: new Set(),
+        workplaces: new Set(),
       };
       byUrl.set(url, entry);
     } else if (!entry.job.listingIdentity && listingIdentity) {
@@ -201,14 +222,19 @@ function parseRipplingPageInto(json, companyName, slug, byUrl) {
         entry.locs.push(loc);
       }
     }
+    for (const raw of rawLocs) {
+      const wt = ripplingWorkplaceType(raw?.workplaceType);
+      if (wt) entry.workplaces.add(wt);
+    }
   }
   return json.items.length;
 }
 
 function finalizeRipplingJobs(byUrl) {
   const jobs = [];
-  for (const { job, locs } of byUrl.values()) {
+  for (const { job, locs, workplaces } of byUrl.values()) {
     job.location = locs.join(' · ');
+    if (workplaces.size === 1) Object.assign(job, workplaceField([...workplaces][0]));
     jobs.push(job);
   }
   return jobs;
@@ -236,7 +262,7 @@ function finalizeRipplingJobs(byUrl) {
  * @param {any} json
  * @param {string} companyName
  * @param {string} [slug]  the board slug the page was fetched at
- * @returns {{jobs: Array<{title: string, url: string, company: string, location: string, listingIdentity?: {ats_provider: string, board_slug: string, posting_id: string}}>, rawCount: number}}
+ * @returns {{jobs: Array<{title: string, url: string, company: string, location: string, workplaceType?: ('remote'|'hybrid'|'onsite'), listingIdentity?: {ats_provider: string, board_slug: string, posting_id: string}}>, rawCount: number}}
  */
 export function parseRipplingPage(json, companyName, slug) {
   const byUrl = new Map();

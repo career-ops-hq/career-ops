@@ -202,7 +202,10 @@ export function validateAllowedHosts(envValue) {
           "instead.",
       };
     }
-    if (URL_SCHEMES.has(host)) {
+    // A URL written where a host belongs: normalizeHost keeps the value as
+    // written when its port is not numeric ("http://192.168.1.50"), so detect
+    // both the old bare-scheme spelling and the whole URL.
+    if (URL_SCHEMES.has(host) || /^[a-z][a-z0-9+.-]*:\/\//i.test(host)) {
       return {
         ok: false,
         error:

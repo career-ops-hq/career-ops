@@ -165,6 +165,7 @@ ok('recognizes an aggregator at its apex and on any subdomain', () => {
     'https://app.resuminder.com/j/3',
     'https://jobs.chicagobusiness.com/job/4',
     'https://www.builtinchicago.org/job/5',
+    'https://www.builtinchicago.com/job/5',
     'https://jobs.lever.co/jobgether/abc',
     'https://jobs.eu.lever.co/Jobgether/abc',
     'https://joblink.delaware.gov/job/6',
@@ -214,6 +215,12 @@ ok('the shared aggregator list feeds isAggregatorUrl', () => {
     'https://recruit.net/job/x',
     'https://lensa.com/job/x',
     'https://jora.com/job/x',
+    'https://betterteam.com/job/x',
+    'https://capjeff.com/job/x',
+    'https://example.jobboardly.com/job/x',
+    'https://nodegree.com/job/x',
+    'https://www.recruiter.com/job/x',
+    'https://vaia.com/job/x',
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must come from the shared list`);
 });
 
@@ -293,6 +300,18 @@ ok('Jobgether: the Lever board posting id is the posting id on both Lever hosts'
   assert.notEqual(aggregatorPostingId('https://jobs.lever.co/jobgether/abc-124').id, 'abc-123');
   assert.equal(aggregatorPostingId('https://jobs.lever.co/jobgether'), null);
 });
+ok('Jobspresso: the /job/{slug}/ WordPress slug is the posting id', () => {
+  // WordPress keeps a post slug unique (a repeat title gets -2), so the slug
+  // names one listing. Without it two listings at one title read as UNKNOWN.
+  assert.deepEqual(aggregatorPostingId('https://jobspresso.co/job/customer-success-manager-acme-analytics/'),
+    { domain: 'jobspresso.co', id: 'customer-success-manager-acme-analytics' });
+  assert.deepEqual(aggregatorPostingId('https://www.jobspresso.co/job/Customer-Success-Manager-Acme-Analytics'),
+    { domain: 'jobspresso.co', id: 'customer-success-manager-acme-analytics' });
+  assert.notEqual(aggregatorPostingId('https://jobspresso.co/job/customer-success-manager-acme-analytics-2/').id,
+    'customer-success-manager-acme-analytics');
+  assert.equal(aggregatorPostingId('https://jobspresso.co/remote-customer-support-jobs/'), null);
+  assert.equal(aggregatorPostingId('https://jobspresso.co/job/'), null);
+});
 ok('Indeed: jk (and vjk on a results page) is the posting id, the region host is not', () => {
   assert.deepEqual(aggregatorPostingId('https://uk.indeed.com/viewjob?jk=abc123'),
     { domain: 'indeed.com', id: 'abc123' });
@@ -330,6 +349,35 @@ ok('Jobicy: the leading number of /jobs/{id}-{slug} is the posting id', () => {
   // A slug-only path or a bare number is not the feed's shape: UNKNOWN.
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/senior-ai-engineer'), null);
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/161691'), null);
+});
+ok('RemoteHunter and Haystack: the listing UUID is the posting id', () => {
+  const a = '11111111-2222-4333-8444-555555555555';
+  const b = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  assert.deepEqual(aggregatorPostingId(`https://www.remotehunter.com/apply-with-ai/${a}`),
+    { domain: 'remotehunter.com', id: a });
+  assert.deepEqual(aggregatorPostingId(`https://remotehunter.com/apply-with-ai/${a.toUpperCase()}/`),
+    { domain: 'remotehunter.com', id: a });
+  // The job page and its auto-apply flow page are one listing on Haystack.
+  assert.deepEqual(aggregatorPostingId(`https://haystackapp.io/jobs/${a}`),
+    { domain: 'haystackapp.io', id: a });
+  assert.deepEqual(aggregatorPostingId(`https://haystackapp.io/jobs/${a}/auto-apply/trial?src=linkedin-trial`),
+    { domain: 'haystackapp.io', id: a });
+  // Two listings at one employer and title stay two postings.
+  assert.equal(postingUrlRelation(`https://www.remotehunter.com/apply-with-ai/${a}`, `https://www.remotehunter.com/apply-with-ai/${b}`), 'distinct');
+  assert.equal(postingUrlRelation(`https://haystackapp.io/jobs/${a}/auto-apply/trial`, `https://haystackapp.io/jobs/${b}/auto-apply/trial`), 'distinct');
+  // A path without a listing UUID is UNKNOWN.
+  for (const u of [
+    'https://www.remotehunter.com/apply-with-ai/',
+    'https://www.remotehunter.com/jobs/security-analyst',
+    'https://haystackapp.io/jobs/united-states',
+    'https://haystackapp.io/companies/acme',
+  ]) assert.equal(aggregatorPostingId(u), null, u);
+});
+ok('Jobspresso is an aggregator: providers/jobspresso.mjs emits jobspresso.co URLs', () => {
+  // A row the scanner found on Jobspresso carries the board's URL, not the
+  // employer's, so it says nothing about which posting the employer runs.
+  assert.equal(isAggregatorUrl('https://jobspresso.co/job/customer-success-manager-acme-analytics/'), true);
+  assert.equal(isAggregatorUrl('https://www.jobspresso.co/job/senior-support-engineer-example-labs-2/'), true);
 });
 ok('Built In city sites: the number ending /job/{slug}/{id} is the posting id', () => {
   // providers/builtin.mjs reads the same trailing number as the job id.
@@ -552,6 +600,26 @@ ok('a recognized #/job/{id} route is kept in the key, so it is not lossy', () =>
   assert.equal(isLossyPostingKey('https://careers.acme.example/#!/job/101/'), false);
   assert.equal(isLossyPostingKey('https://acme.ripplehire.com/candidate/?token=t#detail/job/1001'), false);
 });
+ok('a #/jobs/{word}?{query} route is lossy: the id is in the query the key drops', () => {
+  const a = 'https://careers.acme.example/#/jobs/detail?id=101';
+  const b = 'https://careers.acme.example/#/jobs/detail?id=202';
+  assert.equal(normalizeUrl(a), normalizeUrl(b));
+  for (const url of [a, b, 'https://careers.acme.example/#!/job/view/?jobId=101&lang=en',
+    'https://careers.acme.example/#/jobs/detail?101', 'https://acme.example/careers?x=1#detail/job/show?id=101']) {
+    assert.equal(isLossyPostingKey(url), true, url);
+  }
+});
+ok('a #/jobs/{id} route stays not lossy whatever its query says', () => {
+  for (const url of ['https://careers.acme.example/#/jobs/123?tab=a', 'https://careers.acme.example/#/jobs/R-123/?tab=a&id=5']) {
+    assert.equal(isLossyPostingKey(url), false, url);
+  }
+  assert.equal(postingUrlRelation('https://careers.acme.example/#/jobs/123?tab=a', 'https://careers.acme.example/#/jobs/123'), 'same');
+});
+ok('a language or tracking query after a #/jobs/{word} route is not lossy', () => {
+  for (const query of ['', '?', '?lang=de', '?Locale=en_GB', '?utm_source=x', '?lang=de&gclid=x']) {
+    assert.equal(isLossyPostingKey(`https://careers.acme.example/#/jobs/data-engineer${query}`), false, query);
+  }
+});
 ok('an index page with no query is lossy', () => {
   assert.equal(isLossyPostingKey('https://careers.acme.example/'), true);
   assert.equal(isLossyPostingKey('https://careers.acme.example'), true);
@@ -567,4 +635,35 @@ ok('no key, no lossiness', () => {
   assert.equal(isLossyPostingKey(''), false);
   assert.equal(isLossyPostingKey('N/A'), false);
   assert.equal(isLossyPostingKey('local:jds/acme.md'), false);
+});
+
+ok('the Built In .com city host carries the same posting id as the .org host', () => {
+  assert.deepEqual(aggregatorPostingId('https://www.builtinchicago.com/job/engineer/123'), { domain: 'builtinchicago.com', id: '123' });
+});
+
+ok('a hash-route posting is one posting in every language', () => {
+  // A single-page careers site keeps its route in the hash, so the language sits
+  // inside the fragment where the query-param loop never looked: every language
+  // read as a new posting and came back in Pending (#9832).
+  const en = canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=en');
+  const de = canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de');
+  const plain = canonicalJobKey('https://jobs.example.com/careers#/jobs/123');
+  assert.equal(en, plain);
+  assert.equal(de, plain);
+});
+
+ok('only the language comes out of a hash route', () => {
+  // Stripping the language must not collapse two postings: the route's own job
+  // id still tells them apart.
+  assert.notEqual(
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de'),
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/124?lang=de'),
+  );
+});
+
+ok('a language inside the hash and one in the query give the same key', () => {
+  assert.equal(
+    canonicalJobKey('https://jobs.example.com/careers?lang=de#/jobs/123'),
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de'),
+  );
 });

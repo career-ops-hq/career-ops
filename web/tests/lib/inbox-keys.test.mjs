@@ -34,14 +34,14 @@ test("keys do nothing while typing, composing, or holding a modifier", () => {
   assert.equal(inboxCommand({ key: "Enter" }), null);
 });
 
-test("a field or an open dialog is typing, a button is not", () => {
+test("a field, or anything in a dialog or a panel that keeps its keys, is typing; a button is not", () => {
   assert.equal(typingFromTarget({ tagName: "INPUT" }), true);
   assert.equal(typingFromTarget({ tagName: "INPUT", type: "search" }), true);
   assert.equal(typingFromTarget({ tagName: "INPUT", type: "checkbox" }), false, "a checked row keeps Shift+X");
   assert.equal(typingFromTarget({ tagName: "TEXTAREA" }), true);
   assert.equal(typingFromTarget({ tagName: "SELECT" }), true);
   assert.equal(typingFromTarget({ tagName: "DIV", isContentEditable: true }), true);
-  assert.equal(typingFromTarget({ tagName: "BUTTON", closestDialog: true }), true);
+  assert.equal(typingFromTarget({ tagName: "BUTTON", ownKeys: true }), true);
   assert.equal(typingFromTarget({ tagName: "BUTTON" }), false);
   assert.equal(typingFromTarget(null), false);
 });
