@@ -52,13 +52,20 @@ export function employerRequest(raw) {
   };
 }
 
+// A source id the catalog does not name falls back to the id itself. A plain
+// lookup would hand back Object.prototype members for keys like "constructor"
+// (a function, printed as "function Object() { [native code] }") instead.
+function sourceLabel(id) {
+  return Object.hasOwn(EMPLOYER_LABEL, id) ? EMPLOYER_LABEL[id] : id;
+}
+
 /** One source can be incomplete even when it returned zero matches. */
 export function employerOutcome(sources, count) {
   const complete = sources.filter((s) => s.state === "complete");
   const incomplete = sources.filter((s) => s.state !== "complete");
-  const names = sources.map((s) => EMPLOYER_LABEL[s.id] ?? s.id).join(", ");
+  const names = sources.map((s) => sourceLabel(s.id)).join(", ");
   const problems = incomplete
-    .map((s) => `${EMPLOYER_LABEL[s.id] ?? s.id}: ${s.reason || s.state}`)
+    .map((s) => `${sourceLabel(s.id)}: ${s.reason || s.state}`)
     .join("; ");
   if (!complete.length && sources.every((s) => s.state === "failed"))
     return { state: "failed", message: `Failed — ${problems}.` };
