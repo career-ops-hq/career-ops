@@ -1419,3 +1419,92 @@ for (const mergeOrder of ['keyed first', 'keyless first']) {
     }
   });
 }
+
+
+const LOCATION_HEADER = '| # | Date | Company | Role | Location | Score | Status | PDF | Report | Notes | URL |';
+const LOCATION_SEP = '|---|---|---|---|---|---|---|---|---|---|---|';
+
+for (const mergeOrder of ['keyed first', 'keyless first']) {
+  test(`a keyless row with an edited Location cell is kept (${mergeOrder})`, async () => {
+    const env = makeRoot(LOCATION_HEADER, LOCATION_SEP);
+    try {
+      const evals = [
+        null,
+        evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+        evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+        evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+      ];
+      const firstPair = mergeOrder === 'keyed first' ? [[evals[1]], [evals[2]]] : [[evals[2]], [evals[1]]];
+      await mergeAll(env, firstPair);
+      const before = readFileSync(env.tracker, 'utf8');
+      assert.ok(before.includes('002-acme-2026-12-02.md'), `the keyless row is on the tracker:\n${before}`);
+      const edited = before.split('\n').map((line) => {
+        if (!line.includes('002-acme-2026-12-02.md')) return line;
+        const parts = line.split('|');
+        parts[5] = ' Berlin ';
+        return parts.join('|');
+      }).join('\n');
+      assert.ok(edited.includes('| Berlin |'), `the Location cell was edited:\n${edited}`);
+      writeFileSync(env.tracker, edited);
+      await mergeAll(env, [[evals[3]]]);
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+      const kept = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+      assert.ok(kept, `the keyless row with the edited location was removed:\n${rows.join('\n')}`);
+      assert.equal(cellsOf(kept)[5], 'Berlin', `the edited location was lost: ${kept}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('an unchanged generated Location cell still folds the keyless row', async () => {
+  const env = makeRoot(LOCATION_HEADER, LOCATION_SEP);
+  try {
+    const evals = [
+      null,
+      evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+      evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+      evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+    ];
+    evals[2].tsv = ['num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\tlocation',
+      `002\t2026-12-02\tAcme\tSolutions Architect\tEvaluated\t4.1/5\t\u274c\t[002](reports/${evals[2].file})\tu2\tParis`, ''].join('\n');
+    await mergeAll(env, [[evals[1]], [evals[2]]]);
+    const before = readFileSync(env.tracker, 'utf8');
+    assert.ok(before.includes('| Paris |'), `buildRow wrote the Location cell:\n${before}`);
+    await mergeAll(env, [[evals[3]]]);
+    const rows = rowsOf(env.tracker);
+    assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+  } finally {
+    rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+for (const [label, keyFor] of [['report number', (num) => String(num)], ['tracker number', (num) => `tracker:${num}`]]) {
+  test(`a keyless row with a live PDF attached under its ${label} is kept`, async () => {
+    const env = makeRoot();
+    try {
+      const evals = [
+        null,
+        evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+        evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+        evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+      ];
+      await mergeAll(env, [[evals[1]], [evals[2]]]);
+      const keylessRow = rowsOf(env.tracker).find((r) => r.includes('002-acme-2026-12-02.md'));
+      assert.ok(keylessRow, `the keyless row is on the tracker:\n${readFileSync(env.tracker, 'utf8')}`);
+      const keylessNum = Number(cellsOf(keylessRow)[1]);
+      mkdirSync(join(env.root, 'output'), { recursive: true });
+      writeFileSync(join(env.root, 'output', 'acme-cv-2026-12-02.pdf'), '%PDF-1.4\n');
+      writeFileSync(join(env.root, 'data', 'pdf-index.tsv'),
+        `# report\tpdf\thtml\tformat\tdate\tkind - written by generate-pdf.mjs, do not edit\n${keyFor(keylessNum)}\toutput/acme-cv-2026-12-02.pdf\t\t\t2026-12-02\tcv\n`);
+      await mergeAll(env, [[evals[3]]]);
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+      assert.ok(rows.some((r) => r.includes('002-acme-2026-12-02.md')), `the keyless row with the attached PDF was removed:\n${rows.join('\n')}`);
+      assert.ok(rows.some((r) => r.includes('003-acme-2026-12-03.md')), `the keyed re-evaluation is missing:\n${rows.join('\n')}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}

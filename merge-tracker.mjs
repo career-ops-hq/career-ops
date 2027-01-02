@@ -3529,6 +3529,17 @@ export async function mergeTracker(options = {}) {
                   }
                 }
               }
+              // A Location cell the merge filled from the evaluation or its
+              // report is reproducible from the row's own sources; a value
+              // neither source confirms was edited by the user, and the row is
+              // kept so that edit is not lost with it.
+              const rowLocation = String(app.location ?? '').trim();
+              if (rowLocation && !PLACEHOLDER_CELL.test(rowLocation)) {
+                const confirmedLocation = [archived?.location, reportPostingLocation(app.report)]
+                  .map(v => String(v ?? '').trim())
+                  .some(v => v && !PLACEHOLDER_CELL.test(v) && sameNotesText(v, rowLocation));
+                if (!confirmedLocation) return true;
+              }
               const merged = ['num', 'date', 'company', 'via', 'role', 'location', 'score', 'status', 'pdf', 'report', 'notes', 'url']
                 .map(key => COLMAP[key]).filter(idx => idx != null);
               const parts = String(app.raw ?? '').split('|').map(s => s.trim());
@@ -3579,8 +3590,18 @@ export async function mergeTracker(options = {}) {
             const statusLogNums = new Set(readIfExists(join(dirname(APPS_FILE), 'status-log.tsv'))
               .split(/\r?\n/).map(line => line.split('\t')[0].trim()).filter(key => /^\d+$/.test(key)).map(Number));
             const interviews = readIfExists(interviewsPath(workspaceRoot));
+            // A PDF attached to the row (attach-pdf.mjs) is indexed under the
+            // row's report number or `tracker:<#>` and noted nowhere in the row:
+            // deleting the row would leave find.mjs unable to reach the file on
+            // disk, so a live attachment keeps the row.
+            const hasLivePdfAttachment = (app) => {
+              const reportNum = extractReportNum(app.report, app.notes);
+              return (reportNum != null && pdfIndex.has(normNum(reportNum)))
+                || pdfIndex.has(`tracker:${app.num}`);
+            };
             const hasUserRecords = (app) => ledgerUnreadable || contactNums.has(app.num) || followupNums.has(app.num)
-              || statusLogNums.has(app.num) || salaryNums.has(String(app.num)) || countTrackerRefs(interviews, app.num) > 0;
+              || statusLogNums.has(app.num) || salaryNums.has(String(app.num)) || countTrackerRefs(interviews, app.num) > 0
+              || hasLivePdfAttachment(app);
             const reconciled = existingApps.filter(app => app !== duplicate
               && !normalizeUrl(postingUrl(app))
               && ISO_DAY_RE.test(String(app.date ?? '').trim())
