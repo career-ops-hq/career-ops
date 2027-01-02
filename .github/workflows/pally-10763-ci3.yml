@@ -1,0 +1,39 @@
+name: pally 10763 ci 3
+on:
+  push:
+    paths:
+      - .github/workflows/pally-10763-ci3.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/schedule-portals-defaults
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install deps
+        run: |
+          export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+          if [ -f package-lock.json ]; then npm ci --ignore-scripts --no-audit --no-fund; else npm install --ignore-scripts --no-audit --no-fund; fi
+          cd web
+          if [ -f package-lock.json ]; then npm ci --ignore-scripts --no-audit --no-fund; else npm install --ignore-scripts --no-audit --no-fund; fi
+      - name: Check installer mode and shell syntax
+        run: |
+          git ls-files -s web/scripts/install-scan-schedule.sh
+          bash -n web/scripts/install-scan-schedule.sh
+      - name: Run targeted suites
+        run: |
+          set -euxo pipefail
+          node test-all.mjs --only ui-server-portals-env.test.mjs
+          node test-all.mjs --only tracked-path-portability.test.mjs
+          node --test tests/ui-server-portals-env.test.mjs tests/ui-server-web-deps.test.mjs tests/ui-server-security-guards.test.mjs
+          cd web
+          node --test tests/lib/scheduled-runner-portals-env.test.mjs tests/lib/scan-schedule-scripts.test.mjs tests/lib/scheduled-jobs-task.test.mjs tests/lib/portals-filter-defaults.test.mjs
+      - name: Verify fixed test file content
+        run: |
+          ! grep -n "process\.exit" tests/ui-server-portals-env.test.mjs
