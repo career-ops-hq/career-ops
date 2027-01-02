@@ -252,7 +252,7 @@ export default {
     if (!portal) throw new Error(`taleo: career section is private, unavailable, or missing a public portal id (${shellUrl.href})`);
     const headings = extractHeadings(shell);
     const maxEntry = Number.isInteger(entry.max_pages) && entry.max_pages > 0 ? entry.max_pages : DEFAULT_MAX_PAGES;
-    const maxPages = Math.min(maxEntry, MAX_PAGES_CAP, Number.isInteger(ctx.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : MAX_PAGES_CAP);
+    const maxPages = Math.min(maxEntry, MAX_PAGES_CAP, Number.isFinite(ctx.maxPages) && ctx.maxPages > 0 ? Math.max(1, Math.floor(ctx.maxPages)) : MAX_PAGES_CAP);
     const apiUrl = buildSearchUrl(board, portal);
     const all = [];
     for (let page = 1; page <= maxPages; page++) {
@@ -283,7 +283,7 @@ export default {
 
     // Health probes are deliberately list-only. Normal scans enrich a bounded
     // prefix so a very large board cannot trigger an unbounded request fanout.
-    const probing = Number.isInteger(ctx.maxPages) && ctx.maxPages > 0;
+    const probing = Number.isFinite(ctx.maxPages) && ctx.maxPages > 0;
     if (entry.fetchDetails === true && !probing) {
       const jobs = all.slice(0, detailLimit(entry));
       for (let i = 0; i < jobs.length; i++) {
