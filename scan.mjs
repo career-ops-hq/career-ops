@@ -81,7 +81,7 @@ import { fingerprintText, findCrossListings } from './fingerprint-core.mjs';
 import { computeListingFingerprint } from './listing-fingerprint.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, extractReqNumber, REQ_NUMBER_RE } from './tracker-parse.mjs';
 import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl } from './providers/workday.mjs';
-import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
+import { foldCompanyText, normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { assertUserFileReadable } from './tracker-utils.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
@@ -2149,17 +2149,22 @@ export function companyMatch(jobCompany, windowCompany) {
   // exhaustive search over prefix/suffix/separator combinations found no
   // exception); the spaced key's null check is defensive, and keeps a null
   // from ever being destructured.
+  //
+  // Accents are folded as in the dedup key (#10932): a window saved for "Nestlé"
+  // holds when the board writes "Nestle". "ż" and "š" stay letters of their own.
+  const jobName = foldCompanyText(jobCompany ?? '');
+  const windowName = foldCompanyText(windowCompany ?? '');
   const noSpaces = stripFormPair(
-    normalizeTextKey(jobCompany),
-    normalizeTextKey(windowCompany),
+    normalizeTextKey(jobName),
+    normalizeTextKey(windowName),
   );
   if (!noSpaces) return false;
   const [c1NoSpaces, c2NoSpaces] = noSpaces;
   if (c1NoSpaces && c1NoSpaces === c2NoSpaces) return true;
 
   const withSpaces = stripFormPair(
-    normalizeTextKey(jobCompany, ' '),
-    normalizeTextKey(windowCompany, ' '),
+    normalizeTextKey(jobName, ' '),
+    normalizeTextKey(windowName, ' '),
   );
   if (!withSpaces) return false;
   const [c1WithSpaces, c2WithSpaces] = withSpaces;
