@@ -47,6 +47,7 @@ import { trackerDirInWorkspace } from './tracker-utils.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { isUnnamed } from './lib/placeholder-cell.mjs';
 import { namesDifferentCities, trackerRowLocation } from './lib/location-normalize.mjs';
 import { syncTrackerPdfFlags } from './sync-pdf-flags.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
@@ -3071,18 +3072,26 @@ export async function mergeTracker(options = {}) {
         // verbatim and first, so a second downgrade preserves the earlier marker
         // rather than overwriting it.
         const downgrade = newScore < oldScore;
+        // A posting that leaves its employer or title out gives an evaluation nothing to
+        // name, and it says so: "?" (modes/oferta.md) or "Unknown" (lib/placeholder-cell.mjs).
+        // That is no news about a row that has the name, from an earlier evaluation or
+        // from the user after a recruiter revealed the client (modes/tracker.md).
+        const named = {
+          company: isUnnamed(addition.company) && !isUnnamed(duplicate.company) ? duplicate.company : addition.company,
+          role: isUnnamed(addition.role) && !isUnnamed(duplicate.role) ? duplicate.role : addition.role,
+        };
         const supersededNote = downgrade && oldReportNum && oldReportNum !== reportNum
           ? `Superseded report [${oldReportNum}] (was ${oldScore}/5)`
           : '';
 
         if (replay) {
           console.log(
-            `🔄 Update: #${duplicate.num} ${addition.company} — ${addition.role}: already holds this evaluation `
+            `🔄 Update: #${duplicate.num} ${named.company} — ${named.role}: already holds this evaluation `
             + `(report ${reportNum}, ${String(addition.date).trim()}); no re-evaluation recorded`,
           );
         } else {
           console.log(
-            `${downgrade ? '🔽' : '🔄'} Update: #${duplicate.num} ${addition.company} — ${addition.role} (${oldScore}→${newScore})`
+            `${downgrade ? '🔽' : '🔄'} Update: #${duplicate.num} ${named.company} — ${named.role} (${oldScore}→${newScore})`
             + (downgrade ? ' — DOWNGRADE, re-eval scored lower' : ''),
           );
         }
@@ -3147,12 +3156,12 @@ export async function mergeTracker(options = {}) {
           // two rows under one literal name. An exact, URL or report match carries
           // the incoming spelling, as before.
           company: (reportNumMatched || dupReason === 'url' || companiesMatch(duplicate.company, addition.company))
-            ? addition.company : duplicate.company,
+            ? named.company : duplicate.company,
           // A URL match is a CONFIRMED same-posting identity, so the incoming title
           // is authoritative the same way a report-number match is — employers do
           // edit a live posting's title. The fuzzy tiers stay conservative and keep
           // the existing role, since there the pairing is only a guess.
-          role: (reportNumMatched || dupReason === 'url') ? addition.role : duplicate.role,
+          role: (reportNumMatched || dupReason === 'url') ? named.role : duplicate.role,
           via: addition.via || duplicate.via || '—',
           // A value already on the row (typed by hand, or an earlier merge) wins
           // over the report's; the report only fills a row that has none.
