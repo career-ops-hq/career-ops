@@ -132,7 +132,9 @@ export default {
       : DEFAULT_KEYWORDS;
     const entryMaxPages = Number(entry?.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
     // Honor the ctx.maxPages pagination hint (verify-portals' health probe passes 1).
-    const probeMaxPages = Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
+    // A positive fractional bound (0.5) is the narrowest walk there is: one page
+    // (floored to at least 1, as tkms/dassault do), never zero pages.
+    const probeMaxPages = Number(ctx?.maxPages) > 0 ? Math.max(1, Math.floor(Number(ctx.maxPages))) : Infinity;
     const maxPages = Math.min(entryMaxPages, probeMaxPages);
 
     // One token per run, sent as both cookie and header (see file header).
