@@ -221,7 +221,7 @@ export default {
     const pageSize = boundedPositiveInt(entry.pageSize, DEFAULT_PAGE_SIZE, 100);
     const entryMaxPages = boundedPositiveInt(entry.max_pages ?? entry.maxPages, DEFAULT_MAX_PAGES, 500);
     const probeLimit = Number(ctx?.maxPages);
-    const probeMaxPages = Number.isInteger(probeLimit) && probeLimit > 0 ? probeLimit : Infinity;
+    const probeMaxPages = Number.isFinite(probeLimit) && probeLimit > 0 ? Math.max(1, Math.floor(probeLimit)) : Infinity;
     const maxPages = Math.min(entryMaxPages, probeMaxPages);
     const fallbackCompany = entry.name || '';
 
