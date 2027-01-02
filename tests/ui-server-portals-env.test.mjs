@@ -30,7 +30,7 @@ function launcherTree() {
   mkdirSync(nextDir, { recursive: true });
   writeFileSync(join(nextDir, "package.json"), JSON.stringify({ name: "next", version: "1.0.0", main: "index.js" }));
   writeFileSync(join(nextDir, "index.js"), "");
-  writeFileSync(join(dir, 'web', 'server.mjs'), 'process.stdout.write("CHILD=" + JSON.stringify({ portals: process.env.CAREER_OPS_PORTALS ?? null, cwd: process.cwd() })); process.exit(0);');
+  writeFileSync(join(dir, 'web', 'server.mjs'), 'process.stdout.write("CHILD=" + JSON.stringify({ portals: process.env.CAREER_OPS_PORTALS ?? null, cwd: process.cwd() }));');
   return dir;
 }
 
