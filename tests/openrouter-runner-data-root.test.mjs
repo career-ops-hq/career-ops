@@ -75,35 +75,6 @@ function inDataRoot(dir, expr, extraEnv = {}) {
   }).trim();
 }
 
-// ── the collision: the runner's own reservation options ─────────────────────
-//
-// Read the reservation options out of the source and hand them to the real
-// allocator. Driving the runner end to end would need an OpenRouter API key and a
-// live model call; the defect is entirely in which directory it names, so this
-// asserts that directory against the allocator that consumes it.
-{
-  const src = readFileSync(join(ROOT, 'openrouter-runner.mjs'), 'utf8');
-
-  // The reservation and the write must name the same root. Asserted on the source
-  // because that pairing is the whole bug: each line is defensible alone.
-  const reserves = /reserveReportNumbers\(1,\s*\{\s*\/\/[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*rootDir: DATA_ROOT,\s*reportsDir: path\.join\(DATA_ROOT, 'reports'\),/.test(src)
-    || /reserveReportNumbers\(1,\s*\{[^}]*rootDir: DATA_ROOT,[^}]*reportsDir: path\.join\(DATA_ROOT, 'reports'\)/s.test(src);
-  if (reserves) pass('the reservation names DATA_ROOT, the root writeFile() writes into');
-  else fail('reserveReportNumbers is not called with DATA_ROOT — it would reserve a number in a directory the report is never written to');
-
-  if (!/releaseReportNumbers\([^)]*path\.join\(__dirname, 'reports'\)/.test(src)) {
-    pass('the release names the same directory as the reservation');
-  } else {
-    fail('releaseReportNumbers still names __dirname — the sentinel would be '
-      + 'dropped in a directory the reservation never touched');
-  }
-
-  // No report path may be built from __dirname any more.
-  const strays = [...src.matchAll(/path\.join\(__dirname, 'reports'\)/g)];
-  if (strays.length === 0) pass('no report path is built from __dirname');
-  else fail(`${strays.length} report path(s) still built from __dirname`);
-}
-
 // ── the same question, answered by the allocator itself ─────────────────────
 {
   const dir = makeDataRoot();

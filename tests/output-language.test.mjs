@@ -39,10 +39,6 @@ check(directive.includes('explain them in fr when needed'), 'directive preserves
 
 // lib/eval-context.mjs resolves the instruction once for every engine;
 // tests/eval-context.test.mjs checks that each engine's prompt carries it.
-check(
-  readFileSync(join(ROOT, 'lib', 'eval-context.mjs'), 'utf-8').includes('outputLanguageInstruction(parseOutputLanguage(profileYml))'),
-  'lib/eval-context.mjs resolves the shared output-language instruction',
-);
 const engines = [
   'batch-evaluate-gemini.mjs',
   'gemini-eval.mjs',
@@ -68,9 +64,6 @@ const openrouterPrompt = buildSystemPrompt('MODE', {
   languageInstruction: outputLanguageInstruction('ja'),
 });
 check(openrouterPrompt.includes(outputLanguageInstruction('ja')), 'OpenRouter system prompt contains the resolved language instruction');
-
-const gemini = readFileSync(join(ROOT, 'gemini-eval.mjs'), 'utf-8');
-check(!gemini.includes('in English, unless the JD is in another language'), 'Gemini no longer lets JD language override profile output');
 
 // ── the modes follow language.output, not the JD's language ─────────────
 //

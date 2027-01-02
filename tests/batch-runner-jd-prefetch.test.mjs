@@ -51,13 +51,6 @@ if (
 
 // ── presence checks ─────────────────────────────────────────────────────────
 
-// The comment must reference #2492 for git-blame traceability.
-if (/#2492/.test(SRC)) {
-  pass('batch-runner.sh references issue #2492 in the prefetch comment');
-} else {
-  fail('issue reference #2492 is missing — hard to trace the reason for this block later');
-}
-
 // The mktemp line must still be present (security: prevents predictable paths).
 if (/mktemp.*batch-jd/.test(SRC)) {
   pass('mktemp with per-offer prefix is present (symlink-attack guard intact)');

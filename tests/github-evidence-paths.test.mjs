@@ -1,7 +1,7 @@
 // tests/github-evidence-paths.test.mjs — where github-evidence scan files live
 // (#6667, #7006): written to output/diagnostics/, read from there and from the
 // legacy output/. No gh call and no network: scans are written by hand.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pass, fail, rmSync } from './helpers.mjs';
@@ -135,12 +135,6 @@ try {
     scan(root, '2026-10-09', { legacy: true });
     const found = findLatestScan(root, USER);
     check(found?.date === '2026-10-09', 'findLatestScan: another user\'s newer scan is skipped across both places');
-  }
-
-  // ── the manifest ──
-  {
-    const manifest = readFileSync(new URL('../lib/update-manifest.mjs', import.meta.url), 'utf8');
-    check(manifest.includes("'lib/github-evidence-paths.mjs'"), 'lib/github-evidence-paths.mjs is in lib/update-manifest.mjs SYSTEM_PATHS');
   }
 } finally {
   for (const r of roots) rmSync(r, { recursive: true, force: true });

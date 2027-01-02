@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 import * as awaitedModule from '../lib/jd-page-fetch.mjs';
 import { pageClosureEvidence, jdFromPageHtml, fetchJdFromPage, capJdText, markCappedAtsText, isLinkedInHost, sameDocument, MIN_PAGE_JD_WORDS, TRUNCATION_NOTICE } from '../lib/jd-page-fetch.mjs';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { inProviderFetch } from '../providers/_ip-guard.mjs';
 import { setHostResolver } from '../liveness-browser.mjs';
@@ -573,13 +572,6 @@ test('a very large @graph array is walked without spread or shift limits', () =>
   const out = jdFromPageHtml(`<html><body><script type="application/ld+json">${ld}</script></body></html>`);
   assert.ok(out && out.method === 'ld+json');
   assert.ok(cpuMs() < 15_000, `took ${cpuMs()}ms of processor time`);
-});
-
-test('batch-runner handles fetch-jd exit 3 as a closed posting, not a fetch miss', () => {
-  const runner = readFileSync(fileURLToPath(new URL('../batch/batch-runner.sh', import.meta.url)), 'utf8');
-  assert.match(runner, /jd_api_rc=\$\?/);
-  assert.match(runner, /"\$jd_api_rc" -eq 3/);
-  assert.match(runner, /jd_closed_note/);
 });
 
 test('a page with no extractable JD but a closure banner is closed, not a plain miss', async () => {

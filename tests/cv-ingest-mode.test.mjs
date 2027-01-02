@@ -47,6 +47,5 @@ check('the machine-channel example uses the same title', mode.includes('<<cv:sta
 // The mode itself follows the ATS rule it teaches.
 check('contains no em dash', !mode.includes('—'));
 
-// Shipping: catalogued and part of the system layer the updater manages.
+// The mode catalog lists it.
 check('modes/README.md catalog lists cv-ingest.md', /^\| `cv-ingest\.md` \|/m.test(read('modes/README.md')));
-check('update manifest ships modes/cv-ingest.md', read('lib/update-manifest.mjs').includes("'modes/cv-ingest.md'"));

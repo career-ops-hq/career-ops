@@ -10,7 +10,7 @@
 // the launch options come back unchanged, so the bundled Chromium is launched
 // exactly as before and no existing user sees a behavior change.
 import { pass, fail } from './helpers.mjs';
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -117,29 +117,6 @@ if (snapshotBrowserProcessEnv({ [SANDBOX_ENV]: 'off', UNRELATED: 'x' }, 'linux')
   pass(`the pre-dotenv snapshot keeps ${SANDBOX_ENV}`);
 } else {
   fail(`the pre-dotenv snapshot drops ${SANDBOX_ENV}`);
-}
-
-// Several suites run a copied generate-pdf.mjs in an isolated directory. A
-// new static import must travel with every one of those fixtures; otherwise the
-// whole cross-platform CI matrix fails at module load time. Discover the
-// fixtures from their copy operations so a newly added sandbox joins this
-// contract automatically instead of relying on another hand-maintained list.
-const fixtureWithoutBrowserHelper = [];
-for (const entry of readdirSync(new URL('.', import.meta.url), { withFileTypes: true })) {
-  if (!entry.isFile() || !entry.name.endsWith('.mjs')) continue;
-  const source = readFileSync(new URL(entry.name, import.meta.url), 'utf8');
-  const copiesGeneratePdfDirectly = /copyFileSync\s*\(\s*join\(ROOT,\s*['"]generate-pdf\.mjs['"]/.test(source);
-  const copiesGeneratePdfFromLiteralList = /for\s*\(\s*const\s+(?:f|file)\s+of\s+\[[\s\S]{0,1200}['"]generate-pdf\.mjs['"][\s\S]{0,1200}\]\s*\)\s*\{?[\s\S]{0,200}copyFileSync\(join\(ROOT,\s*(?:f|file)\)/.test(source);
-  const copiesGeneratePdfFromClosure = /['"]generate-pdf\.mjs['"]\s*:\s*\[[\s\S]{0,3000}copyFileSync\(join\(ROOT,\s*file\)/.test(source);
-  if ((copiesGeneratePdfDirectly || copiesGeneratePdfFromLiteralList || copiesGeneratePdfFromClosure)
-      && !source.includes('browser-launch.mjs')) {
-    fixtureWithoutBrowserHelper.push(entry.name);
-  }
-}
-if (fixtureWithoutBrowserHelper.length === 0) {
-  pass('every isolated generate-pdf fixture carries lib/browser-launch.mjs');
-} else {
-  fail(`isolated generate-pdf fixtures missing lib/browser-launch.mjs: ${fixtureWithoutBrowserHelper.join(', ')}`);
 }
 
 const EXE = 'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH';

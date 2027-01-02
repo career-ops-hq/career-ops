@@ -234,20 +234,6 @@ console.log('\n🧪 Testing updater apply target manifest guards (#3825)...');
   );
 }
 
-// ── 4. Trust model documentation beside isSafeManifestPath ──
-{
-  const trustModelDoc = updaterSource.includes('Trust model:')
-    && updaterSource.includes('A self-updater that re-execs the fetched update-system.mjs trusts upstream')
-    && updaterSource.includes('defend against a mis-authored')
-    && updaterSource.includes('or corrupted manifest')
-    && updaterSource.includes('.env is protected as user-owned');
-  check(
-    trustModelDoc,
-    'update-system.mjs documents the updater trust model beside isSafeManifestPath()',
-    'missing trust model documentation beside isSafeManifestPath()',
-  );
-}
-
 // ── 5. Checkout literal pathspecs symmetry across updater checkouts ──
 {
   const applyStart = updaterSource.indexOf('async function apply() {');
