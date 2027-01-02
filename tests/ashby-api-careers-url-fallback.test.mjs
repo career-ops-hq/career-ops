@@ -100,3 +100,34 @@ test('fetch uses the recognized api when careers_url belongs to another provider
   assert.equal(zohoCalls[0].url, 'https://acme.zohorecruit.com/jobs/Careers');
   assert.equal(zohoCalls[0].opts?.redirect, 'error');
 });
+
+test('an api-only hit is re-checked against the full entry: a conflicting careers_url stays skipped', () => {
+  const entry = {
+    name: 'Acme',
+    api: 'https://acme.varbi.com/en/',
+    careers_url: 'https://beta.varbi.com/en/',
+  };
+  assert.equal(providers.get('varbi').detect(entry), null, 'varbi rejects two different tenants');
+  assert.equal(resolveProvider(entry, providers), null, 'the conflicting entry is not claimed through the api pass');
+  assert.equal(resolveProvider({ name: 'Acme', api: 'https://acme.varbi.com/en/' }, providers)?.provider?.id, 'varbi');
+});
+
+test('AtaraShift and Zoho Recruit still resolve on their own api when both URLs are theirs', () => {
+  const ataraEntry = {
+    name: 'Acme',
+    api: 'https://www.atarashift.com/jobs/one',
+    careers_url: 'https://atarashift.com/jobs/two',
+  };
+  const atara = resolveProvider(ataraEntry, providers);
+  assert.equal(atara?.provider?.id, 'atarashift');
+  assert.deepEqual(atara.provider.detect(ataraEntry), { url: 'https://www.atarashift.com/jobs/one' });
+
+  const zohoEntry = {
+    name: 'Acme',
+    api: 'https://acme.zohorecruit.com/jobs/Careers',
+    careers_url: 'https://beta.zohorecruit.eu/jobs/Careers',
+  };
+  const zoho = resolveProvider(zohoEntry, providers);
+  assert.equal(zoho?.provider?.id, 'zoho-recruit');
+  assert.deepEqual(zoho.provider.detect(zohoEntry), { url: 'https://acme.zohorecruit.com/jobs/Careers' });
+});
