@@ -13,7 +13,7 @@ export function applyRichParts(text, parts, wrap = (node, _key) => node) {
     if (index > last) out.push(text.slice(last, index));
     const [whole, tag, chunk, slot] = match;
     const name = tag ?? slot;
-    const part = parts[name];
+    const part = Object.hasOwn(parts, name) ? parts[name] : undefined;
     if (part === undefined) {
       out.push(whole);
     } else {
