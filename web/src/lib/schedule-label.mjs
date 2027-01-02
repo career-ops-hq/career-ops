@@ -57,8 +57,11 @@ const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
  * @returns {string} "" for every day
  */
 export function scheduleWeekdaysLabel(weekdays) {
-  if (!Array.isArray(weekdays) || !weekdays.length || weekdays.length >= 7) return "";
+  if (!Array.isArray(weekdays) || !weekdays.length) return "";
+  // Dedupe first: a repeated entry (e.g. [1, 1, 1, 1, 1, 1, 1]) is still one day,
+  // not all seven, so the every-day check counts unique days.
   const days = [...new Set(weekdays)].sort((a, b) => a - b);
+  if (days.length >= 7) return "";
   if (days.join() === "1,2,3,4,5") return "Mon-Fri";
   if (days.join() === "0,6") return "Weekends";
   return days.map((day) => DAY_NAMES[day]).filter(Boolean).join(", ");
