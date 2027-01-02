@@ -88,7 +88,8 @@ export async function fromKnownApi(url, fetchJd) {
     if (result.text.length === 20_001 && result.text.endsWith('\u2026')) return null;
     const text = result.title ? `${result.title}\n\n${result.text}` : result.text;
     // The floor counts the description and title, not the header lines above it.
-    return { text, bodyWords: wordCount(text) - wordCount(result.header ?? ''), locationSource: result.text, method: `ats-api:${result.ats}` };
+    const bodyWords = wordCount(text) - wordCount(result.header ?? '');
+    return { text, bodyWords, floorWords: bodyWords, locationSource: result.text, method: `ats-api:${result.ats}` };
   } catch {
     return null;
   }
@@ -115,8 +116,12 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
     // Only the floor leaves an ATS header out. Against the page, whose count keeps
     // everything, the whole API text is compared, or page chrome could win.
     if ((candidate.bodyWords ?? w) < minWords) { thinFound ??= candidate; continue; }
+    // Against the page, count the whole API text: the floor count leaves the ATS
+    // header out, and page chrome would beat a fuller description. Other sources
+    // compare the same count as before.
+    const pageWords = candidate.bodyWords != null ? wordCount(candidate.text) : w;
     // Never replace a page that already had more JD than the rescue found.
-    if (!thin && w <= strippedWords) { notBetter ??= candidate; continue; }
+    if (!thin && pageWords <= strippedWords) { notBetter ??= candidate; continue; }
     found = candidate;
     break;
   }
