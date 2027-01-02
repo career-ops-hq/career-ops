@@ -84,6 +84,7 @@ import { flagValue, hasFlag, safeIntFlag, validateFlags } from './lib/cli-flags.
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { replaceUserFile } from './tracker-utils.mjs';
 import { SLUG_RE } from './lib/ats-board-url.mjs';
 import { parseBoardUrl } from './seeds/employers-import.mjs';
 import { dedupeAgainstPortals } from './discover-ats.mjs';
@@ -1000,6 +1001,17 @@ function checkpointPath(outFile) {
   return `${outFile}.progress.json`;
 }
 
+/**
+ * Replace the checkpoint through a temp file and a rename. An in-place write
+ * truncates the file first, so one cut short (a full disk, a crash) left half
+ * a JSON document that --resume reads as unreadable, starting the sweep over.
+ * replaceUserFile renames at a symlink's target and keeps the file's mode, as
+ * the in-place write did.
+ */
+function writeCheckpoint(path, data) {
+  replaceUserFile(path, JSON.stringify(data));
+}
+
 /** Collapse every string field of a profile to one line; keep numbers and nulls. */
 function cleanProfile(p) {
   if (!p || typeof p !== 'object') return {};
@@ -1407,7 +1419,7 @@ async function main(argv) {
   }
 
   const saveProgress = (partial) => {
-    if (outFile) writeFileSync(checkpointPath(outFile), JSON.stringify(mergeHarvest(carried, partial)));
+    if (outFile) writeCheckpoint(checkpointPath(outFile), mergeHarvest(carried, partial));
   };
 
   const isTty = process.stderr.isTTY;
@@ -1463,7 +1475,7 @@ async function main(argv) {
     if (result.errors.length === 0 && !result.pending) {
       try { unlinkSync(cpPath); } catch { /* none written */ }
     } else {
-      writeFileSync(cpPath, JSON.stringify({ resolved: result.resolved, hintOnly: result.hintOnly, unresolved: result.unresolved, errors: result.errors }));
+      writeCheckpoint(cpPath, { resolved: result.resolved, hintOnly: result.hintOnly, unresolved: result.unresolved, errors: result.errors });
       const left = result.errors.length + result.pending;
       console.error(`\n${left} companies still to harvest. Run the same command with --resume to continue.`);
     }
