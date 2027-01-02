@@ -363,7 +363,7 @@ export default {
  * only when it names a known type.
  *
  * @param {unknown} json - raw parsed API response
- * @returns {Array<{title: string, url: string, company: string, location: string, isRemote: true, postedAt?: number, employmentType?: string}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, isRemote: true, workplaceType: 'remote', postedAt?: number, employmentType?: string}>}
  */
 export function parseHimalayasResponse(json) {
   if (!json || typeof json !== 'object' || !Array.isArray(json.jobs)) return [];
@@ -378,7 +378,7 @@ export function parseHimalayasResponse(json) {
     const url = cleanHimalayasUrl(item.applicationLink) || cleanHimalayasUrl(item.guid);
     if (!url) continue;
 
-    /** @type {{title: string, url: string, company: string, location: string, isRemote: true, postedAt?: number, employmentType?: import('./_employment-type.mjs').EmploymentType}} */
+    /** @type {{title: string, url: string, company: string, location: string, isRemote: true, workplaceType: 'remote', postedAt?: number, employmentType?: import('./_employment-type.mjs').EmploymentType}} */
     const job = {
       title,
       url,
@@ -386,8 +386,11 @@ export function parseHimalayasResponse(json) {
       location: locationText(item.locationRestrictions),
       // Himalayas lists only remote jobs, and locationRestrictions names the
       // countries a candidate may live in ("United States", "Spain"), with no
-      // Remote word. Without isRemote, workplace_policy reads it as an office.
+      // Remote word. Without isRemote, workplace_policy reads it as an office,
+      // and without workplaceType a workplace_filter with include_unknown:false
+      // drops every row as unknown.
       isRemote: true,
+      workplaceType: 'remote',
       postedAt: toEpochMs(item.pubDate),
     };
     // "Full Time" | "Part Time" | "Contractor" | "Temporary" | "Intern" |
