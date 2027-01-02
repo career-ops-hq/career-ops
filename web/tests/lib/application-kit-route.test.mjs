@@ -753,11 +753,13 @@ test("PATCH finishes an interrupted save and stores the row and report on the ki
 
 test("finishing an interrupted save uses the similar-title row the merge chose", async () => {
   const kit = { id: "kit-similar", company: "Retry Co", role: "Customer Success Manager", appliedAt: "2026-12-14", matchScore: 4 };
-  await withInterruptedSave(kit, async ({ trackerPath, rows }) => {
+  await withInterruptedSave(kit, async ({ trackerPath, reports, rows }) => {
     const header = await readFile(trackerPath, "utf8");
     await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 3/5 | Evaluated | ❌ | — | Existing |\n`);
     const result = await syncKitToTracker({ ...kit });
-    assert.deepEqual(result, { rowNum: 7, reportLink: "reports/001-retry-co-2026-12-14.md" });
+    // The row has a score of its own, so the kit adds no report to it.
+    assert.deepEqual(result, { rowNum: 7, reportLink: "" });
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md"]);
     const [row, ...others] = await rows();
     assert.equal(others.length, 0);
     assert.match(row, /\| Applied \|/);
@@ -889,7 +891,8 @@ test("two waiting additions of one kit are finished on a similar-title row", asy
     assert.equal(others.length, 0);
     assert.match(row, /\| Applied \|/);
     assert.deepEqual(await waiting(), []);
-    assert.equal((await reports()).length, 2);
+    // Another row may link to a report of an interrupted save, so both stay.
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md", "002-retry-co-2026-12-14.md"]);
   });
 });
 
@@ -931,14 +934,136 @@ test("a kit can be saved to a similar-title row of a tracker without a Report co
     await writeFile(trackerPath, `${NO_REPORT_COLUMN}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 3/5 | Evaluated | ❌ | Existing. Report: [005](reports/005-old.md). |\n`);
     for (const attempt of ["first save", "saved again"]) {
       const { rowNum, reportLink } = await syncKitToTracker({ ...kit });
-      const [report, ...extra] = await reports();
       assert.equal(rowNum, 7, attempt);
-      assert.deepEqual(extra, [], attempt);
-      assert.ok(reportLink.includes(`reports/${report}`), attempt);
+      assert.equal(reportLink, "[005](reports/005-old.md)", attempt);
+      assert.deepEqual(await reports(), [], attempt);
     }
     const [row, ...others] = await rows();
     assert.equal(others.length, 0);
     assert.match(row, /\| Applied \|/);
+  });
+});
+
+// A kit is not an evaluation: a row that has one keeps it.
+for (const [label, matchScore] of [["without a score", null], ["with a score", 3.5]]) {
+  test(`a kit ${label} marks an evaluated similar-title row Applied and keeps its evaluation`, async () => {
+    const kit = { ...initialKit, id: "kit-keeps", company: "Retry Co", role: "Customer Success Manager", matchScore };
+    await withInterruptedSave({ ...kit, appliedAt: "2026-12-14" }, async ({ altRoot, additionsDir, trackerPath, reports, rows, waiting }) => {
+      await rm(additionsDir, { recursive: true });
+      await rm(join(altRoot, "reports"), { recursive: true });
+      await mkdir(join(altRoot, "reports"));
+      await writeFile(join(altRoot, "reports", "001-retry-co-2026-12-01.md"), "# Evaluation\n");
+      const header = await readFile(trackerPath, "utf8");
+      await writeFile(trackerPath, `${header}| 1 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 4.6/5 | Interview | ✅ | [001](../reports/001-retry-co-2026-12-01.md) | Mine |\n`);
+      for (const attempt of ["first save", "saved again"]) {
+        const saved = { ...kit };
+        const { rowNum, reportLink } = await syncKitToTracker(saved);
+        assert.equal(rowNum, 1, attempt);
+        assert.match(reportLink, /001-retry-co-2026-12-01\.md/, attempt);
+        assert.equal(saved.reportLink, reportLink, attempt);
+        const [row, ...others] = await rows();
+        assert.equal(others.length, 0, attempt);
+        assert.match(row, /\| 2026-12-01 \|.*\| 4\.6\/5 \| Interview \| ✅ \| \[001\]/, attempt);
+        assert.match(row, /\| Mine\. Applied via Workspace; Application kit: kit-keeps \|/, attempt);
+        assert.deepEqual(await reports(), ["001-retry-co-2026-12-01.md"], attempt);
+        assert.deepEqual(await waiting(), [], attempt);
+      }
+    });
+  });
+}
+
+test("finishing an interrupted save keeps the evaluation of a similar-title row", async () => {
+  const kit = { ...initialKit, id: "kit-keeps-late", company: "Retry Co", role: "Customer Success Manager" };
+  await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, trackerPath, reports, rows, waiting }) => {
+    await writeFile(join(altRoot, "reports", "050-retry-co-2026-01-10.md"), "# Evaluation\n");
+    const header = await readFile(trackerPath, "utf8");
+    await writeFile(trackerPath, `${header}| 7 | 2026-01-10 | Retry Co | Customer Success Manager (Remote) | 4.5/5 | Evaluated | ❌ | [050](../reports/050-retry-co-2026-01-10.md) | Mine |\n`);
+    const saved = await saveLate(altRoot, kit);
+    assert.equal(saved.status, 200);
+    assert.equal(saved.applied, "2026-02-03");
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    assert.match(row, /^\| 7 \| 2026-01-10 \|.*\| 4\.5\/5 \| Applied \|.*\[050\].*Application kit: kit-keeps-late/);
+    assert.deepEqual(await waiting(), []);
+    assert.deepEqual(await reports(), ["001-retry-co-2026-02-03.md", "050-retry-co-2026-01-10.md"]);
+  });
+});
+
+test("a kit saved to a row that spells the company differently can be saved again", async () => {
+  const kit = { id: "kit-spelling", company: "Retry", role: "Customer Success Manager", appliedAt: "2026-12-14", matchScore: 3.5 };
+  await withInterruptedSave(kit, async ({ additionsDir, trackerPath, rows }) => {
+    await rm(additionsDir, { recursive: true });
+    const header = await readFile(trackerPath, "utf8");
+    await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 3.2/5 | Evaluated | ❌ | — | Mine |\n`);
+    for (const attempt of ["first save", "saved again"]) {
+      assert.equal((await syncKitToTracker({ ...kit })).rowNum, 7, attempt);
+    }
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    assert.match(row, /\| 3\.2\/5 \| Applied \|/);
+  });
+});
+
+test("a kit fills a similar-title row that has no evaluation", async () => {
+  const kit = { ...initialKit, id: "kit-fills", company: "Retry Co", role: "Customer Success Manager", matchScore: 3.5 };
+  await withInterruptedSave({ ...kit, appliedAt: "2026-12-14" }, async ({ additionsDir, trackerPath, rows }) => {
+    await rm(additionsDir, { recursive: true });
+    const header = await readFile(trackerPath, "utf8");
+    await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | N/A | Evaluated | ❌ | — | Mine |\n`);
+    const { rowNum, reportLink } = await syncKitToTracker({ ...kit });
+    assert.equal(rowNum, 7);
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    assert.match(row, /\| 3\.5\/5 \| Applied \|/);
+    assert.ok(row.includes(reportLink.replace("reports/", "")), reportLink);
+  });
+});
+
+test("a kit's report stays when the row names it by number", async () => {
+  const kit = { ...initialKit, id: "kit-superseded", company: "Retry Co", role: "Customer Success Manager", matchScore: 3.5 };
+  await withInterruptedSave({ ...kit, appliedAt: "2026-12-14" }, async ({ altRoot, additionsDir, trackerPath, reports, rows }) => {
+    await rm(join(additionsDir, "001-retry-co.tsv"));
+    await rm(join(altRoot, "reports", "001-retry-co-2026-12-14.md"), { force: true });
+    await writeFile(join(altRoot, "reports", "900-retry-co-2099-01-15.md"), "# Evaluation\n");
+    // A lower-scored evaluation left waiting, which the same merge puts on the row
+    // after the kit. It names the report it replaces by number only.
+    await writeFile(join(additionsDir, "950-retry-co.tsv"),
+      "num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n950\t2099-01-15\tRetry Co\tCustomer Success Manager\tEvaluated\t2/5\t❌\t[900](reports/900-retry-co-2099-01-15.md)\tFull read\n");
+    const header = await readFile(trackerPath, "utf8");
+    await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | N/A | Evaluated | ❌ | — | Mine |\n`);
+    const { reportLink } = await syncKitToTracker({ ...kit });
+    assert.match(reportLink, /900-retry-co-2099-01-15\.md/);
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    const [, number] = row.match(/Superseded report \[(\d+)\]/);
+    assert.ok((await reports()).some((name) => Number.parseInt(name, 10) === Number(number)), row);
+  });
+});
+
+test("a kit's report stays when someone wrote in it during the save", async (t) => {
+  const kit = { ...initialKit, id: "kit-edited", company: "Retry Co", role: "Customer Success Manager", matchScore: 3.5 };
+  await withInterruptedSave({ ...kit, appliedAt: "2026-12-14" }, async ({ altRoot, additionsDir, trackerPath }) => {
+    await rm(additionsDir, { recursive: true });
+    await rm(join(altRoot, "reports"), { recursive: true });
+    await mkdir(join(altRoot, "reports"));
+    const header = await readFile(trackerPath, "utf8");
+    await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 4.6/5 | Evaluated | ❌ | — | Mine |\n`);
+    // The edit lands right before the save looks at its report to delete it.
+    const { readFileSync: read } = fs;
+    let report;
+    let written;
+    t.mock.method(fs, "readFileSync", (file, ...args) => {
+      if (!report && /reports[\\/]\d+-retry-co-.*\.md$/.test(String(file)) && fs.existsSync(file)) {
+        report = file;
+        written = read(report, "utf8");
+        fs.appendFileSync(report, "My own line\n");
+      }
+      return read(file, ...args);
+    });
+    await syncKitToTracker({ ...kit });
+    assert.ok(report, "the save looks at its report before it deletes it");
+    assert.match(written, /# Application: Retry Co/);
+    assert.equal(await readFile(report, "utf8"), `${written}My own line\n`);
   });
 });
 
@@ -998,8 +1123,8 @@ test("a finished save stores the report its row links to", async () => {
     const { reportLink } = await syncKitToTracker({ ...kit });
     const [row, ...others] = await rows();
     assert.equal(others.length, 0);
-    assert.match(row, /002-retry-co-2026-12-14\.md/);
-    assert.equal(reportLink, "reports/002-retry-co-2026-12-14.md");
+    assert.match(row, /001-retry-co-2026-12-14\.md/);
+    assert.equal(reportLink, "reports/001-retry-co-2026-12-14.md");
   });
 });
 
@@ -1013,10 +1138,10 @@ test("finishing two interrupted saves writes both missing reports, each with its
     );
     await rm(join(altRoot, "reports", "001-retry-co-2026-12-14.md"));
     const { reportLink } = await syncKitToTracker({ ...kit, appliedAt: "2026-12-16" });
-    assert.equal(reportLink, "reports/002-retry-co-2026-12-15.md");
+    assert.equal(reportLink, "reports/001-retry-co-2026-12-14.md");
     assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md", "002-retry-co-2026-12-15.md"]);
     assert.match(await readFile(join(altRoot, "reports", "001-retry-co-2026-12-14.md"), "utf8"), /\*\*Date:\*\* 2026-12-14/);
-    assert.match(await readFile(join(altRoot, reportLink), "utf8"), /\*\*Date:\*\* 2026-12-15/);
+    assert.match(await readFile(join(altRoot, "reports", "002-retry-co-2026-12-15.md"), "utf8"), /\*\*Date:\*\* 2026-12-15/);
     assert.equal((await rows()).length, 1);
   });
 });
@@ -1355,8 +1480,8 @@ test("a kit saved under a new number keeps the day of its first click", async ()
   });
 });
 
-// merge-tracker sets an addition aside when the row it matches was evaluated later.
-for (const [stopped, company, date] of [["before", "Retry Co", "2026-02-10"], ["after", "Retry", "2026-02-10"], ["before", "Retry Co", "2026-02-30"]]) {
+// A kit is taken by a row that was evaluated after its first click, too.
+for (const [stopped, company, date] of [["before", "Retry Co", "2026-02-10"], ["after", "Retry", "2026-02-10"], ["before", "Retry Co", "2026-02-30"], ["before", "Retry Co", "2099-01-15"]]) {
   test(`a save stopped ${stopped} the merge is finished on a similar-title row of ${company} evaluated since, on ${date}`, async () => {
     const kit = { ...initialKit, id: "kit-late-newer", company: "Retry Co", role: "Customer Success Manager", matchScore: 4 };
     await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, trackerPath, reports, rows, waiting }) => {
@@ -1372,7 +1497,8 @@ for (const [stopped, company, date] of [["before", "Retry Co", "2026-02-10"], ["
       assert.equal(others.length, 0);
       assert.match(row, /^\| 7 \|.*\| Applied \|.*Application kit: kit-late-newer/);
       assert.deepEqual(await waiting(), []);
-      assert.equal((await reports()).length, 3);
+      // An interrupted save leaves the report written for the kit.
+      assert.deepEqual(await reports(), ["001-retry-co-2026-02-03.md", "050-retry-co-2026-02-10.md"]);
     });
   });
 }

@@ -344,22 +344,13 @@ function firstSaveDay(
   return additionsDate ?? statusLogDay ?? (finishing ? today : null);
 }
 
-/**
- * Whether the tracker has a row for this job that was evaluated after a day.
- * Names, titles and dates are compared as merge-tracker does, which also takes
- * "Acme Inc" for "Acme". It checks more than that before it takes a row for the
- * same job, so this can be true for a row it leaves alone.
- */
-async function evaluatedAfter(root: string, company: string, role: string, day: string) {
-  const { normalizeCompany, companiesMatchIgnoringCorporateForm } =
-    await import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-utils")).href);
-  const { roleFuzzyMatch } =
-    await import(/* webpackIgnore: true */ pathToFileURL(rootScript("role-matcher")).href);
-  // By form only, also as there: it orders 2026-02-30 too.
-  return (await readTrackerRows(root)).some((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.date) && row.date > day
-    && (normalizeCompany(row.company) === normalizeCompany(company)
-      || companiesMatchIgnoringCorporateForm(row.company, company))
-    && roleFuzzyMatch(role, row.role));
+/** The report a row links to, or "". */
+async function rowReportLink(row: TrackerRow): Promise<string> {
+  // With no Report column the link is in the notes, the newest one last. Only a
+  // link to a report has a number.
+  const { isUnsetUrlCell, markedNotesReportLinks } = await loadTrackerParse();
+  return (isUnsetUrlCell(row.report) ? "" : row.report) || markedNotesReportLinks(row.notes)
+    .filter((field: { reportNumber: unknown }) => field.reportNumber != null).at(-1)?.link || "";
 }
 
 export class PartialSaveError extends Error {}
@@ -409,8 +400,14 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
       identityValue(rowCompany) === companyKey && identityValue(rowRole) === roleKey);
     if (identityMatches.length === 1) {
       // Not the role: merge-tracker keeps the title of a similar row it merges a
-      // kit into, so the row's title may never equal the kit's.
-      if (identityValue(identityMatches[0].company) !== companyKey) {
+      // kit into, so the row's title may never equal the kit's. It keeps the
+      // company's spelling too, so companies are compared as it compares them.
+      const { normalizeCompany, companiesMatchIgnoringCorporateForm } =
+        await import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-utils")).href);
+      const rowCompany = identityMatches[0].company;
+      if (identityValue(rowCompany) !== companyKey
+        && normalizeCompany(rowCompany) !== normalizeCompany(company)
+        && !companiesMatchIgnoringCorporateForm(rowCompany, company)) {
         throw new Error(`Application-kit identity conflicts with tracker row: ${kit.id}`);
       }
     } else if (roleMatches.length > 1) {
@@ -465,8 +462,8 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     // Finish the save that was cut short. A second report and addition would
     // merge as a re-evaluation of the first. An addition the merge refuses
     // leaves no row, and the kit is then saved as new below.
-    // With several waiting, the row keeps the report of the last one merged, so
-    // every missing report is put back. It stays when no row comes of it: an
+    // With several waiting, which report the row takes is merge-tracker's choice,
+    // so every missing report is put back. It stays when no row comes of it: an
     // addition the merge refuses still links to it, and can be merged later.
     for (const { date, link } of waiting) writeIfMissing(path.join(root, link), reportFor(date));
     await mergeAdditions();
@@ -499,11 +496,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
   if (selected) {
     const rowNum = selected.number;
-    // With no Report column the link is in the notes, the newest one last. Only a
-    // link to a report has a number.
-    const { isUnsetUrlCell, markedNotesReportLinks } = await loadTrackerParse();
-    const report: string = (isUnsetUrlCell(selected.report) ? "" : selected.report) || markedNotesReportLinks(selected.notes)
-      .filter((field: { reportNumber: unknown }) => field.reportNumber != null).at(-1)?.link || "";
+    const report = await rowReportLink(selected);
     const reportLink = waiting.find(({ link }) => report.includes(link))?.link ?? report;
 
     const statusRes = await markKitRow(selected, marker, day, finishing);
@@ -522,11 +515,6 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     return { rowNum, reportLink };
   }
 
-  // merge-tracker sets an addition aside when the row it matches was evaluated
-  // later. Dated with an earlier first click, this one might then never reach the
-  // tracker, however often it is saved. The applied date stays that first day.
-  const additionDay = await evaluatedAfter(root, company, role, day) ? localISODate(now) : day;
-
   // New row: allocate report number atomically via reserve-report-num.mjs
   const reserved = await runCoreCli("reserve-report-num", []);
   if (reserved.code !== 0) {
@@ -542,15 +530,15 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
   const reportsDir = path.join(root, "reports");
   fs.mkdirSync(reportsDir, { recursive: true });
-  const reportFileName = `${reportNum}-${slug}-${additionDay}.md`;
+  const reportFileName = `${reportNum}-${slug}-${day}.md`;
   const reportLink = `reports/${reportFileName}`;
   const reportPath = path.join(reportsDir, reportFileName);
-  const reportContent = reportFor(additionDay);
+  const reportContent = reportFor(day);
 
   fs.mkdirSync(additionsDir, { recursive: true });
   const tsvFileName = `${reportNum}-${slug}.tsv`;
   const tsvPath = path.join(additionsDir, tsvFileName);
-  const tsvContent = `num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n${reportNum}\t${additionDay}\t${company}\t${role}\tEvaluated\t${score || "—"}\t❌\t[${reportNum}](${reportLink})\tApplied via Workspace; ${marker}\n`;
+  const tsvContent = `num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n${reportNum}\t${day}\t${company}\t${role}\tEvaluated\t${score || "—"}\t❌\t[${reportNum}](${reportLink})\tApplied via Workspace; ${marker}\n`;
 
   let released = false;
   const releaseReservation = async () => {
@@ -576,6 +564,9 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
     await releaseReservation();
 
+    const rowReport = await rowReportLink(mergedRows[0]);
+    const savedLink = rowReport.includes(reportLink) ? reportLink : rowReport;
+
     // Mark the row through canonical set-status
     const statusRes = await markKitRow(mergedRows[0], marker, day);
     if (statusRes.code !== 0) {
@@ -587,12 +578,25 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     // Saved last: the page offers no retry for a kit that is saved as applied.
     kit.appliedAt = appliedAt;
     kit.trackerNum = trackerRowNum;
-    kit.reportLink = reportLink;
+    kit.reportLink = savedLink;
     if (kitFile) {
       writeAtomicBatch([{ path: kitFile, content: `${JSON.stringify(kit, null, 2)}\n` }]);
     }
 
-    return { rowNum: trackerRowNum, reportLink };
+    // A row with an evaluation keeps its own report, and nothing links to the
+    // placeholder this save wrote, by path or by number ("Superseded report [7]").
+    // After an interrupted save the placeholder stays: others may link to it.
+    const named = [...mergedRows[0].notes.matchAll(/\[(\d+)\]/g)].some(([, n]) => Number(n) === Number(reportNum));
+    if (savedLink !== reportLink && !named && !mergedRows[0].notes.includes(reportLink)) {
+      try {
+        // Not when someone wrote in it meanwhile.
+        if (fs.readFileSync(reportPath, "utf8") === reportContent) fs.rmSync(reportPath);
+      } catch {
+        // A file too many is better than a save that fails here.
+      }
+    }
+
+    return { rowNum: trackerRowNum, reportLink: savedLink };
   } catch (err) {
     await releaseReservation();
     throw err;
