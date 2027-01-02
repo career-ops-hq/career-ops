@@ -54,6 +54,7 @@ for (const [opening, name] of [
   ['Your application to Bank of England.', 'Bank of England'],
   ['Your application to **Initech**.', 'Initech'],
   ['Your application to "Initech".', 'Initech'],
+  ['Your application to _Initech_.', 'Initech'],
   ['Thank you for applying to <b>Initech</b>.', 'Initech'],
   ['> Thank you for applying to\n> Initech.', 'Initech'],
   ['Thank you for applying to Initech\u2019s Data Engineer role.', 'Initech'],
@@ -110,6 +111,7 @@ for (const [text, company = 'Coca-Cola', role = 'Program Manager'] of [
   ['Thank you for interviewing with Coca-Cola. Your current Senior Data Engineer role at Initech is impressive.'],
   ['Thank you for interviewing with Coca-Cola. Feel free to apply to Our Talent Community.'],
   ['Subject: Update about your interest in the Senior Data\n Platform Engineer role\n\nThank you for interviewing with Coca-Cola.'],
+  ['Thank you for your application to Acme_Cloud.', 'Acme_Cloud'],
   ['Company: Coca-Cola\nWe value your interest in AI.'],
   ['Company: Acme Inc.\nThank you for your application to Acme.', 'Acme Inc.'],
 ]) {
@@ -141,6 +143,12 @@ test('a name with other characters than a plain name is not printed', () => {
   const { error } = selectApplyTarget(result, null);
   assert.match(error, /may be about another company\./);
   assert.ok(!error.includes('\u001b'));
+});
+
+test('a mark inside the name of the other company stays', () => {
+  for (const name of ['Initech_Labs', 'E*TRADE']) {
+    assert.equal(analyzeInvite(`Your application to ${name}. ${MENTIONED} ${REJECTED}`, [row()]).otherCompany, name);
+  }
 });
 
 // Growth, not a time limit: ten times the text may take ten times as long, not

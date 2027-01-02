@@ -536,8 +536,9 @@ function otherCompanyAppliedTo(text, companies, roles) {
   };
   const companyLine = text.match(COMPANY_LINE_PATTERNS[0]);
   if (companyLine && nameIn(companyLine[1]) === true) return null;
-  // Quotes, bold and links around a name, and the ">" of a quoted line.
-  const plain = text.replace(/^[ \t]*>[> \t]*/gm, '').replace(/<[^<>\n]{0,200}>|[*_"“”[\]]/g, '');
+  // Quotes, bold and links around a name, and the ">" of a quoted line. A single
+  // such mark inside a name stays: "Acme_Cloud", "E*TRADE".
+  const plain = text.replace(/^[ \t]*>[> \t]*/gm, '').replace(/<[^<>\n]{0,200}>|(?<![\p{L}\p{N}])[*_"“”[\]]+|[*_"“”[\]]+(?![\p{L}\p{N}])/gu, '');
   let other = null;
   for (const { 0: words, 1: applicationFor, 2: applyFor, 3: line, 4: indent, 5: nextLine, index } of plain.matchAll(APPLIED_TO)) {
     const opensJob = Boolean(applicationFor || applyFor);
