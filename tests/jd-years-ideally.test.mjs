@@ -45,7 +45,7 @@ test('the word does not reach a later bar of the same sentence', () => {
     ['8+ years of experience ideally in SaaS or 3-5 years of experience with an MBA', 3, '3/8+'],
     ['8+ years of experience, ideally in SaaS, or 3+ yrs of experience in sales', 3, '3/8+'],
     ['8+ years of experience, ideally in SaaS, 3+ years of experience in sales, and 2+ years of experience leading teams', 2, '2/3/8+'],
-    ['About the role\n8+ years of experience, ideally in SaaS, and 3+ years of experience required', 3, '3/8+'],
+    ['About the role\n8+ years of experience, ideally in SaaS, and 3+ years of experience required', 3, '3+'],
   ]) assert.deepEqual(bar(text), { status: 'stated', min, confident: true, display }, text);
 });
 
@@ -54,6 +54,9 @@ test('a figure the word is about does not become a second bar', () => {
     ['7+ years of experience in sales, ideally with 3+ years of experience in SaaS', '7+'],
     ['7+ years of experience ideally with 3+ years of experience in SaaS', '7+'],
     ['7+ years of experience, ideally with over 3 years of experience in SaaS', '7+'],
+    ['7+ years of experience ideally with over 3 years of experience in SaaS', '7+'],
+    ['7+ years of experience preferably with 3+ years of experience in SaaS', '7+'],
+    ['7+ years of experience Ideally with 3+ years of experience in SaaS', '7+'],
     ['5+ years of product management experience, ideally 3+ years on consumer products', '5+'],
     ['5 years of experience, ideally 8', '5+'],
   ]) assert.deepEqual(bar(text), hard(display), text);
@@ -62,6 +65,8 @@ test('a figure the word is about does not become a second bar', () => {
 test('the years stay preferred when the word is about them, or may be', () => {
   for (const [text, display] of [
     ['Ideally 4+ years in a strategy role', '4+'],
+    // Without "experience" the bare "8+ years," is not read as a figure at all.
+    ['8+ years, ideally in a role with 3+ years in SaaS', '3+'],
     ['Ideally, you have 4+ years in a strategy role, preferably in banking', '4+'],
     ['Ideally from a SaaS background, with 5+ years of experience', '5+'],
     ['5+ years of experience, ideally', '5+'],
@@ -129,12 +134,38 @@ test('a lower figure that stayed soft keeps the higher one from dropping the job
   for (const text of [
     'Requirements:\n- BS with 8+ years of experience, ideally in software\n- or MS with 3+ years of experience, ideally in software, or equivalent',
     '8+ years of experience with a BS, ideally in CS; or 3+ years with an MS, ideally in CS, or equivalent',
+    '8+ years of sales experience, ideally in SaaS, or ideally 3+ years of experience as a founder',
+    'No experience required\n8+ years of experience, ideally in SaaS',
+    'About the role\n- 9+ years of experience in sales\nRequirements:\n- 8+ years of experience, ideally in SaaS',
+    'Requirements:\n- Ideally 3+ years of experience leading teams\n- 8+ years of experience, ideally in SaaS',
+    '2+ years of experience, ideally in SaaS, or an MBA, or 10 years of sales experience, preferably leading teams',
     'Requirements:\n- 8+ years of sales experience, ideally in SaaS\n- We accept 3+ years of experience with an MBA, ideally in finance',
   ]) assert.notEqual(classifyYears(parseYearsRequirement(text), { years: 3, stretchYears: 1 }), 'out', text);
   const plain = parseYearsRequirement('Requirements:\n- 8+ years of sales experience\nPreferred:\n- 3+ years of experience leading teams');
   assert.equal(plain.confident, true);
   const higher = parseYearsRequirement('Requirements:\n- 8+ years of sales experience, ideally in SaaS\nPreferred:\n- 10+ years of experience');
   assert.equal(higher.confident, true);
+});
+
+test('a bar that was firm anyway keeps its verdict', () => {
+  for (const [text, display] of [
+    ['8+ years of experience, ideally in a role with 3+ years in SaaS', '8+'],
+    ['8+ years of experience, ideally with more than 3 years in SaaS', '8+'],
+    ['8+ years of experience, ideally with more than 3+ years of experience in SaaS', '8+'],
+    ['About the role\n- 8+ years of experience leading teams, ideally with 2+ years in fintech required\nPreferred:\n- 3+ years of experience leading teams', '8+'],
+    ['Requirements:\n- 10+ years of experience in sales operations\n- 2+ years of experience managing people, ideally in sales', '10+'],
+    ['Requirements:\n- 8+ years of sales experience required, ideally in SaaS\nPreferred:\n- 3+ years of experience leading teams', '8+'],
+  ]) {
+    const r = parseYearsRequirement(text);
+    assert.equal(r.display, display, text);
+    assert.equal(classifyYears(r, { years: 3, stretchYears: 1 }), 'out', text);
+  }
+});
+
+test('two long sentences with the same opening are still two sentences', () => {
+  const opening = `8+ years of experience with a BS, ideally in ${'software engineering '.repeat(10)}`;
+  const r = parseYearsRequirement(`${opening}\n${opening}, or MS with 3+ years of experience, ideally in software, or equivalent`);
+  assert.notEqual(classifyYears(r, { years: 3, stretchYears: 1 }), 'out');
 });
 
 test('a second bar under an unknown heading stays unsure', () => {

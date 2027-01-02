@@ -70,7 +70,9 @@ import { fetchJsonWithRetry, makeHttpCtx } from './providers/_http.mjs';
  * @property {boolean} degreeAlt  One of several degree-conditional bars
  * @property {boolean} [alternative] The JD offers another way to meet it
  *   ("or an equivalent combination of education and experience", "or equivalent")
- * @property {boolean} [adverb] The sentence says "ideally in ...": see FORWARD_ADVERB
+ * @property {'required'|'unclear'} [freed] What a preferred mention becomes once "ideally
+ *   in ..." is read as being about its own words: see FORWARD_ADVERB
+ * @property {boolean} [aside] A later figure "ideally" is about: "7+ years, ideally with 3+ in SaaS"
  * @property {string} quote       The sentence it came from (trimmed)
  */
 
@@ -427,7 +429,8 @@ function latinHeadingKind(line, item) {
  * @param {string} sentence
  * @param {number} at
  * @param {'required'|'preferred'|'unclear'} fallback
- * @param {number} [bar] start of an earlier overall bar in the sentence that is not preferred
+ * @param {number} [bar] start of an earlier overall bar in the sentence that is not preferred;
+ *   -1 reads every "ideally" as a plain cue
  * @returns {'required'|'preferred'|'unclear'}
  */
 function mentionKind(sentence, at, fallback, bar = at) {
@@ -436,7 +439,7 @@ function mentionKind(sentence, at, fallback, bar = at) {
   for (const m of sentence.matchAll(PREFERRED_CUE)) cues.push({ pos: m.index ?? 0, kind: 'preferred' });
   for (const m of sentence.matchAll(REQUIRED_CUE)) cues.push({ pos: m.index ?? 0, kind: 'required' });
   // The company speaking ("we'd love to see 8+ years, ideally in SaaS") sets no bar.
-  const adverbs = COMPANY_VOICE.test(sentence) ? [] : [...sentence.matchAll(FORWARD_ADVERB)].map(m => m.index ?? 0);
+  const adverbs = bar < 0 || COMPANY_VOICE.test(sentence) ? [] : [...sentence.matchAll(FORWARD_ADVERB)].map(m => m.index ?? 0);
   const loosened = [...sentence.matchAll(LOOSENED_LATER)].at(-1)?.index ?? -1;
   // Behind an earlier bar the adverb reaches a figure only when it leads straight
   // to it: "ideally with 3+ years in SaaS", not "ideally in SaaS, and 3+ years ...".
@@ -576,14 +579,18 @@ function mentionsIn(sentence, sectionKind) {
     } else if (SUB_LEAD.test(lead) && found.some(f => f.scope === 'overall')) {
       scope = 'sub';
     }
+    const kind = mentionKind(sentence, at, sectionKind, -1);
+    const freed = kind === 'preferred'
+      ? mentionKind(sentence, at, sectionKind, found.find(f => (f.freed ?? f.kind) !== 'preferred' && f.scope === 'overall')?.at) : kind;
     found.push({
       floor: lo,
       ceiling: hi !== null && hi > lo ? hi : null,
-      kind: mentionKind(sentence, at, sectionKind, found.find(f => f.kind !== 'preferred' && f.scope === 'overall')?.at),
+      kind,
       scope,
       degreeAlt: false,
       ...(offersEquivalent(trail) ? { alternative: true } : {}),
-      ...(sentence.search(FORWARD_ADVERB) >= 0 ? { adverb: true } : {}),
+      ...(freed !== kind ? { freed } : {}),
+      ...(found.length > 0 && /(?<!\bor\s)\b(?:ideally|preferably)\s+(?:\w+\s+){0,2}$/i.test(lead) ? { aside: true } : {}),
       quote: quoted.length > 220 ? `${quoted.slice(0, 217)}...` : quoted,
       at,
       end,
@@ -790,9 +797,16 @@ export function parseYearsRequirement(jd) {
 
   // Unclear bars count toward the lowest reading, so they can show and keep a
   // row, but a reading that rests on one is never confident: it cannot drop.
-  const gating = mentions.filter(m => (m.kind === 'required' || m.kind === 'unclear') && m.scope === 'overall');
+  const bars = () => mentions.filter(m => (m.kind === 'required' || m.kind === 'unclear') && m.scope === 'overall');
+  let gating = bars();
   if (gating.length === 0 && noExperience) {
     return { status: 'stated', min: 0, max: null, confident: true, display: '0+', mentions };
+  }
+  // Only a posting without any bar so far needs the second reading of "ideally": next
+  // to "10+ years required", "2+ years leading people, ideally in sales" stays soft.
+  if (gating.length === 0) {
+    for (const m of mentions) m.kind = m.freed ?? m.kind;
+    gating = bars();
   }
   if (gating.length === 0) {
     const preferred = mentions.filter(m => m.kind === 'preferred' && m.scope === 'overall');
@@ -818,8 +832,8 @@ export function parseYearsRequirement(jd) {
   const unclear = gating.some(m => m.kind === 'unclear' && m.floor === lowest.floor);
   // "8+ years with a BS, ideally in CS" next to "or MS with 3+ years, or
   // equivalent": a lower figure that stayed soft may be the way in.
-  const outranks = lowest.adverb && mentions.some(m => m.kind === 'preferred' && m.scope === 'overall'
-    && m.floor < lowest.floor && m.quote !== lowest.quote);
+  const outranks = lowest.freed && mentions.some(m => m.kind === 'preferred' && m.scope === 'overall'
+    && m.floor < lowest.floor && !m.aside);
   const confident = !alternative && !unclear && !outranks;
   if (alternative) display = `${display} or equivalent`;
   return { status: 'stated', min: lowest.floor, max: lowest.ceiling, confident, display, mentions };
