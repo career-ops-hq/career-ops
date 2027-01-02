@@ -7,7 +7,7 @@ Przetwarza URL-e ofert nagromadzone w `data/pipeline.md`. Kandydat dodaje URL-e,
 1. **Przeczytaj** `data/pipeline.md` (wyszukaj przez `grep -n -m 20 '^- \[ \] ' data/pipeline.md` i powtarzaj wyszukiwanie po każdej partii, aż pokaże tylko itemy pozostawione w Pending w tym przebiegu, nie czytaj całego pliku) -> znajdź itemy `- [ ]` w sekcji "Oczekujące" / "Pending" / "Pendientes"
 2. **Dla każdego oczekującego URL-a**:
    a. Zarezerwuj następny kolejny `REPORT_NUM` atomowo, uruchamiając `node reserve-report-num.mjs` (i zwolnij sentinel, uruchamiając `node reserve-report-num.mjs --release <num>`, gdy report zostanie zapisany)
-   b. **Wyciągnij ofertę** za pomocą Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
+   b. **Wyciągnij ofertę**: dla URL-i LinkedIn najpierw zastosuj AGENTS.md → **LinkedIn JD loading guard (#4121)**; jego budżet jednej próby ma pierwszeństwo przed ogólnym łańcuchem fallbacków i obowiązuje także po przekazaniu do `auto-pipeline`. W pozostałych przypadkach za pomocą Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
    c. Jeśli URL jest niedostępny -> oznacz jako `- [!]` z notatką i kontynuuj
    d. **Wykonaj pełny auto-pipeline**: Ocena A-F -> Report .md -> PDF (jeśli score >= 3.0) -> Tracker
    e. **Przenieś z "Oczekujące" do "Przetworzone"**: `- [x] #NNN | URL | Firma | Rola | Score/5 | PDF tak/nie`
@@ -41,11 +41,11 @@ Przetwarza URL-e ofert nagromadzone w `data/pipeline.md`. Kandydat dodaje URL-e,
 3. **WebSearch (ostateczność):** Szukaj na portalach drugorzędnych, które indeksują ofertę.
 
 **Przypadki szczególne:**
-- **LinkedIn**: Może wymagać logowania -> oznacz `[!]` i poproś kandydata o wklejenie tekstu
+- **LinkedIn**: Stosuj AGENTS.md → **LinkedIn JD loading guard (#4121)**: jedna próba przeglądarki, wspólna dla wszystkich trybów. Jeśli oferta zostaje szkieletem ładowania lub jest nieczytelna, nie nawiguj ponownie; zostaw oryginalny URL jako `[!]` i poproś kandydata o wklejenie tekstu albo dozwolone źródło u pracodawcy/w ATS. Nieudane ładowanie nie dowodzi, że oferta jest zamknięta
 - **PDF**: Jeśli URL wskazuje na PDF, przeczytaj go bezpośrednio narzędziem Read
 - **Prefiks `local:`**: Przeczytaj plik lokalny. Przykład: `local:jds/linkedin-pm-ai.md` -> przeczytaj `jds/linkedin-pm-ai.md`
 - **Pracuj.pl / No Fluff Jobs / Just Join IT**: Popularne polskie portale. Playwright dobrze radzi sobie z bannerami cookie
-- **Bulldogjob / LinkedIn PL**: Oferty ustrukturyzowane, dobrze czytelne maszynowo. WebFetch zwykle wystarcza
+- **Bulldogjob**: Oferty ustrukturyzowane, dobrze czytelne maszynowo. WebFetch zwykle wystarcza. LinkedIn PL podlega powyższej regule LinkedIn
 
 ## Automatyczna numeracja
 

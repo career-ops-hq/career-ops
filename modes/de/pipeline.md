@@ -7,7 +7,7 @@ Verarbeitet URLs von Stellenanzeigen, die in `data/pipeline.md` gesammelt wurden
 1. **Lesen** von `data/pipeline.md` (mit `grep -n -m 20 '^- \[ \] ' data/pipeline.md` suchen und nach jeder Runde erneut suchen, bis nur noch Items kommen, die du in diesem Lauf in Pending gelassen hast, nicht die ganze Datei lesen) → alle Items mit `- [ ]` im Abschnitt "Pendientes" / "Pending" / "Offen" finden
 2. **Für jede offene URL**:
    a. Die nächste fortlaufende `REPORT_NUM` atomar reservieren, indem `node reserve-report-num.mjs` ausgeführt wird (und den Sentinel mit `node reserve-report-num.mjs --release <num>` freigeben, sobald der Report geschrieben ist)
-   b. **Stellenanzeige extrahieren** mit Playwright (`browser_navigate` + `browser_snapshot`) → WebFetch → WebSearch
+   b. **Stellenanzeige extrahieren**: Für LinkedIn-URLs gilt zuerst AGENTS.md → **LinkedIn JD loading guard (#4121)**; sein Budget von einem Versuch hat Vorrang vor der allgemeinen Fallback-Kette und gilt auch bei der Übergabe an `auto-pipeline`. Sonst mit Playwright (`browser_navigate` + `browser_snapshot`) → WebFetch → WebSearch
    c. Wenn die URL nicht erreichbar ist → als `- [!]` mit Notiz markieren und weitermachen
    d. **Vollständige Auto-Pipeline ausführen**: A-F-Bewertung → Report .md → PDF (wenn Score >= 3.0) → Tracker
    e. **Von "Offen" nach "Verarbeitet" verschieben**: `- [x] #NNN | URL | Firma | Rolle | Score/5 | PDF ✅/❌`
@@ -41,7 +41,7 @@ Verarbeitet URLs von Stellenanzeigen, die in `data/pipeline.md` gesammelt wurden
 3. **WebSearch (letzter Ausweg):** In sekundären Portalen suchen, die die Stellenanzeige indexieren.
 
 **Sonderfälle:**
-- **LinkedIn**: Kann Login erfordern → mit `[!]` markieren und den Kandidaten bitten, den Text einzufügen
+- **LinkedIn**: AGENTS.md → **LinkedIn JD loading guard (#4121)** befolgen: ein Browserversuch, modusübergreifend. Bleibt die Anzeige ein Ladeskelett oder unlesbar, nicht erneut navigieren; die ursprüngliche URL als `[!]` stehen lassen und den Kandidaten bitten, den Text einzufügen oder eine zulässige Quelle beim Arbeitgeber/ATS zu nennen. Ein Ladefehler belegt nicht, dass die Stelle geschlossen ist
 - **PDF**: Wenn die URL auf ein PDF zeigt, direkt mit dem Read-Tool lesen
 - **`local:`-Präfix**: Lokale Datei lesen. Beispiel: `local:jds/linkedin-pm-ai.md` → `jds/linkedin-pm-ai.md` lesen
 - **StepStone / XING / kununu**: Häufig deutscher Markt, oft Cookie-Banner. Playwright kann in Snapshot scrollen, um den Anzeigentext zu erfassen
