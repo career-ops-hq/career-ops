@@ -256,8 +256,8 @@ export default {
     // tolerance would swallow that sentinel's identity and misreport a live
     // board as missing. Real scans (ctx.maxPages unset) keep full
     // recall-first tolerance and paginate up to MAX_PAGES_PER_KEYWORD.
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const pageLimit = probing ? ctx.maxPages : MAX_PAGES_PER_KEYWORD;
+    const probing = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0;
+    const pageLimit = probing ? Math.max(1, Math.floor(ctx.maxPages)) : MAX_PAGES_PER_KEYWORD;
 
     /** @param {string} trefwoord */
     const fetchKeyword = async (trefwoord) => {
