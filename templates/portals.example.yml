@@ -3363,16 +3363,12 @@ tracked_companies:
     enabled: true
 
   - name: Genesys
-    careers_url: https://www.genesys.com/careers
-    scan_method: websearch
-    scan_query: 'site:genesys.com/careers "AI" "Solutions Architect" OR "AI Engineer"'
+    careers_url: https://genesys.wd1.myworkdayjobs.com/Genesys
     notes: "Contact center cloud + AI."
     enabled: true
 
   - name: Salesforce
-    careers_url: https://careers.salesforce.com
-    scan_method: websearch
-    scan_query: 'site:careers.salesforce.com "Forward Deployed" OR "AI Engineer" OR "Agentforce"'
+    careers_url: https://salesforce.wd12.myworkdayjobs.com/External_Career_Site
     notes: "Agentforce = AI agents platform."
     enabled: true
 
