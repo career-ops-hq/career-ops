@@ -81,9 +81,9 @@ import { fingerprintText, findCrossListings } from './fingerprint-core.mjs';
 import { computeListingFingerprint } from './listing-fingerprint.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, extractReqNumber, REQ_NUMBER_RE } from './tracker-parse.mjs';
 import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl } from './providers/workday.mjs';
-import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
+import { foldCompanyText, normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
-import { assertUserFileReadable } from './tracker-utils.mjs';
+import { assertUserFileReadable, corporateFormTokensMatch } from './tracker-utils.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { canonicalSavePath } from './lib/lock-path.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
@@ -5077,11 +5077,37 @@ export function parseBlacklist(text) {
   return entries;
 }
 
+// Legal forms only: "Acme Group" and "Acme Technologies" are not the listed "Acme".
+const LEGAL_FORM_WORDS = new Set(LEGAL_SUFFIXES);
+
+/** @param {string} company @returns {string[]} The tokens corporateFormTokensMatch() compares. */
+const companyTokens = (company) => normalizeTextKey(foldCompanyText(company), ' ').split(' ').filter(Boolean);
+
+// A scan checks every posting against the same list, so its rows are split into tokens once.
+const companyRowTokens = new WeakMap();
+
+/**
+ * The company rows of a list with their tokens.
+ *
+ * @param {Map<string, {company: string, since: string, scope?: string, reason: string}>} blacklist
+ * @returns {Array<{entry: {company: string, since: string, scope?: string, reason: string}, tokens: string[]}>}
+ */
+function companyRows(blacklist) {
+  const known = companyRowTokens.get(blacklist);
+  if (known?.size === blacklist.size) return known.rows;
+  const rows = [...blacklist.values()].filter((entry) => entry.scope !== 'domain')
+    .map((entry) => ({ entry, tokens: companyTokens(entry.company) }));
+  companyRowTokens.set(blacklist, { size: blacklist.size, rows });
+  return rows;
+}
+
 /**
  * Find the blacklist entry that applies to one posting.
  *
  * `company` is the established default: compare the feed's company label with
- * the normalized table value. `domain` is opt-in: the table's Company cell is
+ * the normalized table value. A label that differs from the row only by a legal
+ * form ("Acme" and "Acme Inc.") matches too, after the exact lookup, so a row
+ * written like the label wins. `domain` is opt-in: the table's Company cell is
  * a hostname suffix, so `ibm.com` matches `jobs.ibm.com` but not `notibm.com`.
  * This deliberately does not infer parent/subsidiary ownership from a URL.
  *
@@ -5095,6 +5121,9 @@ export function findBlacklistEntry(blacklist, company, url) {
 
   const companyEntry = blacklist.get(normalizeCompany(company || ''));
   if (companyEntry && companyEntry.scope !== 'domain') return companyEntry;
+  const tokens = companyTokens(company || '');
+  const sameCompany = companyRows(blacklist).find((row) => corporateFormTokensMatch(row.tokens, tokens, LEGAL_FORM_WORDS));
+  if (sameCompany) return sameCompany.entry;
 
   let hostname;
   try {
