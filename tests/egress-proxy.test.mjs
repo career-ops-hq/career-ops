@@ -101,6 +101,23 @@ function tableResolver(table) {
   'credentials are fine over https, or to a loopback proxy');
 }
 
+// ── hosts one browser must not reach ────────────────────────────────────────
+{
+  const { connect } = await import('node:net');
+  let vetted = 0;
+  const filter = await startEgressProxy({ env: {}, refuseHost: (host) => host === 'closed.example', vet: async () => { vetted++; return { ok: false, reason: 'test' }; } });
+  const ask = (request) => new Promise((done) => {
+    let reply = '';
+    const socket = connect(filter.port, '127.0.0.1', () => socket.write(request));
+    socket.on('data', (d) => { reply += d; }).on('error', () => {}).on('close', () => done(reply));
+  });
+  const tunnel = await ask('CONNECT closed.example:443 HTTP/1.1\r\n\r\n');
+  const plain = await ask('GET http://closed.example/ HTTP/1.1\r\nHost: closed.example\r\n\r\n');
+  check(/^HTTP\/1\.1 403/.test(tunnel) && plain === '' && vetted === 0 && filter.refusals.length === 2,
+    'refuseHost turns a host away on both paths, before any lookup');
+  await filter.close();
+}
+
 // ── launch options ──────────────────────────────────────────────────────────
 {
   const seam = { proxy: { server: 'http://127.0.0.1:9' } };

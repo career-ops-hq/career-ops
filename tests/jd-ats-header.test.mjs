@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { normalizeAshbyJob, normalizeLeverJob } from '../browser-extract.mjs';
+import { normalizeAshbyJob, normalizeEightfoldJob, normalizeLeverJob } from '../browser-extract.mjs';
 import { fromKnownApi, runRescueChain } from '../batch/jd-rescue.mjs';
 import { reportBodyWords } from '../lib/jd-parse.mjs';
 
@@ -19,6 +19,10 @@ const fields = { location: words(17), workplaceType: 'Remote' };
 
 check('a reader reports the header it wrote', ashby(fields, 'Body.').header, `Location: ${words(17)}\nWork model: Remote`);
 check('no header lines, nothing reported', ashby({}, 'Team: You will build and operate our data platform.').header, undefined);
+
+const eightfold = (fields) => normalizeEightfoldJob({ id: 100001, name: 'Engineer', job_description: '<p>Body.</p>', ...fields }, '100001', 'https://jobs.acme.example/careers/job/100001');
+check('Eightfold reports the header it wrote', eightfold({ location: 'Berlin', department: 'Data' }).header, 'Location: Berlin\nDepartment: Data');
+check('Eightfold without header lines reports nothing', eightfold({}).header, undefined);
 
 // Lever leaves lines out near the text cap: the report must match what was written.
 const lever = (cap) => normalizeLeverJob({ text: 'Engineer', descriptionPlain: words(50), categories: { location: 'Berlin', team: 'Data', allLocations: ['Berlin', 'Madrid'] }, workplaceType: 'remote' }, 'https://jobs.lever.co/acme/1', cap);

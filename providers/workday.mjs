@@ -11,7 +11,7 @@
 // "Posted 5 Days Ago", "Posted 30+ Days Ago"); postedAt is derived from it
 // and omitted for the unbounded "30+ Days Ago" form.
 
-import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, resolveDefaultTimeoutMs, sleep, providerInfo } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isBotChallenge, isRetryableError, resolveDefaultTimeoutMs, sleep, providerInfo } from './_http.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
 
@@ -125,7 +125,9 @@ export function workdayBudgetKey(url) {
 
 // Total backoff time one tenant may spend per run (default 10 min). Once spent,
 // the tenant is skipped for the rest of the run, so a WAF that keeps answering
-// 429 cannot stretch a scan past its unit timeout.
+// 429 cannot stretch a scan past its unit timeout. The scan's own rounds between
+// board reads (rate_limit_retry, browser_retry) have limits of their own and do
+// not count towards it.
 // CAREER_OPS_WORKDAY_RETRY_BUDGET_MS overrides it.
 export const WORKDAY_TENANT_RETRY_BUDGET_MS = envLimit('CAREER_OPS_WORKDAY_RETRY_BUDGET_MS', 600_000);
 const tenantRetryState = new Map();
@@ -146,11 +148,16 @@ export function workdayBreakerOpen() {
   return breaker.open;
 }
 
-/** Clear per-tenant retry budgets and breaker state. Exported for the test suite. */
-export function resetWorkdayRetryBudgets() {
-  tenantRetryState.clear();
+/** Let Workday requests through again, e.g. after a wait. The tenants' spent retry budgets stay. */
+export function resetWorkdayBreaker() {
   breaker.hosts.clear();
   breaker.open = false;
+}
+
+/** Clear per-tenant retry budgets and breaker state: for another transport, and the test suite. */
+export function resetWorkdayRetryBudgets() {
+  tenantRetryState.clear();
+  resetWorkdayBreaker();
   loggedRateLimitHosts.clear();
 }
 
@@ -202,6 +209,7 @@ function wdFetchJson(ctx, url, opts, policy = RETRY_POLICY) {
       breaker.hosts.clear();
       return out;
     } catch (err) {
+      if (err && typeof err === 'object') err.workdayBudgetKey = budgetKey;
       if (err?.status === 429 && !err.workdayBreakerOpen) noteRateLimited(key, err);
       if (err?.retryBudgetExhausted && !state.skipped) {
         state.skipped = true;
@@ -210,6 +218,14 @@ function wdFetchJson(ctx, url, opts, policy = RETRY_POLICY) {
       throw err;
     }
   });
+}
+
+/**
+ * Whether a tenant's retry budget is spent, so that nothing more is sent to it.
+ * `key`: the `workdayBudgetKey` its errors carry.
+ */
+export function workdayTenantSkipped(key) {
+  return Boolean(tenantRetryState.get(key)?.skipped);
 }
 
 // Delay between successive pages *within one tenant's own pagination loop*
@@ -310,6 +326,8 @@ function resolveMaxPages(entry) {
 const WORKDAY_MAINTENANCE_MARKER = 'community.workday.com/maintenance-page';
 const WORKDAY_OUTAGE_REDIRECT_RE = /^https:\/\/[a-z0-9.-]+\.myworkday\.com\/wday\/drs\/outage(?:[/?]|$)/i;
 const CONFIRMED_DEAD_API_STATUSES = new Set([422, 401, 403]);
+// A challenged 403 is about the client, not the board: it starts no probe.
+const mayBeDeadBoard = (/** @type {any} */ err) => CONFIRMED_DEAD_API_STATUSES.has(err?.status) && !isBotChallenge(err);
 
 /**
  * A page-0 CXS failure with one of these statuses is worth the one extra
@@ -1452,7 +1470,7 @@ export default {
         try {
           result = await runQuery({}, term, `keyword "${term}" `);
         } catch (err) {
-          if (keywordScope.length === 0 && CONFIRMED_DEAD_API_STATUSES.has(err.status)
+          if (keywordScope.length === 0 && mayBeDeadBoard(err)
             && await confirmDeadViaCareersPage(ep, ctx)) {
             const notFound = new Error(`workday: ${entry.name} confirmed dead (maintenance page)`);
             notFound.status = 404;
@@ -1499,7 +1517,7 @@ export default {
       try {
         root = await runQuery({}, searchText, queryLabel);
       } catch (err) {
-        if (CONFIRMED_DEAD_API_STATUSES.has(err.status) && await confirmDeadViaCareersPage(ep, ctx)) {
+        if (mayBeDeadBoard(err) && await confirmDeadViaCareersPage(ep, ctx)) {
           const notFound = new Error(`workday: ${entry.name} confirmed dead (maintenance page)`);
           notFound.status = 404;
           throw notFound;

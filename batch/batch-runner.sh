@@ -2537,8 +2537,7 @@ process_offer() {
       # compact JSON on stdout, a failure is exit 1 with a JSON error on stderr.
       # A near-empty or taken-down page is a failure there, so the word floor
       # below only has to stop a login wall or an error page full of navigation.
-      local be_out be_err be_words=0 be_code=""
-      local jd_thin_terminal=0   # a browser verdict that must not be retried
+      local be_out be_err be_words=0 be_code="" be_status=""
       be_out="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser.XXXXXX")"
       be_err="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser-err.XXXXXX")"
       local be_count_file
@@ -2580,8 +2579,10 @@ process_offer() {
         be_code=$(node -e '
           let d = "";
           process.stdin.on("data", (c) => d += c);
-          process.stdin.on("end", () => { try { process.stdout.write(String(JSON.parse(d).code || "")); } catch { /* none */ } });
+          process.stdin.on("end", () => { try { const o = JSON.parse(d); process.stdout.write(`${o.code || ""} ${o.status || ""}`); } catch { /* none */ } });
         ' < "$be_err" 2>/dev/null) || be_code=""
+        be_status="${be_code#* }"
+        be_code="${be_code%% *}"
         echo "    🎭 Browser extract failed${be_code:+ ($be_code)}"
         # Allowlist of transient failures worth another try. Everything else
         # (unavailable, URL or validation errors, an unknown code) is a verdict
@@ -2591,17 +2592,47 @@ process_offer() {
             jd_thin_retryable=1
             jd_thin_note="browser-extract: Playwright is not installed — run 'npx playwright install chromium' and retry"
             ;;
-          empty_text|navigation_error)
+          empty_text|navigation_error|rate_limited)
             jd_thin_retryable=1
             jd_thin_note="browser-extract failed ($be_code) — retryable"
+            ;;
+          http_error)
+            # As for curl below: 429 and 5xx are the site failing, any other
+            # status (403, 404) is its answer and stays terminal.
+            jd_thin_note="browser-extract: HTTP ${be_status:-error} instead of the posting"
+            case "$be_status" in
+              429|5[0-9][0-9])
+                jd_thin_retryable=1
+                jd_thin_note="$jd_thin_note — retryable"
+                ;;
+            esac
+            ;;
+          unavailable)
+            # Closed is terminal, unless the browser too got a server error: its
+            # wording ("no longer available") can be the outage's, not the posting's.
+            case "$be_status" in
+              429|5[0-9][0-9])
+                jd_thin_retryable=1
+                jd_thin_note="browser-extract: closure text on an HTTP $be_status page — retryable"
+                ;;
+              *)
+                jd_thin_note="browser-extract: the posting is closed or no longer available"
+                ;;
+            esac
             ;;
           sign_in_required)
             # Terminal: a sign-in wall (LinkedIn's, logged out) came back in
             # place of the posting, and the LinkedIn JD loading guard (#4121)
-            # allows one browser attempt per posting. jd_thin_terminal keeps the
-            # curl transport override below from making it retryable again.
-            jd_thin_terminal=1
+            # allows one browser attempt per posting.
             jd_thin_note="browser-extract: a sign-in wall was served instead of the posting — paste the JD text or use the employer's posting URL"
+            ;;
+          bot_challenge)
+            # Terminal: only a person can pass it, so another try meets it again.
+            jd_thin_note="browser-extract: a CAPTCHA or bot challenge was served instead of the posting — paste the JD text or use the employer's posting URL"
+            ;;
+          ambiguous)
+            # Terminal: the page would describe the same jobs again.
+            jd_thin_note="browser-extract: the page describes several jobs, or another one — paste the JD text or use the employer's posting URL"
             ;;
         esac
       fi
@@ -2612,11 +2643,15 @@ process_offer() {
       jd_thin_skip=1
       # curl never got an HTTP response (DNS, refused, timeout, TLS): a transport
       # problem, not a page that cannot be read. 'skipped' is terminal and
-      # --retry-failed would never pick it up again, so it stays retryable.
+      # --retry-failed would never pick it up again, so it stays retryable. A
+      # failure that browser-extract named after it (be_code) keeps its own
+      # outcome, here and below: the browser did reach a verdict.
       case "$curl_status" in
         6|7|28|35|52|55|56)
-          [[ "${jd_thin_terminal:-0}" == "1" ]] || jd_thin_retryable=1
-          [[ -n "$jd_thin_note" ]] || jd_thin_note="JD prefetch failed to connect (curl exit $curl_status) — retryable"
+          if [[ -z "${be_code:-}" ]]; then
+            jd_thin_retryable=1
+            jd_thin_note="JD prefetch failed to connect (curl exit $curl_status) — retryable"
+          fi
           ;;
         16|18|92)
           # The transfer broke off (18; 16 and 92 over HTTP/2). As for a
@@ -2628,8 +2663,7 @@ process_offer() {
           ;;
       esac
       # 429 and 5xx: the site is rate limiting or failing, which says nothing
-      # about the posting. Any other HTTP error stays terminal. A failure that
-      # browser-extract named after it (be_code) keeps its own outcome.
+      # about the posting. Any other HTTP error stays terminal.
       case "$jd_http_status" in
         429|5[0-9][0-9])
           if [[ -z "${be_code:-}" ]]; then

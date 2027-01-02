@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
+import { OBSERVES_TRANSPORT, withDirectTransport } from './providers/_http.mjs';
 import { rejectPrivateOrInvalid } from './liveness-browser.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
@@ -255,7 +256,7 @@ async function readIsolated(request) {
   const nativeFetch = globalThis.fetch;
   // This function is private and called ONLY by isolated CLI main, never from
   // the long-lived web server. Importing this module changes no global state.
-  globalThis.fetch = recordedGetFetch(nativeFetch.bind(globalThis), records);
+  globalThis.fetch = Object.assign(recordedGetFetch(withDirectTransport(nativeFetch), records), { [OBSERVES_TRANSPORT]: true });
   try {
     packet.result = publisherURL(selected.originalURL) ? await publisherSource(packet)
       : await fetchJdViaKnownApi(selected.originalURL, KNOWN_JD_TEXT_CAP, 15_000);

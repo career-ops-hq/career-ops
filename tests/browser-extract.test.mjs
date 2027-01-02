@@ -739,6 +739,7 @@ try {
   const DISCARD_PROBES = [
     ...ATS_URL_SHAPES.map(([, url]) => url),
     'https://acme.bamboohr.com/careers/38',
+    'https://acme.eightfold.ai/careers/job/123456789012',
     'https://himalayas.app/companies/fixture-labs/jobs/product-manager',
     'https://apply.workable.com/fictional-employer/j/FIXTURE123/',
     'https://apply.workable.com/j/FIXTURE123',

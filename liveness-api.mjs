@@ -1351,6 +1351,7 @@ export function isAtsPosting(url) {
 export const JD_TEXT_API_ATS = new Set([
   'ashby',
   'bamboohr',
+  'eightfold',
   'greenhouse',
   'greenhouse-embedded',
   'hibob',

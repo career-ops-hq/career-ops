@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as awaitedModule from '../lib/jd-page-fetch.mjs';
-import { pageClosureEvidence, jdFromPageHtml, fetchJdFromPage, capJdText, markCappedAtsText, isLinkedInHost, sameDocument, MIN_PAGE_JD_WORDS, TRUNCATION_NOTICE } from '../lib/jd-page-fetch.mjs';
+import { pageClosureEvidence, jdFromPageHtml, fetchJdFromPage, capJdText, markCappedAtsText, isLinkedInHost, sameDocument, MIN_PAGE_JD_WORDS, TRUNCATION_NOTICE, automationRefusedBy } from '../lib/jd-page-fetch.mjs';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -205,6 +205,7 @@ test('capJdText prefers a paragraph boundary near the cap', () => {
 test('LinkedIn hosts are recognised, and lookalikes are not', () => {
   for (const host of ['linkedin.com', 'www.linkedin.com', 'uk.linkedin.com', 'LinkedIn.com.', 'WWW.LINKEDIN.COM']) assert.ok(isLinkedInHost(host), host);
   for (const host of ['notlinkedin.com', 'linkedin.com.evil.example', 'example.com', '']) assert.equal(isLinkedInHost(host), false, host);
+  for (const [host, site] of [['finn.no', 'finn.no'], ['www.FINN.no.', 'finn.no'], ['www.elempleo.com', 'elempleo.com'], ['candidate.webcruiter.com', 'candidate.webcruiter.com'], ['notfinn.no', ''], ['finn.no.evil.example', ''], ['example.com', '']]) assert.equal(automationRefusedBy(host), site, host);
 });
 
 test('fetchJdFromPage never requests LinkedIn, directly or by redirect', async () => {

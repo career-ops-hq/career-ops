@@ -65,8 +65,13 @@ if (!bash || !detect || !act) {
       `else if (m === 'invisible') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(Array(250).fill('\u200B').join(' '))} }));`,
       "else if (m === 'noplaywright') { console.error(JSON.stringify({ error: 'playwright not installed', code: 'no_playwright' })); process.exitCode = 1; }",
       "else if (m === 'unavailable') { console.error(JSON.stringify({ error: 'gone', code: 'unavailable' })); process.exitCode = 1; }",
+      "else if (/^gone\\d+$/.test(m)) { console.error(JSON.stringify({ error: 'gone', code: 'unavailable', status: Number(m.slice(4)) })); process.exitCode = 1; }",
+      "else if (/^http\\d*$/.test(m)) { console.error(JSON.stringify({ error: 'HTTP error', code: 'http_error', ...(m.length > 4 && { status: Number(m.slice(4)) }) })); process.exitCode = 1; }",
+      "else if (m === 'limited') { console.error(JSON.stringify({ error: 'HTTP 429', code: 'rate_limited' })); process.exitCode = 1; }",
       "else if (m === 'empty') { console.error(JSON.stringify({ error: 'empty', code: 'empty_text' })); process.exitCode = 1; }",
       "else if (m === 'signin') { console.error(JSON.stringify({ error: 'sign-in wall', code: 'sign_in_required' })); process.exitCode = 1; }",
+      "else if (m === 'challenge') { console.error(JSON.stringify({ error: 'CAPTCHA page', code: 'bot_challenge' })); process.exitCode = 1; }",
+      "else if (m === 'ambiguous') { console.error(JSON.stringify({ error: 'several jobs', code: 'ambiguous' })); process.exitCode = 1; }",
       "else { console.error(JSON.stringify({ error: 'navigation error', code: 'navigation_error' })); process.exitCode = 1; }",
       '',
     ].join('\n'));
@@ -180,7 +185,7 @@ if (!bash || !detect || !act) {
     if (/^skip=1 retryable=1 .*empty_text/.test(emptyText.out)) pass('browser-extract: empty_text is on the retry allowlist');
     else fail(`browser-extract empty_text: ${emptyText.out}`);
     const gone = run({ action: 'browser-extract', mode: 'unavailable' });
-    if (/^skip=1 retryable=0 .*needs-playwright/.test(gone.out) && gone.jd === '') pass('browser-extract: any code off the allowlist (unavailable) stays terminal');
+    if (/^skip=1 retryable=0 .*closed or no longer available/.test(gone.out) && !/needs-playwright/.test(gone.out) && gone.jd === '') pass('browser-extract: a closed posting (unavailable) stays terminal and its note says so');
     else fail(`browser-extract unavailable: ${gone.out}`);
     // A sign-in wall (LinkedIn's, logged out) is terminal: the LinkedIn JD
     // loading guard (#4121) allows one browser attempt per posting. The note
@@ -200,9 +205,46 @@ if (!bash || !detect || !act) {
     } else {
       fail(`browser-extract sign_in_required + curl 28: ${signInAfterTimeout.out}`);
     }
+    // Nor does it reopen any other verdict the browser reached; without one the
+    // transport failure still decides.
+    for (const curl of [0, 28]) {
+      const r = run({ action: 'browser-extract', mode: 'challenge', curl });
+      if (/^skip=1 retryable=0 .*bot challenge.*paste the JD/.test(r.out)) pass(`browser-extract: bot_challenge is terminal (curl exit ${curl})`);
+      else fail(`browser-extract bot_challenge + curl ${curl}: ${r.out}`);
+    }
+    const several = run({ action: 'browser-extract', mode: 'ambiguous', curl: 28 });
+    if (/^skip=1 retryable=0 .*several jobs.*paste the JD/.test(several.out) && several.jd === '') pass('browser-extract: ambiguous is terminal and saves no JD');
+    else fail(`browser-extract ambiguous: ${several.out}`);
+    const goneAfterTimeout = run({ action: 'browser-extract', mode: 'unavailable', curl: 28 });
+    if (/^skip=1 retryable=0 /.test(goneAfterTimeout.out)) pass('browser-extract: unavailable stays terminal after a curl timeout');
+    else fail(`browser-extract unavailable + curl 28: ${goneAfterTimeout.out}`);
+    // Closure text on a server's error page can be about the outage, whatever curl got.
+    for (const [mode, retryable] of [['gone503', 1], ['gone500', 1], ['gone429', 1], ['gone404', 0], ['gone200', 0], ['unavailable', 0]]) {
+      for (const [curl, http] of [[28, ''], [22, '503'], [0, '']]) {
+        const r = run({ action: 'browser-extract', mode, curl, http });
+        const said = retryable ? r.out.includes(`HTTP ${mode.slice(4)} page`) : true;
+        if (r.out.startsWith(`skip=1 retryable=${retryable} `) && said && r.jd === '') pass(`browser-extract: ${mode} is ${retryable ? 'retryable' : 'terminal'} (curl exit ${curl})`);
+        else fail(`browser-extract ${mode} + curl ${curl}: ${r.out}`);
+      }
+    }
+    // An HTTP error page is retried only when the site is failing, whatever curl got.
+    for (const [mode, retryable] of [['http429', 1], ['http500', 1], ['http503', 1], ['http599', 1], ['http400', 0], ['http403', 0], ['http404', 0], ['http451', 0], ['http', 0]]) {
+      for (const [curl, http] of [[28, ''], [22, '503'], [22, '404'], [0, '']]) {
+        const r = run({ action: 'browser-extract', mode, curl, http });
+        const said = r.out.includes(`HTTP ${mode.slice(4) || 'error'} instead of the posting`) && r.out.endsWith('— retryable') === Boolean(retryable);
+        if (r.out.startsWith(`skip=1 retryable=${retryable} `) && said && r.jd === '') pass(`browser-extract: http_error ${mode.slice(4) || 'with no status'} is ${retryable ? 'retryable' : 'terminal'} (curl exit ${curl}, HTTP ${http || 'none'})`);
+        else fail(`browser-extract ${mode} + curl ${curl} HTTP ${http}: ${r.out}`);
+      }
+    }
+    const limited = run({ action: 'browser-extract', mode: 'limited' });
+    if (/^skip=1 retryable=1 .*rate_limited/.test(limited.out)) pass('browser-extract: rate_limited is on the retry allowlist');
+    else fail(`browser-extract rate_limited: ${limited.out}`);
+    const thinAfterTimeout = run({ action: 'browser-extract', mode: 'short', curl: 28 });
+    if (/^skip=1 retryable=1 .*curl exit 28/.test(thinAfterTimeout.out)) pass('browser-extract: a near-empty page after a curl timeout stays retryable');
+    else fail(`browser-extract short + curl 28: ${thinAfterTimeout.out}`);
     // The same after a 503 or a transfer that broke off: a verdict from the browser
     // is about the posting, a page it could not read a JD from is not.
-    for (const mode of ['signin', 'unavailable']) {
+    for (const mode of ['signin', 'challenge', 'unavailable']) {
       const r = run({ action: 'browser-extract', mode, curl: 22, http: '503' });
       if (/^skip=1 retryable=0 /.test(r.out)) pass(`browser-extract: ${mode} stays terminal after HTTP 503`);
       else fail(`browser-extract ${mode} + HTTP 503: ${r.out}`);

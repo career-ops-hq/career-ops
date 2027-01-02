@@ -326,6 +326,28 @@ try {
     return { calls, ctx: { transport: 'http', sleep: async () => {}, fetchText: async () => { throw new Error('no fetchText'); }, fetchJson: async (url, opts) => { const c = { url, opts, n: calls.length }; calls.push(c); return respond(c); } } };
   };
 
+  // A challenged v2 403 is not a migration, and a challenged probe is the answer.
+  {
+    const walled = (status) => Object.assign(httpErr(status, 'CAPTCHA'), { code: 'bot_challenge' });
+    const run = async (answer) => {
+      const { calls, ctx } = recording(answer);
+      const got = await ef.fetch({ name: 'Microsoft', careers_url: 'https://microsoft.eightfold.ai/careers' }, ctx).catch((err) => err);
+      return { got, asked: calls.map((c) => (c.url.includes('/api/pcsx/') ? 'pcsx' : 'v2')).join() };
+    };
+    const v2 = await run((c) => { if (c.url.includes('/api/pcsx/')) return pcsxPage([], 0); throw walled(403); });
+    v2.got?.code === 'bot_challenge' && v2.asked === 'v2'
+      ? pass('eightfold sends no PCSX probe after a challenged 403')
+      : fail(`eightfold challenged v2: ${v2.asked}, got ${v2.got?.message}`);
+    const probe = await run((c) => { throw c.url.includes('/api/pcsx/') ? walled(403) : httpErr(403, 'Not authorized for PCSX'); });
+    probe.got?.code === 'bot_challenge' && probe.asked === 'v2,pcsx'
+      ? pass('eightfold reports a challenged PCSX probe as the challenge')
+      : fail(`eightfold challenged probe: ${probe.asked}, got ${probe.got?.message}`);
+    const busy = await run(() => { throw walled(429); });
+    busy.got?.code === 'bot_challenge' && busy.asked === 'v2'
+      ? pass('eightfold does not wait out a CAPTCHA served as a 429')
+      : fail(`eightfold challenged 429: ${busy.asked}, got ${busy.got?.message}`);
+  }
+
   // v2 403 -> one PCSX probe on the same host -> paging continues on PCSX.
   {
     const { ctx, calls } = recording((c) => {
