@@ -222,6 +222,8 @@ export function inferDayFirst(values) {
     const s = String(v ?? '').trim();
     const m = SLASH_DATE.exec(s);
     if (!m) continue;
+    // A row that will get the import date in either order cannot establish the file's order.
+    if (!readSourceDate(s, true) && !readSourceDate(s, false)) continue;
     if (+m[1] > 12 || s[m[1].length] === '.') dayFirst = true;
     if (+m[2] > 12) monthFirst = true;
   }
