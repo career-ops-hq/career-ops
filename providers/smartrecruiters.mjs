@@ -194,7 +194,7 @@ export default {
     // Honor the ctx.maxPages pagination hint (the portal health probe passes 1)
     // as a ceiling, and don't call that deliberate stop a truncation.
     const entryMaxPages = resolveMaxPages(entry);
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const ctxCap = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0 ? Math.max(1, Math.floor(ctx.maxPages)) : Infinity;
     const pageLimit = Math.min(entryMaxPages, ctxCap);
 
     const all = [];
@@ -230,7 +230,7 @@ export default {
     // endpoint alive" — skip it entirely while probing so it never spends
     // budget a liveness check has no use for (same rule as vdab).
     const { fetchDetails, detailLimit } = parseSmartRecruitersConfig(entry);
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const probing = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0;
     if (fetchDetails && !probing) {
       const jobs = all.filter((job) => job.id).slice(0, detailLimit);
       for (let i = 0; i < jobs.length; i += SR_DETAIL_BATCH) {
