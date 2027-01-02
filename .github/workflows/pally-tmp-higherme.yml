@@ -1,0 +1,62 @@
+name: pally-tmp-higherme
+on:
+  push:
+    branches: [fix/higherme-fractional-probe]
+permissions:
+  contents: write
+jobs:
+  apply:
+    if: contains(github.event.head_commit.message, 'pally-tmp')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/higherme-fractional-probe
+      - name: patch
+        run: |
+          python3 - <<'PY'
+          import re
+          p = 'providers/higherme.mjs'
+          s = open(p, encoding='utf-8').read()
+          pat = re.compile(r"Number\.isInteger\((ctx\??\.maxPages)\) && ctx\.maxPages > 0 \? ctx\.maxPages : Infinity")
+          s2, n = pat.subn(r"Number.isFinite(\1) && ctx.maxPages > 0 ? Math.max(1, Math.floor(ctx.maxPages)) : Infinity", s)
+          assert n == 1, n
+          open(p, 'w', encoding='utf-8').write(s2)
+          PY
+          cat > tests/providers/higherme-fractional-probe.test.mjs <<'EOF'
+          // A positive fractional ctx.maxPages (a health-probe bound such as 0.5)
+          // must read one page. Before the fix, higherme only recognised integer
+          // bounds, so 0.5 was not taken as a probe bound at all.
+          import { test } from 'node:test';
+          import assert from 'node:assert/strict';
+          import higherme from '../../providers/higherme.mjs';
+
+          const ENTRY = { name: 'ExampleCo', careers_url: 'https://app.higherme.com/careers/acme' };
+          const row = (id) => ({
+            id: String(id),
+            attributes: { title: `Role ${id}`, status: 'published', hide_job_from_search_engines: false },
+            relations: { location: { attributes: { city: 'Springfield', state: { name: 'Illinois' }, country: { name: 'United States' } } } },
+          });
+
+          test('higherme fetch reads one page for a positive fractional ctx.maxPages', async () => {
+            const calls = [];
+            const ctx = {
+              maxPages: 0.5,
+              sleep: async () => {},
+              fetchJson: async (url) => {
+                calls.push(url);
+                return { data: Array.from({ length: 100 }, (_, i) => row(i)), meta: { current_page: 1, last_page: 50, total: 5000 } };
+              },
+            };
+            const jobs = await higherme.fetch(ENTRY, ctx);
+            assert.equal(calls.length, 1);
+            assert.equal(jobs.length, 100);
+            assert.equal(jobs[0].title, 'Role 0');
+          });
+          EOF
+          rm .github/workflows/pally-tmp-higherme.yml
+          git config user.name "adityajai119"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add -A
+          git commit -m "fix(higherme): read one page for a positive fractional caller bound"
+          git push
