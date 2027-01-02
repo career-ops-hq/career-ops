@@ -177,8 +177,13 @@ export default {
   async fetch(entry, ctx) {
     assertYouratorUrl(FEED_BASE);
     // ctx.maxPages is verify-portals.mjs's "first page only" health probe — it
-    // always wins over the entry's own bound.
-    const maxPages = Math.min(resolveMaxPages(entry), ctx?.maxPages ?? Number.POSITIVE_INFINITY);
+    // always wins over the entry's own bound. A positive fractional caller
+    // bound (e.g. 0.5) asks for the narrowest walk there is: floor it to one
+    // page so the loop below runs instead of reading nothing.
+    const callerMax = typeof ctx?.maxPages === 'number' && ctx.maxPages > 0
+      ? Math.max(1, Math.floor(ctx.maxPages))
+      : ctx?.maxPages ?? Number.POSITIVE_INFINITY;
+    const maxPages = Math.min(resolveMaxPages(entry), callerMax);
     const fallbackCompany = entry?.name;
     const out = [];
 
