@@ -501,7 +501,7 @@ async function boxesAskingElse(s: ReadAs, frame: Frame, fields: ApplyField[], an
   const byAgent = readByAgent(s, fields);
   const known = byAgent ? s.agentAsked : s.asked;
   if (!known?.length) return new Set();
-  const now = await answered(byAgent ? agentQuestions(frame) : extractForm(frame, { tag: false }).then((form) => form.asked));
+  const now = await answered(byAgent ? agentQuestions(frame) : extractForm(frame, { tag: false, titles: s.asked }).then((form) => form.asked));
   return askingElse(known, now ?? [], answers);
 }
 

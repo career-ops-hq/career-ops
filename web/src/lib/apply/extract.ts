@@ -40,12 +40,13 @@ export type Asked = Question & { id: string; lost?: boolean; file?: string };
 // introspection — clean ATS (Ashby/Lever/Greenhouse) work well; Workday best-effort.
 //
 // `known` holds the questions of earlier reads (askedAs). `tag: false` only
-// looks, and leaves the page alone.
-export async function extractForm(ctx: Page | Frame, { tag = true, known }: { tag?: boolean; known?: Asked[] } = {}): Promise<ExtractedForm> {
+// looks, and leaves the page alone. `titles`: the same questions for a look that is
+// compared with them afterwards. They only help to find a title again (keptTitle).
+export async function extractForm(ctx: Page | Frame, { tag = true, known, titles = known }: { tag?: boolean; known?: Asked[]; titles?: Asked[] } = {}): Promise<ExtractedForm> {
   // This read's own mark on each control. When a later read has marked them since, this
   // one leaves that read's ids alone: the form may have changed.
   const read = tag ? crypto.randomUUID() : "";
-  const knownAs = Object.fromEntries((known ?? []).map((q) => [q.id, q.label]));
+  const knownAs = Object.fromEntries((titles ?? []).map((q) => [q.id, q.label]));
   const data = await ctx.evaluate(({ read, knownAs, consentWords }) => {
     const consentPattern = new RegExp(consentWords, "i");
     const normalize = (s: string | null | undefined) => (s || "").replace(/\s+/g, " ").trim();

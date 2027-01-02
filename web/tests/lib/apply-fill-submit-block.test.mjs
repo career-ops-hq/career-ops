@@ -1181,7 +1181,7 @@ test("a form that submits itself during a fill is not sent, and the human can st
     const evaluate = form.frame.evaluate.bind(form.frame);
     let looks = 0;
     form.frame.evaluate = async (fn, arg) => {
-      if (arg === "" && ++looks === 2) {
+      if (arg?.read === "" && ++looks === 2) {
         while (!form.frame.url().endsWith("/frozen")) await new Promise((resolve) => setTimeout(resolve, 10));
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
