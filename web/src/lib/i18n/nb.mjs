@@ -228,6 +228,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "commute ≤ {minutes} min": "pendling ≤ {minutes} min",
   "Commute filter": "Pendlerfilter",
   "Compact": "Kompakt",
+  "Companies": "Bedrifter",
   "company": "selskap",
   "Company": "Bedrift",
   "Company engaged": "Engasjert selskap",
