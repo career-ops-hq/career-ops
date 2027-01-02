@@ -9,6 +9,7 @@
  *   node plugins.mjs run notion search "staff platform engineer"
  *   node plugins.mjs run <id> enrich "<posting url>"
  *   node plugins.mjs run notion export [--dry-run]
+ *   node plugins.mjs run gmail-report notify "Career-Ops Daily Job Search Report" --attach output/role-cv.pdf --dry-run
  *
  * Provider plugins are NOT run here — they ride `node scan.mjs` via a
  * `provider: <id>` entry in portals.yml. Keeping ingest/search/enrich/notify/export
@@ -73,6 +74,29 @@ function sanitizeJob(job) {
   if (typeof job.location === 'string') out.location = job.location.trim();
   if (job.salary !== undefined) out.salary = job.salary;
   return out;
+}
+
+/** Read local PDF attachments without permitting paths outside the data root. */
+export function readPdfAttachments(paths, dataRoot = DATA_ROOT) {
+  if (!Array.isArray(paths)) throw new Error('PDF attachments must be a list of paths.');
+  const root = realpathSync(dataRoot);
+  return paths.map((filePath) => {
+    if (typeof filePath !== 'string' || !filePath.trim()) throw new Error('Attachment path is empty.');
+    const candidate = realpathSync(path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath));
+    const relative = path.relative(root, candidate);
+    if (!relative || relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) {
+      throw new Error('PDF attachments must be inside the Career-Ops data root.');
+    }
+    if (path.extname(candidate).toLowerCase() !== '.pdf') throw new Error('Only PDF attachments are allowed.');
+    const bytes = readFileSync(candidate);
+    if (bytes.length > 18 * 1024 * 1024) throw new Error('PDF attachment exceeds the 18 MiB per-file limit.');
+    if (!bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new Error('Attachment does not have a PDF signature.');
+    return {
+      filename: path.basename(candidate),
+      contentType: 'application/pdf',
+      contentBase64: bytes.toString('base64'),
+    };
+  });
 }
 
 // The backfill sentinels a `#` cell may carry instead of a number (AGENTS.md).
@@ -370,8 +394,32 @@ async function cmdRun(args) {
   }
 
   if (hook === 'notify') {
-    const message = positional.slice(hookArgStart).join(' ') || '(career-ops notification)';
-    const results = filterResultsForId(await runHook('notify', { message }, { root: ROOT, dataRoot: DATA_ROOT, dryRun, pluginId: id }), id);
+    const messageParts = [];
+    const attachmentPaths = [];
+    const notifyArgs = positional.slice(hookArgStart);
+    for (let i = 0; i < notifyArgs.length; i++) {
+      const arg = notifyArgs[i];
+      if (arg === '--attach') {
+        const value = notifyArgs[++i];
+        if (!value) { console.error('--attach requires a PDF path.'); process.exit(1); }
+        attachmentPaths.push(value);
+      } else if (arg.startsWith('--attach=')) {
+        const value = arg.slice('--attach='.length);
+        if (!value) { console.error('--attach requires a PDF path.'); process.exit(1); }
+        attachmentPaths.push(value);
+      } else {
+        messageParts.push(arg);
+      }
+    }
+    let attachments;
+    try {
+      attachments = readPdfAttachments(attachmentPaths);
+    } catch (err) {
+      console.error(`Invalid notify attachment: ${err.message}`);
+      process.exit(1);
+    }
+    const message = messageParts.join(' ') || '(career-ops notification)';
+    const results = filterResultsForId(await runHook('notify', { message, attachments }, { root: ROOT, dataRoot: DATA_ROOT, dryRun, pluginId: id }), id);
     exitIfPluginDidNotRun(results, id, 'notify');
     let failed = false;
     for (const r of results) {

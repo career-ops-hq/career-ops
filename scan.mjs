@@ -59,6 +59,7 @@ import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { buildRollingPostingDateFilter, buildCandidateEligibilityFilter } from './lib/daily-job-gates.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
 import { FAKE_IP_ENV, isFakeIpAllowed } from './providers/_ip-guard.mjs';
@@ -6079,6 +6080,8 @@ async function main() {
 
   const locationFilter = buildLocationFilter(config.location_filter);
   const postingAgeFilter = buildPostingAgeFilter(config.max_posting_age_days);
+  const rollingPostingDateFilter = buildRollingPostingDateFilter(config.posting_date_filter);
+  const candidateEligibilityFilter = buildCandidateEligibilityFilter(config.candidate_eligibility_filter);
   const postedDateFilter = buildPostedDateFilter(effectiveAfter, postedBefore);
 
   // Same bound the filter above uses, widened by max_posting_age_days when set.
@@ -6455,6 +6458,7 @@ async function main() {
   const declaredFieldAbsent = new Map();
   let totalFilteredLocation = 0;
   let totalFilteredPostingAge = 0;
+  let totalFilteredStrictPostingDate = 0;
   let totalFilteredPostedDate = 0;
   let totalFilteredSalary = 0;
   // Summary line and receipt total only, like totalFilteredDeclaredField:
@@ -6469,6 +6473,7 @@ async function main() {
   // description. Summary line only: the receipt and scan-runs.tsv are unchanged.
   let totalRescuedByContent = 0;
   let totalFilteredCountryEligibility = 0;
+  let totalFilteredCandidateEligibility = 0;
   let totalFilteredBlacklist = 0;
   let annotatedBlacklisted = 0;
   let totalFilteredVisa = 0;
@@ -6855,6 +6860,11 @@ async function main() {
           if (!dryRun) ageFilteredOffers.push(filteredOfferRecord({ ...job, placeLearned: movedPlace }, sourceName));
           continue;
         }
+        if (!rollingPostingDateFilter(job)) {
+          totalFilteredStrictPostingDate++;
+          st.age++;
+          continue;
+        }
         if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
           totalFilteredPostedDate++;
           st.age++;
@@ -6906,6 +6916,11 @@ async function main() {
           totalFilteredCountryEligibility++;
           st.other++;
           if (movedPlace) movedOffers.push(['skipped_country_eligibility', { ...job, source: sourceName, placeLearned: true }]);
+          continue;
+        }
+        if (!candidateEligibilityFilter(job)) {
+          totalFilteredCandidateEligibility++;
+          st.other++;
           continue;
         }
         if (!visaFilter(visaFilterText(job), job.location, job.locationCountryCodes)) {
@@ -7547,6 +7562,9 @@ async function main() {
   if (config.max_posting_age_days != null || totalFilteredPostingAge > 0) {
     console.log(`Filtered by age:       ${totalFilteredPostingAge} removed`);
   }
+  if (config.posting_date_filter || totalFilteredStrictPostingDate > 0) {
+    console.log(`Filtered by strict posting date: ${totalFilteredStrictPostingDate} removed`);
+  }
   // effectiveAfter, not postedAfter — --since sets a lower bound too, and a
   // scan that filtered by date should say so regardless of which flag set it.
   if (effectiveAfter || postedBefore) {
@@ -7574,6 +7592,9 @@ async function main() {
   }
   if (config.country_eligibility_filter || totalFilteredCountryEligibility > 0) {
     console.log(`Filtered by country eligibility: ${totalFilteredCountryEligibility} removed`);
+  }
+  if (config.candidate_eligibility_filter || totalFilteredCandidateEligibility > 0) {
+    console.log(`Filtered by candidate eligibility: ${totalFilteredCandidateEligibility} removed`);
   }
   if (visaEnabled) {
     console.log(`Filtered by visa:      ${totalFilteredVisa} removed`);
@@ -7990,8 +8011,8 @@ async function main() {
 
   if (jsonMode) {
     const filtered = totalFilteredTitle + totalFilteredDeclaredField + totalFilteredTier + totalFilteredLocation
-      + totalFilteredPostingAge + totalFilteredPostedDate + totalFilteredSalary + totalFilteredWorkplace
-      + totalFilteredEmploymentType + totalFilteredAgency + totalFilteredContent + totalFilteredCountryEligibility + totalFilteredBlacklist
+      + totalFilteredPostingAge + totalFilteredStrictPostingDate + totalFilteredPostedDate + totalFilteredSalary + totalFilteredWorkplace
+      + totalFilteredEmploymentType + totalFilteredAgency + totalFilteredContent + totalFilteredCountryEligibility + totalFilteredCandidateEligibility + totalFilteredBlacklist
       + totalFilteredVisa + totalFilteredCooldown;
     emitJsonReceipt({
       version: 'careerops.scan.receipt@1',

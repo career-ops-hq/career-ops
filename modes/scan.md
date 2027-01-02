@@ -264,6 +264,15 @@ Levels are additive — they are executed in order, and results are merged and d
    - Offers from providers that expose no date always pass (do not penalize missing data).
    - The filter applies to every source, including an employer's own ATS board; there is no per-source exemption. An old posting date is not evidence that a role is closed — evergreen roles may remain open for months. To include them, increase the window or disable `max_posting_age_days` (affects all sources), then verify the specific posting before applying. CLI date-window flags still apply independently.
 
+6d. **Strict Rolling Posting-Date Gate (Optional)** using `posting_date_filter` from `portals.yml`:
+   - `enabled: true` with a positive integer `max_age_hours` compares the provider's canonical epoch-millisecond `postedAt` with `now - max_age_hours * 3,600,000`; the exact lower boundary passes and future timestamps fail.
+   - Missing or nonnumeric dates and age-only labels fail closed. Do not substitute scan first-seen time, an inferred date, or a date-only string for a verified timestamp.
+   - This gate runs in addition to `max_posting_age_days` and CLI date flags.
+
+6e. **Candidate Eligibility Gate (Optional)** using `candidate_eligibility_filter` from `portals.yml`:
+   - When enabled, every configured requirement must be explicitly supported by the provider's `description` or `eligibilityText`. Missing or unclear text fails closed; title, location, inferred graduation year, internship duration, and scanner metadata cannot establish eligibility.
+   - Eligibility checks are generic and must be configured with the candidate's actual degree, graduation year, and full-time experience. A zero-years setting accepts explicit fresher/zero-experience language only and rejects mandatory positive experience.
+
 7. **Deduplicate** against 3 sources:
    - `scan-history.tsv` → exact URL already seen (except rows marked `skipped_title`, `skipped_location`, `skipped_age`, `skipped_no_apply_control`, `skipped_content`, `skipped_visa`, `skipped_country_eligibility`, `skipped_experience`, `skipped_salary`, `skipped_workplace` or `skipped_employment_type`, which never count as seen; see Scan History)
    - `applications.md` → normalized company + role already evaluated

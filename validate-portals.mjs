@@ -289,6 +289,8 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'experience_filter',
   'portal_prune_quiet_days',
   'max_posting_age_days',
+  'posting_date_filter',
+  'candidate_eligibility_filter',
   'trust_filter',
   'content_filter',
   'visa_filter',
@@ -595,6 +597,42 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       }
       if (ef.concurrency !== undefined && (!Number.isInteger(ef.concurrency) || ef.concurrency < 1 || ef.concurrency > 16)) {
         add(errors, 'experience_filter.concurrency', 'must be an integer from 1 to 16 when set');
+      }
+    }
+  }
+
+  if (config.posting_date_filter !== undefined) {
+    const filter = config.posting_date_filter;
+    if (!isObject(filter)) {
+      add(errors, 'posting_date_filter', 'posting_date_filter must be an object');
+    } else {
+      rejectUnknownFields(filter, 'posting_date_filter', ['enabled', 'max_age_hours'], errors);
+      if (filter.enabled !== undefined && typeof filter.enabled !== 'boolean') {
+        add(errors, 'posting_date_filter.enabled', 'must be a boolean when set');
+      }
+      if (filter.enabled !== false && (!Number.isInteger(filter.max_age_hours) || filter.max_age_hours <= 0)) {
+        add(errors, 'posting_date_filter.max_age_hours', 'must be a positive integer when the filter is enabled');
+      }
+    }
+  }
+
+  if (config.candidate_eligibility_filter !== undefined) {
+    const filter = config.candidate_eligibility_filter;
+    if (!isObject(filter)) {
+      add(errors, 'candidate_eligibility_filter', 'candidate_eligibility_filter must be an object');
+    } else {
+      rejectUnknownFields(filter, 'candidate_eligibility_filter', ['enabled', 'degree', 'graduation_year', 'full_time_experience_years'], errors);
+      if (filter.enabled !== undefined && typeof filter.enabled !== 'boolean') {
+        add(errors, 'candidate_eligibility_filter.enabled', 'must be a boolean when set');
+      }
+      if (filter.enabled !== false) {
+        if (!hasText(filter.degree)) add(errors, 'candidate_eligibility_filter.degree', 'must be a non-empty string');
+        if (!Number.isInteger(filter.graduation_year) || filter.graduation_year < 1950 || filter.graduation_year > 2100) {
+          add(errors, 'candidate_eligibility_filter.graduation_year', 'must be an integer from 1950 to 2100');
+        }
+        if (filter.full_time_experience_years !== 0) {
+          add(errors, 'candidate_eligibility_filter.full_time_experience_years', 'must be 0 for a fresher-only eligibility gate');
+        }
       }
     }
   }

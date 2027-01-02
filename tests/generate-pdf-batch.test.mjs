@@ -124,6 +124,21 @@ endobj
 %%EOF\`, 'latin1');
 }
 
+function onePagePdf(markerText) {
+  const marker = Buffer.from(markerText, 'utf-8').toString('base64');
+  return Buffer.from(\`%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 1 /Kids [3 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /Marker (\${marker}) >>
+endobj
+%%EOF\`, 'latin1');
+}
+
 function makePage() {
   let failing = false;
   let renderedHtml = '';
@@ -138,7 +153,7 @@ function makePage() {
       if (failing) throw new Error('stub render failure');
       // Reflect the captured HTML in the returned bytes so different documents
       // produce different PDFs (and identical HTML stays byte-identical).
-      return twoPagePdf(renderedHtml);
+      return renderedHtml.includes('ONE_PAGE') ? onePagePdf(renderedHtml) : twoPagePdf(renderedHtml);
     },
     // Record every page close so the test can assert renderInPage tears down
     // exactly one page per document (no leak into the shared browser).
@@ -180,6 +195,8 @@ writeFileSync(join(sandbox, 'a.html'), htmlDoc('Alpha CV'), 'utf-8');
 writeFileSync(join(sandbox, 'b.html'), htmlDoc('Bravo CV BATCH_FAIL'), 'utf-8');
 writeFileSync(join(sandbox, 'c.html'), htmlDoc('Charlie CV'), 'utf-8');
 writeFileSync(join(sandbox, 'single.html'), htmlDoc('Solo CV'), 'utf-8');
+writeFileSync(join(sandbox, 'qa-role.html'), htmlDoc('QA Analyst tailored CV ONE_PAGE'), 'utf-8');
+writeFileSync(join(sandbox, 'python-role.html'), htmlDoc('Python Developer tailored CV ONE_PAGE'), 'utf-8');
 
 function run(args, { env, cwd } = {}) {
   const result = spawnSync(NODE, [script, ...args], {
@@ -255,6 +272,25 @@ try {
     pass('single-CV render stays byte-identical (normalized) to the same document in a batch');
   } else {
     fail(`single vs batch render diverged: single=${single.status} batch=${singleBatch.status}\n${single.output.trim()}\n${singleBatch.output.trim()}`);
+  }
+
+  // --- Test 3: separate one-page job-specific PDFs render in one strict batch ---
+  const tailoredManifest = join(sandbox, 'tailored-jobs.json');
+  writeFileSync(tailoredManifest, JSON.stringify([
+    { input: 'qa-role.html', output: 'out/acme-qa-analyst-cv.pdf' },
+    { input: 'python-role.html', output: 'out/contoso-python-developer-cv.pdf' },
+  ]), 'utf-8');
+  const tailored = run([`--batch=${tailoredManifest}`, '--max-pages=1', '--strict-pages']);
+  const qaPdf = readFileSync(join(sandbox, 'out', 'acme-qa-analyst-cv.pdf'), 'latin1');
+  const pythonPdf = readFileSync(join(sandbox, 'out', 'contoso-python-developer-cv.pdf'), 'latin1');
+  const tailoredResults = JSON.parse(readFileSync(`${tailoredManifest}.results.json`, 'utf-8'));
+  if (
+    tailored.status === 0 && tailoredResults.length === 2 && tailoredResults.every((row) => row.ok === true) &&
+    qaPdf.includes('/Count 1') && pythonPdf.includes('/Count 1') && qaPdf !== pythonPdf
+  ) {
+    pass('separate job-specific CVs render to distinct one-page PDFs with a strict batch budget');
+  } else {
+    fail(`tailored one-page batch failed: status=${tailored.status} results=${JSON.stringify(tailoredResults)}\n${tailored.output.trim()}`);
   }
 
   // A terminal's working directory must not select the candidate's theme.
