@@ -90,7 +90,14 @@ export function normalizeProgress(raw) {
   const out = { ticks: {}, tasks: {} };
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
   if (raw.ticks && typeof raw.ticks === "object" && !Array.isArray(raw.ticks)) {
-    for (const [k, v] of Object.entries(raw.ticks).slice(0, 5000)) if (typeof v === "boolean" && k !== "__proto__") out.ticks[k] = v;
+    let kept = 0;
+    for (const [k, v] of Object.entries(raw.ticks)) {
+      if (kept >= 5000) break;
+      if (typeof v === "boolean" && k !== "__proto__") {
+        out.ticks[k] = v;
+        kept += 1;
+      }
+    }
   }
   if (raw.tasks && typeof raw.tasks === "object" && !Array.isArray(raw.tasks)) {
     const lists = Object.entries(raw.tasks);
