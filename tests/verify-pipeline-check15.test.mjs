@@ -11,10 +11,9 @@
 // entry, and the success line is withheld.
 //
 // Only the portals file is pointed at a fixture. CAREER_OPS_ROOT stays the
-// checkout so providers/ resolves; tracker and reports go to a temp dir the
-// same way test-all.mjs's own verify-pipeline fixtures do, so the other checks
-// never read a user's real data. Provider resolution is config matching — no
-// network is touched.
+// checkout so providers/ resolves; tracker and reports go to a temp dir, so
+// the other checks never read a user's real data. Provider resolution is config
+// matching — no network is touched.
 import { execFileSync } from 'child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';

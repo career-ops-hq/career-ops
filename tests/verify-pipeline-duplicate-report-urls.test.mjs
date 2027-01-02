@@ -2,9 +2,9 @@
 // reports for the same company+role) tells two openings apart by their posting
 // URL (#4588), end to end through the real verify-pipeline.mjs process.
 //
-// The fixture is the one test-all.mjs builds for its #1425 duplicate/orphan
-// report checks, rebuilt here in a temp dir. Only the tracker and reports dir
-// are fixtures; CAREER_OPS_ROOT stays the checkout, as in
+// The #1425 duplicate and orphan checks themselves are in
+// tests/verify-pipeline-duplicates-and-orphans.test.mjs. Only the
+// tracker and reports dir are fixtures; CAREER_OPS_ROOT stays the checkout, as in
 // tests/verify-pipeline-via-skip.test.mjs.
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';

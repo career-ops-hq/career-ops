@@ -185,8 +185,7 @@ function makeSandbox(trackerContent, additions = {}) {
   // it verify-pipeline scans the REAL reports/ dir and emits one "Orphan report"
   // warning per report not referenced by this fixture's tracker -- 213 of them
   // at 256 reports. That made a verify case slow enough to trip its own 30s
-  // timeout under full-suite load. Same fixture bug as the #1704 block in
-  // test-all.mjs (see PATCHES.md patch 10).
+  // timeout under full-suite load.
   const reportsDir = join(dir, 'reports');
   mkdirSync(additionsDir, { recursive: true });
   mkdirSync(reportsDir, { recursive: true });
