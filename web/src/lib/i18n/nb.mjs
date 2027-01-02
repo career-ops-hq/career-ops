@@ -497,6 +497,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Intern": "Praktikant",
   "Interview": "Intervju",
   "Interview prep. STAR stories tailored to this job.": "Forberedelse til intervju. STAR-historier tilpasset denne stillingen.",
+  "Interviews": "Intervjuer",
   "j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.": "j og k flyttes. 1 Vurdert, 2 Anvendt, 3 Svart, 4 Intervju, 5 Tilbud, 6 Avvist, 7 Forkastet, 8 HOPP OVER. Shift-klikk velger radene imellom.",
   "j and k move. s saves. x skips. Shift+X skips the checked rows.": "j og k flytter. s lagrer. x hopper over. Shift+X hopper over de merkede radene.",
   "Job description text": "Tekst i stillingsbeskrivelsen",

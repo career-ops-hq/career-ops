@@ -5,6 +5,7 @@ const destinations = /** @type {const} */ ([
   { href: "/explore", label: "Explore", icon: "Compass", chip: "New" },
   { href: "/scheduled-scans", label: "Scheduled scans", icon: "CalendarClock" },
   { href: "/pipeline", label: "Pipeline", icon: "ListChecks" },
+  { href: "/interviews", label: "Interviews", icon: "CalendarCheck2" },
   { href: "/inbox", label: "Agent Inbox", icon: "Inbox" },
   { href: "/followups", label: "Follow-ups", icon: "Send" },
   { href: "/portals", label: "Portals", icon: "Radar" },
