@@ -455,6 +455,13 @@ function joinNotes(parts, notesAt, joined, joiner) {
  * so they never stop a write: when their end is not certain, they end where every
  * way to read the row has them, and a new entry can't land in another cell.
  *
+ * A pipe in a cell left of Status, like the role, moves the score into the Status cell.
+ * Nothing in the row tells where it was typed, but a status the project knows is in its
+ * own cell. So with `isState`, a row with a cell too many is also null when its Status
+ * is no such status and would be written, or when the whole row is asked for. A row that
+ * misses another cell besides is as wide as its table. It is null when its Status starts
+ * with a number, like a score.
+ *
  * dedup-tracker, which removes rows, passes no `columns`. Then it is null when text
  * right of Notes would be dropped, because it doesn't fit its column or no field
  * reads it, when the Status may be another cell, and when the row reads as having no
@@ -463,13 +470,17 @@ function joinNotes(parts, notesAt, joined, joiner) {
  * @param {string} line - One line from applications.md.
  * @param {Object<string,number>} colmap - The map the row was parsed with.
  * @param {string[]|null} columns - Fields the caller writes; null for the whole row.
- * @param {{allowTabs?: boolean}} [options] - As passed to parseTrackerRow.
+ * @param {{allowTabs?: boolean, isState?: (cell: string) => boolean}} [options] - `allowTabs`
+ *   as passed to parseTrackerRow; `isState` tells whether a Status cell holds a known status.
  * @returns {string[]|null}
  */
-export function splitTrackerRow(line, colmap, columns, { allowTabs = false } = {}) {
+export function splitTrackerRow(line, colmap, columns, { allowTabs = false, isState = () => true } = {}) {
   const parts = allowTabs ? splitTrackerCells(line) : line.split('|');
   const { joined, extra, last, others, odd } = readExtraCells(parts, line, colmap);
   const joinedBy = (n) => joinNotes(parts, colmap.notes, n, allowTabs ? trackerRowSeparator(line) : '|');
+  const status = String(joinedBy(joined)[colmap.status] ?? '').trim();
+  const needsStatus = columns === null || columns.includes('status');
+  if (needsStatus && !isState(status) && (extra > 0 || NUMBER_CELL_RE.test(status))) return null;
   if (extra === 0) return joinedBy(0);
 
   // Right of Notes, every possible reading has the column in another cell.
@@ -485,6 +496,9 @@ export function splitTrackerRow(line, colmap, columns, { allowTabs = false } = {
   const missed = !link(joined) && others.some(link);
   return odd > 0 || dropped || unsure(colmap.status) || missed ? null : joinedBy(joined);
 }
+
+/** A cell that starts with a number: `4/5`, `**4.2**`, `~4/5 (est.)`. */
+export const NUMBER_CELL_RE = /^[*~\s]*\d/;
 
 /** What a script says about a row splitTrackerRow() returned null for. */
 export const EXTRA_CELL_NOTICE = 'has a cell too many, and it is not clear which one. Remove the extra "|" from that row and run this again';
