@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { toolRequired } from "../../../tests/required-tools.mjs";
 import "../helpers/web-ts-alias-loader.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -26,6 +27,7 @@ test("each input in a shared wrapper keeps its own name", async (t) => {
   try {
     browser = await chromium.launch({ channel: "chrome", headless: true });
   } catch (err) {
+    if (toolRequired("browser")) throw err;
     t.skip(`Chrome did not start: ${err instanceof Error ? err.message : err}`);
     return;
   }

@@ -10,12 +10,13 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { toolRequired } from "../../../tests/required-tools.mjs";
 import "../helpers/web-ts-alias-loader.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, "../fixtures/apply-rerun-salary.html"));
 
-test("a second fill keeps a salary the person changed by hand", async () => {
+test("a second fill keeps a salary the person changed by hand", async (t) => {
   const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(html);
@@ -27,7 +28,14 @@ test("a second fill keeps a salary the person changed by hand", async () => {
   const port = server.address().port;
   let browser;
   try {
-    browser = await chromium.launch({ channel: "chrome", headless: true });
+    try {
+      browser = await chromium.launch({ channel: "chrome", headless: true });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      if (toolRequired("browser")) throw err;
+      t.skip(`system Chrome did not launch (${reason})`);
+      return;
+    }
     const page = await browser.newPage();
     await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
     const { extractForm } = await import("../../src/lib/apply/extract.ts");

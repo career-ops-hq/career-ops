@@ -9,6 +9,7 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { toolRequired } from "../../../tests/required-tools.mjs";
 import "../helpers/web-ts-alias-loader.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -37,6 +38,7 @@ test("a password box is a login wall and stays blank", async (t) => {
     browser = await chromium.launch({ channel: "chrome", headless: true });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
+    if (toolRequired("browser")) throw err;
     t.skip(`system Chrome did not launch (${reason})`);
     return;
   }

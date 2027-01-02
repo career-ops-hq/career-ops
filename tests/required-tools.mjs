@@ -16,6 +16,9 @@
 // skipping. tests/required-tools-declared.test.mjs keeps a new browser suite
 // from leaving that selection by skipping its own way.
 //
+// `--needs` reads only tests/. Web CI sets the browser variable for web/'s
+// suites (#9834).
+//
 // Kept apart from tests/helpers.mjs on purpose: node:test suites import this,
 // and helpers.mjs sets up the pass/fail suite sandbox as it loads.
 
