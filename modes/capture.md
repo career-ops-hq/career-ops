@@ -82,5 +82,9 @@ third mode: it captures here, then starts one evaluation session.
 - If the data root is not a git repository root, the capture still succeeds and
   the commit is skipped with a reason. Report that reason rather than fixing it
   by broadening the staging.
+- If the result lists `uncommitted`, the commit did not take those saved files:
+  each is outside the data repository, ignored by it, or one Git would not add.
+  They are saved on this machine. Name each file and its reason; do not move it
+  or force it in.
 - If `git push` fails (only possible with `--push`), the capture and the local commit both stand. Report the
   push failure; do not retry in a loop and do not force-push.
