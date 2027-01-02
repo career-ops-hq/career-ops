@@ -12,12 +12,12 @@
  * Run: node career-ops/normalize-statuses.mjs [--dry-run]
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
-  openTrackerTransaction, rebuildRow, backupFileAtomically,
+  openTrackerTransaction, readUserText, rebuildRow, backupFileAtomically,
   loadCanonicalStates, resolveCanonicalState, resolveCanonicalStateId, statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, splitTrackerRow, EXTRA_CELL_NOTICE, trackerRowSeparator } from './tracker-parse.mjs';
@@ -178,7 +178,7 @@ if (!DRY_RUN) {
   });
 }
 try {
-const content = trackerTransaction ? trackerTransaction.read() : readFileSync(APPS_FILE, 'utf-8');
+const content = trackerTransaction ? trackerTransaction.read() : readUserText(APPS_FILE);
 const lines = content.split('\n');
 
 let changes = 0;

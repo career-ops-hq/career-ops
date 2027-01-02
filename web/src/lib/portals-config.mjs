@@ -113,6 +113,42 @@ export function mergePortalFilters(doc, roles, locations) {
   return merged;
 }
 
+const isBlank = (value) => value === undefined || value === null
+  || (typeof value === "string" && value.trim() === "")
+  || (Array.isArray(value) && value.every(isBlank))
+  || (isMapping(value) && Object.values(value).every(isBlank));
+
+/**
+ * Which scan targets a save may set without replacing one the user has.
+ *
+ * Titles are free when title_filter.positive holds nothing, or exactly the list
+ * the shipped template holds: a copied, unedited example, not a choice. Any
+ * other value is the user's, also a shape the scanner does not read. The
+ * location filter is free under the same rule, but only together with the
+ * titles: no location filter means "everywhere", so adding one next to titles
+ * the user chose would hide jobs they see today.
+ *
+ * @param {Record<string, unknown>} doc portals.yml
+ * @param {Record<string, unknown>} template the shipped example; {} when it cannot be read
+ * @returns {{ titles: boolean, locations: boolean }}
+ */
+export function unsetPortalFilters(doc, template) {
+  const titlesOf = (from) => (isMapping(from.title_filter) ? from.title_filter.positive : from.title_filter);
+  const free = (value, example) => isBlank(value) || isDeepStrictEqual(value, example);
+  const titles = free(titlesOf(doc), titlesOf(template));
+  return { titles, locations: titles && free(doc.location_filter, template.location_filter) };
+}
+
+/** @param {string} templateFile */
+function readTemplateDocument(templateFile) {
+  try {
+    const parsed = loadYaml(fs.readFileSync(templateFile, "utf8"));
+    return isMapping(parsed) ? parsed : {};
+  } catch {
+    return {}; // Nothing to compare with, so every saved value counts as the user's.
+  }
+}
+
 const isTopLevelKey = (line) => /^[^\s#-]/.test(line);
 const isNote = (line) => line.trim() === "" || line.trim().startsWith("#");
 const indentOf = (line) => line.length - line.trimStart().length;
@@ -253,21 +289,33 @@ export function watchedCompanies(doc) {
  * is not lost. Without it (a code root with no pipeline-lock.mjs, where no
  * core writer can run), the save runs unlocked, as before.
  *
+ * With `onlyIfUnset`, a filter the user already has is left as it is
+ * (unsetPortalFilters), decided from the same read the write is based on.
+ * `filled` then says which ones were written; when it is neither, the file is
+ * not touched.
+ *
  * @param {string} file portals.yml
  * @param {string} templateFile the template seeded when portals.yml is absent
  * @param {string[]} roles
  * @param {string[] | undefined} locations
- * @param {{ write: (file: string, text: string) => unknown, lockModule?: string, timeoutMs?: number }} options
- * @returns {Promise<{ ok: true } | { ok: false, error: "busy" }>} Throws what
+ * @param {{ write: (file: string, text: string) => unknown, lockModule?: string, timeoutMs?: number, onlyIfUnset?: boolean }} options
+ * @returns {Promise<{ ok: true, filled?: { titles: boolean, locations: boolean } } | { ok: false, error: "busy" }>} Throws what
  *   loadPortalsDocument() throws, and the write's own error.
  */
-export async function savePortalFilters(file, templateFile, roles, locations, { write, lockModule, timeoutMs } = {}) {
+export async function savePortalFilters(file, templateFile, roles, locations, { write, lockModule, timeoutMs, onlyIfUnset = false } = {}) {
   const save = () => {
     const { doc, source } = loadPortalsDocument(file, templateFile);
+    let filled;
+    if (onlyIfUnset) {
+      const unset = unsetPortalFilters(doc, readTemplateDocument(templateFile));
+      filled = { titles: unset.titles, locations: unset.locations && Boolean(locations?.length) };
+      if (!filled.titles) return { ok: /** @type {const} */ (true), filled };
+      if (!filled.locations) locations = undefined;
+    }
     const text = patchPortalFiltersText(source, roles, locations)
       ?? yaml.dump(mergePortalFilters(doc, roles, locations), { lineWidth: 100, noRefs: true });
     write(file, text);
-    return /** @type {{ ok: true }} */ ({ ok: true });
+    return { ok: /** @type {const} */ (true), ...(filled && { filled }) };
   };
   if (!lockModule) return save();
   const mod = await import(/* webpackIgnore: true */ pathToFileURL(lockModule).href);

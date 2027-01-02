@@ -47,7 +47,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
-import { resolveColumns, parseTrackerRow, extractReqNumber, trackerRowIdentity } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, extractReqNumber, trackerRowIdentity, plainTypography } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1015,7 +1015,35 @@ const REJECTION_PHRASES_STRONG = [
   'pursuing other candidates',
   'other candidates whose qualifications',
   'not able to offer you a position',
+  // The verbs alone are weak (see below). Naming the reader's own application
+  // is what makes them a rejection.
+  ...['your application', 'your candidacy'].flatMap(own => [
+    `not be moving forward with ${own}`,
+    `won't be moving forward with ${own}`,
+    `not be proceeding with ${own}`,
+    `won't be proceeding with ${own}`,
+  ]),
+  // Said by the employer: "if you decide not to proceed with your application" is no rejection.
+  ...['we have', "we've", 'we'].flatMap(we => [
+    `${we} decided to proceed with other candidates`,
+    ...['your application', 'your candidacy'].flatMap(own => [
+      `${we} decided not to proceed with ${own}`,
+      `${we} made the decision to not move forward with ${own}`,
+    ]),
+  ]),
 ];
+
+const REFUSED_APPLICATION = String.raw`(?:(?:(?:not|won't) be (?:moving forward|proceeding)|decided not to proceed|made the decision to not move forward) with your (?:application|candidacy)|decided to proceed with other candidates)`;
+const NO_REPLY = String.raw`(?!if you have(?: not|n't) (?:already |yet )?heard(?: already| yet)?,)if (?:we|you) (?:(?:do|have) not|(?:do|have)n't|can(?:not|'t))|should (?:we|you) not`;
+const clauseWithout = (stop) => String.raw`(?:(?!${stop}|\n\s*\n)[^.!?;])`;
+// "If you won't be proceeding with your application" refuses nothing yet. A later
+// "we" starts the employer's own statement: "if you wonder why we will not be ...".
+// A missing reply or document holds across that "we", and also after the refusal.
+const CONDITIONAL_REFUSAL = new RegExp([
+  String.raw`(?<=\b(?:if|in case|should you)\b(?: we\b)?${clauseWithout(String.raw`\bwe\b`)}{0,300})${REFUSED_APPLICATION}`,
+  String.raw`(?<=\b(?:unless|${NO_REPLY})\b${clauseWithout(String.raw`\b(?:why|but|and we)\b`)}{0,300})${REFUSED_APPLICATION}`,
+  String.raw`${REFUSED_APPLICATION}(?=${clauseWithout(String.raw`(?:,|\s[-\u2013\u2014])(?!\s*(?:(?:not )?until|unless|if|should)\b)|\((?!not until\b)(?=[^()]{1,100}\buntil\b)|\b(?:and|but|as|because|since|we)\b`)}{0,100}?\b(?:until|unless|${NO_REPLY})\b)`,
+].join('|'), 'g');
 
 // Corroborating-only: too generic to trigger a `rejection` classification by
 // itself (e.g. "Unfortunately we need to reschedule your interview" is a
@@ -1051,6 +1079,7 @@ const REJECTION_PHRASES_WEAK = [
   'regret to inform',
   'will not be proceeding',
   'unable to offer you',
+  'position has been filled',
 ];
 
 // Strong-tier interview invite phrasings: unambiguous ATS or recruiter
@@ -1130,8 +1159,9 @@ function invitePhrasesIn(text) {
  */
 export function classifyEmail(text) {
   if (!text) return { classification: 'unknown', matchedPhrases: [], phraseStrength: null };
-  const lower = text.toLowerCase();
-  const strongMatches = REJECTION_PHRASES_STRONG.filter(p => lower.includes(p));
+  const lower = text.toLowerCase().replaceAll('\u2019', "'");
+  const stated = lower.replace(CONDITIONAL_REFUSAL, '');
+  const strongMatches = REJECTION_PHRASES_STRONG.filter(p => stated.includes(p));
   const weakMatches = REJECTION_PHRASES_WEAK.filter(p => lower.includes(p));
   const isStrongRejection = strongMatches.length > 0;
   const isRejection = isStrongRejection || weakMatches.length >= 2;
@@ -1476,10 +1506,14 @@ export function buildClarificationDraft(analysis, text, options = {}) {
   return { subject: tpl.subject(company, role), body: lines.join('\n'), skipped: false, skipReason: null };
 }
 
+// For an application found only in plain characters (`needsConfirmation`).
+const MAY_BE_ANOTHER = 'The email has special characters, such as a curly apostrophe or a no-break hyphen, and may be about another company.';
+
 /**
  * End-to-end: parse invite text, load the tracker, return ranked candidates
  * plus the signals that were extracted (so the caller/CLI can show what was
- * understood from the email, not just the result).
+ * understood from the email, not just the result). `needsConfirmation: true` is
+ * added when the application was found only in plain characters.
  *
  * @param {string} text - Raw invite/rejection email text.
  * @param {Array<object>} [trackerRows] - Injectable for tests; defaults to loadTracker().
@@ -1502,6 +1536,23 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   };
   const rows = trackerRows ?? loadTracker();
   const candidates = matchInvite(signals, rows);
+  // Most name patterns know only the plain apostrophe, hyphen and space, so they
+  // miss a company with a typographic one. When the text as written finds no
+  // application, read all of it again in plain characters: a refusal can hold such
+  // a character too ("decided not to move forward" with a no-break space).
+  // The company found that way may only be mentioned in a mail about another one,
+  // so --apply does not write to its row without --id.
+  const plain = plainTypography(text);
+  if (plain !== text && !candidates.length) {
+    const again = analyzeInvite(plain, rows, options);
+    if (again.candidates.length) {
+      // The draft names only what the text as written says, not the application found.
+      const clarificationDraft = again.clarificationDraft
+        && buildClarificationDraft({ classification: again.classification, signals }, text);
+      return { ...again, clarificationDraft, needsConfirmation: true };
+    }
+    if (!company) return again;
+  }
   const phrases = classifyEmail(text);
   const { matchedPhrases, phraseStrength } = phrases;
   // Evidence pass (#6167): a calendar invite, a booking link or a proposed time
@@ -1621,6 +1672,7 @@ export function applyInviteStatus(appNumber, signals = {}, options = {}) {
 }
 
 const CLOSED_STATUSES = new Set(['rejected', 'timeout', 'offline', 'discarded', 'skip']);
+const OFFER_STATUSES = new Set(['offer', 'hired']);
 
 /**
  * Decide which (if any) candidate `--apply` should act on, given an
@@ -1628,6 +1680,9 @@ const CLOSED_STATUSES = new Set(['rejected', 'timeout', 'offline', 'discarded', 
  * logic, no I/O — pulled out of the CLI block so tests can drive every
  * branch directly (#2100 CodeRabbit review nitpick: this branch logic had no
  * direct test coverage).
+ *
+ * An application found only in plain characters (`needsConfirmation`) is never
+ * changed without `--id`.
  *
  * The single-candidate auto-select branch additionally requires confidence
  * and safety gates:
@@ -1637,6 +1692,8 @@ const CLOSED_STATUSES = new Set(['rejected', 'timeout', 'offline', 'discarded', 
  *     invite phrase (`phraseStrength === 'strong'`) AND an actionable (non-closed)
  *     status — closed rows (`Rejected`, `Discarded`, `Skip`) must not be reopened
  *     automatically, requiring an explicit `--id` override (#5016).
+ *   - For both: a row at `Offer` or `Hired` keeps its status. The email may be
+ *     older than the offer, so changing it takes an explicit `--id`.
  *
  * An invite with a `refusedCall` warning is never applied without `--id`.
  *
@@ -1663,9 +1720,35 @@ export function selectApplyTarget(result, idArg) {
     return { error: 'invite-match: no matching tracker entries found — not applying.', code: 2 };
   }
 
+  if (result.needsConfirmation) {
+    const [found, ...others] = result.candidates;
+    if (others.length) {
+      return {
+        error: `invite-match: found ${result.candidates.length} applications, but nothing was saved. ${MAY_BE_ANOTHER} `
+          + 'If it is about one of these, run the same command again and add --id <#>.',
+        code: 3,
+        candidates: result.candidates,
+      };
+    }
+    const isInvite = result.classification === 'invite';
+    return {
+      error: `invite-match: found #${found.appNumber} ${found.company} — ${found.role} (${found.status}), but nothing was saved. ${MAY_BE_ANOTHER} `
+        + (found.nameScore === 1 ? '' : 'The company names are only similar. ')
+        + (result.phraseStrength === 'strong' ? '' : `Check that it really is ${isInvite ? 'an invitation' : 'a rejection'}. `)
+        + `If it is about this application, run the same command again and add --id ${found.appNumber} to set it to ${isInvite ? 'Interview' : 'Rejected'}.`,
+      code: 2,
+      candidate: found,
+    };
+  }
+
   if (result.candidates.length === 1) {
     const sole = result.candidates[0];
     const isExactCompanyMatch = sole.nameScore === 1;
+    const status = normalizeStatusKey(sole.status);
+    const hasOffer = OFFER_STATUSES.has(status);
+    const offerNote = hasOffer
+      ? `it is at ${sole.status} and would change to ${result.classification === 'invite' ? 'Interview' : 'Rejected'}; `
+      : '';
     if (result.classification === 'invite') {
       if (result.refusedCall) {
         return {
@@ -1676,27 +1759,26 @@ export function selectApplyTarget(result, idArg) {
         };
       }
       const isStrongInvite = result.phraseStrength === 'strong';
-      const status = normalizeStatusKey(sole.status);
-      const isActionable = Boolean(status && !CLOSED_STATUSES.has(status));
+      const isActionable = Boolean(status && !hasOffer && !CLOSED_STATUSES.has(status));
       if (isExactCompanyMatch && isStrongInvite && isActionable) {
         return { target: sole };
       }
       return {
         error: `invite-match: sole candidate #${sole.appNumber} did not meet the confidence bar for auto-apply `
           + `(exact company match: ${isExactCompanyMatch}, strong invite phrase: ${isStrongInvite}, actionable status: ${isActionable}) — `
-          + `re-run with --id ${sole.appNumber} to confirm explicitly.`,
+          + `${offerNote}re-run with --id ${sole.appNumber} to confirm explicitly.`,
         code: 2,
         candidate: sole,
       };
     }
     const isStrongRejection = result.phraseStrength === 'strong';
-    if (isExactCompanyMatch && isStrongRejection) {
+    if (isExactCompanyMatch && isStrongRejection && !hasOffer) {
       return { target: sole };
     }
     return {
       error: `invite-match: sole candidate #${sole.appNumber} did not meet the confidence bar for auto-apply `
         + `(exact company match: ${isExactCompanyMatch}, strong rejection phrase: ${isStrongRejection}) — `
-        + `re-run with --id ${sole.appNumber} to confirm explicitly.`,
+        + `${offerNote}re-run with --id ${sole.appNumber} to confirm explicitly.`,
       code: 2,
       candidate: sole,
     };
@@ -1744,6 +1826,7 @@ function printSummary(result) {
   if (constraints.some(c => c.key === 'length-not-stated')) {
     console.log('  Length not stated -- mark the calendar block as a guess.');
   }
+  if (result.needsConfirmation) console.log(`  Check the company:  ${MAY_BE_ANOTHER}`);
   console.log('');
   printClarificationDraft(result.clarificationDraft);
 
@@ -1823,6 +1906,9 @@ if (isMainModule(import.meta.url)) {
 
     const trackerRows = loadTracker();
     const result = analyzeInvite(text, trackerRows, { clarificationDraft: !noClarificationDraft });
+    // The date --apply writes is read from the text again: from the one the
+    // application was found in.
+    if (result.needsConfirmation) text = plainTypography(text);
 
     if (applyMode) {
       if (result.classification !== 'rejection' && result.classification !== 'invite') {
@@ -1860,7 +1946,11 @@ if (isMainModule(import.meta.url)) {
       } else {
         const matchingRows = trackerRows.filter(row => row.num === target.appNumber);
         applyResult = matchingRows.length === 1
-          ? applyRejectionStatus(target.appNumber, { expectRow: trackerRowIdentity(matchingRows[0]) })
+          ? applyRejectionStatus(target.appNumber, {
+            // set-status.mjs takes a value that starts with `--` for a missing one.
+            expectStatus: target.status.startsWith('--') ? undefined : target.status,
+            expectRow: trackerRowIdentity(matchingRows[0]),
+          })
           : { error: `#${target.appNumber} is shared by multiple tracker rows; resolve the duplicate before retrying`, code: 'ambiguous' };
       }
       const output = { ...result, applied: applyResult };

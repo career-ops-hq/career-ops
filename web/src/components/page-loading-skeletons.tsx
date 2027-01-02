@@ -37,14 +37,14 @@ export function PipelineTableRowsSkeleton({ rows = 8, trackerColumn = false }: {
       {Array.from({ length: rows }).map((_, i) => (
         <tr key={i}>
           {trackerColumn && <td className="w-8 px-3 py-3"><Skeleton className="size-4" /></td>}
-          {trackerColumn && <td className="px-4 py-3"><Skeleton className="h-4 w-8" /></td>}
+          {trackerColumn && <td className="px-4 py-3 max-sm:hidden"><Skeleton className="h-4 w-8" /></td>}
           <td className="px-4 py-3">
             <div className="flex items-center gap-2.5">
               <Skeleton className="size-5 rounded-full" />
               <Skeleton className="h-4 w-28" />
             </div>
           </td>
-          <td className="px-4 py-3"><Skeleton className="h-4 w-40" /></td>
+          <td className={`px-4 py-3${trackerColumn ? " max-sm:hidden" : ""}`}><Skeleton className="h-4 w-40" /></td>
           <td className="px-4 py-3"><Skeleton className="h-5 w-12 rounded-full" /></td>
           <td className="whitespace-nowrap px-4 py-3">
             <div className="flex items-center gap-1.5">
@@ -56,7 +56,7 @@ export function PipelineTableRowsSkeleton({ rows = 8, trackerColumn = false }: {
           {trackerColumn && <td className="hidden whitespace-nowrap px-4 py-3 lg:table-cell"><Skeleton className="h-4 w-20" /></td>}
           {trackerColumn && <td className="hidden whitespace-nowrap px-4 py-3 lg:table-cell"><Skeleton className="h-4 w-20" /></td>}
           {trackerColumn && <td className="hidden whitespace-nowrap px-4 py-3 lg:table-cell"><Skeleton className="h-4 w-20" /></td>}
-          {trackerColumn && <td className="px-4 py-3"><Skeleton className="h-4 w-10" /></td>}
+          {trackerColumn && <td className="px-4 py-3 max-sm:hidden"><Skeleton className="h-4 w-10" /></td>}
         </tr>
       ))}
     </>
