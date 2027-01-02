@@ -1746,8 +1746,8 @@ function visaRefusalPhrases() {
     // "we are unable to offer visa sponsorship", "this role does not support
     // visa sponsorship", "we can't provide sponsorship"
     ...cross(
-      ['not', "n't", 'unable to', 'not able to', 'not currently able to', 'not in a position to']
-        .flatMap(neg => ['offer', 'provide', 'support'].map(verb => `${neg} ${verb}`)),
+      ['not', "n't", 'unable to', 'not able to', 'not currently able to', 'not in a position to', 'not currently']
+        .flatMap(neg => ['offer', 'provide', 'support', 'offering', 'providing'].map(verb => `${neg} ${verb}`)),
       sponsorship,
     ),
     // "this position does not include visa sponsorship". Visa objects only,
@@ -1798,6 +1798,9 @@ function visaRefusalPhrases() {
     'sponsorship will not be provided',
     'sponsorship cannot be offered',
     'sponsorship cannot be provided',
+    // "visa sponsorship is not currently available", "visa sponsorship is unavailable"
+    'sponsorship is not currently available',
+    'sponsorship is unavailable',
     // "Visa Sponsorship is not offer for this position", a typo one employer
     // repeats on every posting
     'sponsorship is not offer',
