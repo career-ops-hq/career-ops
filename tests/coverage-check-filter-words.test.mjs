@@ -146,7 +146,15 @@ tracked_companies:
         cwd: ROOT,
         encoding: 'utf8',
         timeout: 60000,
-        env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: '', CAREER_OPS_DATA_DIR: '' },
+        env: {
+          ...process.env,
+          CAREER_OPS_ROOT: dir,
+          CAREER_OPS_PORTALS: '',
+          CAREER_OPS_DATA_DIR: '',
+          CAREER_OPS_SCAN_HISTORY: '',
+          CAREER_OPS_PIPELINE: '',
+          CAREER_OPS_TRACKER: '',
+        },
       },
     );
     assert.equal(res.status, 0, res.stderr);
