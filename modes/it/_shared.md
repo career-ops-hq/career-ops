@@ -187,7 +187,7 @@ Negli annunci e nelle trattative in Italia si usano termini e tutele specifici c
 
 1. Inventare esperienze o metriche
 2. Modificare `cv.md` o i file del portfolio
-3. Inviare candidature a nome del candidato senza il suo consenso
+3. Inviare candidature a nome del candidato, neanche se lo autorizza
 4. Condividere un numero di telefono nei messaggi generati
 5. Raccomandare una retribuzione sotto il mercato
 6. Generare un PDF senza aver prima letto l'annuncio

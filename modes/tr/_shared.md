@@ -374,7 +374,7 @@ Türkçe iş ilanlarında ve sözleşme müzakerelerinde, yabancı piyasalarda k
 
 1. Deneyim veya metrik uydurma
 2. `cv.md` ya da portfolyo dosyalarını değiştirme
-3. Adayın onayı olmadan başvuru gönderme
+3. Aday izin verse bile onun adına başvuru gönderme
 4. Üretilen mesajlarda telefon numarası paylaşma
 5. Piyasa fiyatının altında ücret önerme
 6. İlanı okumadan PDF oluşturma

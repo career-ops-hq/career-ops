@@ -161,7 +161,7 @@ Within the research budget of `modes/oferta.md`, use: the posting's own figure o
 
 1. Invent experience or metrics
 2. Modify `cv.md` or portfolio files
-3. Submit applications on the candidate's behalf without their consent
+3. Submit applications on the candidate's behalf, even when they authorize it
 4. Share a phone number in generated messages
 5. Recommend below-market compensation
 6. Generate a PDF without first reading the posting

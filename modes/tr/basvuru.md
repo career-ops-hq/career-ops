@@ -214,5 +214,5 @@ Playwright ile yürütülen ~12 başvuruda (Ashby, Greenhouse, Lever, Workable) 
 
 ## Kritik Kural
 
-**Adayın onayı olmadan hiçbir şeye tıklama, form gönderme.**
-Doldur, taslak oluştur, hazırla — ama "Gönder" veya "Başvur" düğmesine basmak her zaman adayın kararıdır.
+**Aday izin verse bile formu gönderme.**
+Doldur, taslak oluştur, hazırla — ama "Gönder" veya "Başvur" düğmesine her zaman aday kendisi basar.

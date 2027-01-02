@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -343,5 +343,23 @@ test('check-path and launch-options stay inside the project browser', () => {
   } finally {
     rmSync(outside, { recursive: true, force: true });
     rmSync(data, { recursive: true, force: true });
+  }
+});
+
+// Five market modes forbade submitting only "without their consent". A candidate
+// who says "I authorize you" gives that consent, so the rule let the agent submit
+// while AGENTS.md and modes/apply.md say the click is the candidate's (#11065).
+test('no market mode lets the candidate\'s consent open the submit rule', () => {
+  const CONSENT = /without (?:their|the candidate's) consent|senza il suo consenso|onayı olmadan/i;
+  const SUBMIT = /submit|candidatur|gönder/i;
+  const files = readdirSync(join(ROOT, 'modes'), { recursive: true })
+    .map(String)
+    .filter((file) => file.endsWith('.md'));
+  assert.ok(files.some((file) => file.endsWith('_shared.md')), 'no mode files found');
+  for (const file of files) {
+    for (const line of readFileSync(join(ROOT, 'modes', file), 'utf8').split('\n')) {
+      if (!SUBMIT.test(line)) continue;
+      assert.doesNotMatch(line, CONSENT, `modes/${file}: the submit rule has a consent exception: ${line}`);
+    }
   }
 });
