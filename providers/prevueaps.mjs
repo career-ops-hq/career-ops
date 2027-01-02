@@ -85,21 +85,24 @@ function assertPrevueapsUrl(url) {
  * @param {import('./_types.js').PortalEntry} entry
  * @returns {string | null}
  */
-function resolveOrigin(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const rawApi = typeof entry.api === 'string' ? entry.api : '';
-  const rawCareers = typeof entry.careers_url === 'string' ? entry.careers_url : '';
-  const raw = (rawApi || rawCareers).trim();
-  if (!raw) return null;
+function originFrom(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
   let parsed;
   try {
-    parsed = new URL(raw);
+    parsed = new URL(trimmed);
   } catch {
     return null;
   }
   if (parsed.protocol !== 'https:') return null;
   if (!PREVUEAPS_HOST_RE.test(parsed.hostname)) return null;
   return `https://${parsed.hostname}`;
+}
+
+function resolveOrigin(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  return originFrom(entry.api) ?? originFrom(entry.careers_url);
 }
 
 /**
