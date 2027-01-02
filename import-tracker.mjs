@@ -47,10 +47,10 @@ Adds the applications in a CSV export from another tracker (Teal, Huntr,
 Simplify, a spreadsheet) to data/applications.md. Dry run by default.
 
   --confirm     Add the rows (default is a preview that writes nothing)
-  --day-first   Read slash dates as day/month/year (default: inferred from
-                the file, month/day/year when every date fits both; dotted
+  --day-first   Read dates as day/month/year (default: inferred from the
+                file, month/day/year when every date fits both; dotted
                 dates such as 05.11.2026 are day/month/year). A two-digit
-                year in either format is read as 20YY.
+                year after a slash or a dot is read as 20YY.
   -h, --help    Show this help and exit
 
 The file is UTF-8, with commas or semicolons between the cells. It needs a
@@ -168,7 +168,8 @@ function isoDate(y, m, d) {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : null;
 }
 
-const SLASH_DATE = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4}|\d{2})(?:[ T,].*)?$/;
+// A two-digit year after a hyphen is not read: "26-07-03" can also be year first.
+const SLASH_DATE = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|(?<!-)\d{2})(?:[ T,].*)?$/;
 
 // A spreadsheet's long date format leads with the weekday ("Tuesday, December 1, 2026"),
 // and a hand-typed date often carries an ordinal ("Dec 1st, 2026", "3rd Jul 2026").
@@ -381,7 +382,7 @@ function printPreview(plan, { source, confirm, urlColumn, trackerExists, blocked
   }
   const undated = toImport.filter((e) => e.undated).length;
   if (undated) console.log(`\n${undated} row(s) have no readable date and get today's date, with "no date in source" in Notes.`);
-  if (plan.slashDates) console.log(`\nSlash dates are read as ${plan.dayFirst ? 'day/month/year' : 'month/day/year'}.${plan.dayFirst ? '' : ' Pass --day-first if they are day/month/year.'}`);
+  if (plan.slashDates) console.log(`\nDates are read as ${plan.dayFirst ? 'day/month/year' : 'month/day/year'}.${plan.dayFirst ? '' : ' Pass --day-first if they are day/month/year.'}`);
   const links = toImport.filter((e) => e.url).length;
   if (links && !urlColumn) {
     console.log(`\n${links} row(s) carry a posting link, and the tracker has no URL column, so the links will not be kept. Run "node merge-tracker.mjs --backfill-urls" once to add the column, then import.`);

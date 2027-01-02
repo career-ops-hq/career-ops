@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
-import { loadYaml } from './lib/yaml-document.mjs';
+import { parseScanConfig } from './lib/scan-config.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 import {
@@ -502,6 +502,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
         },
         body,
         signal: ctrl.signal,
+        // Never follow a redirect: Node re-POSTs the body on 307/308, sending
+        // the CV and JD to whatever host the redirect names.
+        redirect: 'error',
       });
       if (!resp.ok) {
         const t = await resp.text();
@@ -571,6 +574,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
           },
           body,
           signal: controller.signal,
+          // Never follow a redirect: Node re-POSTs the body on 307/308, sending
+          // the CV and JD to whatever host the redirect names.
+          redirect: 'error',
         });
         if (!resp.ok) {
           const t = await resp.text();
@@ -1018,7 +1024,7 @@ ${text}` : text, JD_TEXT_CAP);
 export function parsePortals(rawOverride) {
   const raw = rawOverride ?? readFile('portals.yml');
   if (!raw) throw new Error('portals.yml not found');
-  const config = loadYaml(raw) || {};
+  const config = parseScanConfig(raw) || {};
 
   // The shared predicate rather than a second copy of the matching rules. This
   // path kept its own `includes` loop, and the two had drifted three ways: an
@@ -1442,7 +1448,7 @@ async function cmdApply(ref, ctx) {
   try {
     resultObj = await callOpenRouter(
       systemPrompt,
-      `Generate application form answers based on this evaluation report:\n\n${reportContent}`
+      `Generate application form answers based on this evaluation report:${untrustedInput(reportContent, 'EVALUATION REPORT')}`
     );
   } catch (e) {
     console.error(`OpenRouter error: ${redactKey(e.message)}`);

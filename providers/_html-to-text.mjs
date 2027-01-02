@@ -117,7 +117,7 @@ function closerSpans(text, kind) {
  * @param {Array<{start: number, end: number}>} spans
  * @param {number} pos
  */
-function firstAtOrAfter(spans, pos) {
+export function firstAtOrAfter(spans, pos) {
   let lo = 0;
   let hi = spans.length;
   while (lo < hi) {

@@ -112,6 +112,7 @@ import { asciiFold } from './lib/ascii-fold.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
+import { safeForTerminal } from './lib/terminal-safe.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
 // getCareerOpsRoot() (not a bare 'portals.yml'): scan.mjs, scan-ats-full.mjs
@@ -1177,7 +1178,7 @@ export function printResults(results) {
     } else {
       detail = r.reason || '';
     }
-    console.log(`  ${icon} ${r.name} — ${detail}`);
+    console.log(`  ${icon} ${sanitizeForTerminal(r.name)} — ${safeForTerminal(detail)}`);
   }
 }
 
@@ -1288,19 +1289,19 @@ export async function runUnmined(filePath, { fetchJson } = {}) {
   for (const { hint, sources, hit, probeError } of results) {
     if (probeError) {
       const why = probeError.httpStatus ? `HTTP ${probeError.httpStatus}` : probeError.errorKind;
-      console.log(`  ⚠️  ${hint} — could not verify (${probeError.ats}/${probeError.slug}: ${why}); re-run later`);
+      console.log(`  ⚠️  ${safeForTerminal(hint)} — could not verify (${probeError.ats}/${probeError.slug}: ${safeForTerminal(why)}); re-run later`);
       continue;
     }
     if (!hit) {
       // Deliberately not "no board": only the three slug-addressable ATSs are
       // probed. AMD and Apple genuinely do have boards — on Workday and their
       // own stack — which need tenant/site identifiers this can't guess.
-      console.log(`  ·  ${hint} — no ${probed} board (may still be on Workday, Gem, or a custom site)`);
+      console.log(`  ·  ${safeForTerminal(hint)} — no ${probed} board (may still be on Workday, Gem, or a custom site)`);
       continue;
     }
     const detail = hit.status === 'live' ? `${hit.jobCount} jobs` : 'live but empty';
-    console.log(`  ${ICON[hit.status]} ${hint} — ${hit.ats}${hit.eu ? ' (EU)' : ''}/${hit.slug} (${detail})`);
-    console.log(`       named in: ${sources.join(', ')}`);
+    console.log(`  ${ICON[hit.status]} ${safeForTerminal(hint)} — ${hit.ats}${hit.eu ? ' (EU)' : ''}/${hit.slug} (${detail})`);
+    console.log(`       named in: ${sources.map(safeForTerminal).join(', ')}`);
   }
 
   if (found.length) {

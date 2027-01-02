@@ -62,6 +62,38 @@ const anchoredPattern = (body) => new RegExp(`(?<!${WORD_CHAR})${body}(?!${WORD_
 // may continue past it.
 const stemPattern = (body) => new RegExp(`(?<!${WORD_CHAR})${body}`, 'u');
 
+// A title keyword matches its hyphenated and its spaced spelling, whichever one
+// the user wrote: employers use both, and "full stack" never kept "Full-Stack
+// Engineer" (#10586). content_filter and domain_filter share the prefixes but
+// not this rule: they match only the spelling written.
+//
+// A space between two letters or digits also matches a hyphen. A hyphen also
+// matches a space, within two limits:
+//   - it has two letters or digits on each side, so "control-m" stays out of
+//     "Export Control Manager";
+//   - the match starts a word, so "co-op" stays out of "Técnico Operador".
+// Without the limits "e-learning" matched every "Machine Learning" title. The
+// spelling written keeps matching mid-word, as any plain keyword does.
+const SPACE_IN_PHRASE = /(?<=[\p{L}\p{N}]\p{M}*) (?=[\p{L}\p{N}])/gu;
+const HYPHEN_IN_COMPOUND = /(?<=(?:[\p{L}\p{N}]\p{M}*){2})-(?=(?:[\p{L}\p{N}]\p{M}*){2})/gu;
+
+/**
+ * A keyword with every hyphen that also matches a space written as one.
+ *
+ * Two keywords with the same result are spellings of one keyword, and the
+ * spaced one matches every title the hyphenated one does. filter-audit.mjs
+ * finds duplicates with it.
+ *
+ * @param {string} kw - already folded with foldTitle().
+ * @returns {string}
+ */
+export function spacedSpelling(kw) {
+  return kw.replace(HYPHEN_IN_COMPOUND, ' ');
+}
+
+const spaceOrHyphen = (text) => escapeForRegExp(text).replace(SPACE_IN_PHRASE, '[ -]');
+const eitherSpelling = (text) => spaceOrHyphen(spacedSpelling(text));
+
 // `word:` and `stem:` mean the same thing wherever a keyword list is matched
 // against text, so their handling lives here once rather than being copied into
 // each compiler — the drift this module exists to prevent. Returns a matcher
@@ -78,7 +110,10 @@ const stemPattern = (body) => new RegExp(`(?<!${WORD_CHAR})${body}`, 'u');
 // spelled with an accent and vetoed exactly the international titles this
 // prefix exists to protect. \p{M} covers combining marks, so a decomposed "é"
 // does not split a word either.
-function compilePrefixedKeyword(kw) {
+//
+// `toPattern` turns the text after the prefix into a pattern. Its default is the
+// spelling written; compileKeyword passes the title filter's own.
+function compilePrefixedKeyword(kw, toPattern = escapeForRegExp) {
   if (kw.startsWith(WORD_PREFIX)) {
     const bare = kw.slice(WORD_PREFIX.length).trim();
     // A bare `word:` is a config typo. Matching NOTHING is the safe reading: as
@@ -87,7 +122,7 @@ function compilePrefixedKeyword(kw) {
     // stray colon. Same trade as the "C++" note on scan.mjs's AND_SEPARATOR:
     // prefer a silent drop of one entry over a silent flood.
     if (!bare) return () => false;
-    const re = anchoredPattern(escapeForRegExp(bare));
+    const re = anchoredPattern(toPattern(bare));
     return (lower) => re.test(lower);
   }
   if (kw.startsWith(STEM_PREFIX)) {
@@ -95,7 +130,7 @@ function compilePrefixedKeyword(kw) {
     // Same reading as a bare `word:`: a stray prefix with nothing after it is a
     // typo, and matching nothing is the safe half of that trade.
     if (!bare) return () => false;
-    const re = stemPattern(escapeForRegExp(bare));
+    const re = stemPattern(toPattern(bare));
     return (lower) => re.test(lower);
   }
   return null;
@@ -109,7 +144,8 @@ function compilePrefixedKeyword(kw) {
  * the same treatment explicitly, at any length: `word:intern` rejects
  * "Operations Intern" and leaves "Internal Tools" and "International
  * Partnerships Manager" alone. Multi-word phrases and keywords containing
- * non-letters (".NET", "SAP ", "L&D") keep fast, permissive substring matching.
+ * non-letters (".NET", "SAP ", "L&D") keep fast, permissive substring matching,
+ * in the hyphenated and the spaced spelling (see SPACE_IN_PHRASE above).
  *
  * @param {string} kw - already trimmed and lowercased.
  * @returns {(lower: string) => boolean}
@@ -139,7 +175,7 @@ export function foldTitle(s) {
 }
 
 export function compileKeyword(kw) {
-  const prefixed = compilePrefixedKeyword(kw);
+  const prefixed = compilePrefixedKeyword(kw, eitherSpelling);
   if (prefixed) return prefixed;
   if (/^[a-z]{2,3}$/.test(kw)) {
     // The same boundary as above, not \b: \b is ASCII-only, so "vp" matched
@@ -148,7 +184,15 @@ export function compileKeyword(kw) {
     const re = anchoredPattern(kw);
     return (lower) => re.test(lower);
   }
-  return (lower) => lower.includes(kw);
+  const written = spaceOrHyphen(kw);
+  const either = eitherSpelling(kw);
+  if (either === escapeForRegExp(kw)) return (lower) => lower.includes(kw);
+  const re = new RegExp(either === written ? written : `${written}|${stemPattern(either).source}`, 'u');
+  // Most titles lack the first word, and looking for it is much cheaper than
+  // the pattern. Against matching one spelling only, 127 keywords over 47,791
+  // titles took about 15% longer with this check and about 40% without it.
+  const [firstWord] = kw.split(/[ -]/);
+  return (lower) => lower.includes(firstWord) && re.test(lower);
 }
 
 /**
@@ -160,9 +204,9 @@ export function compileKeyword(kw) {
  * "JavaScript", and `ios` rejects "curiosity" (#3274). Flipping the default is
  * a breaking change for every configured install — the same conclusion #3103
  * reached for `title_filter` — so the fix is opt-in: a `word:` or `stem:`
- * prefix asks for boundary-anchored matching on that one entry (identical
- * semantics to the title filter), and every other entry keeps the substring
- * behaviour byte-for-byte.
+ * prefix asks for boundary-anchored matching on that one entry (the title
+ * filter's boundaries, but only the spelling written), and every other entry
+ * keeps the substring behaviour byte-for-byte.
  *
  * Unlike compileKeyword(), there is no automatic anchoring of short keywords.
  * The title filter anchors 2-3 letter acronyms because "COO" inside
@@ -250,8 +294,8 @@ export function compileNegativeKeyword(kw) {
 // matched by compileKeyword — a plain substring, EXCEPT for a 2-3 letter
 // keyword ("AI", "ML", "VP") or a `word:`-prefixed one, both of which are
 // anchored so they cannot hit inside another word. Either way an entry
-// expresses one exact spelling and nothing else, and real titles vary in
-// separator and word order:
+// expresses one phrase, hyphenated or spaced, and nothing else, and real titles
+// vary in separator and word order:
 //
 //   "Director of Engineering" misses  Director - Software Engineering
 //                                     Director Engineering (Mobile Platform)
@@ -347,7 +391,7 @@ function normalizeKeywords(arr, compile) {
  * and `stem:digital asset` carries no junk risk, because no unrelated word
  * begins with it. Both prefixes are honoured here, so the vocabulary a user
  * learned on title_filter is the same one; only which end of it is free
- * changes.
+ * changes, and a hyphen and a space stay different.
  *
  * @param {string} kw - already trimmed and lowercased.
  * @returns {(lower: string) => boolean}
@@ -357,15 +401,16 @@ export function compileDomainKeyword(kw) {
 }
 
 function compileDomainTerm(term) {
-  if (term.startsWith(WORD_PREFIX) || term.startsWith(STEM_PREFIX)) return compileKeyword(term);
+  if (term.startsWith(WORD_PREFIX) || term.startsWith(STEM_PREFIX)) return compilePrefixedKeyword(term);
   // Delegated rather than pattern-matched here on purpose: what `word:` MEANS
   // is defined once, above, including the lookarounds that make it Unicode-safe
   // (the whole reason "Deficiência" is a case this has to get right). This is a
   // statement about which default a domain keyword gets, not a second
   // implementation of the anchor. It also subsumes the 2-3 letter acronym rule
   // — `evm` and `dao` were already anchored, and now agree with everything else
-  // rather than being an exception a reader has to hold.
-  return compileKeyword(WORD_PREFIX + term);
+  // rather than being an exception a reader has to hold. Not compileKeyword:
+  // that one also accepts the other hyphen spelling, which is a title rule.
+  return compilePrefixedKeyword(WORD_PREFIX + term);
 }
 
 /**

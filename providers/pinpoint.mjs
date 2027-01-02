@@ -120,6 +120,27 @@ function isPinpointDemoPosting(j) {
 }
 
 /**
+ * The yearly pay of a posting, or undefined when it states none. Pay per hour,
+ * week or month is left out rather than converted: `Job.salary` is annual and
+ * never inferred. Boards also publish 0 for pay they do not state ("£0 / year",
+ * seen live 2026-12-31). As an amount, it would make salary_filter drop the posting.
+ *
+ * @param {any} j
+ * @returns {import('./_types.js').Job['salary'] | undefined}
+ */
+function yearlySalary(j) {
+  if (j.compensation_visible !== true || j.compensation_frequency !== 'year') return undefined;
+  const amounts = [j.compensation_minimum, j.compensation_maximum].filter(n => Number.isFinite(n) && n > 0);
+  if (amounts.length === 0) return undefined;
+  const code = typeof j.compensation_currency === 'string' ? j.compensation_currency.trim().toUpperCase() : '';
+  return {
+    min: Math.min(...amounts),
+    max: Math.max(...amounts),
+    ...(/^[A-Z]{3}$/.test(code) ? { currency: code } : {}),
+  };
+}
+
+/**
  * Parse a Pinpoint /postings.json response. Exported for unit tests.
  *
  * Pinpoint returns:
@@ -136,6 +157,8 @@ function isPinpointDemoPosting(j) {
  *   - company:  the source carries no per-posting company name (each feed is a
  *               single tenant), so it is sourced from the portal entry name,
  *               mirroring the recruitee provider.
+ *   - salary:   the visible `compensation_*` amounts, only when they are per
+ *               year (see yearlySalary).
  *
  * Rows missing a usable title or a valid `https:` URL are dropped — an empty
  * URL would corrupt the scanner's URL-based dedup key. A row identified as
@@ -146,7 +169,7 @@ function isPinpointDemoPosting(j) {
  * @param {any} json
  * @param {string} companyName
  * @param {string|null} [boardSlug] The tenant label the board was fetched at; without it no row carries a `listingIdentity`.
- * @returns {Array<{title: string, url: string, company: string, location: string, listingIdentity?: {ats_provider: 'pinpoint', board_slug: string, posting_id: string}}>}
+ * @returns {import('./_types.js').Job[]}
  */
 export function parsePinpointResponse(json, companyName, boardSlug = null) {
   // { data: [] } is an empty board. Any other envelope ({}, { error }, a bare
@@ -190,12 +213,14 @@ export function parsePinpointResponse(json, companyName, boardSlug = null) {
       // label happened to say so, and workplace_filter saw no type at all
       // (#9860).
       const listingIdentity = pinpointListingIdentity(boardSlug, j?.id);
+      const salary = yearlySalary(j);
       return {
         title,
         url,
         location,
         company: companyName,
         ...workplaceField(j?.workplace_type),
+        ...(salary ? { salary } : {}),
         ...(listingIdentity ? { listingIdentity } : {}),
       };
     })

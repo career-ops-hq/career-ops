@@ -125,7 +125,9 @@ test('resolveWorkspaceRootFor keeps a symlinked data/ inside the repo (#3169)', 
     const canonicalExternal = realpathSync(external);
 
     // Deriving from the canonical tracker path realpaths through the symlink and
-    // lands outside the repo: the #3169 bug.
+    // lands outside the repo: the #3169 bug. `repo` is not this process's data
+    // root; for the data root itself resolveWorkspaceRoot() keeps the workspace
+    // (tests/workspace-root-linked-data.test.mjs).
     assert.equal(realpathSync(resolveWorkspaceRoot(resolveTrackerPath(repo))), canonicalExternal);
 
     // resolveWorkspaceRootFor derives from the uncanonicalized path and stays in

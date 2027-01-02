@@ -41,8 +41,10 @@ export function resolveSort(sortParam, dirParam, keys, tab) {
   return { key: keys.includes(sortParam) ? sortParam : "score", dir: dirParam === "1" ? 1 : -1 };
 }
 
-/** True when the newest repost date is later than the first posted date. */
+/** True when the role was listed again under a new URL, or the newest repost
+ *  date is later than the first posted date. */
 export function isReposted(row) {
+  if (row?.relisted) return true;
   const reposted = row?.repostedAt;
   if (!reposted) return false;
   return !row.postedAt || reposted > row.postedAt;

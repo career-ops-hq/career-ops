@@ -59,6 +59,7 @@ import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { cleanScanConfig } from './lib/scan-config.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
 import { FAKE_IP_ENV, isFakeIpAllowed } from './providers/_ip-guard.mjs';
@@ -92,6 +93,7 @@ import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { safeForTerminal } from './lib/terminal-safe.mjs';
 import { includeBlocklisted, resolveBlocklistPath } from './lib/blocklist-path.mjs';
 import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
@@ -566,6 +568,9 @@ const LOCATION_WORD_CP = /^[\p{L}\p{M}\p{N}]$/u;
 const UNSPACED_SCRIPT_CP = /^[\p{Script=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]$/u;
 const needsLocationBoundary = (cp) => LOCATION_WORD_CP.test(cp ?? '') && !UNSPACED_SCRIPT_CP.test(cp ?? '');
 
+// "USA" ending a place, bounded like TRAILING_ALPHA3 in providers/_country.mjs.
+const TRAILING_USA = /,\s*USA(?=\s*(?:$|[;·|()]|\s[/–—-]\s))/u;
+
 // Boards ship locations with no-break spaces and doubled spaces: joinup.ch
 // returns "St.\u00a0Gallen", and `&#160;` decodes to a raw U+00A0. A
 // multi-word keyword is a literal sequence, so "st. gallen" missed it, allow
@@ -681,8 +686,8 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
   // original-case location instead. Lowercase and mixed-case entries keep the
   // case-insensitive behavior. The lowercased URL hint carries no case, so a
   // code never matches it.
-  // Each entry is judged on its own spelling, so ['IN', 'in'] compiles one
-  // case-sensitive code and one case-insensitive word.
+  // A caller supplying both 'IN' and 'in' gets both rules. When reading
+  // portals.yml, scans keep the first spelling like Explore (#10743).
   const raw = value == null ? [] : (Array.isArray(value) ? value : [value]);
   return raw
     .filter(k => typeof k === 'string' && k.trim())
@@ -706,9 +711,15 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
         return Object.assign((...args) => matchers.some(m => m(...args)), { countries: countryKeywordCodes(names) });
       }
       const re = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${trimmed}(?![\\p{L}\\p{M}\\p{N}])`, 'u');
-      return (lower, original) => typeof original === 'string' && re.test(original);
+      // `isoCode`: see matchesCountryCodes.
+      return Object.assign((lower, original) => typeof original === 'string' && re.test(original), { isoCode: trimmed });
     });
 }
+
+// Whether an entry names one of a posting's own country codes (`locationCountryCodes`, iCIMS):
+// `Germany` names DE, which in the text "Berlin, DE" could also be Delaware.
+const matchesCountryCodes = (matcher, codes) => Array.isArray(codes)
+  && codes.some(code => matcher.isoCode === code || matcher.countries?.has(code));
 
 // USPS_STATES is a state-name + abbreviation table. Not a world gazetteer: only
 // consulted when always_allow already names the United States as a country,
@@ -1027,7 +1038,15 @@ export function buildLocationFilter(locationFilter) {
     const original = typeof location === 'string' ? foldLocationWhitespace(location).trim() : '';
     const lower = original.toLowerCase();
     // "Pune, IN" and "Toronto, ON, CA" name their country by its code.
-    const countryCodes = placeCountryCodes(original);
+    // "St Louis, MO, USA" names the US as "..., US" does. trailingCountryCodes
+    // leaves USA to text matching, which misses a list that says "United States".
+    // "Remote, USA (Oita, JP)" is the Japanese city, so an address in
+    // parentheses that names another country wins over the trailing USA.
+    const foreignAddress = [...original.matchAll(/\(([^()]*)\)/g)]
+      .some(([, inner]) => placeCountryCodes(inner.trim()).some((code) => code !== 'US'));
+    const countryCodes = TRAILING_USA.test(original) && !foreignAddress
+      ? [...placeCountryCodes(original), 'US']
+      : placeCountryCodes(original);
     const hint = locationHintFromUrl(url);
     // Nothing to judge on either field → pass (don't penalize missing data),
     // unless the config opted into strict mode: a location-restricted sweep
@@ -1035,7 +1054,8 @@ export function buildLocationFilter(locationFilter) {
     // every out-of-region posting through (#3276).
     if (lower === '' && hint === '') return !strict;
     const matches = (m) => (lower !== '' && m(lower, original)) || (hint !== '' && m(hint, undefined, lower))
-      || countryCodes.some(code => m.countries?.has(code));
+      || countryCodes.some(code => m.countries?.has(code))
+      || matchesCountryCodes(m, offer?.locationCountryCodes);
     // `block_hard` is the ONE tier always_allow cannot override. It exists because
     // a European city name can be a whole word inside a non-European location, so
     // word-boundary matching (#2087) does not catch it and always_allow's
@@ -1306,12 +1326,13 @@ export function buildPostedDateFilter(afterIso, beforeIso, now) {
 //   - `positive` non-empty → at least one keyword must be present
 //
 // A keyword may opt in to boundary-anchored matching with a `word:` or `stem:`
-// prefix (identical to `title_filter` — see title-keywords.mjs). Without a
-// prefix an entry is a plain substring, so a bare negative `java` rejects every
-// posting mentioning "JavaScript" and `ios` rejects "curiosity"; `word:java` /
-// `stem:ios` fix that one entry while leaving the rest of the list untouched
-// (#3274). The substring default is deliberate and unchanged: flipping it would
-// silently narrow every configured install.
+// prefix (the boundaries `title_filter` uses, but a hyphen and a space stay
+// different: see title-keywords.mjs). Without a prefix an entry is a plain
+// substring, so a bare negative `java` rejects every posting mentioning
+// "JavaScript" and `ios` rejects "curiosity"; `word:java` / `stem:ios` fix that
+// one entry while leaving the rest of the list untouched (#3274). The substring
+// default is deliberate and unchanged: flipping it would silently narrow every
+// configured install.
 //
 // `content_filter.by_title_keyword` (optional): scopes a stricter positive/
 // negative pair to only the jobs whose title matched a specific
@@ -1494,12 +1515,13 @@ export function buildContentFilterOrExit(contentFilter) {
 // replaces the global filter for that entry; an entry without usable positive
 // keywords keeps the global positives, with or without its own negatives.
 export function entryTitleFilterConfig(entryFilter, globalTitleFilter) {
-  const hasEntryPositives = Array.isArray(entryFilter.positive)
-    && entryFilter.positive.some(k => typeof k === 'string' && k.trim().length > 0);
+  // Discard ignored words before deciding whether to inherit global positives.
+  const cleaned = cleanScanConfig({ title_filter: entryFilter }).title_filter;
+  const hasEntryPositives = Array.isArray(cleaned.positive) && cleaned.positive.length > 0;
   if (!hasEntryPositives && globalTitleFilter?.positive) {
-    return { ...entryFilter, positive: globalTitleFilter.positive };
+    return { ...cleaned, positive: globalTitleFilter.positive };
   }
-  return entryFilter;
+  return cleaned;
 }
 
 export function buildTitleGate(titleFilterConfig, contentFilter, titleFilter = buildTitleFilter(titleFilterConfig)) {
@@ -1825,22 +1847,22 @@ export function buildVisaFilter(visaFilter) {
   const locationPass = compileLocationKeywordList(visaFilter.location_pass);
   // `location` is optional: callers that pass only the text keep the
   // text-only semantics.
-  const inPassLocation = (location) => {
+  const inPassLocation = (location, countryCodes) => {
     if (locationPass.length === 0 || typeof location !== 'string') return false;
     const original = foldLocationWhitespace(location).trim();
     if (original === '') return false;
     const lower = original.toLowerCase();
-    return locationPass.some(m => m(lower, original));
+    return locationPass.some(m => m(lower, original) || matchesCountryCodes(m, countryCodes));
   };
 
-  return (description, location) => {
+  return (description, location, countryCodes) => {
     const hasText = typeof description === 'string' && description.trim() !== '';
-    if (!hasText) return !requireMention || inPassLocation(location);
+    if (!hasText) return !requireMention || inPassLocation(location, countryCodes);
     const lower = foldApostrophes(description.toLowerCase());
     if (negative.length > 0 && negative.some(k => lower.includes(k))) return false;
     if (!requireMention) return true;
     if (positive.length === 0) return true;
-    return positive.some(k => lower.includes(k)) || inPassLocation(location);
+    return positive.some(k => lower.includes(k)) || inPassLocation(location, countryCodes);
   };
 }
 
@@ -2254,7 +2276,9 @@ export function buildCooldownFilter(windows, today) {
   // applied_to roles and bucket words match a title as a single title_filter
   // keyword does (foldTitle + compileKeyword; no " + " groups). Case and
   // accents are folded and runs of spacing collapse, so a board's "SENIOR
-  // SOFTWARE  ENGINEER" is still the role applied to. A word of two or three
+  // SOFTWARE  ENGINEER" is still the role applied to. So is "Full-Stack
+  // Engineer" for "Full Stack Engineer", and the reverse: compileKeyword reads
+  // both spellings, within its limits (#10586). A word of two or three
   // letters matches only as a whole word, so all_PM_roles does not hide
   // "Equipment Specialist" and all_AI_roles does not hide "Retail Account
   // Manager". A blank role matches nothing; as a substring it matched every
@@ -2426,9 +2450,10 @@ const RECHECKABLE_SCAN_HISTORY_STATUSES = new Set(['added', 'skipped_expired', '
  * appended the same rows again. A URL already carrying a row with the same
  * status is skipped, and so is a second listing of one URL within this scan.
  * A different status still writes, so a posting whose verdict changes is
- * recorded again.
+ * recorded again. So does an offer with `placeLearned`: its page named a place
+ * the earlier row does not have, and the next scan filters on the latest row.
  *
- * @param {Array<{url: string}>} offers
+ * @param {Array<{url: string, placeLearned?: boolean}>} offers
  * @param {string} status
  * @param {string} [scanHistoryText] - Full scan-history.tsv contents.
  */
@@ -2463,10 +2488,10 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     if (keys.has(key)) recorded.get(rowStatus).add(key);
   });
   return buckets.map(([status, offers]) => {
-    const seenHere = new Set(recorded.get(status));
+    const seenHere = new Set();
     return offers.filter((offer) => {
       const key = seenJobKey(offer.url);
-      if (seenHere.has(key)) return false;
+      if (seenHere.has(key) || (recorded.get(status).has(key) && !offer.placeLearned)) return false;
       seenHere.add(key);
       return true;
     });
@@ -3315,6 +3340,15 @@ function isRoleLocationSuffix(tag) {
 // next to "f": "(H/W)" is hardware, a discipline that does tell roles apart.
 const ROLE_GENDER_TAG_RE = /^(?:[mwfdx](?:\s*\/\s*(?:[mwfdx]|div|divers)){1,3}|(?:h\s*\/\s*f|f\s*\/\s*h)(?:\s*\/\s*[xd])?|all genders?)$/;
 
+// The signs in "C++", "C#" and "F#" are part of the name, not punctuation: with
+// them dropped, a company's C, C++ and C# openings were one role and only the
+// first was added. Spaces and markdown backslashes inside the name do not count
+// ("C ++", "C\#"), so a row saved that way is still recognized. A Latin letter or
+// digit in front ("SOC#") or a number after the "#" ("Team C #2") means it is not
+// a language name.
+const ROLE_LANGUAGE_NAME_RE = /(?<![\p{Script=Latin}\p{N}])(?:c[\s\\]*\+[\s\\]*\+|[cf][\s\\]*#(?!\s*\p{N}))/gu;
+const roleLanguageWord = (name) => (name.endsWith('+') ? ' cpp ' : ` ${name[0]}sharp `);
+
 /**
  * Normalize a role title for stable scan-time duplicate identity.
  *
@@ -3325,7 +3359,7 @@ const ROLE_GENDER_TAG_RE = /^(?:[mwfdx](?:\s*\/\s*(?:[mwfdx]|div|divers)){1,3}|(
  * The normalizer lowercases the title, strips trailing location/remote
  * parenthetical/bracketed tags such as "(Berlin)" and "[Remote]", then
  * collapses punctuation and whitespace so em dash vs hyphen or double spaces do
- * not split a key.
+ * not split a key. The signs in C++, C# and F# are kept, as words.
  *
  * This helper does not infer posting churn or detect repost clusters. Those
  * post-tracking facts remain the responsibility of detect-reposts.mjs and the
@@ -3345,7 +3379,16 @@ export function normalizeRoleForDedup(role) {
   // "エンジニア（東京）" and "エンジニア（大阪）" remain two keys. Teaching the
   // suffix vocabulary other scripts is a separate change (new vocabulary, not
   // a key fix) and is deliberately out of scope here.
-  let title = String(role ?? '').normalize('NFKC').toLowerCase();
+  // A board title is short; a string far past this is hostile padding. The
+  // suffix loop's trailed regex `^(.*)\s*[-–—,]\s+...` backtracks over a long
+  // whitespace run at every separator candidate (O(n^2)), so clamp up front.
+  // Whitespace runs collapse before the cut: padding would otherwise fill the
+  // 300-character window and push a real qualifier ("Engineer", 400 spaces,
+  // "- Platform") out of the key. prescore.mjs collapses runs for the same
+  // reason.
+  const MAX_ROLE_LENGTH = 300;
+  let title = String(role ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
+  if (title.length > MAX_ROLE_LENGTH) title = title.slice(0, MAX_ROLE_LENGTH);
   while (true) {
     // Bracketed: "Engineering Manager (Remote)", "… [US]".
     const bracketed = title.match(/\s*[\[(]([^[\]()]+)[\])]\s*$/);
@@ -3381,7 +3424,7 @@ export function normalizeRoleForDedup(role) {
   // every non-Latin title to '', so バックエンドエンジニア and フロントエンド
   // エンジニア at one company shared a dedupe key and the scan dropped the
   // second as already-seen. Space separator keeps the word-collapsing shape.
-  return normalizeTextKey(title, ' ');
+  return normalizeTextKey(title.replace(ROLE_LANGUAGE_NAME_RE, roleLanguageWord), ' ');
 }
 
 /**
@@ -4484,6 +4527,12 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
   return readDedupHistory((fn) => forEachScanHistoryLine(historyPath, fn), { fingerprints: true }).fingerprintHistory;
 }
 
+/** What a dropped posting's row holds once its page was read and named no place. */
+const NO_PLACE_ON_PAGE = '(none)';
+
+/** False for a blank location, or the "N/A" that iCIMS lists. */
+const namesPlace = (location) => !/^(?:n\/?a)?$/i.test(String(location ?? '').trim());
+
 /**
  * Stream scan-history once and keep what the dedup readers use, instead of
  * parsing every row of a file that is mostly observational rows (#2695's
@@ -4499,21 +4548,33 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
  *   records, from any status.
  * - `historyDates` (with `ageCutoff`): earliestHistoryDates' map, from any
  *   status, for the posting-age filter (#8748).
+ * - `skippedPlaces` (with `places`): the place on the latest row of each posting a
+ *   filter dropped, for a list that gives no location. Title rows are left out: they
+ *   are most of a long history, and a page is read only after the title passed.
  *
  * @param {(fn: (line: string) => void) => void} eachLine - Line source:
  *   forEachScanHistoryLine for a path, forEachScanHistoryTextLine for text.
- * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean, ageCutoff?: number|null}} [want]
+ * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean, ageCutoff?: number|null, places?: boolean}} [want]
  */
-function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null } = {}) {
+function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null, places = false } = {}) {
   const historyRows = [];
   const postingAttributes = new Map();
   const fingerprintHistory = [];
+  const skippedPlaces = new Map();
   const wantAttributes = attributeKeys && attributeKeys.size > 0;
   const ages = Number.isFinite(ageCutoff) ? earliestHistoryDates(ageCutoff) : null;
   eachLine((line) => {
     if (!line.trim()) return;
     if (ages) ages.add(line);
-    const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(scanHistoryCell(line, 'status') || 'added');
+    const status = scanHistoryCell(line, 'status') || 'added';
+    const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(status);
+    if (places && observational && status !== 'skipped_title') {
+      const place = scanHistoryCell(line, 'location').trim();
+      const key = seenJobKey(scanHistoryCell(line, 'url').trim());
+      // A blank row says nothing: its page may have failed to load.
+      if (place === NO_PLACE_ON_PAGE) skippedPlaces.delete(key);
+      else if (namesPlace(place)) skippedPlaces.set(key, place);
+    }
     const keepRow = rows && !observational;
     const keepFingerprint = fingerprints && scanHistoryCell(line, 'fingerprint').trim() !== '';
     const keepAttributes = wantAttributes
@@ -4527,7 +4588,7 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
       if (record) fingerprintHistory.push(record);
     }
   });
-  return { historyRows, postingAttributes, fingerprintHistory, historyDates: ages ? ages.dates : new Map() };
+  return { historyRows, postingAttributes, fingerprintHistory, skippedPlaces, historyDates: ages ? ages.dates : new Map() };
 }
 
 /**
@@ -4549,7 +4610,7 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
  *   Company canonicalizer for the role keys.
  * @param {object} [paths] - Explicit paths, `reportsDir` included: under a
  *   recheck window its reports say which ticked rows were evaluated.
- * @returns {{seen: Set<string>, recheckEligible: number, seenCompanyRoles: Set<string>, seenCompanyRoleBases: Set<string>, seenCompanyRoleRequisitions: Map<string, Set<string>>, locatedRequisitionsByBase: Map<string, Set<string>>, seenCompanyRoleLanguages: Map<string, Set<string>>, locatedLanguagesByBase: Map<string, Set<string>>, fingerprintHistory: Array<{url: string, dateStr: string, company: string, title: string, fingerprint: string}>, historyDates: Map<string, number>}}
+ * @returns {{seen: Set<string>, recheckEligible: number, seenCompanyRoles: Set<string>, seenCompanyRoleBases: Set<string>, seenCompanyRoleRequisitions: Map<string, Set<string>>, locatedRequisitionsByBase: Map<string, Set<string>>, seenCompanyRoleLanguages: Map<string, Set<string>>, locatedLanguagesByBase: Map<string, Set<string>>, fingerprintHistory: Array<{url: string, dateStr: string, company: string, title: string, fingerprint: string}>, historyDates: Map<string, number>, skippedPlaces: Map<string, string>}}
  */
 // Same path seam as loadSeenUrls/appendToPipeline: anchored defaults, explicit
 // paths for a caller with its own lane or a test with a fixture.
@@ -4560,6 +4621,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   reportsDir = REPORTS_DIR,
   includeLocation = false,
   ageCutoff = null,
+  places = false,
 } = {}) {
   // Before anything is scanned: every job in a file saved as UTF-16 looks new.
   [scanHistoryPath, pipelinePath, applicationsPath].forEach(assertUserFileReadable);
@@ -4568,9 +4630,9 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   // One streamed pass over the history, keeping only what the readers below
   // use (seen URLs, posting attributes, company roles, fingerprints). The file
   // is never held whole: at a few hundred MB that alone cost over a GB.
-  const { historyRows, postingAttributes, fingerprintHistory, historyDates } = readDedupHistory(
+  const { historyRows, postingAttributes, fingerprintHistory, historyDates, skippedPlaces } = readDedupHistory(
     (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
-    { rows: true, fingerprints: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
+    { rows: true, fingerprints: true, ageCutoff, places, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
   );
   const { seen, released, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
     { pipelineText, applicationsText, historyRows },
@@ -4608,7 +4670,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     postingAttributes,
     freesTickedRow,
   });
-  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
+  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates, skippedPlaces };
 }
 
 // Standard skeleton created on fresh install — matches the format documented
@@ -4772,12 +4834,15 @@ function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
 
 function offersMissingFromHistory(offers, status, eachLine, policy = {}) {
   const candidates = new Set(offers.map(offerWriteKey).filter(Boolean));
-  const keys = keysInScanHistory(eachLine, status, policy, candidates);
+  const recorded = keysInScanHistory(eachLine, status, policy, candidates);
+  const written = new Set();
   const fresh = [];
+  const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(status);
   for (const offer of offers) {
     const key = offerWriteKey(offer);
-    if (!key || keys.has(key)) continue;
-    keys.add(key);
+    // `placeLearned`: see unrecordedOffers. A row that counts as seen is never repeated.
+    if (!key || written.has(key) || (recorded.has(key) && !(observational && offer.placeLearned))) continue;
+    written.add(key);
     fresh.push(offer);
   }
   return fresh;
@@ -4906,7 +4971,8 @@ export async function appendToScanHistory(offers, date, status = 'added', {
     const recorded = fresh.filter(o => offerPostingUrl(o));
     if (recorded.length === 0) return 0;
 
-    const lines = recorded.map(o => formatScanHistoryRow(o, date, status)).join('\n') + '\n';
+    const forgets = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(status);
+    const lines = recorded.map(o => formatScanHistoryRow(forgets && o.placeForgotten ? { ...o, location: NO_PLACE_ON_PAGE } : o, date, status)).join('\n') + '\n';
 
     appendLedgerRows(historyPath, lines);
     return recorded.length;
@@ -5557,19 +5623,19 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
               const migratedOffer = migrateOfferToUrl(offer, newUrl);
               migrated.push(migratedOffer);
               verificationStatusByOffer.set(migratedOffer, 'active');
-              console.log(`  🔄 migrated  ${offer.company} | ${offer.title} → ${newUrl}`);
+              console.log(`  🔄 migrated  ${safeForTerminal(offer.company)} | ${safeForTerminal(offer.title)} → ${safeForTerminal(newUrl)}`);
               continue;
             }
           }
         }
         expired.push({ ...offer, reason });
-        console.log(`  ❌ expired   ${offer.company} | ${offer.title} (${reason})`);
+        console.log(`  ❌ expired   ${safeForTerminal(offer.company)} | ${safeForTerminal(offer.title)} (${safeForTerminal(reason)})`);
       } else if (result === 'uncertain' && GUARD_CODES.has(code)) {
         // Guard failures are permanent (not transient like a timeout) — record them
         // separately so they don't end up in pipeline.md but DO appear in scan-history
         // with a precise status, dedup-blocking them on subsequent scans.
         invalid.push({ ...offer, code, reason });
-        console.log(`  ⛔ invalid   ${offer.company} | ${offer.title} (${reason})`);
+        console.log(`  ⛔ invalid   ${safeForTerminal(offer.company)} | ${safeForTerminal(offer.title)} (${safeForTerminal(reason)})`);
       } else if (result === 'uncertain' && (code === 'no_apply_control' || isUnreadableVerdict({ code }))) {
         // Page loaded but classifier could not find an Apply control (or too
         // little text to hold one: insufficient_content). Drop from
@@ -5578,13 +5644,13 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
         // --verify scan checks it again rather than losing a live posting whose
         // button the classifier does not recognise (#4832).
         dropped.push({ ...offer, reason });
-        console.log(`  ⚠️ no-apply  ${offer.company} | ${offer.title} (${reason})`);
+        console.log(`  ⚠️ no-apply  ${safeForTerminal(offer.company)} | ${safeForTerminal(offer.title)} (${safeForTerminal(reason)})`);
       } else {
         // 'active' or 'uncertain' due to navigation_error (transient — retry next scan)
         verified.push(offer);
         verificationStatusByOffer.set(offer, result);
         const icon = result === 'active' ? '✅' : '⚠️';
-        console.log(`  ${icon} ${result.padEnd(9)} ${offer.company} | ${offer.title}`);
+        console.log(`  ${icon} ${result.padEnd(9)} ${safeForTerminal(offer.company)} | ${safeForTerminal(offer.title)}`);
       }
     }
   } finally {
@@ -5891,7 +5957,7 @@ async function main() {
     console.error(`Error: failed to parse ${PORTALS_PATH}: ${err.message}`);
     process.exit(1);
   }
-  const config = rawConfig && typeof rawConfig === 'object' ? rawConfig : {};
+  const config = rawConfig && typeof rawConfig === 'object' ? cleanScanConfig(rawConfig) : {};
   const typos = portalTopLevelTypos(config);
   if (typos.length > 0) {
     for (const typo of typos) {
@@ -6163,7 +6229,7 @@ async function main() {
   // A block written in the wrong shape reads as "not set" and lets every job
   // through. Say so before the --company check below, which cannot tell a
   // company list without dashes from a name that is not there.
-  for (const line of await ignoredFilterValues(config)) console.warn(`⚠️  ${PORTALS_PATH}: ${line}`);
+  for (const line of await ignoredFilterValues(rawConfig)) console.warn(`⚠️  ${PORTALS_PATH}: ${line}`);
 
   // The index runs on a whole scan only, never with --company. With ask and no
   // stored answer, the question comes before any request, and only a yes sends.
@@ -6344,9 +6410,13 @@ async function main() {
   const dedupSnapshot = loadDedupSnapshot(historyPolicy, canonicalizeCompany, {
     includeLocation: dedupIncludeLocation,
     ageCutoff: postingAgeFilter.cutoff,
+    // Only a provider with a detail-page hook can meet a place it learned before.
+    // A local parser that fails falls back to the board's own provider.
+    places: targets.some(({ _provider }) => _provider?.id === 'local-parser' || typeof _provider?.enrichDate === 'function'),
   });
   // #8748: the earliest date scan-history knows for a URL, for the age filter.
   const historyDates = dedupSnapshot.historyDates ?? new Map();
+  const skippedPlaces = dedupSnapshot.skippedPlaces ?? new Map();
   const seenUrls = dedupSnapshot.seen;
   const seenUrlVariants = dedupSnapshot.seenUrlVariants ?? new Map();
   const seenCompanyRoles = dedupSnapshot.seenCompanyRoles;
@@ -6371,6 +6441,8 @@ async function main() {
   // the same as every other history write below.
   const titleFilteredOffers = [];
   const locationFilteredOffers = [];
+  // `[status, offer]` for the filters below that record a row only for a posting that moved.
+  const movedOffers = [];
   const ageFilteredOffers = [];
   let totalFound = 0;
   let totalFilteredTitle = 0;
@@ -6641,6 +6713,7 @@ async function main() {
       const companySkipTiers = entrySkipTiers(company);
       const { titleGate: companyTitleGate, rawFilter: companyRawTitleFilter } = resolveEntryTitleGate(company);
       const orderedJobs = preferredLanguageRank ? orderByPreferredLanguage(jobs, preferredLanguageRank) : jobs;
+      const detailReads = { failedInARow: 0 };
       for (const job of orderedJobs) {
         const listingToken = refreshListingKey(job);
         // #3438. Presence accounting only — no verdict, no rejection. It runs
@@ -6727,49 +6800,85 @@ async function main() {
         // job.title is passed so a role whose remoteness is stated in the title
         // ("Program Manager - Remote") isn't rejected for a city-only location.
         const locationUrl = normalizeUrlForDedup(job.url);
+        // An earlier read of this posting's page dropped it for its place. The list
+        // still gives none ("N/A" on iCIMS), so filter on that place instead of reading
+        // the page again. Once the filter allows it, the page is read for its place now.
+        const placeKey = seenJobKey(offerPostingUrl(job) || job.url);
+        const storedPlace = skippedPlaces.get(placeKey) ?? '';
+        const listGivesPlace = namesPlace(job.location);
+        const remembersPlaces = typeof provider.enrichDate === 'function';
+        const knownPlace = remembersPlaces && !listGivesPlace ? storedPlace : '';
         const employerRejected = company._isBoard && employerLocationRejected.has(locationUrl)
           && !employerLocationAccepted.has(locationUrl);
-        if (employerRejected || !locationFilter(job.location, job.url, job.title, job)) {
-          if (!company._isBoard) employerLocationRejected.add(locationUrl);
-          totalFilteredLocation++;
-          st.location++;
-          if (!dryRun) locationFilteredOffers.push(filteredOfferRecord(job, sourceName));
-          continue;
-        }
-        if (!company._isBoard) employerLocationAccepted.add(locationUrl);
+        // A place the history does not have yet: from the list here, from the page below.
+        let placeLearned = remembersPlaces && listGivesPlace && normalizeScanScalar(job.location) !== storedPlace;
+        // "Wilmington, DE" may be Delaware or Germany, so a remembered place is judged with and
+        // without the country its text ends in. If either passes, the page decides.
+        const readings = [job];
+        if (knownPlace && provider.locationCountryCodes) readings.push({ ...job, locationCountryCodes: provider.locationCountryCodes(knownPlace) });
+        let locationKept = !employerRejected && readings.some(offer => locationFilter(knownPlace || job.location, job.url, job.title, offer));
         // A list with no date (iCIMS, Radancy, JibeApply) gets one detail-page read
         // for a posting this scan would otherwise keep, so it enters history
         // with its real posted date. A posting already seen, or one the salary,
         // workplace, or employment-type filter drops below, is not read.
-        if (!titleMissed && !isOfferSeen(job, seenUrls, dedupSnapshot.identityPromotableUrls)
+        if (locationKept && !titleMissed && !isOfferSeen(job, seenUrls, dedupSnapshot.identityPromotableUrls)
           && salaryFilter(job.salary) && workplaceFilter(job.workplaceType) && employmentTypeFilter(job.employmentType)) {
-          await enrichUndatedPosting(provider, job, ctx);
+          const listedLocation = job.location;
+          await enrichUndatedPosting(provider, job, ctx, detailReads);
+          // The page can also fill an empty list location (iCIMS), so the filter
+          // that let the posting through has to see the place it found, or that the
+          // page no longer names the remembered one.
+          if (knownPlace || job.location !== listedLocation) {
+            locationKept = locationFilter(job.location, job.url, job.title, job);
+            placeLearned = job.location !== listedLocation && normalizeScanScalar(job.location) !== storedPlace;
+            // The page was read and names no place now, so the remembered one is dropped.
+            if (knownPlace && detailReads.answered && !namesPlace(job.location)) {
+              job.placeForgotten = true;
+              placeLearned = true;
+            }
+          }
         }
+        if (placeLearned) skippedPlaces.set(placeKey, namesPlace(job.location) ? normalizeScanScalar(job.location) : '');
+        // Another filter may still drop a posting that moved. Its row then has to carry
+        // the new place too, or the next scan would go by the old one.
+        const movedPlace = placeLearned && storedPlace !== '';
+        if (!locationKept) {
+          if (!company._isBoard) employerLocationRejected.add(locationUrl);
+          totalFilteredLocation++;
+          st.location++;
+          if (!dryRun) locationFilteredOffers.push(filteredOfferRecord({ ...job, location: job.location || knownPlace, placeLearned }, sourceName));
+          continue;
+        }
+        if (!company._isBoard) employerLocationAccepted.add(locationUrl);
         const knownSince = historyDates.get(seenJobKey(offerPostingUrl(job) || job.url));
         if (!postingAgeFilter(job.postedAt, job.minAgeDays, knownSince)) {
           totalFilteredPostingAge++;
           st.age++;
-          if (!dryRun) ageFilteredOffers.push(filteredOfferRecord(job, sourceName));
+          if (!dryRun) ageFilteredOffers.push(filteredOfferRecord({ ...job, placeLearned: movedPlace }, sourceName));
           continue;
         }
         if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
           totalFilteredPostedDate++;
           st.age++;
+          if (movedPlace) movedOffers.push(['skipped_age', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!salaryFilter(job.salary)) {
           totalFilteredSalary++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_salary', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!workplaceFilter(job.workplaceType)) {
           totalFilteredWorkplace++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_workplace', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!employmentTypeFilter(job.employmentType)) {
           totalFilteredEmploymentType++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_employment_type', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         // #8148. A listed staffing agency posts without naming the employer. `skip`
@@ -6792,16 +6901,19 @@ async function main() {
         } else if (!contentFilter(job.description, matchedTitleKeywords(job.title, companyRawTitleFilter))) {
           totalFilteredContent++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_content', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!countryEligibilityFilter(countryEligibilityText(job))) {
           totalFilteredCountryEligibility++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_country_eligibility', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
-        if (!visaFilter(visaFilterText(job), job.location)) {
+        if (!visaFilter(visaFilterText(job), job.location, job.locationCountryCodes)) {
           totalFilteredVisa++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_visa', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         const dedupUrl = seenJobKey(offerPostingUrl(job) || job.url);
@@ -6923,6 +7035,7 @@ async function main() {
           source: sourceName,
           tracked: Boolean(careersUrlDomain),
           careersUrlDomain,
+          placeLearned: movedPlace, // for the experience and apply-control rows
         };
         // #8148 `flag` mode: ride the existing labeled `note:` column of the pipeline
         // line, after any note the provider already set.
@@ -7381,6 +7494,9 @@ async function main() {
     if (newLocationRows.length > 0) await appendToScanHistory(newLocationRows, date, 'skipped_location');
     if (newAgeRows.length > 0) await appendToScanHistory(newAgeRows, date, 'skipped_age');
   }
+  if (!dryRun) {
+    for (const [status, offer] of movedOffers) await appendToScanHistory([offer], date, status);
+  }
   // Pages that loaded but had no Apply control: recorded for visibility and
   // never added to pipeline.md. The row carries no dedup weight
   // (OBSERVATIONAL_SCAN_HISTORY_STATUSES), because "no visible Apply control"
@@ -7507,11 +7623,9 @@ async function main() {
     const others = targets.filter((t) => !t._index);
     const othersUseAll = others.length > 0 && others.every((t) => normalizeFilterOn(t.filter_on).includes('title')
       && resolveEntryTitleGate(t).rawFilter?.positive === config.title_filter?.positive);
-    // What the next scan will really start at: a dry run would advance, a scan
-    // whose write failed keeps the saved position.
-    // What the next scan will really start at: what a dry run would save, the
-    // position this scan saved, or the one another scan saved over it.
-    const reportedStart = dryRun || indexRotationSaved
+    // If this scan did not save, another scan may have advanced the
+    // rotation while we were searching, even during a dry run.
+    const reportedStart = indexRotationSaved
       ? indexNextStartAt(indexPlan, indexOutcome?.answered)
       : readIndexState(DATA_ROOT).rotationStartAt;
     const unsearched = indexUnsearchedLine(config, { othersUseAll, startAt: indexState.rotationStartAt, saves: !dryRun, answered: indexOutcome?.answered, nextStartAt: reportedStart });
@@ -7533,9 +7647,9 @@ async function main() {
   if (experienceDropped.length > 0) {
     console.log(`\nRemoved by experience_filter (the JD's lowest stated requirement is above your band):`);
     for (const offer of experienceDropped) {
-      console.log(`  - ${offer.company} — ${offer.title}: requires ${offer.years.req?.display}`);
-      console.log(`    "${offer.years.req?.mentions.find(m => m.kind === 'required' && m.scope === 'overall' && m.floor === offer.years.req?.min)?.quote ?? ''}"`);
-      console.log(`    ${offer.url}`);
+      console.log(`  - ${safeForTerminal(offer.company)} — ${safeForTerminal(offer.title)}: requires ${safeForTerminal(offer.years.req?.display)}`);
+      console.log(`    "${safeForTerminal(offer.years.req?.mentions.find(m => m.kind === 'required' && m.scope === 'overall' && m.floor === offer.years.req?.min)?.quote ?? '')}"`);
+      console.log(`    ${safeForTerminal(offer.url)}`);
     }
   }
   if (experienceFilter.enabled && verifiedOffers.length > 0) {
@@ -7547,10 +7661,10 @@ async function main() {
   if (crossListings.length > 0) {
     console.log(`\n⚠️  Possible cross-listings (same JD text, different company) — warn only, nothing was dropped:`);
     for (const { offer, row, score } of crossListings) {
-      console.log(`  - ${offer.company} — ${offer.title}`);
-      console.log(`    ≈ ${Math.round(score * 100)}% of ${row.company} — ${row.title} (seen ${row.dateStr})`);
-      console.log(`    ${offer.url}`);
-      console.log(`    vs ${row.url}`);
+      console.log(`  - ${safeForTerminal(offer.company)} — ${safeForTerminal(offer.title)}`);
+      console.log(`    ≈ ${Math.round(score * 100)}% of ${safeForTerminal(row.company)} — ${safeForTerminal(row.title)} (seen ${safeForTerminal(row.dateStr)})`);
+      console.log(`    ${safeForTerminal(offer.url)}`);
+      console.log(`    vs ${safeForTerminal(row.url)}`);
     }
     console.log(`  If one side is an agency, apply through ONE channel only — a double submission burns both (#1596).`);
   }
@@ -7566,9 +7680,9 @@ async function main() {
     if (aggregatorMatches.length > 0) {
       console.log(`\n⚠️  Possible aggregator reposts (listed on a known aggregator domain) — warn only, nothing was dropped:`);
       for (const { offer, match } of aggregatorMatches) {
-        console.log(`  - ${offer.company} — ${offer.title}`);
-        console.log(`    ${offer.url}`);
-        console.log(`    (${match.domain}: ${match.reason || 'known aggregator'})`);
+        console.log(`  - ${safeForTerminal(offer.company)} — ${safeForTerminal(offer.title)}`);
+        console.log(`    ${safeForTerminal(offer.url)}`);
+        console.log(`    (${safeForTerminal(match.domain)}: ${safeForTerminal(match.reason || 'known aggregator')})`);
       }
       console.log(`  Aggregators often scrape primary boards — consider applying directly on the employer's career site (#3577).`);
     }
@@ -7605,7 +7719,7 @@ async function main() {
     console.log(`Invalid (guarded):     ${invalidOffers.length} dropped`);
   }
   console.log(`New offers added:      ${addedOffers.length}${unsafeOffers.length > 0 ? ` (${unsafeOffers.length} dropped: no safe http(s) URL)` : ''}`);
-  for (const o of unsafeOffers) console.log(`  - ${o.company} | ${o.title}`);
+  for (const o of unsafeOffers) console.log(`  - ${safeForTerminal(o.company)} | ${safeForTerminal(o.title)}`);
   // What the Map added to this scan, only when it was read.
   const indexStat = boardStats.get(INDEX_TARGET_NAME);
   // One identity for the count and the names below: company_aliases first,
@@ -7790,7 +7904,7 @@ async function main() {
     console.log(`\n❌ ${failedBoards.size} board(s) NOT read this run — their postings were not seen (this is not an empty board):`);
     for (const { name, reason, kind } of failedBoards.values()) {
       const after = kind === 'rate_limited' && rlRounds > 0 ? ` (still refused after ${rlRounds} retry round${rlRounds === 1 ? '' : 's'})` : '';
-      console.log(`  ✗ ${name}: ${reason}${after}`);
+      console.log(`  ✗ ${safeForTerminal(name)}: ${safeForTerminal(reason)}${after}`);
     }
   }
   if (recoveredBoards.size > 0) {
@@ -7813,7 +7927,7 @@ async function main() {
         indexNewCompanyKeys.has(indexCompanyKey(o.company)) ? ' [Map · not in your portals]' : '',
         o.note ? ` [${o.note}]` : '',
       ].join('');
-      console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}${mapSuffix}`);
+      console.log(`  + ${safeForTerminal(o.company)} | ${safeForTerminal(o.title)} | ${safeForTerminal(o.location || 'N/A')}${safeForTerminal(trustSuffix)}${blacklistSuffix}${mapSuffix}`);
     }
     const newCompanyLines = formatIndexNewCompanies(indexNewCompanyList);
     if (newCompanyLines.length > 0) console.log(['', ...newCompanyLines].join('\n'));

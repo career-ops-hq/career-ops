@@ -2,7 +2,7 @@
 // templates.lock (#5951). The locks are written by the real installer, so a
 // change to the lock's format that the updater cannot read fails here. The
 // overwrite itself, under `apply --force`, is run in
-// updater-apply-e2e-guards.test.mjs.
+// updater-apply-e2e-pack-files.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';

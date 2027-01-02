@@ -54,6 +54,9 @@ try {
     skipped.ok && skipped.matched === 1 && skipped.changed === 1 && skipped.text === SKIPPED);
   const undone = applyInboxSkip(SKIPPED, BETA, false);
   check('undo restores the file exactly', undone.ok && undone.changed === 1 && undone.text === FIXTURE);
+  const legacyX = ['## Pending', `- [X] ${BETA} | Beta | Platform Engineer | NYC`, ''].join('\n');
+  check('undo of a legacy unnoted [X] row restores [ ]',
+    applyInboxSkip(legacyX, BETA, false).text === legacyX.replace('- [X]', '- [ ]'));
   const again = applyInboxSkip(SKIPPED, BETA, true);
   check('skipping a skipped row matches it and changes nothing', again.ok && again.matched === 1 && again.changed === 0 && again.text === SKIPPED);
   check('a row under Processed is never flipped', skipped.text.split('\n').includes(BETA_PROCESSED));

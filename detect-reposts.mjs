@@ -237,11 +237,24 @@ export function companyKey(row) {
 // likelier to live under `job_boards` — that is what the section is for — so
 // reading only one collection would leave a flag the user can see in their own
 // config silently doing nothing.
-export function loadAggregatorCompanies(portalsPath = PORTALS_PATH) {
+// `strict` throws on a file that is there but cannot be read or parsed, for a
+// caller that must not treat that as "no aggregators". A missing, blank or
+// comments-only file is still no aggregators.
+export function loadAggregatorCompanies(portalsPath = PORTALS_PATH, { strict = false } = {}) {
   const found = new Map();
   try {
-    if (!existsSync(portalsPath)) return found;
-    const doc = loadYaml(readFileSync(portalsPath, 'utf-8'));
+    // No existsSync first: it answers false for a permission error too.
+    let text;
+    try {
+      text = readFileSync(portalsPath, 'utf-8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return found;
+      throw error;
+    }
+    const doc = loadYaml(text);
+    if (strict && doc != null && (typeof doc !== 'object' || Array.isArray(doc))) {
+      throw new Error('portals.yml must contain a YAML mapping');
+    }
     for (const entries of [doc?.tracked_companies, doc?.job_boards]) {
       if (!Array.isArray(entries)) continue;
       for (const entry of entries) {
@@ -255,7 +268,8 @@ export function loadAggregatorCompanies(portalsPath = PORTALS_PATH) {
         else found.set(key, [raw]);
       }
     }
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     // A malformed portals.yml is scan.mjs's problem to report, not this
     // script's problem to crash on.
     return found;
@@ -558,9 +572,13 @@ export function detectReposts(rows, windowDays = DEFAULT_WINDOW_DAYS, minSpan = 
   // Group by normalized company key (prefers the stored normalized-company
   // column, falls back to normalizing the raw name — see companyKey). This is
   // what makes "Acme Inc." and "Acme" a single repost cluster instead of two.
+  // Memoized: a history repeats each company across thousands of rows.
+  const keys = new Map();
   const byCompany = new Map();
   for (const row of valid) {
-    const key = companyKey(row);
+    const names = `${row.normCompany ?? ''}\u0000${row.company}`;
+    let key = keys.get(names);
+    if (key === undefined) keys.set(names, key = companyKey(row));
     if (!byCompany.has(key)) byCompany.set(key, []);
     byCompany.get(key).push(row);
   }
@@ -591,16 +609,16 @@ export function detectReposts(rows, windowDays = DEFAULT_WINDOW_DAYS, minSpan = 
 // sub-clusters within the windowDays span. This two-phase approach prevents
 // non-matching roles (e.g. a Product Manager between two Backend Engineer
 // postings) from breaking a valid repost cluster.
-function partitionByCjkForm(group) {
+function partitionByCjkForm(group, formOf) {
   const forms = new Set();
   for (const row of group) {
-    const form = extractCjkLegalForms(row.company);
+    const form = formOf(row.company);
     if (form) forms.add(form);
   }
   if (forms.size <= 1) return [group];
   const buckets = new Map();
   for (const row of group) {
-    const bucketKey = extractCjkLegalForms(row.company) || '';
+    const bucketKey = formOf(row.company) || '';
     if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
     buckets.get(bucketKey).push(row);
   }
@@ -610,9 +628,15 @@ function partitionByCjkForm(group) {
 function detectRepostsInGroup(rows, windowDays, minSpan = MIN_REPOST_SPAN_DAYS) {
   const titleGroups = groupRowsByTitle(rows);
 
+  const forms = new Map();
+  const formOf = (company) => {
+    if (!forms.has(company)) forms.set(company, extractCjkLegalForms(company));
+    return forms.get(company);
+  };
+
   const results = [];
   for (const titleGroup of titleGroups) {
-    for (const group of partitionByCjkForm(titleGroup)) {
+    for (const group of partitionByCjkForm(titleGroup, formOf)) {
       if (group.length < 2) continue;
       const sorted = [...group].sort((a, b) => (a.date < b.date ? -1 : 1));
       let cluster = [];

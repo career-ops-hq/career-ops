@@ -15,6 +15,7 @@ import { directConnect, BROWSER_LIKE_TLS, isBrowserLikeTlsHost } from './_tls-co
 import { cachedText } from './_http-cache.mjs';
 import { isFamilyRateLimitStatus, paceHost } from './_host-pacing.mjs';
 import { normalizeUrl, aggregatorPostingId } from '../url-key.mjs';
+import { safeForTerminal } from '../lib/terminal-safe.mjs';
 
 /** @typedef {import('./_types.js').Context} Context */
 /** @typedef {import('./_types.js').FetchOptions} FetchOptions */
@@ -309,7 +310,7 @@ async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process
       const challenge = CF_CHALLENGE_RE.test(cfMitigated ?? '')
         ? ` (Cloudflare challenge, cf-mitigated: ${cfMitigated})`
         : '';
-      const err = new Error(`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}${challenge}`);
+      const err = new Error(`HTTP ${res.status}${res.statusText ? ` ${safeForTerminal(res.statusText)}` : ''}${challenge}`);
       err.status = res.status;
       err.body = responseText;
       err.retryAfter = res.headers.get('retry-after');

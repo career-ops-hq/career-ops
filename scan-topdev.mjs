@@ -43,7 +43,7 @@
 import { chromium } from './lib/hardened-chromium.mjs';
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { loadYaml } from './lib/yaml-document.mjs';
+import { parseScanConfig } from './lib/scan-config.mjs';
 import {
   appendToPipeline,
   appendToScanHistory,
@@ -522,7 +522,7 @@ export async function main({ argv = [] } = {}) {
 
   let config = {};
   if (existsSync(PORTALS_PATH)) {
-    config = loadYaml(readFileSync(PORTALS_PATH, 'utf-8')) || {};
+    config = parseScanConfig(readFileSync(PORTALS_PATH, 'utf-8')) || {};
   }
 
   const searches = resolveTopdevSearches(config, singleKeyword);
