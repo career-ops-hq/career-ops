@@ -1,0 +1,19 @@
+{
+  "name": "career-ops-plugin-parallel",
+  "id": "parallel",
+  "repo": "https://github.com/georgeatparallel/career-ops-plugin-parallel",
+  "author": "georgeatparallel",
+  "hooks": [
+    "search"
+  ],
+  "description": "Find public job and company research sources without a search API key.",
+  "requiredEnv": [],
+  "allowedHosts": [
+    "mcp.parallel.ai"
+  ],
+  "skill": true,
+  "license": "MIT",
+  "version": "0.1.1",
+  "sha": "cb3b6ebb335965852ba0bb7ecd2860da10cf8422",
+  "registrationIssue": "https://github.com/career-ops-hq/career-ops/issues/3390"
+}
