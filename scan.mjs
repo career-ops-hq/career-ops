@@ -34,6 +34,7 @@
  *   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
  *   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
  *   node scan.mjs --rediscover-404             # re-verify tracked URLs that 404/410 (rides on --verify)
+ *   node scan.mjs --first-glance               # then sort the pending queue into data/shortlist.md (first-glance.mjs)
  *   node scan.mjs --quiet                      # suppress the manifesto footer
  *   node scan.mjs --help                       # print this usage block and exit
  */
@@ -81,6 +82,7 @@ import { resolveColumns, parseTrackerRow, normalizeTextKey, extractReqNumber, RE
 import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl } from './providers/workday.mjs';
 import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
+import { assertUserFileReadable } from './tracker-utils.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { canonicalSavePath } from './lib/lock-path.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
@@ -106,10 +108,10 @@ import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 import {
-  INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
+  INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine, indexSetAsideLine,
   indexActiveSearchKeys, indexContinuesPhrase, indexNextStartAt, indexRotationPatch, indexUnavailableLine, mergeIndexProgress, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
   indexSearchKey, nextIndexProgress, planIndexResume,
-  INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
+  INDEX_RECHECK_FILE, INDEX_STATE_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
   INDEX_OFFER_SOURCE, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, indexPartialLine, indexReadContinues, indexUnsearchedLine,
@@ -269,6 +271,7 @@ export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   let fd = null;
   let directoryFd = null;
   try {
+    assertUserFileReadable(targetPath);
     const existingMode = existsSync(targetPath) ? statSync(targetPath).mode & 0o7777 : null;
     fd = openSync(tempPath, 'wx', 0o600);
     if (existingMode !== null) fchmodSync(fd, existingMode);
@@ -563,6 +566,9 @@ const LOCATION_WORD_CP = /^[\p{L}\p{M}\p{N}]$/u;
 const UNSPACED_SCRIPT_CP = /^[\p{Script=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]$/u;
 const needsLocationBoundary = (cp) => LOCATION_WORD_CP.test(cp ?? '') && !UNSPACED_SCRIPT_CP.test(cp ?? '');
 
+// "USA" ending a place, bounded like TRAILING_ALPHA3 in providers/_country.mjs.
+const TRAILING_USA = /,\s*USA(?=\s*(?:$|[;·|()]|\s[/–—-]\s))/u;
+
 // Boards ship locations with no-break spaces and doubled spaces: joinup.ch
 // returns "St.\u00a0Gallen", and `&#160;` decodes to a raw U+00A0. A
 // multi-word keyword is a literal sequence, so "st. gallen" missed it, allow
@@ -703,9 +709,15 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
         return Object.assign((...args) => matchers.some(m => m(...args)), { countries: countryKeywordCodes(names) });
       }
       const re = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${trimmed}(?![\\p{L}\\p{M}\\p{N}])`, 'u');
-      return (lower, original) => typeof original === 'string' && re.test(original);
+      // `isoCode`: see matchesCountryCodes.
+      return Object.assign((lower, original) => typeof original === 'string' && re.test(original), { isoCode: trimmed });
     });
 }
+
+// Whether an entry names one of a posting's own country codes (`locationCountryCodes`, iCIMS):
+// `Germany` names DE, which in the text "Berlin, DE" could also be Delaware.
+const matchesCountryCodes = (matcher, codes) => Array.isArray(codes)
+  && codes.some(code => matcher.isoCode === code || matcher.countries?.has(code));
 
 // USPS_STATES is a state-name + abbreviation table. Not a world gazetteer: only
 // consulted when always_allow already names the United States as a country,
@@ -1024,7 +1036,15 @@ export function buildLocationFilter(locationFilter) {
     const original = typeof location === 'string' ? foldLocationWhitespace(location).trim() : '';
     const lower = original.toLowerCase();
     // "Pune, IN" and "Toronto, ON, CA" name their country by its code.
-    const countryCodes = placeCountryCodes(original);
+    // "St Louis, MO, USA" names the US as "..., US" does. trailingCountryCodes
+    // leaves USA to text matching, which misses a list that says "United States".
+    // "Remote, USA (Oita, JP)" is the Japanese city, so an address in
+    // parentheses that names another country wins over the trailing USA.
+    const foreignAddress = [...original.matchAll(/\(([^()]*)\)/g)]
+      .some(([, inner]) => placeCountryCodes(inner.trim()).some((code) => code !== 'US'));
+    const countryCodes = TRAILING_USA.test(original) && !foreignAddress
+      ? [...placeCountryCodes(original), 'US']
+      : placeCountryCodes(original);
     const hint = locationHintFromUrl(url);
     // Nothing to judge on either field → pass (don't penalize missing data),
     // unless the config opted into strict mode: a location-restricted sweep
@@ -1032,7 +1052,8 @@ export function buildLocationFilter(locationFilter) {
     // every out-of-region posting through (#3276).
     if (lower === '' && hint === '') return !strict;
     const matches = (m) => (lower !== '' && m(lower, original)) || (hint !== '' && m(hint, undefined, lower))
-      || countryCodes.some(code => m.countries?.has(code));
+      || countryCodes.some(code => m.countries?.has(code))
+      || matchesCountryCodes(m, offer?.locationCountryCodes);
     // `block_hard` is the ONE tier always_allow cannot override. It exists because
     // a European city name can be a whole word inside a non-European location, so
     // word-boundary matching (#2087) does not catch it and always_allow's
@@ -1822,22 +1843,22 @@ export function buildVisaFilter(visaFilter) {
   const locationPass = compileLocationKeywordList(visaFilter.location_pass);
   // `location` is optional: callers that pass only the text keep the
   // text-only semantics.
-  const inPassLocation = (location) => {
+  const inPassLocation = (location, countryCodes) => {
     if (locationPass.length === 0 || typeof location !== 'string') return false;
     const original = foldLocationWhitespace(location).trim();
     if (original === '') return false;
     const lower = original.toLowerCase();
-    return locationPass.some(m => m(lower, original));
+    return locationPass.some(m => m(lower, original) || matchesCountryCodes(m, countryCodes));
   };
 
-  return (description, location) => {
+  return (description, location, countryCodes) => {
     const hasText = typeof description === 'string' && description.trim() !== '';
-    if (!hasText) return !requireMention || inPassLocation(location);
+    if (!hasText) return !requireMention || inPassLocation(location, countryCodes);
     const lower = foldApostrophes(description.toLowerCase());
     if (negative.length > 0 && negative.some(k => lower.includes(k))) return false;
     if (!requireMention) return true;
     if (positive.length === 0) return true;
-    return positive.some(k => lower.includes(k)) || inPassLocation(location);
+    return positive.some(k => lower.includes(k)) || inPassLocation(location, countryCodes);
   };
 }
 
@@ -2423,9 +2444,10 @@ const RECHECKABLE_SCAN_HISTORY_STATUSES = new Set(['added', 'skipped_expired', '
  * appended the same rows again. A URL already carrying a row with the same
  * status is skipped, and so is a second listing of one URL within this scan.
  * A different status still writes, so a posting whose verdict changes is
- * recorded again.
+ * recorded again. So does an offer with `placeLearned`: its page named a place
+ * the earlier row does not have, and the next scan filters on the latest row.
  *
- * @param {Array<{url: string}>} offers
+ * @param {Array<{url: string, placeLearned?: boolean}>} offers
  * @param {string} status
  * @param {string} [scanHistoryText] - Full scan-history.tsv contents.
  */
@@ -2460,10 +2482,10 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     if (keys.has(key)) recorded.get(rowStatus).add(key);
   });
   return buckets.map(([status, offers]) => {
-    const seenHere = new Set(recorded.get(status));
+    const seenHere = new Set();
     return offers.filter((offer) => {
       const key = seenJobKey(offer.url);
-      if (seenHere.has(key)) return false;
+      if (seenHere.has(key) || (recorded.get(status).has(key) && !offer.placeLearned)) return false;
       seenHere.add(key);
       return true;
     });
@@ -3002,6 +3024,7 @@ export function loadSeenUrls(policy = {}, {
   extraTokensFor,
   resolveLocalRef = localJdPostingUrl,
 } = {}) {
+  [scanHistoryPath, pipelinePath, applicationsPath].forEach(assertUserFileReadable);
   // Streamed: collectSeenUrls reads no observational row, so only the others
   // are parsed and held.
   const { historyRows } = readDedupHistory((fn) => forEachScanHistoryLine(scanHistoryPath, fn), { rows: true });
@@ -3311,6 +3334,15 @@ function isRoleLocationSuffix(tag) {
 // next to "f": "(H/W)" is hardware, a discipline that does tell roles apart.
 const ROLE_GENDER_TAG_RE = /^(?:[mwfdx](?:\s*\/\s*(?:[mwfdx]|div|divers)){1,3}|(?:h\s*\/\s*f|f\s*\/\s*h)(?:\s*\/\s*[xd])?|all genders?)$/;
 
+// The signs in "C++", "C#" and "F#" are part of the name, not punctuation: with
+// them dropped, a company's C, C++ and C# openings were one role and only the
+// first was added. Spaces and markdown backslashes inside the name do not count
+// ("C ++", "C\#"), so a row saved that way is still recognized. A Latin letter or
+// digit in front ("SOC#") or a number after the "#" ("Team C #2") means it is not
+// a language name.
+const ROLE_LANGUAGE_NAME_RE = /(?<![\p{Script=Latin}\p{N}])(?:c[\s\\]*\+[\s\\]*\+|[cf][\s\\]*#(?!\s*\p{N}))/gu;
+const roleLanguageWord = (name) => (name.endsWith('+') ? ' cpp ' : ` ${name[0]}sharp `);
+
 /**
  * Normalize a role title for stable scan-time duplicate identity.
  *
@@ -3321,7 +3353,7 @@ const ROLE_GENDER_TAG_RE = /^(?:[mwfdx](?:\s*\/\s*(?:[mwfdx]|div|divers)){1,3}|(
  * The normalizer lowercases the title, strips trailing location/remote
  * parenthetical/bracketed tags such as "(Berlin)" and "[Remote]", then
  * collapses punctuation and whitespace so em dash vs hyphen or double spaces do
- * not split a key.
+ * not split a key. The signs in C++, C# and F# are kept, as words.
  *
  * This helper does not infer posting churn or detect repost clusters. Those
  * post-tracking facts remain the responsibility of detect-reposts.mjs and the
@@ -3377,7 +3409,7 @@ export function normalizeRoleForDedup(role) {
   // every non-Latin title to '', so バックエンドエンジニア and フロントエンド
   // エンジニア at one company shared a dedupe key and the scan dropped the
   // second as already-seen. Space separator keeps the word-collapsing shape.
-  return normalizeTextKey(title, ' ');
+  return normalizeTextKey(title.replace(ROLE_LANGUAGE_NAME_RE, roleLanguageWord), ' ');
 }
 
 /**
@@ -4480,6 +4512,12 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
   return readDedupHistory((fn) => forEachScanHistoryLine(historyPath, fn), { fingerprints: true }).fingerprintHistory;
 }
 
+/** What a dropped posting's row holds once its page was read and named no place. */
+const NO_PLACE_ON_PAGE = '(none)';
+
+/** False for a blank location, or the "N/A" that iCIMS lists. */
+const namesPlace = (location) => !/^(?:n\/?a)?$/i.test(String(location ?? '').trim());
+
 /**
  * Stream scan-history once and keep what the dedup readers use, instead of
  * parsing every row of a file that is mostly observational rows (#2695's
@@ -4495,21 +4533,33 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
  *   records, from any status.
  * - `historyDates` (with `ageCutoff`): earliestHistoryDates' map, from any
  *   status, for the posting-age filter (#8748).
+ * - `skippedPlaces` (with `places`): the place on the latest row of each posting a
+ *   filter dropped, for a list that gives no location. Title rows are left out: they
+ *   are most of a long history, and a page is read only after the title passed.
  *
  * @param {(fn: (line: string) => void) => void} eachLine - Line source:
  *   forEachScanHistoryLine for a path, forEachScanHistoryTextLine for text.
- * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean, ageCutoff?: number|null}} [want]
+ * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean, ageCutoff?: number|null, places?: boolean}} [want]
  */
-function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null } = {}) {
+function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null, places = false } = {}) {
   const historyRows = [];
   const postingAttributes = new Map();
   const fingerprintHistory = [];
+  const skippedPlaces = new Map();
   const wantAttributes = attributeKeys && attributeKeys.size > 0;
   const ages = Number.isFinite(ageCutoff) ? earliestHistoryDates(ageCutoff) : null;
   eachLine((line) => {
     if (!line.trim()) return;
     if (ages) ages.add(line);
-    const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(scanHistoryCell(line, 'status') || 'added');
+    const status = scanHistoryCell(line, 'status') || 'added';
+    const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(status);
+    if (places && observational && status !== 'skipped_title') {
+      const place = scanHistoryCell(line, 'location').trim();
+      const key = seenJobKey(scanHistoryCell(line, 'url').trim());
+      // A blank row says nothing: its page may have failed to load.
+      if (place === NO_PLACE_ON_PAGE) skippedPlaces.delete(key);
+      else if (namesPlace(place)) skippedPlaces.set(key, place);
+    }
     const keepRow = rows && !observational;
     const keepFingerprint = fingerprints && scanHistoryCell(line, 'fingerprint').trim() !== '';
     const keepAttributes = wantAttributes
@@ -4523,7 +4573,7 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
       if (record) fingerprintHistory.push(record);
     }
   });
-  return { historyRows, postingAttributes, fingerprintHistory, historyDates: ages ? ages.dates : new Map() };
+  return { historyRows, postingAttributes, fingerprintHistory, skippedPlaces, historyDates: ages ? ages.dates : new Map() };
 }
 
 /**
@@ -4545,7 +4595,7 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
  *   Company canonicalizer for the role keys.
  * @param {object} [paths] - Explicit paths, `reportsDir` included: under a
  *   recheck window its reports say which ticked rows were evaluated.
- * @returns {{seen: Set<string>, recheckEligible: number, seenCompanyRoles: Set<string>, seenCompanyRoleBases: Set<string>, seenCompanyRoleRequisitions: Map<string, Set<string>>, locatedRequisitionsByBase: Map<string, Set<string>>, seenCompanyRoleLanguages: Map<string, Set<string>>, locatedLanguagesByBase: Map<string, Set<string>>, fingerprintHistory: Array<{url: string, dateStr: string, company: string, title: string, fingerprint: string}>, historyDates: Map<string, number>}}
+ * @returns {{seen: Set<string>, recheckEligible: number, seenCompanyRoles: Set<string>, seenCompanyRoleBases: Set<string>, seenCompanyRoleRequisitions: Map<string, Set<string>>, locatedRequisitionsByBase: Map<string, Set<string>>, seenCompanyRoleLanguages: Map<string, Set<string>>, locatedLanguagesByBase: Map<string, Set<string>>, fingerprintHistory: Array<{url: string, dateStr: string, company: string, title: string, fingerprint: string}>, historyDates: Map<string, number>, skippedPlaces: Map<string, string>}}
  */
 // Same path seam as loadSeenUrls/appendToPipeline: anchored defaults, explicit
 // paths for a caller with its own lane or a test with a fixture.
@@ -4556,15 +4606,18 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   reportsDir = REPORTS_DIR,
   includeLocation = false,
   ageCutoff = null,
+  places = false,
 } = {}) {
+  // Before anything is scanned: every job in a file saved as UTF-16 looks new.
+  [scanHistoryPath, pipelinePath, applicationsPath].forEach(assertUserFileReadable);
   const pipelineText = readIfExists(pipelinePath);
   const applicationsText = readIfExists(applicationsPath);
   // One streamed pass over the history, keeping only what the readers below
   // use (seen URLs, posting attributes, company roles, fingerprints). The file
   // is never held whole: at a few hundred MB that alone cost over a GB.
-  const { historyRows, postingAttributes, fingerprintHistory, historyDates } = readDedupHistory(
+  const { historyRows, postingAttributes, fingerprintHistory, historyDates, skippedPlaces } = readDedupHistory(
     (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
-    { rows: true, fingerprints: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
+    { rows: true, fingerprints: true, ageCutoff, places, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
   );
   const { seen, released, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
     { pipelineText, applicationsText, historyRows },
@@ -4602,7 +4655,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     postingAttributes,
     freesTickedRow,
   });
-  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
+  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates, skippedPlaces };
 }
 
 // Standard skeleton created on fresh install — matches the format documented
@@ -4766,12 +4819,15 @@ function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
 
 function offersMissingFromHistory(offers, status, eachLine, policy = {}) {
   const candidates = new Set(offers.map(offerWriteKey).filter(Boolean));
-  const keys = keysInScanHistory(eachLine, status, policy, candidates);
+  const recorded = keysInScanHistory(eachLine, status, policy, candidates);
+  const written = new Set();
   const fresh = [];
+  const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(status);
   for (const offer of offers) {
     const key = offerWriteKey(offer);
-    if (!key || keys.has(key)) continue;
-    keys.add(key);
+    // `placeLearned`: see unrecordedOffers. A row that counts as seen is never repeated.
+    if (!key || written.has(key) || (recorded.has(key) && !(observational && offer.placeLearned))) continue;
+    written.add(key);
     fresh.push(offer);
   }
   return fresh;
@@ -4799,6 +4855,8 @@ export async function appendToPipeline(offers, {
   // The row count comes back through the lock so the caller can tell a saved
   // offer from one this write boundary refused (#7740).
   return await withPipelineLock(pipelinePath, async () => {
+    // Before the read: an offer found in it is reported as queued already.
+    [pipelinePath, scanHistoryPath].forEach(assertUserFileReadable);
     // Auto-create with standard skeleton if missing (fresh-install guard).
     let text = existsSync(pipelinePath)
       ? readFileSync(pipelinePath, 'utf-8')
@@ -4898,7 +4956,8 @@ export async function appendToScanHistory(offers, date, status = 'added', {
     const recorded = fresh.filter(o => offerPostingUrl(o));
     if (recorded.length === 0) return 0;
 
-    const lines = recorded.map(o => formatScanHistoryRow(o, date, status)).join('\n') + '\n';
+    const forgets = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(status);
+    const lines = recorded.map(o => formatScanHistoryRow(forgets && o.placeForgotten ? { ...o, location: NO_PLACE_ON_PAGE } : o, date, status)).join('\n') + '\n';
 
     appendLedgerRows(historyPath, lines);
     return recorded.length;
@@ -5614,7 +5673,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--include-blocklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
+  '--since', '--quiet', '--json', '--first-glance', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5677,6 +5736,7 @@ const USAGE = `Usage:
   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
+  node scan.mjs --first-glance               # then sort the pending queue into data/shortlist.md (first-glance.mjs)
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
   node scan.mjs --index-consent yes          # turn the career-ops Map on (no turns it off); saves the answer and exits
@@ -5685,7 +5745,8 @@ const USAGE = `Usage:
   node scan.mjs --help                       # print this usage block and exit
 
 Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when
-every target it tried failed (with --json: when any target failed).`;
+every target it tried failed (with --json: when any target failed). With
+--first-glance, also 1 when the scan ran but the shortlist failed.`;
 
 // --throttle stays out of VALUE_FLAGS. An equals form that is not a positive
 // integer has to remain an unrecognized flag, which is what the existing
@@ -5713,8 +5774,46 @@ export function readThrottleBaseMs(args) {
   return { error: `Error: --throttle expects a positive number of milliseconds, got "${next}"` };
 }
 
-async function main() {
-  const args = process.argv.slice(2);
+/**
+ * The value of a flag that must carry one: null when the flag is absent, an
+ * error when it is there with nothing after it.
+ *
+ * flagValue reads both `--flag value` and `--flag=value`; a bare indexOf misses
+ * the second form entirely and silently falls back to the unfiltered default.
+ *
+ * flagValue alone cannot tell an ABSENT flag from one passed with no operand —
+ * both give undefined — so it is paired with hasFlag, per cli-flags.mjs's own
+ * guidance. Without that, a trailing `--posted-after` would fall back to "no
+ * bound" and scan everything: the same silent-default failure this fixes.
+ *
+ * @param {string[]} args - argv slice.
+ * @param {string} flag
+ * @returns {{value: string|null, error?: undefined} | {error: string, value?: undefined}}
+ */
+function requireValue(args, flag) {
+  const value = flagValue(args, flag);
+  if (value !== undefined && value !== '') return { value };
+  return hasFlag(args, flag) ? { error: `Error: ${flag} requires a value` } : { value: null };
+}
+
+/** YYYY-MM-DD naming a day that exists. */
+function isValidIsoDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/**
+ * Read the command line into the scan's options, or the first error in it.
+ *
+ * An unrecognized flag and --help do not return: validateFlags prints and exits.
+ * --index-consent and --index-held-add are not read here. main() reads them
+ * once portals.yml is loaded, so a missing file is reported before their value.
+ *
+ * @param {string[]} argv - process.argv, node and script path included.
+ */
+export function parseArgs(argv) {
+  const args = argv.slice(2);
   // --throttle=<ms> cannot join VALUE_FLAGS (see above), and validateFlags
   // refuses `=` on any flag outside that list, so the documented form is checked
   // here: a positive number passes as the bare flag, anything else stays refused.
@@ -5722,7 +5821,6 @@ async function main() {
   validateFlags(flagsToValidate, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
   const dryRun = args.includes('--dry-run');
   const jsonMode = args.includes('--json');
-  if (jsonMode) console.log = console.error.bind(console);
   const verify = args.includes('--verify');
   // Opt-in: on an anti-bot challenge (e.g. pracuj.pl Cloudflare wall), retry the
   // URL in a headed browser. Off by default — headed Chromium needs a display, so
@@ -5731,11 +5829,7 @@ async function main() {
   // --throttle or --throttle=<ms> or --throttle <ms>: jittered gap between
   // --verify checks. Bare flag is 5000ms. Off when the flag is absent.
   const throttle = readThrottleBaseMs(args);
-  if (throttle.error) {
-    console.error(throttle.error);
-    process.exit(1);
-  }
-  const throttleBaseMs = throttle.ms;
+  if (throttle.error) return { error: throttle.error };
   const consumed = new Set();
   if (throttle.consumedIndex != null) consumed.add(throttle.consumedIndex);
   args.forEach((token, idx) => {
@@ -5745,8 +5839,7 @@ async function main() {
   });
   const unexpected = args.find((token, idx) => !consumed.has(idx) && typeof token === 'string' && !token.startsWith('-'));
   if (unexpected) {
-    console.error(`Error: unexpected argument "${unexpected}". Pass a company with --company, for example --company ${unexpected}.`);
-    process.exit(1);
+    return { error: `Error: unexpected argument "${unexpected}". Pass a company with --company, for example --company ${unexpected}.` };
   }
   // --rediscover-404: when a tracked company's URL 404/410s, search for the
   // moved role and re-verify before marking it expired. Opt-in; rides on --verify.
@@ -5755,45 +5848,22 @@ async function main() {
   // Matching postings flow through annotated instead of being counted out.
   // --include-blocklisted is the same flag under the file's newer name (#8638).
   const includeBlacklisted = includeBlocklisted(args);
-  // flagValue reads both `--flag value` and `--flag=value`; a bare indexOf misses
-  // the second form entirely and silently falls back to the unfiltered default.
-  //
-  // flagValue alone cannot tell an ABSENT flag from one passed with no operand —
-  // both give undefined — so it is paired with hasFlag, per cli-flags.mjs's own
-  // guidance. Without that, a trailing `--posted-after` would fall back to "no
-  // bound" and scan everything: the same silent-default failure this fixes.
-  const requireValue = (flag) => {
-    const value = flagValue(args, flag);
-    if (value === undefined || value === '') {
-      if (hasFlag(args, flag)) {
-        console.error(`Error: ${flag} requires a value`);
-        process.exit(1);
-      }
-      return null;
-    }
-    return value;
-  };
-  const filterCompanyRaw = requireValue('--company');
-  const filterCompany = filterCompanyRaw?.toLowerCase() ?? null;
-  // --company may ignore a legal suffix. It must not ignore a place name.
-  const legalSuffixes = new Set(LEGAL_SUFFIXES);
+  const company = requireValue(args, '--company');
+  if (company.error) return { error: company.error };
   // --posted-after / --posted-before <YYYY-MM-DD>: absolute-date bounds on the
   // employer's real posting date (job.postedAt), gated against a typo since a
   // silently-ignored bound would look like "no jobs matched" instead of an error.
-  const isValidIsoDate = (s) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
-    const d = new Date(`${s}T00:00:00Z`);
-    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
-  };
-  const postedAfter = requireValue('--posted-after');
-  const postedBefore = requireValue('--posted-before');
+  const after = requireValue(args, '--posted-after');
+  if (after.error) return { error: after.error };
+  const before = requireValue(args, '--posted-before');
+  if (before.error) return { error: before.error };
+  const postedAfter = after.value;
+  const postedBefore = before.value;
   if (postedAfter != null && !isValidIsoDate(postedAfter)) {
-    console.error(`Error: --posted-after expects YYYY-MM-DD, got "${postedAfter}"`);
-    process.exit(1);
+    return { error: `Error: --posted-after expects YYYY-MM-DD, got "${postedAfter}"` };
   }
   if (postedBefore != null && !isValidIsoDate(postedBefore)) {
-    console.error(`Error: --posted-before expects YYYY-MM-DD, got "${postedBefore}"`);
-    process.exit(1);
+    return { error: `Error: --posted-before expects YYYY-MM-DD, got "${postedBefore}"` };
   }
 
   // --since <days>: a RELATIVE lower bound on the employer's posting date —
@@ -5811,10 +5881,7 @@ async function main() {
   // out-of-Date-range case are all handled by the SHARED parseSinceDays(), so
   // scan-ats-full.mjs cannot disagree about what --since means (#2498).
   const since = parseSinceDays(args);
-  if (since.error) {
-    console.error(`Error: ${since.error}`);
-    process.exit(1);
-  }
+  if (since.error) return { error: `Error: ${since.error}` };
   const sinceDays = since.days;
 
   const effectiveAfter = resolveEffectiveAfter(postedAfter, sinceDays);
@@ -5824,9 +5891,32 @@ async function main() {
   // dates or a mistyped year are the same typo the checks above exist for.
   if (effectiveAfter && postedBefore && effectiveAfter > postedBefore) {
     const lower = postedAfter === effectiveAfter ? `--posted-after ${postedAfter}` : `--since ${sinceDays} (from ${effectiveAfter})`;
-    console.error(`Error: ${lower} is later than --posted-before ${postedBefore}, so no dated posting can match`);
-    process.exit(1);
+    return { error: `Error: ${lower} is later than --posted-before ${postedBefore}, so no dated posting can match` };
   }
+
+  return {
+    dryRun, jsonMode, verify, headedFallback, throttleBaseMs: throttle.ms, rediscover, includeBlacklisted,
+    filterCompanyRaw: company.value, postedBefore, effectiveAfter,
+  };
+}
+
+/** Print a usage error and exit, or hand back the result that has none. */
+function orExit(result) {
+  if (result.error === undefined) return result;
+  console.error(result.error);
+  process.exit(1);
+}
+
+async function main() {
+  const {
+    dryRun, jsonMode, verify, headedFallback, throttleBaseMs, rediscover, includeBlacklisted,
+    filterCompanyRaw, postedBefore, effectiveAfter,
+  } = orExit(parseArgs(process.argv));
+  if (jsonMode) console.log = console.error.bind(console);
+  const args = process.argv.slice(2);
+  const filterCompany = filterCompanyRaw?.toLowerCase() ?? null;
+  // --company may ignore a legal suffix. It must not ignore a place name.
+  const legalSuffixes = new Set(LEGAL_SUFFIXES);
 
   // 1. Load providers
   const providers = await loadProviders(PROVIDERS_DIR);
@@ -5876,7 +5966,7 @@ async function main() {
   // --index-consent yes|no: the user's answer given without a terminal (an
   // agent runs it after asking in the chat). It saves that answer, says how
   // to change it, and exits: no scan, no request.
-  const consentFlag = requireValue('--index-consent');
+  const consentFlag = orExit(requireValue(args, '--index-consent')).value;
   if (consentFlag != null) {
     const parsed = parseConsentFlag(consentFlag);
     if ('error' in parsed) {
@@ -5887,13 +5977,15 @@ async function main() {
       console.error(`--index-consent ${parsed.answer}: not saved under --dry-run.`);
       return;
     }
+    let setAside = null;
     try {
-      await writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
+      setAside = await writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
     } catch (err) {
       console.error(`Error: your ${parsed.answer} was not saved, run this again: ${err.message}`);
       process.exit(1);
     }
     console.error(indexAnswerLine(parsed.answer));
+    if (setAside) console.error(indexSetAsideLine(setAside));
     if (indexSetting.setting !== 'ask') {
       console.error(`Note: index: ${indexSetting.setting} in portals.yml wins over this answer. Set index: ask (or remove the line) for it to count.`);
     }
@@ -5909,7 +6001,7 @@ async function main() {
   indexPlan.searches = indexResume.searches;
   // Offers the Map held back past index_per_company (data/career-ops-map-held.jsonl):
   // list them, or move them (all, or one employer's) to the pipeline. No scan.
-  const heldAdd = requireValue('--index-held-add');
+  const heldAdd = orExit(requireValue(args, '--index-held-add')).value;
   if (args.includes('--index-held') || heldAdd !== null) {
     const stored = loadIndexHeld(DATA_ROOT);
     if (heldAdd === null) {
@@ -6132,6 +6224,7 @@ async function main() {
     // Once, right after the answer is given and saved: how to change it.
     if (indexDecision.saveError) console.warn(`⚠️  could not save the career-ops index state: ${indexDecision.saveError}. Your ${indexDecision.use ? 'yes' : 'no'} counts for this scan only.`);
     else if (indexDecision.asked && !dryRun) console.error(indexAnswerLine(indexDecision.use ? 'yes' : 'no'));
+    if (indexDecision.setAside) console.error(indexSetAsideLine(indexDecision.setAside));
   } else if (filterCompanyRaw == null && indexSetting.setting === 'ask' && indexState.consent == null && !indexInteractive) {
     // No terminal to ask on (an agent, a schedule, --json): nothing is sent or
     // saved, and this line says how to answer.
@@ -6302,9 +6395,13 @@ async function main() {
   const dedupSnapshot = loadDedupSnapshot(historyPolicy, canonicalizeCompany, {
     includeLocation: dedupIncludeLocation,
     ageCutoff: postingAgeFilter.cutoff,
+    // Only a provider with a detail-page hook can meet a place it learned before.
+    // A local parser that fails falls back to the board's own provider.
+    places: targets.some(({ _provider }) => _provider?.id === 'local-parser' || typeof _provider?.enrichDate === 'function'),
   });
   // #8748: the earliest date scan-history knows for a URL, for the age filter.
   const historyDates = dedupSnapshot.historyDates ?? new Map();
+  const skippedPlaces = dedupSnapshot.skippedPlaces ?? new Map();
   const seenUrls = dedupSnapshot.seen;
   const seenUrlVariants = dedupSnapshot.seenUrlVariants ?? new Map();
   const seenCompanyRoles = dedupSnapshot.seenCompanyRoles;
@@ -6329,6 +6426,8 @@ async function main() {
   // the same as every other history write below.
   const titleFilteredOffers = [];
   const locationFilteredOffers = [];
+  // `[status, offer]` for the filters below that record a row only for a posting that moved.
+  const movedOffers = [];
   const ageFilteredOffers = [];
   let totalFound = 0;
   let totalFilteredTitle = 0;
@@ -6599,6 +6698,7 @@ async function main() {
       const companySkipTiers = entrySkipTiers(company);
       const { titleGate: companyTitleGate, rawFilter: companyRawTitleFilter } = resolveEntryTitleGate(company);
       const orderedJobs = preferredLanguageRank ? orderByPreferredLanguage(jobs, preferredLanguageRank) : jobs;
+      const detailReads = { failedInARow: 0 };
       for (const job of orderedJobs) {
         const listingToken = refreshListingKey(job);
         // #3438. Presence accounting only — no verdict, no rejection. It runs
@@ -6685,49 +6785,85 @@ async function main() {
         // job.title is passed so a role whose remoteness is stated in the title
         // ("Program Manager - Remote") isn't rejected for a city-only location.
         const locationUrl = normalizeUrlForDedup(job.url);
+        // An earlier read of this posting's page dropped it for its place. The list
+        // still gives none ("N/A" on iCIMS), so filter on that place instead of reading
+        // the page again. Once the filter allows it, the page is read for its place now.
+        const placeKey = seenJobKey(offerPostingUrl(job) || job.url);
+        const storedPlace = skippedPlaces.get(placeKey) ?? '';
+        const listGivesPlace = namesPlace(job.location);
+        const remembersPlaces = typeof provider.enrichDate === 'function';
+        const knownPlace = remembersPlaces && !listGivesPlace ? storedPlace : '';
         const employerRejected = company._isBoard && employerLocationRejected.has(locationUrl)
           && !employerLocationAccepted.has(locationUrl);
-        if (employerRejected || !locationFilter(job.location, job.url, job.title, job)) {
-          if (!company._isBoard) employerLocationRejected.add(locationUrl);
-          totalFilteredLocation++;
-          st.location++;
-          if (!dryRun) locationFilteredOffers.push(filteredOfferRecord(job, sourceName));
-          continue;
-        }
-        if (!company._isBoard) employerLocationAccepted.add(locationUrl);
+        // A place the history does not have yet: from the list here, from the page below.
+        let placeLearned = remembersPlaces && listGivesPlace && normalizeScanScalar(job.location) !== storedPlace;
+        // "Wilmington, DE" may be Delaware or Germany, so a remembered place is judged with and
+        // without the country its text ends in. If either passes, the page decides.
+        const readings = [job];
+        if (knownPlace && provider.locationCountryCodes) readings.push({ ...job, locationCountryCodes: provider.locationCountryCodes(knownPlace) });
+        let locationKept = !employerRejected && readings.some(offer => locationFilter(knownPlace || job.location, job.url, job.title, offer));
         // A list with no date (iCIMS, Radancy, JibeApply) gets one detail-page read
         // for a posting this scan would otherwise keep, so it enters history
         // with its real posted date. A posting already seen, or one the salary,
         // workplace, or employment-type filter drops below, is not read.
-        if (!titleMissed && !isOfferSeen(job, seenUrls, dedupSnapshot.identityPromotableUrls)
+        if (locationKept && !titleMissed && !isOfferSeen(job, seenUrls, dedupSnapshot.identityPromotableUrls)
           && salaryFilter(job.salary) && workplaceFilter(job.workplaceType) && employmentTypeFilter(job.employmentType)) {
-          await enrichUndatedPosting(provider, job, ctx);
+          const listedLocation = job.location;
+          await enrichUndatedPosting(provider, job, ctx, detailReads);
+          // The page can also fill an empty list location (iCIMS), so the filter
+          // that let the posting through has to see the place it found, or that the
+          // page no longer names the remembered one.
+          if (knownPlace || job.location !== listedLocation) {
+            locationKept = locationFilter(job.location, job.url, job.title, job);
+            placeLearned = job.location !== listedLocation && normalizeScanScalar(job.location) !== storedPlace;
+            // The page was read and names no place now, so the remembered one is dropped.
+            if (knownPlace && detailReads.answered && !namesPlace(job.location)) {
+              job.placeForgotten = true;
+              placeLearned = true;
+            }
+          }
         }
+        if (placeLearned) skippedPlaces.set(placeKey, namesPlace(job.location) ? normalizeScanScalar(job.location) : '');
+        // Another filter may still drop a posting that moved. Its row then has to carry
+        // the new place too, or the next scan would go by the old one.
+        const movedPlace = placeLearned && storedPlace !== '';
+        if (!locationKept) {
+          if (!company._isBoard) employerLocationRejected.add(locationUrl);
+          totalFilteredLocation++;
+          st.location++;
+          if (!dryRun) locationFilteredOffers.push(filteredOfferRecord({ ...job, location: job.location || knownPlace, placeLearned }, sourceName));
+          continue;
+        }
+        if (!company._isBoard) employerLocationAccepted.add(locationUrl);
         const knownSince = historyDates.get(seenJobKey(offerPostingUrl(job) || job.url));
         if (!postingAgeFilter(job.postedAt, job.minAgeDays, knownSince)) {
           totalFilteredPostingAge++;
           st.age++;
-          if (!dryRun) ageFilteredOffers.push(filteredOfferRecord(job, sourceName));
+          if (!dryRun) ageFilteredOffers.push(filteredOfferRecord({ ...job, placeLearned: movedPlace }, sourceName));
           continue;
         }
         if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
           totalFilteredPostedDate++;
           st.age++;
+          if (movedPlace) movedOffers.push(['skipped_age', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!salaryFilter(job.salary)) {
           totalFilteredSalary++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_salary', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!workplaceFilter(job.workplaceType)) {
           totalFilteredWorkplace++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_workplace', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!employmentTypeFilter(job.employmentType)) {
           totalFilteredEmploymentType++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_employment_type', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         // #8148. A listed staffing agency posts without naming the employer. `skip`
@@ -6750,16 +6886,19 @@ async function main() {
         } else if (!contentFilter(job.description, matchedTitleKeywords(job.title, companyRawTitleFilter))) {
           totalFilteredContent++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_content', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!countryEligibilityFilter(countryEligibilityText(job))) {
           totalFilteredCountryEligibility++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_country_eligibility', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
-        if (!visaFilter(visaFilterText(job), job.location)) {
+        if (!visaFilter(visaFilterText(job), job.location, job.locationCountryCodes)) {
           totalFilteredVisa++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_visa', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         const dedupUrl = seenJobKey(offerPostingUrl(job) || job.url);
@@ -6881,6 +7020,7 @@ async function main() {
           source: sourceName,
           tracked: Boolean(careersUrlDomain),
           careersUrlDomain,
+          placeLearned: movedPlace, // for the experience and apply-control rows
         };
         // #8148 `flag` mode: ride the existing labeled `note:` column of the pipeline
         // line, after any note the provider already set.
@@ -7236,11 +7376,16 @@ async function main() {
   // and the cursor to go on from, so nothing it did not read is skipped.
   // Only after the postings and the held list are written: a failed write
   // keeps the old bounds, so the next scan asks for them again (dedup drops repeats).
+  // The same when this scan could not read where the searches stood: it asked
+  // from a week back, and the file may hold an older place by now.
   let indexContinues = false;
   // Whether this scan's rotation position is the one the state file holds now.
   let indexRotationSaved = false;
-  if (!dryRun && indexOutcome?.builtAt && (indexRecheckFailed || indexHeldLost)) {
-    console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed || INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
+  let indexKeepsPlace = '';
+  if (indexRecheckFailed || indexHeldLost) indexKeepsPlace = `${indexRecheckFailed || INDEX_HELD_FILE} failed, so the next scan asks for this read again`;
+  else if (indexState.unreadable) indexKeepsPlace = `${INDEX_STATE_FILE} could not be read when this scan started`;
+  if (!dryRun && indexOutcome?.builtAt && indexKeepsPlace) {
+    console.warn(`⚠️  the career-ops Map searches keep their place: ${indexKeepsPlace}.`);
     try {
       // A first read starts a week back from now. Keep that day, or a later
       // retry would start later and miss the oldest offers. Only searches with
@@ -7333,6 +7478,9 @@ async function main() {
     if (newTitleRows.length > 0) await appendToScanHistory(newTitleRows, date, 'skipped_title');
     if (newLocationRows.length > 0) await appendToScanHistory(newLocationRows, date, 'skipped_location');
     if (newAgeRows.length > 0) await appendToScanHistory(newAgeRows, date, 'skipped_age');
+  }
+  if (!dryRun) {
+    for (const [status, offer] of movedOffers) await appendToScanHistory([offer], date, status);
   }
   // Pages that loaded but had no Apply control: recorded for visibility and
   // never added to pipeline.md. The row carries no dedup weight
@@ -7460,11 +7608,9 @@ async function main() {
     const others = targets.filter((t) => !t._index);
     const othersUseAll = others.length > 0 && others.every((t) => normalizeFilterOn(t.filter_on).includes('title')
       && resolveEntryTitleGate(t).rawFilter?.positive === config.title_filter?.positive);
-    // What the next scan will really start at: a dry run would advance, a scan
-    // whose write failed keeps the saved position.
-    // What the next scan will really start at: what a dry run would save, the
-    // position this scan saved, or the one another scan saved over it.
-    const reportedStart = dryRun || indexRotationSaved
+    // If this scan did not save, another scan may have advanced the
+    // rotation while we were searching, even during a dry run.
+    const reportedStart = indexRotationSaved
       ? indexNextStartAt(indexPlan, indexOutcome?.answered)
       : readIndexState(DATA_ROOT).rotationStartAt;
     const unsearched = indexUnsearchedLine(config, { othersUseAll, startAt: indexState.rotationStartAt, saves: !dryRun, answered: indexOutcome?.answered, nextStartAt: reportedStart });
@@ -7810,6 +7956,25 @@ async function main() {
   console.log('→ Share results and get help: https://discord.gg/8pRpHETxa4');
   if (shareLine) console.log(`\n${shareLine}`);
 
+  // The scan is already saved, so a failure here only reaches the exit code,
+  // below, and must not reject main(): that would log the run as failed.
+  let firstGlanceFailed = false;
+  if (args.includes('--first-glance')) {
+    if (dryRun) {
+      console.log('\n(dry run — skipping --first-glance: nothing was written to the pipeline)');
+    } else {
+      console.log('');
+      try {
+        const { runFirstGlance } = await import('./first-glance.mjs');
+        // The .env loaded above may name another CAREER_OPS_ROOT; read the files this scan wrote.
+        firstGlanceFailed = !runFirstGlance({ root: DATA_ROOT, pipelinePath: PIPELINE_PATH, profilePath: PROFILE_PATH }).ok;
+      } catch (err) {
+        console.error(`Error: first-glance failed: ${err.message}`);
+        firstGlanceFailed = true;
+      }
+    }
+  }
+
   if (jsonMode) {
     const filtered = totalFilteredTitle + totalFilteredDeclaredField + totalFilteredTier + totalFilteredLocation
       + totalFilteredPostingAge + totalFilteredPostedDate + totalFilteredSalary + totalFilteredWorkplace
@@ -7856,6 +8021,7 @@ async function main() {
     console.error(`Error: every scan target failed (${attempted} of ${attempted}); no board could be read. See the errors above.`);
     process.exitCode = 2;
   }
+  if (firstGlanceFailed && !process.exitCode) process.exitCode = 1;
 }
 
 // Only run main() when invoked directly (`node scan.mjs`), not when imported by tests.

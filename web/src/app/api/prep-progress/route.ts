@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
-import { atomicWrite } from "@/lib/core/safe-write";
+import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { readBytesUpTo } from "@/lib/json-body";
 import {
   hasOversizedTask,
@@ -28,7 +28,7 @@ const withRevision = (progress: Progress) => ({
   ...progress,
   revision: createHash("sha256").update(JSON.stringify(progress)).digest("hex"),
 });
-const current = () => withRevision(normalizeProgress(readJsonFile(file(), { ticks: {}, tasks: {} })));
+const current = (from = file()) => withRevision(normalizeProgress(readJsonFile(from, { ticks: {}, tasks: {} })));
 const damaged = () => Response.json(
   { error: "data/prep-progress.json could not be read. Fix or delete it, then reload." },
   { status: 500 },
@@ -104,9 +104,12 @@ export async function PUT(req: Request) {
   // The state on disk is read here, once, after the upload: another request may
   // have changed it while the body was arriving, and both the revision and the
   // size budget are measured against what the write will replace.
+  // All of it for the file a link leads to, so the save does not replace the link.
+  let target: string;
   let saved: ReturnType<typeof current>;
   try {
-    saved = current();
+    target = resolveUserFileWriteTarget(file());
+    saved = current(target);
   } catch {
     return damaged();
   }
@@ -122,7 +125,7 @@ export async function PUT(req: Request) {
   const writeLimit = progressStateLimit(progressBytes(saved));
   if (progressBytes(next) > writeLimit) return tooLarge(writeLimit);
   try {
-    atomicWrite(file(), JSON.stringify({ ticks: next.ticks, tasks: next.tasks }, null, 2));
+    atomicWrite(target, JSON.stringify({ ticks: next.ticks, tasks: next.tasks }, null, 2));
     return Response.json({ ok: true, ...next }); // what is on disk now, which the viewer then displays
   } catch {
     return Response.json({ error: "Could not write data/prep-progress.json." }, { status: 500 });

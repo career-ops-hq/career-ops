@@ -27,6 +27,19 @@ test("normalizeHost unwraps and canonicalizes IPv6 hosts", () => {
   assert.equal(normalizeHost("[2001:0db8:0:0:0:0:0:1]:3000"), "2001:db8::1");
   assert.equal(normalizeHost("2001:0db8:0:0:0:0:0:1"), "2001:db8::1");
   assert.equal(normalizeHost("[0:0:0:0:0:0:0:1]"), "::1");
+  assert.equal(isLoopbackHost("0:0:0:0:0:0:0:1"), true);
+  const hosts = parseAllowedHosts("2001:0db8:0:0:0:0:0:1");
+  assert.equal(hosts.has("2001:db8::1"), true);
+  assert.equal(
+    checkRequest({
+      secFetchSite: "same-origin",
+      origin: "http://[2001:db8::1]:3000",
+      host: "[2001:db8::1]:3000",
+      allowedHosts: hosts,
+    }).ok,
+    true,
+  );
+});
 
 test("normalizeHost leaves anything that is not a bare IPv6 literal unchanged", () => {
   // Given a value that only looks like a literal. The URL parser reads the
@@ -43,19 +56,6 @@ test("normalizeHost leaves anything that is not a bare IPv6 literal unchanged", 
   assert.equal(isLoopbackHost("[::1]@nas.local"), false);
   // While a bracketed literal with a port still canonicalizes
   assert.equal(normalizeHost("[::1]:3000"), "::1");
-});
-  assert.equal(isLoopbackHost("0:0:0:0:0:0:0:1"), true);
-  const hosts = parseAllowedHosts("2001:0db8:0:0:0:0:0:1");
-  assert.equal(hosts.has("2001:db8::1"), true);
-  assert.equal(
-    checkRequest({
-      secFetchSite: "same-origin",
-      origin: "http://[2001:db8::1]:3000",
-      host: "[2001:db8::1]:3000",
-      allowedHosts: hosts,
-    }).ok,
-    true,
-  );
 });
 
 test("normalizeHost returns empty string for a missing host", () => {

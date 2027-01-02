@@ -4103,11 +4103,25 @@ function bareNumberKey(raw) {
   return normalizeClaim(compactMagnitude(raw.replace(/[.,]+$/, '')));
 }
 
+const COVERAGE_TERM = String.raw`(?:on[-‐‑– ]call|support|coverage|monitoring|availability|uptime)`;
+const COVERAGE_AMOUNT_PREFIX = String.raw`(?:\p{Sc}|\b(?:${CURRENCY_CODE_ALT}))\s?(?:\d[\d,.]*,)?|(?<![\p{L}\p{N}])%(?:\d+,)?`;
+// Check for the slash first so a list like "24,24,24,..." never rescans each numeric prefix.
+const ROUND_THE_CLOCK = String.raw`\b(?=24[ \t]*\/)(?<![./]|${COVERAGE_AMOUNT_PREFIX})24[ \t]*\/[ \t]*7\b(?![./]\d)`;
+const COVERAGE_SCHEDULE_RE = new RegExp(
+  String.raw`${ROUND_THE_CLOCK}(?=[\s-]+(?:(?:customer|operational|platform|production|technical)\s+)?${COVERAGE_TERM}\b)|` +
+  String.raw`(?<=\b${COVERAGE_TERM}[ \t])${ROUND_THE_CLOCK}(?=\s*(?:$|[.,;:!?]|\b(?:and|for|in|to|with|across)\b))`,
+  'giu',
+);
+
+function normalizeMetricNumbers(text) {
+  return spellNumbers(text.replace(COVERAGE_SCHEDULE_RE, blankSpan));
+}
+
 /** The text the metric patterns read: markup stripped, spelled numbers as digits, unit compounds spaced. */
 function metricText(text) {
   // Expand only known count units in numeric compounds, then run the same
   // plan/disclosure filters as spaced counts. Product IDs remain untouched.
-  return spellNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
+  return normalizeMetricNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
     /(?<![\p{L}\p{N}-])(\d[\d,.]*)[-‑–]([\p{L}]+)(?![\p{L}])/gu,
     (whole, number, rawNoun) => {
       const noun = rawNoun.toLowerCase();
@@ -4270,7 +4284,7 @@ const GENERIC_COUNT_RE = new RegExp(
  * @returns {string}
  */
 function unreadCountText(text) {
-  return spellNumbers(collapseMarkdownLinks(stripMarkup(String(text ?? ''))))
+  return normalizeMetricNumbers(collapseMarkdownLinks(stripMarkup(String(text ?? ''))))
     .replace(/(\d)-(?=\p{L})/gu, '$1 ');
 }
 

@@ -3,7 +3,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
-import { evaluationNeedsReview } from "@/lib/job-gate.mjs";
+import { evaluationGateForJob, evaluationNeedsReview } from "@/lib/job-gate.mjs";
+import { browserEvaluations, browserFailure, browserHoldStands, refreshWhileVisible, scoresMayChange } from "@/lib/pipeline-health.mjs";
 import { useJobs } from "@/components/jobs/job-store";
 import type { AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
@@ -11,7 +12,7 @@ import { ATS_SOURCES } from "@/lib/explore";
 import { daysSince, eligibilityFromLocation, seniorityFromTitle, sourceFromUrl, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
 import { LinkedInPaste } from "@/components/linkedin-paste";
 import { orderInbox } from "@/lib/core/inbox-rank.mjs";
-import { cursorAfterRemoval, inboxCommand, moveCursor, selectionWithout, typingFromTarget } from "@/lib/inbox-keys.mjs";
+import { cursorAfterRemoval, inboxCommand, moveCursor, OWN_KEYS_SELECTOR, selectionWithout, typingFromTarget } from "@/lib/inbox-keys.mjs";
 import { canScoreInboxJob, inboxScoreTarget, skippableJobs } from "@/lib/inbox-score-target.mjs";
 import { FacetChips } from "./facet-chips";
 import { TriageRow, type RowScore } from "./triage-row";
@@ -41,10 +42,12 @@ export function InboxTriage({
   inbox,
   ages = {},
   triage,
+  scoreStates = {},
 }: {
   inbox: InboxJob[];
   ages?: Record<string, AwaitingAge>;
   triage?: TriageProfile;
+  scoreStates?: Record<string, { state: string; detail: string; startedAt: string }>;
 }) {
   const router = useRouter();
   // Stable references: the hooks below depend on them, and a fresh [] per render
@@ -153,6 +156,11 @@ export function InboxTriage({
     return () => clearTimeout(timer);
   }, [undo]);
 
+  // The batch runner writes its state from a terminal, so a row it has not
+  // finished with is re-read while the page is open.
+  const scoringNow = scoresMayChange(scoreStates);
+  useEffect(() => (scoringNow ? refreshWhileVisible(document, () => router.refresh()) : undefined), [scoringNow, router]);
+
   // stable "now" for freshness (per mount)
   const now = useMemo(() => Date.now(), []);
 
@@ -185,10 +193,10 @@ export function InboxTriage({
     }
     const m = new Map<string, RowScore>();
     for (const [url, j] of best) {
-      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: evaluationNeedsReview(j) });
+      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: browserHoldStands({ needsReview: evaluationNeedsReview(j), startedAt: j.startedAt }, scoreStates[url]), startedAt: j.startedAt, question: evaluationGateForJob(j)?.message, ...browserFailure(j) });
     }
     return m;
-  }, [jobs]);
+  }, [jobs, scoreStates]);
 
   // facet options — only surface what's actually present in the (non-hidden) data
   const availSources = useMemo(() => {
@@ -375,7 +383,7 @@ export function InboxTriage({
         tagName: target.tagName,
         type: target instanceof HTMLInputElement ? target.type : undefined,
         isContentEditable: target instanceof HTMLElement && target.isContentEditable,
-        closestDialog: Boolean(target.closest("dialog, [role='dialog']")),
+        ownKeys: Boolean(target.closest(OWN_KEYS_SELECTOR)),
       } : null);
       const current = keyActions.current;
       const command = inboxCommand({
@@ -558,6 +566,7 @@ export function InboxTriage({
               targetSeniority={targetSeniority}
               scored={scoreByUrl.get(e.job.url)}
               postingAge={ages[e.job.url]}
+              scoreState={scoreStates[e.job.url]}
               selected={selected.has(e.job.url)}
               shortlisted={isShortlisted(e.job.url)}
               onToggleSelect={() => toggleSelect(e.job.url)}

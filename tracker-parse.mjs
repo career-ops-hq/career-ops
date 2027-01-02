@@ -1165,6 +1165,23 @@ export function normalizeTextKey(value, separator = '') {
 }
 
 /**
+ * Text with the characters on the keyboard in place of the typographic ones a
+ * mail program puts there: curly apostrophes (U+2018, U+2019), typographic
+ * hyphens (U+2010, U+2011) and no-break spaces (U+00A0, U+202F). For code that
+ * compares or matches a name character by character. The en dash and longer
+ * dashes stay: they separate words ("Interview – Acme") rather than join a name.
+ *
+ * @param {string} text
+ * @returns {string} Same length as `text`.
+ */
+export function plainTypography(text) {
+  return String(text ?? '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u2010\u2011]/g, '-')
+    .replace(/[\u00a0\u202f]/g, ' ');
+}
+
+/**
  * Strip trailing punctuation and a markdown autolink wrapper from a raw
  * `**URL:**` token. Punctuation first: `<https://…/job>,` must become the bare
  * URL, not `https://…/job>` (angle-first leaves the `>` when a comma follows).
@@ -1197,6 +1214,17 @@ export function unwrapReportUrlToken(token) {
 }
 
 /**
+ * True when `name` is the report file numbered `reportNum`. A reservation
+ * (`042-RESERVED.md`) and a scan digest (`2026-11-01.md`) are not reports. Same
+ * rule as findReportNames() in lib/output-names.mjs, spelled out here because
+ * this module imports only Node built-ins.
+ */
+function isReportNumbered(name, reportNum) {
+  if (/^\d+-RESERVED\.md$/i.test(name) || /^\d{4}-\d{2}-\d{2}\.md$/.test(name)) return false;
+  return Number(/^(\d+)-.*\.md$/i.exec(name)?.[1]) === Number(reportNum);
+}
+
+/**
  * The posting URL recorded in the first of `reportNumbers` whose report file in
  * `reportsRoot` has a `**URL:**` line that `accept` takes. Lives here, not in
  * history-ats-seeds.mjs, because liveness-core.mjs needs it and the web app
@@ -1208,7 +1236,7 @@ export function reportUrlForNumbers(reportNumbers, reportsRoot, accept) {
   let filenames;
   try { filenames = readdirSync(reportsRoot); } catch { return null; }
   for (const reportNum of reportNumbers) {
-    const reportName = filenames.find((name) => new RegExp(`^0*${reportNum}-.*\\.md$`, 'i').test(name));
+    const reportName = filenames.find((name) => isReportNumbered(name, reportNum));
     if (!reportName) continue;
     let report;
     try { report = readFileSync(join(reportsRoot, reportName), 'utf-8'); } catch { continue; }
