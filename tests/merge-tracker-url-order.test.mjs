@@ -1209,3 +1209,31 @@ for (const [order, groups] of [
     }
   });
 }
+
+for (const [label, closesRow] of [['closed-pipe', true], ['unclosed', false]]) {
+  test(`a same-day keyed evaluation stays apart from a keyless row with a ${label} ending`, async () => {
+    const env = makeRoot();
+    try {
+      const keylessFile = '002-acme-2026-12-02.md';
+      // Same company, title and day as the keyed evaluation; the unclosed
+      // variant drops the trailing pipe (tracker-parse.mjs:511-514).
+      const keylessRow = `| 1 | 2026-12-02 | Acme | Solutions Architect | 4.0/5 | Evaluated | \u274c | [002](../reports/${keylessFile}) | keyless evaluation | N/A${closesRow ? ' |' : ''}`;
+      writeFileSync(env.tracker, [HEADER, SEP, keylessRow, ''].join('\n'));
+      writeFileSync(join(env.root, 'reports', keylessFile), REPORT('N/A'));
+      const keyed = evaluation({ keyed: true, date: '2026-12-02', num: '001', score: '4.2/5', notes: 'keyed evaluation' });
+      await mergeAll(env, [[keyed]]);
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+      const keyedRow = rows.find((r) => r.includes(keyed.file));
+      const keylessKept = rows.find((r) => r.includes(keylessFile) && !r.includes(keyed.file));
+      assert.ok(keyedRow, `the keyed row is missing:\n${rows.join('\n')}`);
+      assert.ok(keylessKept, `the keyless row was replaced:\n${rows.join('\n')}`);
+      assert.equal(urlOf(keyedRow), KEYED_URL, `the keyed row lost its URL: ${keyedRow}`);
+      assert.equal(cellsOf(keyedRow)[5], '4.2/5', `the keyed row lost its score: ${keyedRow}`);
+      assert.equal(cellsOf(keylessKept)[5], '4.0/5', `the keyless row lost its score: ${keylessKept}`);
+      assert.ok(!/https?:\/\//.test(keylessKept), `the keyless row gained a URL: ${keylessKept}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
