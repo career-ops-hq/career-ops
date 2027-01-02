@@ -33,3 +33,24 @@ for (const [posting, target] of [
 test('IV stays a content token (IV Nurse)', () => {
   assert.ok(normalizeRoleTitle('IV Nurse').tokens.includes('iv'));
 });
+
+for (const [posting, target] of [
+  ['Golang Developer', 'Go Developer'],
+  ['NodeJS Developer', 'Node.js Developer'],
+  ['ReactJS Developer', 'React Developer'],
+  ['React.js Developer', 'React Developer'],
+  ['VueJS Developer', 'Vue.js Developer'],
+  ['Node JS Developer', 'Node.js Developer'],
+]) {
+  test('language/runtime spelling variant matches target: ' + posting, () => {
+    assert.equal(score(posting, [target]), 5);
+  });
+}
+
+test('unrelated language or framework still does not match target', () => {
+  assert.equal(score('Java Developer', ['Go Developer']), 1);
+  assert.equal(score('Django Developer', ['Go Developer']), 1);
+  assert.equal(score('VueJS Developer', ['NodeJS Developer']), 1);
+  assert.equal(score('Vue.js Developer', ['NodeJS Developer']), 1);
+  assert.equal(score('Next.js Developer', ['NodeJS Developer']), 1);
+});

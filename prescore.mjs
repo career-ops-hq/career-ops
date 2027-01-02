@@ -193,6 +193,13 @@ const TITLE_ALIASES = Object.freeze([
   ['eng', 'engineer'],
   ['full time', 'fulltime'],
   ['part time', 'parttime'],
+  // Language and runtime spelling variants. Contract two-word forms so they do
+  // not leave a stray "js" token that matches unrelated JS frameworks.
+  ['react js', 'react'],
+  ['node js', 'nodejs'],
+  ['vue js', 'vuejs'],
+  ['golang', 'go'],
+  ['reactjs', 'react'],
 ]);
 
 // Kept out of TITLE_ALIASES because folding also loses matches: "Experience

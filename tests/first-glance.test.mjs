@@ -233,6 +233,24 @@ for (const [target, title, expected] of [
   ['User Experience Designer', 'User Interface Designer', 'partial'],
 ]) eq(`"${title}" against "${target}" is ${expected}`, level(target, title), expected);
 
+// Language and runtime spelling variants (#10933).
+for (const [target, title, expected] of [
+  ['Go Developer', 'Golang Developer', 'strong'],
+  ['Golang Developer', 'Go Developer', 'strong'],
+  ['Node.js Developer', 'NodeJS Developer', 'strong'],
+  ['NodeJS Developer', 'Node.js Developer', 'strong'],
+  ['Node.js Developer', 'Node JS Developer', 'strong'],
+  ['React Developer', 'ReactJS Developer', 'strong'],
+  ['React Developer', 'React.js Developer', 'strong'],
+  ['Vue.js Developer', 'VueJS Developer', 'strong'],
+  ['VueJS Developer', 'Vue.js Developer', 'strong'],
+  ['Go Developer', 'Java Developer', 'none'],
+  ['Go Developer', 'Django Developer', 'none'],
+  ['NodeJS Developer', 'VueJS Developer', 'none'],
+  ['NodeJS Developer', 'Next.js Developer', 'none'],
+  ['Node.js Developer', 'Vue.js Developer', 'none'],
+]) eq(`"${title}" against "${target}" is ${expected}`, level(target, title), expected);
+
 // ── assessLocation ──────────────────────────────────────────────────────────
 
 const needles = loadLocationNeedles(PROFILE_FIXTURE);
