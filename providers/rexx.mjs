@@ -286,8 +286,8 @@ export default {
     const entryMaxPages = resolveMaxPages(entry);
     // verify-portals' health probe sets ctx.maxPages (1): one list request,
     // no feed read, and a fetch rejection propagates unwrapped.
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const pagesToFetch = probing ? Math.min(entryMaxPages, ctx.maxPages) : entryMaxPages;
+    const probing = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0;
+    const pagesToFetch = probing ? Math.min(entryMaxPages, Math.max(1, Math.floor(ctx.maxPages))) : entryMaxPages;
 
     /** @type {import('./_types.js').Job[]} */
     const jobs = [];
