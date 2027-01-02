@@ -351,7 +351,7 @@ export default {
       ? entry.keywords
       : DEFAULT_KEYWORDS;
     const entryMaxPages = Number(entry?.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
-    const maxPages = Math.min(entryMaxPages, Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity);
+    const maxPages = Math.min(entryMaxPages, Number(ctx?.maxPages) > 0 ? Math.max(1, Math.floor(Number(ctx.maxPages))) : Infinity);
 
     /** @type {Map<string, import('./_types.js').Job>} */
     const seen = new Map();
