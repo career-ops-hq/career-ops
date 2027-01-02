@@ -19,7 +19,7 @@ import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
 import { isReposted, resolveSort } from "@/lib/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
-import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
+import { boardRows, isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
 import { activeRows, applyArchiveChange, archivedRows, archivedTabRows, ARCHIVE_MAX_KEYS, inBatches } from "@/lib/pipeline-archive-view.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
@@ -44,7 +44,8 @@ import { rich } from "@/lib/i18n/rich";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
 import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, type CommuteCell } from "@/lib/pipeline-commute.mjs";
 import { shiftLabel, type ShiftFields } from "@/lib/shift.mjs";
-import { PipelineKanbanView, PipelineTimelineView } from "@/components/pipeline-board-views";
+import { PipelineKanbanView, PipelineTimelineView, useClosedColumn } from "@/components/pipeline-board-views";
+import { isClosedStatus, pipelineViewMode, shownTab } from "@/lib/pipeline-board.mjs";
 
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
@@ -165,7 +166,7 @@ export function PipelineView({
   const t = useT();
   const [isPending, startNavigation] = useTransition();
   const [pendingTab, setPendingTab] = useState<Tab | null>(null);
-  const [displayMode, setDisplayMode] = useState<"table" | "kanban" | "timeline">("table");
+  const [pendingView, setPendingView] = useState<ReturnType<typeof pipelineViewMode> | null>(null);
   // Starts AFTER the POST succeeds. React replays the confirmed save over
   // intervening snapshots and discards it when the refresh transition settles.
   const [visibleApplications, showSavedStatus] = useOptimistic(applications, applySavedStatus<Application>);
@@ -198,8 +199,14 @@ export function PipelineView({
   // The URL is the SINGLE source of truth for tab/min/sort/dir, so the home stat
   // tiles' deep links AND the assistant's filterPipeline/navigate actions drive
   // the table identically (no useState mirror → no desync).
-  const tab: Tab = pipelineTab(params.get("tab"));
-  const visibleTab = isPending && pendingTab ? pendingTab : tab;
+  // The view is in the URL too. A tab the view cannot show stays in the URL for
+  // the way back to the table.
+  const displayMode = isPending && pendingView ? pendingView : pipelineViewMode(params.get("view"));
+  const onBoard = displayMode === "kanban";
+  const urlTab: Tab = pipelineTab(params.get("tab"));
+  const tab: Tab = shownTab(urlTab, displayMode);
+  const visibleTab: Tab = isPending && pendingTab ? shownTab(pendingTab, displayMode) : tab;
+  const [closedOpen, toggleClosed] = useClosedColumn();
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
   const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS, visibleTab);
@@ -213,13 +220,18 @@ export function PipelineView({
   // reload or the browser Back button still has it. Tab changes include the
   // typed value immediately, before that pause.
   const qRef = useRef(params.get("q") ?? "");
+  // The page shows a chosen view or tab before the address has it. Until then
+  // links and the next click build on the query that was asked for.
+  const [pendingQuery, setPendingQuery] = useState<string | null>(null);
+  const listQuery = isPending && pendingQuery !== null ? pendingQuery : params.toString();
   const commitParams = useCallback(
     (updates: Record<string, string | number | null>) => {
-      const qs = queryWithLiveSearch(params.toString(), updates, qRef.current);
-      if (qs === params.toString()) return false;
+      const qs = queryWithLiveSearch(listQuery, updates, qRef.current);
+      if (qs === listQuery) return false;
       const href = `${pathname}${qs ? `?${qs}` : ""}`;
       // Search already filtered the rows. A transition would hide them.
       if (isSearchOnlyWrite(updates)) {
+        if (isPending) setPendingQuery(qs);
         router.replace(href, { scroll: false });
         return true;
       }
@@ -227,17 +239,19 @@ export function PipelineView({
         const nextTab = String(updates.tab ?? "INBOX").toUpperCase();
         if ((PIPELINE_TABS as readonly string[]).includes(nextTab)) setPendingTab(nextTab as Tab);
       }
+      if (Object.prototype.hasOwnProperty.call(updates, "view")) setPendingView(pipelineViewMode(updates.view == null ? null : String(updates.view)));
+      setPendingQuery(qs);
       startRouteProgress();
       startNavigation(() => {
         router.replace(href, { scroll: false });
       });
       return true;
     },
-    [params, router, pathname, startNavigation],
+    [listQuery, isPending, router, pathname, startNavigation],
   );
   const { q, setQ, setParams, cancelPendingSearch } = useListSearch(params, commitParams, qRef);
   // Typing stays local until the URL catches up, so include it when leaving.
-  const liveListQuery = pipelineQuery(params.toString(), q);
+  const liveListQuery = pipelineQuery(listQuery, q);
   // The list entry has to carry that search too. Otherwise Back compares the
   // return link with an older URL and opens a fresh list at the top.
   function syncTypedSearch(event: MouseEvent<HTMLAnchorElement>) {
@@ -248,7 +262,7 @@ export function PipelineView({
     // The search timer would router.replace this list and can steal the click
     // if the list is still mounted while the next page loads.
     cancelPendingSearch();
-    const next = listEntrySync(pathname, params.toString(), q);
+    const next = listEntrySync(pathname, params.toString(), q, listQuery);
     if (!next) return;
     const state = window.history.state;
     if (!state || state.__NA !== true) return;
@@ -256,7 +270,10 @@ export function PipelineView({
   }
 
   useEffect(() => {
-    if (!isPending) setPendingTab(null);
+    if (isPending) return;
+    setPendingQuery(null);
+    setPendingTab(null);
+    setPendingView(null);
   }, [isPending]);
 
   useLayoutEffect(() => {
@@ -274,7 +291,8 @@ export function PipelineView({
     const observer = new ResizeObserver(place);
     observer.observe(strip);
     return () => observer.disconnect();
-  }, [tab]);
+    // The board has no strip, so leaving it mounts a new one.
+  }, [tab, onBoard]);
 
   useEffect(() => {
     try {
@@ -316,7 +334,8 @@ export function PipelineView({
   }
 
   function saveCurrentView(name: string) {
-    const view = normalizeView({ name, tab, q, min: minFilter, sort: sort.key, dir: sort.dir });
+    // The tab on screen: the board shows every stage, whatever tab the URL holds.
+    const view = normalizeView({ name, tab: visibleTab, q, min: minFilter, sort: sort.key, dir: sort.dir });
     if (!view) {
       setViewError(t("Name the view first."));
       return;
@@ -361,7 +380,8 @@ export function PipelineView({
 
   function applySaved(view: SavedView) {
     setQ(view.q);
-    setParams(viewUpdates(view));
+    // A view saved on a tab this mode cannot show opens in the table.
+    setParams(shownTab(view.tab, displayMode) === view.tab ? viewUpdates(view) : { ...viewUpdates(view), view: null });
   }
 
   // The table filters on a deferred copy of the search text. The input shows
@@ -372,18 +392,17 @@ export function PipelineView({
   // The rendered link keeps the deferred search, so a keystroke does not
   // re-render every row. A click reads the box as it is now. The list URL is
   // written after commit, so a render React abandons cannot change it.
-  const detailQuery = pipelineQuery(params.toString(), deferredQ);
-  const paramsText = params.toString();
-  const paramsRef = useRef(paramsText);
+  const detailQuery = pipelineQuery(listQuery, deferredQ);
+  const paramsRef = useRef(listQuery);
   const routerRef = useRef(router);
   // followDetail stays the same function across keystrokes so a memoized row
   // can skip the render. The ref still sees the latest list-entry write.
   const syncSearchRef = useRef(syncTypedSearch);
   useLayoutEffect(() => {
-    paramsRef.current = paramsText;
+    paramsRef.current = listQuery;
     routerRef.current = router;
     syncSearchRef.current = syncTypedSearch;
-  }, [paramsText, router, syncTypedSearch]);
+  }, [listQuery, router, syncTypedSearch]);
   const followDetail = useCallback((event: MouseEvent<HTMLAnchorElement>, n: string) => {
     const href = trackerDetailHref(n, paramsRef.current, qRef.current);
     event.currentTarget.href = href;
@@ -501,8 +520,14 @@ export function PipelineView({
     if (tab === "ARCHIVED") return archivedRows(visibleApplications, archivedSet);
     return visibleApplications.filter((r) => rowOnPipelineTab(r.status, tab));
   }, [visibleApplications, tab, archivedSet]);
-  const tabRows = useMemo(() => listedRows(onTab, hiddenRows, tab, showHidden), [onTab, hiddenRows, tab, showHidden]);
-  const hiddenOnTab = tabHidesRows(tab) ? onTab.length - listedRows(onTab, hiddenRows, tab, false).length : 0;
+  // The ALL tab's rule and the board's differ on skipped and discarded rows.
+  const listRows = useCallback(
+    (rows: Application[], listTab: string, withHidden: boolean) =>
+      onBoard ? boardRows(rows, hiddenRows, withHidden) : listedRows(rows, hiddenRows, listTab, withHidden),
+    [onBoard, hiddenRows],
+  );
+  const tabRows = useMemo(() => listRows(onTab, tab, showHidden), [listRows, onTab, tab, showHidden]);
+  const hiddenOnTab = tabHidesRows(tab) ? onTab.length - listRows(onTab, tab, false).length : 0;
 
   const filtered = useMemo(
     () =>
@@ -527,12 +552,12 @@ export function PipelineView({
   // inputs as the table filter so a keystroke, while the deferred query is
   // unchanged, does not scan the tracker again.
   const matchesInAll = useMemo(
-    () => listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
-    [visibleApplications, hiddenRows, showHidden, matchesFilters, archivedSet],
+    () => listRows(activeRows(visibleApplications, archivedSet), "ALL", showHidden).filter(matchesFilters).length,
+    [visibleApplications, listRows, showHidden, matchesFilters, archivedSet],
   );
   const hiddenMatches = useMemo(
-    () => (showHidden ? 0 : listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
-    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll, archivedSet],
+    () => (showHidden ? 0 : listRows(activeRows(visibleApplications, archivedSet), "ALL", true).filter(matchesFilters).length - matchesInAll),
+    [visibleApplications, listRows, showHidden, matchesFilters, matchesInAll, archivedSet],
   );
   const emptyState =
     filtered.length > 0
@@ -557,7 +582,7 @@ export function PipelineView({
       minFilter,
       maxCommute,
       showAll: () => setParams({ tab: "ALL" }),
-      showHidden: () => setParams({ tab: "ALL", closed: "1" }),
+      showHidden: () => setParams(onBoard ? { closed: "1" } : { tab: "ALL", closed: "1" }),
       clearSearch,
       clearMin: () => setParams({ min: null }),
       clearCommute,
@@ -584,7 +609,9 @@ export function PipelineView({
   // an error, or a save in flight is taller and does not set that height.
   const [rowPx, setRowPx] = useState(TRACKER_ROW_PX);
   const mountedRows = filtered.slice(span.start, span.end);
-  const offscreenFailures = offscreenStatusFailures(heldSaves, mountedRows.map((row) => applicationKey(row)));
+  // The board has every card on the page except those in a folded Closed column.
+  const rowsOnPage = onBoard ? filtered.filter((r) => closedOpen || !isClosedStatus(r.status)) : mountedRows;
+  const offscreenFailures = offscreenStatusFailures(heldSaves, rowsOnPage.map((row) => applicationKey(row)));
   // The checkbox, the sortable columns, the commute column when the plugin is there, and the resume column.
   const columnCount = HEADER_SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
   // Same test as the selection bar's selectedRows.length > 0.
@@ -1007,7 +1034,7 @@ export function PipelineView({
               <button
                 type="button"
                 aria-pressed={displayMode === "table"}
-                onClick={() => setDisplayMode("table")}
+                onClick={() => setParams({ view: null })}
                 className={cn(
                   "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
                   displayMode === "table" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
@@ -1019,7 +1046,7 @@ export function PipelineView({
               <button
                 type="button"
                 aria-pressed={displayMode === "kanban"}
-                onClick={() => setDisplayMode("kanban")}
+                onClick={() => setParams({ view: "kanban" })}
                 className={cn(
                   "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
                   displayMode === "kanban" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
@@ -1031,7 +1058,7 @@ export function PipelineView({
               <button
                 type="button"
                 aria-pressed={displayMode === "timeline"}
-                onClick={() => setDisplayMode("timeline")}
+                onClick={() => setParams({ view: "timeline" })}
                 className={cn(
                   "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
                   displayMode === "timeline" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
@@ -1139,7 +1166,7 @@ export function PipelineView({
           </label>
         )}
         {views.map((view) => {
-          const active = view.tab === tab && view.q === q && view.min === minFilter && view.sort === sort.key && view.dir === sort.dir;
+          const active = view.tab === urlTab && view.q === q && view.min === minFilter && view.sort === sort.key && view.dir === sort.dir;
           return (
             <span key={view.name} className={cn("inline-flex items-center rounded-full border", active ? "border-brand/40 bg-brand-soft" : "border-border bg-surface/60")}>
               <button type="button" onClick={() => applySaved(view)} className="px-2.5 py-1 text-xs font-medium text-foreground">
@@ -1178,8 +1205,8 @@ export function PipelineView({
         {removalWarning && <span role="alert" className="text-xs text-red-500">{removalWarning}</span>}
       </div>
 
-      {/* tabs */}
-      <div className="mt-6 flex min-w-0 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden border-b border-border">
+      {/* tabs: the board is every stage at once, so it has none */}
+      {!onBoard && <div className="mt-6 flex min-w-0 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden border-b border-border">
         {PIPELINE_TABS.map((tabKey) => {
           const count =
             tabKey === "INBOX"
@@ -1201,7 +1228,7 @@ export function PipelineView({
               ref={tab === tabKey ? activeTab : undefined}
               aria-pressed={visibleTab === tabKey}
               title={tabMeaning(tabKey)}
-              onClick={() => setParams({ tab: tabKey === "INBOX" ? null : tabKey })}
+              onClick={() => setParams(tabKey === "INBOX" ? { tab: null, view: null } : { tab: tabKey })}
               className={cn(
                 // gap-1, not a whitespace text node: flex containers drop
                 // whitespace-only anonymous items, which rendered "INBOX0".
@@ -1227,7 +1254,7 @@ export function PipelineView({
             {showEmptyTabs ? "Hide empty stages" : `+ ${emptyTabs.length} empty ${emptyTabs.length === 1 ? "stage" : "stages"}`}
           </button>
         )}
-      </div>
+      </div>}
 
       {tab !== "INBOX" && hiddenOnTab > 0 && (
         <button
@@ -1236,12 +1263,12 @@ export function PipelineView({
           onClick={() => setParams({ closed: showHidden ? null : "1" })}
           className="mt-2 text-xs text-brand-text underline-offset-2 hover:underline max-sm:min-h-[44px]"
         >
-          {`${showHidden ? "Hide" : "Show"} ${hiddenOnTab} ${tab === "ALL" ? "closed, skipped, or discarded" : "closed"} ${hiddenOnTab === 1 ? "posting" : "postings"}`}
+          {`${showHidden ? "Hide" : "Show"} ${hiddenOnTab} ${tab === "ALL" && !onBoard ? "closed, skipped, or discarded" : "closed"} ${hiddenOnTab === 1 ? "posting" : "postings"}`}
         </button>
       )}
 
       {/* What the open tab means, in the reader's words, with the full key one tap away. */}
-      <details className="group mt-2 text-[13px] text-muted">
+      {!onBoard && <details className="group mt-2 text-[13px] text-muted">
         <summary className="flex cursor-pointer list-none items-baseline gap-2 py-1 max-sm:min-h-[44px] max-sm:items-center">
           <span className="min-w-0 flex-1">
             <span className="font-medium text-foreground">{visibleTab}:</span> {tabMeaning(visibleTab)}
@@ -1263,7 +1290,7 @@ export function PipelineView({
             ))}
           </dl>
         </div>
-      </details>
+      </details>}
 
       <p role="status" className="sr-only">{announcement}</p>
 
@@ -1428,9 +1455,12 @@ export function PipelineView({
           )}
         </>
       ) : isPending || filtered.length > 0 ? (
-        displayMode === "kanban" ? (
+        onBoard ? (
           <PipelineKanbanView
             apps={filtered}
+            unfiltered={tabRows}
+            closedOpen={closedOpen}
+            onToggleClosed={toggleClosed}
             detailQuery={detailQuery}
             heldSaves={heldSaves}
             onStatusSaved={onStatusSaved}

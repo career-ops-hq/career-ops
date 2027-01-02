@@ -9,7 +9,7 @@ test("direct report visits retain the default Pipeline destination", () => {
 });
 
 test("the client and server round trip every existing list filter", () => {
-  const query = "tab=EVALUATED&min=3.5&sort=company&dir=1&q=Fixture";
+  const query = "tab=EVALUATED&view=kanban&min=3.5&sort=company&dir=1&q=Fixture";
   assert.equal(pipelineQuery(query), query);
   assert.equal(pipelineQuery(Object.fromEntries(new URLSearchParams(query))), query);
 });
