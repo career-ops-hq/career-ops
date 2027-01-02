@@ -1,6 +1,6 @@
 /** Issue codes that mean the form in front is not the one we filled: an answer was
  *  not read back, or the page itself moved on or was left alone. */
-export const READBACK_ISSUE_CODES = new Set(["fill-mismatch", "required-empty", "fill-unverified", "page-moved", "submit-held", "submit-unblockable", "fill-ended"]);
+export const READBACK_ISSUE_CODES = new Set(["fill-mismatch", "required-empty", "fill-unverified", "box-changed", "page-moved", "submit-held", "submit-unblockable", "fill-ended"]);
 
 /** Everything one fill reports about its own outcome, which the next one replaces. */
 const FILL_ISSUE_CODES = new Set([...READBACK_ISSUE_CODES, "submit-stopped"]);

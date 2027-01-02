@@ -185,6 +185,15 @@ test("a form that submits itself during a fill is not sent, and the human can st
 
   const cases = [];
   const add = (name, fn) => cases.push(t.test(name, fn));
+  /** What a fill that must not hang returns. */
+  const inTime = async (filled) => {
+    let timer;
+    try {
+      return await Promise.race([filled, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("still waiting")), 60_000); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   for (const [name, body, options] of [
     ["when a choice is made", NAME + NOTICE("this.form.submit()") + CITY],
@@ -1162,6 +1171,39 @@ test("a form that submits itself during a fill is not sent, and the human can st
     assert.ok(codes(result).includes("submit-held"), JSON.stringify(codes(result)));
     assert.equal(result.handedOff, false);
     assert.ok(codes(await form.post()).includes("submit-held"), "the next fill ends too");
+    await form.close();
+  });
+
+  add("a page that never answers and comes up right before a look at the questions does not keep the fill waiting", async () => {
+    const form = await open(`<label>Full name <input name="name"></label><label>City <input name="city" onfocus="location.href = '/frozen'"></label>${NOTICE()}
+      <script>if (location.pathname === "/frozen") setTimeout(() => { ${FREEZE} }, 0);</script>`);
+    // The look for City goes out once the new page is there, as it can on a busy machine.
+    // The first look is for the host check, the second for Full name.
+    const evaluate = form.frame.evaluate.bind(form.frame);
+    let looks = 0;
+    form.frame.evaluate = async (fn, arg) => {
+      if (arg?.read === "" && ++looks === 3) {
+        while (!form.frame.url().endsWith("/frozen")) await new Promise((resolve) => setTimeout(resolve, 10));
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      return evaluate(fn, arg);
+    };
+    const result = await inTime(form.post());
+    assert.ok(looks >= 3);
+    assert.equal(result.steps.find((step) => step.label === "Full name")?.ok, true);
+    assert.ok(codes(result).includes("submit-held"), JSON.stringify(codes(result)));
+    assert.equal(result.handedOff, false);
+    await form.close();
+  });
+
+  add("a page that stops answering while the answers are read back does not keep the fill waiting", async () => {
+    const form = await open(NAME + CITY);
+    const evaluate = form.frame.evaluate.bind(form.frame);
+    let reads = 0;
+    form.frame.evaluate = (fn, arg) => (arg?.checkboxWanted ? (reads++, new Promise(() => {})) : evaluate(fn, arg));
+    const result = await inTime(form.post());
+    assert.equal(reads, 1);
+    assert.ok(codes(result).includes("fill-unverified"), JSON.stringify(codes(result)));
     await form.close();
   });
 

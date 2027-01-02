@@ -564,8 +564,8 @@ describe("a fill puts each answer in the box it was given for", () => {
 
   browserTest("a corrected answer, once Yes brought up a follow-up box under the same heading", async (t) => {
     const which = '<label>Which visa? <input name="which"></label>';
-    // The last one has a star of its own.
-    for (const control of [yesNo("visa"), pick("visa"), `<span>*</span>${yesNo("visa")}`]) for (const drawn of [false, true]) {
+    // The third one has a star of its own.
+    for (const control of [yesNo("visa"), pick("visa"), `<span>*</span>${yesNo("visa")}`, '<input name="visa" placeholder="Yes or No">']) for (const drawn of [false, true]) {
       const s = await open(t, visaForm(control, which, { drawn }));
       assert.deepEqual(s.fields.map((f) => f.label), ["Full name", VISA]);
       // More than one round: the follow-up box has an id of its own from the second fill on.
@@ -578,6 +578,8 @@ describe("a fill puts each answer in the box it was given for", () => {
       }
       // A read in between shows the question, not the control's name.
       await fillVisa(s, "Yes");
+      // A text box brings the follow-up box up once it loses the focus.
+      await s.page.evaluate(() => document.activeElement?.blur());
       const { fields } = await finalizeDrivenSession(s.id);
       assert.deepEqual(fields.map((f) => f.label), ["Full name", VISA, "Which visa?"]);
       assert.equal(fields[1].id, s.fields[1].id);

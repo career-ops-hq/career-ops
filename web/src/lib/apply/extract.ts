@@ -11,6 +11,7 @@ export type ApplyField = {
   maxLength?: number;
   value?: string;
   combobox?: boolean; // react-select-style widget → fill via click+type+Enter, not selectOption
+  asks?: string; // a combobox's label without what its list shows (Question)
   nativeId?: string; // the live element's id/name — used to match ATS API schemas (Greenhouse)
   nativeName?: string;
 };
@@ -24,8 +25,9 @@ export type ExtractedForm = {
 
 /** A question on the page. `name` is its control's name (an upload without one goes
  *  by its id), `site` the site that asks it, and `tag` the field id the control still
- *  has from an earlier read. */
-export type Question = { type: string; label: string; name: string; tag: string; site: string };
+ *  has from an earlier read. `asks`: the label of a search list without what the list
+ *  shows, which changes while it is filled. Only askingElse goes by it. */
+export type Question = { type: string; label: string; name: string; tag: string; site: string; asks?: string };
 /** `lost`: its control asks something else now, or it could be either of two. Its
  *  answer goes nowhere from then on, also when the same words turn up elsewhere
  *  (a slower read that began before this keeps its own list, where it is not lost).
@@ -38,12 +40,13 @@ export type Asked = Question & { id: string; lost?: boolean; file?: string };
 // introspection — clean ATS (Ashby/Lever/Greenhouse) work well; Workday best-effort.
 //
 // `known` holds the questions of earlier reads (askedAs). `tag: false` only
-// looks, and leaves the page alone.
-export async function extractForm(ctx: Page | Frame, { tag = true, known }: { tag?: boolean; known?: Asked[] } = {}): Promise<ExtractedForm> {
+// looks, and leaves the page alone. `titles`: the same questions for a look that is
+// compared with them afterwards. They only help to find a title again (keptTitle).
+export async function extractForm(ctx: Page | Frame, { tag = true, known, titles = known }: { tag?: boolean; known?: Asked[]; titles?: Asked[] } = {}): Promise<ExtractedForm> {
   // This read's own mark on each control. When a later read has marked them since, this
   // one leaves that read's ids alone: the form may have changed.
   const read = tag ? crypto.randomUUID() : "";
-  const knownAs = Object.fromEntries((known ?? []).map((q) => [q.id, q.label]));
+  const knownAs = Object.fromEntries((titles ?? []).map((q) => [q.id, q.label]));
   const data = await ctx.evaluate(({ read, knownAs, consentWords }) => {
     const consentPattern = new RegExp(consentWords, "i");
     const normalize = (s: string | null | undefined) => (s || "").replace(/\s+/g, " ").trim();
@@ -61,12 +64,20 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
     };
     // Pure label text: a wrapping <label>Gender<select>…</select></label> would
     // otherwise swallow all option text (Lever). Strip controls/options first.
+    let listShows = true;
     const pure = (node: Element | null): string => {
       if (!node) return "";
       const c = node.cloneNode(true) as Element;
       // Lever keeps the suggestions for a typed place in the label ("dropdown-results").
       c.querySelectorAll?.("input, select, textarea, option, button, [role=option], [class*='menu' i], [class*='dropdown-' i][class*='-results' i]").forEach((n) => n.remove());
-      return normalize(c.textContent);
+      const all = normalize(c.textContent);
+      if (listShows) return all;
+      // Its pick or "Select...", its menu, its hints (also in captureCandidates). The css-
+      // names are those react-select gives by itself. Sometimes the question is in there
+      // too, with at most a star outside it.
+      c.querySelectorAll?.('[class*="select__control"], [class*="select__menu"], [class*="css-"][class$="-control"], [class*="css-"][class$="-menu"], [class*="a11yText"], [role="combobox"], [role="listbox"], [role="option"]').forEach((n) => n.remove());
+      const left = normalize(c.textContent);
+      return /\p{L}/u.test(left) ? left : all;
     };
     // A heading that also wraps the radios keeps its own text. Drop each option
     // label, including a sibling label[for], so a star after the question stays
@@ -305,7 +316,10 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
         tags.push({ el, fid });
         const labelRaw = labelFor(el);
         const label = clean(labelRaw);
-        fields.push({ id: fid, type: "select", combobox: true, label, words: labelRaw, required: requiredFor(labelRaw), options: [], nativeId, nativeName });
+        listShows = false;
+        const asks = normalize(labelFor(el));
+        listShows = true;
+        fields.push({ id: fid, type: "select", combobox: true, label, asks, words: labelRaw, required: requiredFor(labelRaw), options: [], nativeId, nativeName });
         continue;
       }
 
@@ -433,7 +447,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
     const questions = fields.map(({ words, ...f }) => {
       // A radio without a name attribute has no group, so no control either.
       const el = tags.find((t) => t.fid === f.id)?.el as HTMLInputElement | undefined;
-      return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin };
+      return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin, asks: f.asks as string | undefined };
     });
     return { title: document.title, fields, questions, tags: tags.map(({ fid, option, consent }) => ({ fid, option, consent })) };
   }, { read, knownAs, consentWords: CONSENT_LABEL.source });
