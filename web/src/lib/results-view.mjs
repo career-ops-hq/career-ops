@@ -63,7 +63,7 @@ export function countBands(offers) {
   const counts = { strong: 0, related: 0, weak: 0 };
   for (const o of offers) {
     const band = o.fit?.band;
-    if (band && band in counts) counts[band] += 1;
+    if (band && Object.hasOwn(counts, band)) counts[band] += 1;
   }
   return counts;
 }
@@ -74,7 +74,7 @@ export function countBands(offers) {
  * @returns {SortKey[]}
  */
 export function availableSortKeys(offers) {
-  const hasFit = offers.some((o) => o.fit && o.fit.band in FIT_VALUE);
+  const hasFit = offers.some((o) => o.fit && Object.hasOwn(FIT_VALUE, o.fit.band));
   return hasFit ? [...SORT_KEYS] : SORT_KEYS.filter((k) => k !== "fit");
 }
 
@@ -155,7 +155,7 @@ function sortValue(key, o) {
     case "company":
       return o.company || undefined;
     case "fit":
-      return o.fit ? FIT_VALUE[o.fit.band] : undefined;
+      return o.fit && Object.hasOwn(FIT_VALUE, o.fit.band) ? FIT_VALUE[o.fit.band] : undefined;
     default:
       return undefined;
   }
