@@ -48,6 +48,7 @@ import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { syncTrackerPdfFlags } from './sync-pdf-flags.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { occupiedTrackerNumbersFromLedgers } from './reserve-report-num.mjs';
+import { parseAppliedDate } from './followup-cadence.mjs';
 
 /**
  * The line index a new tracker row is inserted at.
@@ -267,11 +268,6 @@ function loadFailedOfferIds(paths) {
 // A Date cell the update path can order: the tracker writes YYYY-MM-DD.
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-// The application-date marker followup-cadence.mjs reads from Notes. Kept in
-// step with its APPLIED_DATE_SOURCE: the same bounded gap between "applied"
-// and the date, the same sentence stops, and the same trailing boundary.
-const APPLIED_DATE_MARKER_RE = /\bapplied\b[^.;?!|\r\n\u2028\u2029]{0,39}?[^\S\r\n\u2028\u2029]~?(\d{4}-\d{2}-\d{2})(?![\w-])/i;
-
 // A real calendar day, so a malformed marker like `Applied 2026-02-30` is not
 // copied onto the surviving row as if it were the application date.
 function isRealIsoDay(value) {
@@ -281,13 +277,18 @@ function isRealIsoDay(value) {
 }
 
 // The `Applied YYYY-MM-DD` marker a submitted addition's Notes carry, or ''
-// when none (or only an impossible date) does. followup-cadence.mjs prefers
-// this marker over the row's Date cell, so carrying a status without it resets
-// the follow-up clock to the surviving row's newer evaluation date.
+// when none (or only an impossible date) does. parseAppliedDate() decides which
+// date belongs to this row, so a sibling's cited date ("row 51 applied ...") is
+// not copied over as this row's application date; a date the addition marked
+// estimated keeps its `~`, so parseAppliedDate(..., { requireExactDate: true })
+// still reads it as estimated downstream. followup-cadence.mjs prefers this
+// marker over the row's Date cell, so carrying a status without it resets the
+// follow-up clock to the surviving row's newer evaluation date.
 function appliedDateMarker(notes) {
-  const match = String(notes ?? '').match(APPLIED_DATE_MARKER_RE);
-  if (!match || !isRealIsoDay(match[1])) return '';
-  return `Applied ${match[1]}`;
+  const selected = parseAppliedDate(notes, { requireValidCalendarDate: true });
+  if (!selected || !isRealIsoDay(selected)) return '';
+  const exact = parseAppliedDate(notes, { requireValidCalendarDate: true, requireExactDate: true });
+  return `Applied ${exact === selected ? '' : '~'}${selected}`;
 }
 
 // The end of the marker mergeNotes() writes in front of an addition's notes:
