@@ -75,17 +75,19 @@ export function hireHiveTenantOf(hostname) {
  * @returns {string | null}
  */
 export function resolveOrigin(entry) {
-  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
-  if (!raw) return null;
-  let parsed;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
-    return null;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    let parsed;
+    try {
+      parsed = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:') continue;
+    const tenant = hireHiveTenantOf(parsed.hostname);
+    if (tenant) return `https://${tenant}.hirehive.com`;
   }
-  if (parsed.protocol !== 'https:') return null;
-  const tenant = hireHiveTenantOf(parsed.hostname);
-  return tenant ? `https://${tenant}.hirehive.com` : null;
+  return null;
 }
 
 /** @param {import('./_types.js').PortalEntry} entry */
