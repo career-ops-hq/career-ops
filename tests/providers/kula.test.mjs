@@ -486,6 +486,25 @@ try {
   }
   if (parseKulaFeed(feed([]) + '\n', 'acme', 'Acme').length === 0) pass('a complete channel with zero items, with a trailing newline, stays an empty board');
   else fail('complete empty channel with trailing newline should return []');
+  // XML allows comments and processing instructions after the root element (Misc*).
+  for (const [label, tail] of [['a comment', '\n<!-- generated -->\n'], ['a processing instruction', '\n<?cache hit?>'], ['a comment then a PI', '<!-- a --><?b c?>  ']]) {
+    try {
+      const out = parseKulaFeed(feed([]) + tail, 'acme', 'Acme');
+      if (out.length === 0) pass(`a complete channel followed by ${label} stays an empty board`);
+      else fail(`complete channel + ${label} should return [], got ${JSON.stringify(out)}`);
+    } catch (err) {
+      fail(`complete channel + ${label} must not throw: ${err.message}`);
+    }
+  }
+  for (const [label, body] of [['a comment after a missing </rss>', feed([]).replace(/<\/rss>\s*$/, '') + '<!-- generated -->'], ['an unclosed trailing comment', feed([]) + '<!-- cut']]) {
+    try {
+      parseKulaFeed(body, 'acme', 'Acme');
+      fail(`parseKulaFeed must throw for ${label}`);
+    } catch (err) {
+      if (/incomplete or truncated/.test(err.message)) pass(`parseKulaFeed still throws on ${label}`);
+      else fail(`${label} error message: ${err.message}`);
+    }
+  }
 
   // --- an untitled item never contributes to a later valid item with the same id
   const untitledFirst = parseKulaFeed(feed([

@@ -317,6 +317,27 @@ function salaryRanges(meta) {
 }
 
 /**
+ * The body with what XML allows after the root element removed from its end:
+ * whitespace, comments and processing instructions (XML 1.0 §2.1, `Misc*`).
+ * A feed that ends `</rss>\n<!-- generated -->` is complete; one that ends
+ * mid-element is not, and still fails the `</rss>` check. Walks back from the
+ * end instead of using one regex, so a long body cannot backtrack.
+ *
+ * @param {string} s
+ * @returns {string}
+ */
+function stripTrailingMisc(s) {
+  let t = s.trimEnd();
+  for (;;) {
+    const open = t.endsWith('-->') ? '<!--' : t.endsWith('?>') ? '<?' : null;
+    if (!open) return t;
+    const at = t.lastIndexOf(open);
+    if (at === -1) return t;
+    t = t.slice(0, at).trimEnd();
+  }
+}
+
+/**
  * Parse a Kula `/<slug>/feed` RSS document. Exported for unit tests.
  *
  *   - title:          <title>, entity-decoded; an item without one is skipped.
@@ -372,7 +393,7 @@ export function parseKulaFeed(xml, slug, companyName = '', opts = {}) {
   const outside = xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '');
   const opened = (outside.match(/<item\b/gi) || []).length;
   const closed = (outside.match(/<\/item\s*>/gi) || []).length;
-  if (!/<\/channel\s*>/i.test(outside) || !/<\/rss\s*>\s*$/i.test(outside) || opened !== closed) {
+  if (!/<\/channel\s*>/i.test(outside) || !/<\/rss\s*>$/i.test(stripTrailingMisc(outside)) || opened !== closed) {
     throw new Error(`kula: ${label}: feed is incomplete or truncated (${opened} <item> opened, ${closed} closed; ends ${JSON.stringify(xml.trim().slice(-60))})`);
   }
   // The channel header runs up to the first <item>; its first <title> is the
