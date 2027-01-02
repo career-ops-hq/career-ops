@@ -289,8 +289,8 @@ export default {
     // which don't set ctx.maxPages. Kept separate from `maxPages` below so
     // the "raise max_pages" warning only fires when the entry-level cap is
     // what actually truncated the board, not the health-check probe.
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const ctxCap = ctxMaxPages > 0 ? ctxMaxPages : Infinity;
+    const rawCtxMax = Number(ctx?.maxPages);
+    const ctxCap = Number.isFinite(rawCtxMax) && rawCtxMax > 0 ? Math.max(1, Math.floor(rawCtxMax)) : Infinity;
     const maxPages = resolveMaxPages(entry);
     const gqlCtx = rateLimitAware(ctx);
 
