@@ -1,0 +1,43 @@
+name: pally-verify-recman-probe
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: apply and verify
+        run: |
+          set -u
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('providers/recman.mjs')
+          s = p.read_text()
+          old = "    const probing = Number(ctx?.maxPages) > 0;\n    const pages = probing ? Math.min(resolveMaxPages(entry), Number(ctx.maxPages)) : resolveMaxPages(entry);"
+          new = "    const probing = Number(ctx?.maxPages) > 0;\n    const callerPages = probing ? Math.max(1, Math.floor(Number(ctx.maxPages))) : Infinity;\n    const pages = Math.min(resolveMaxPages(entry), callerPages);"
+          if old in s:
+              assert s.count(old) == 1
+              p.write_text(s.replace(old, new, 1))
+              print('patched')
+          else:
+              print('already patched')
+          PY
+          if ! git diff --quiet; then
+            git -c user.name=pally -c user.email=pally@users.noreply.github.com commit -am "pally: apply fix"
+            git push origin HEAD:${{ github.ref_name }}
+          fi
+          TEST=tests/providers/recman-fractional-probe.test.mjs
+          BASE=providers/recman.mjs
+          curl -fsSL "https://raw.githubusercontent.com/career-ops-hq/career-ops/ffcb4d88b1044fcd62066dceaa38080f4e41d47c/providers/recman.mjs" -o "$BASE"
+          if node --test "$TEST"; then echo "BASELINE_UNEXPECTED_PASS"; exit 1; else echo "baseline failed as expected"; fi
+          git checkout -- "$BASE"
+          node --test "$TEST"
+          node tests/providers/recman.test.mjs
