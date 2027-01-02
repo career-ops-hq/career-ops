@@ -11,7 +11,7 @@
 //
 // robots.txt on a board host disallows /apps/, /j/, /auth_results/,
 // /attachments/, /manage/, /admin/, /jobs.js and /account.js; `/jobs` and
-// `/jobs/<id>` are not listed. The page size is not stated anywhere, so the
+// /jobs/<id> are not listed. The page size is not stated anywhere, so the
 // walk ends on its own: an empty page, or a page with no posting not already
 // seen. No detail pages are fetched.
 
@@ -19,19 +19,13 @@ import { cellText } from './_cell-text.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { resolvePageBound } from './_page-bound.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.careerplug\.com$/;
 const NON_BOARD_LABELS = new Set(['www', 'app', 'api', 'static', 'cdn', 'help', 'support', 'assets']);
 const INTER_PAGE_DELAY_MS = 500;
 const DEFAULT_MAX_PAGES = 50;
 const MAX_PAGES_CAP = 200;
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 /**
  * @param {any} entry
@@ -114,8 +108,11 @@ export default {
     const host = resolveHost(entry);
     if (!host) throw new Error(`careerplug: cannot derive a <board>.careerplug.com host for ${entry?.name}`);
     const name = String(entry?.name || '');
-    const ctxMax = Number(ctx?.maxPages);
-    const maxPages = Math.min(resolveMaxPages(entry), ctxMax > 0 ? ctxMax : Infinity);
+    // A positive caller bound (ctx.maxPages) narrows the walk to that many pages;
+    // a fractional one (0.5) asks for the narrowest walk there is, one page — the
+    // shared rule in _page-bound.mjs (#10656) — not zero pages.
+    const probing = typeof ctx?.maxPages === 'number' && Number.isFinite(ctx.maxPages) && ctx.maxPages > 0;
+    const maxPages = resolvePageBound(entry, ctx, { defaultMax: DEFAULT_MAX_PAGES, cap: MAX_PAGES_CAP });
     const jobs = [];
     const seen = new Set();
     let stop = 'complete';
@@ -126,7 +123,7 @@ export default {
       try {
         html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
       } catch (err) {
-        if (page === 1 || Number.isInteger(ctx?.maxPages)) throw err;
+        if (page === 1 || probing) throw err;
         console.error(`⚠️  careerplug: ${name} page ${page} failed (${err?.message}); keeping ${jobs.length} postings`);
         stop = 'fetch-error';
         break;
@@ -146,7 +143,7 @@ export default {
       if (added === 0) { stop = 'repeat'; break; }
       if (page === maxPages) stop = 'cap';
     }
-    if (stop === 'cap' && !Number.isInteger(ctx?.maxPages)) {
+    if (stop === 'cap' && !probing) {
       console.error(`⚠️  careerplug: ${name} hit the ${maxPages}-page cap with ${jobs.length} postings; raise max_pages on this entry`);
     }
     if (stop === 'cap' || stop === 'fetch-error' || stop === 'repeat') {
