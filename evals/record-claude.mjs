@@ -35,6 +35,7 @@ import { join, dirname, basename, extname } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { spawn, spawnSync, execFileSync } from 'child_process';
+import { flagValue, hasFlag } from '../lib/cli-flags.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
 import { loadMachineSummary } from '../lib/machine-summary.mjs';
 import { machineSummaryStart } from '../lib/machine-summary-section.mjs';
@@ -547,9 +548,8 @@ export function childEnv(env, sandbox) {
  * @returns {number}
  */
 export function usdFlag(argv, name, dflt) {
-  const i = argv.indexOf(name);
-  if (i < 0) return dflt;
-  const raw = argv[i + 1];
+  if (!hasFlag(argv, name)) return dflt;
+  const raw = flagValue(argv, name);
   if (raw === undefined || raw.startsWith('-')) throw new Error(`${name} needs a positive dollar amount`);
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} must be a positive number, got "${raw}"`);
