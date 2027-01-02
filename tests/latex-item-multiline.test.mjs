@@ -216,6 +216,133 @@ test('same-line boundaries, empty items, nested lists, and inline verbatim do no
 \end{document}`);
 });
 
+test('inline content environments stay part of the item while list boundaries stay separate', () => {
+  const tex = String.raw`\usepackage{tabularx}
+\begin{document}
+\begin{itemize}
+  \item Processed \begin{math}O(n)\end{math} records.
+  \item \begin{math}O(n)\end{math} records.
+  \item {\bfseries Complexity:} \begin{math}O(n \log n)\end{math}
+  \item Led platform team:
+    \begin{enumerate}
+      \item Migrated services
+    \end{enumerate}
+\end{itemize}
+\end{document}`;
+
+  const { slots } = buildManifest('cv.tex', tex);
+  assert.deepEqual(slots.map(({ text }) => text), [
+    'Processed \\begin{math}O(n)\\end{math} records.',
+    '\\begin{math}O(n)\\end{math} records.',
+    '{\\bfseries Complexity:} \\begin{math}O(n \\log n)\\end{math}',
+    'Led platform team:',
+    'Migrated services',
+  ]);
+  const patched = applyPatches(tex, [
+    { id: 'item-0', text: 'Processed records quickly.' },
+    { id: 'item-1', text: 'Handled linear workloads.' },
+    { id: 'item-2', text: 'Optimized sorting cost.' },
+    { id: 'item-3', text: 'Managed platform team:' },
+    { id: 'item-4', text: 'Upgraded services' },
+  ], slots);
+  assert.equal(patched, String.raw`\usepackage{tabularx}
+\begin{document}
+\begin{itemize}
+  \item Processed records quickly.
+  \item Handled linear workloads.
+  \item Optimized sorting cost.
+  \item Managed platform team:
+    \begin{enumerate}
+      \item Upgraded services
+    \end{enumerate}
+\end{itemize}
+\end{document}`);
+});
+
+test('grouped next item stays outside the preceding item span', () => {
+  const tex = String.raw`\usepackage{tabularx}
+\begin{document}
+\begin{itemize}
+  \item First
+  {\small \item Second}
+  \item Third
+  \small{\item Fourth}
+  \item Used \LaTeX
+  {\small \item Fifth}
+\end{itemize}
+\end{document}`;
+
+  const { slots } = buildManifest('cv.tex', tex);
+  assert.deepEqual(slots.map(({ text }) => text), [
+    'First',
+    'Second',
+    'Third',
+    'Fourth',
+    'Used \\LaTeX',
+    'Fifth',
+  ]);
+  const patched = applyPatches(tex, [
+    { id: 'item-0', text: 'Alpha' },
+    { id: 'item-2', text: 'Gamma' },
+    { id: 'item-4', text: 'Used TeX' },
+  ], slots);
+  assert.equal(patched, String.raw`\usepackage{tabularx}
+\begin{document}
+\begin{itemize}
+  \item Alpha
+  {\small \item Second}
+  \item Gamma
+  \small{\item Fourth}
+  \item Used TeX
+  {\small \item Fifth}
+\end{itemize}
+\end{document}`);
+});
+
+test('trailing standalone layout commands stay outside item replacement spans', () => {
+  const tex = String.raw`\usepackage{tabularx}
+\begin{document}
+\begin{itemize}
+  \item First  % keep note
+  \vspace{-2pt}
+  \item Second line
+    wrapped prose
+  \vspace*{4pt} % tighten
+  \smallskip
+  \item {Third}
+  \vspace{-1pt}
+  \item Fourth
+\end{itemize}
+\end{document}`;
+
+  const { slots } = buildManifest('cv.tex', tex);
+  assert.deepEqual(slots.map(({ text }) => text), [
+    'First',
+    'Second line\n    wrapped prose',
+    'Third',
+    'Fourth',
+  ]);
+  const patched = applyPatches(tex, [
+    { id: 'item-0', text: 'Alpha' },
+    { id: 'item-1', text: 'Beta' },
+    { id: 'item-2', text: 'Gamma' },
+    { id: 'item-3', text: 'Delta' },
+  ], slots);
+  assert.equal(patched, String.raw`\usepackage{tabularx}
+\begin{document}
+\begin{itemize}
+  \item Alpha  % keep note
+  \vspace{-2pt}
+  \item Beta
+  \vspace*{4pt} % tighten
+  \smallskip
+  \item {Gamma}
+  \vspace{-1pt}
+  \item Delta
+\end{itemize}
+\end{document}`);
+});
+
 test('CLI extract and patch round-trip replaces every line of a wrapped item', () => {
   const dir = mkdtempSync(join(tmpdir(), 'latex-item-multiline-'));
   try {
