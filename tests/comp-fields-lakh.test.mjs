@@ -277,3 +277,19 @@ test('long text without a figure stays linear', () => {
   parseCompText(`18 LPA 1${' 000'.repeat(30_000)}`);
   assert.ok(Date.now() - started < 3000);
 });
+
+test('deals, budgets and targets in lakh do not join or replace the posted pay', () => {
+  for (const text of [
+    '₹18,00,000 per annum, manage budgets of ₹2-5 crore', 'Ticket size ₹50 lakh - ₹2 crore. Salary: ₹18,00,000',
+    '₹18,00,000 CTC; close ₹10-50 lakh deals', '₹18,00,000 per annum, sales target of ₹20 lakh per quarter',
+    '₹18,00,000 CTC + education assistance ₹2 lakh per year', '₹18,00,000 CTC; loans up to ₹25 lakh per year',
+  ]) assert.deepEqual(read(text), [18 * LAKH, 18 * LAKH, 'INR', 'year'], text);
+  assert.deepEqual(read('₹12-15 lakh contract'), [12 * LAKH, 15 * LAKH, 'INR', 'year']);
+  assert.deepEqual(read('₹18-24 lakhs joining: immediate'), [18 * LAKH, 24 * LAKH, 'INR', 'year']);
+});
+
+test('an extra is compared with a year of monthly pay in full rupees', () => {
+  for (const text of ['₹150000-₹200000 per month, ₹3-4 lakh performance pay', '₹3-4 lakh performance pay + ₹1,50,000 - ₹2,00,000 per month']) {
+    assert.deepEqual(read(text), [18 * LAKH, 24 * LAKH, 'INR', 'year'], text);
+  }
+});
