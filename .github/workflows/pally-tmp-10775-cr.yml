@@ -1,0 +1,84 @@
+name: pally tmp 10775 fix
+on:
+  push:
+    branches: [fix/salary-paid-cadence]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fix:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/salary-paid-cadence
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Apply patch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('providers/_salary-text.mjs')
+          s = p.read_text(encoding='utf-8')
+          old = r'''// A holiday or leave allowance ("five weeks holiday a year", "a week off a
+          // year", "vacation of 4 weeks a year") says how much time off is given, not
+          // the period the figure is paid in. A numeric allowance is part of the note,
+          // but the cleanup must not cross a salary amount ("Paid leave, £50,000 a
+          // year", "Paid leave, 50,000 a year").
+          const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off|(?:days?|weeks?|months?)\s+off)\b(?:[^.;)£$€\d]|\b\d{1,2}\b(?!\s*[.,]?\d)){0,30}?\b(?:a|per)\s+(?:year|yr)\b`, 'giu');'''
+          new = r'''// A holiday or leave allowance ("five weeks holiday a year", "a week off a
+          // year", "vacation of 4 weeks a year") says how much time off is given, not
+          // the period the figure is paid in. A numeric allowance is part of the note,
+          // but the cleanup must not cross a clause ("Paid leave, salary: 50 k a year",
+          // "paid leave, paid monthly for a year") or a salary amount ("Paid leave,
+          // £50,000 a year", "Paid leave, 50,000 a year"), so the gap stops at clause
+          // punctuation and only lets through a short count a time unit follows
+          // ("25 days holiday", "4 weeks").
+          const LEAVE_FREQUENCY_YEAR_RE = new RegExp(String.raw`\b(?:holidays?|vacation|(?:annual|paid|sick|personal)\s+leave|leave|pto|time\s+off|(?:days?|weeks?|months?)\s+off)\b(?:[^.;,:)£$€\d]|\b\d{1,2}\b(?=\s*(?:days?|weeks?|months?|hours?|hrs?)\b)){0,30}?\b(?:a|per)\s+(?:year|yr)\b`, 'giu');'''
+          if old not in s:
+              raise SystemExit('leave regex block not found')
+          s = s.replace(old, new, 1)
+          p.write_text(s, encoding='utf-8')
+          t = Path('tests/salary-text-paid-cadence.test.mjs')
+          ts = t.read_text(encoding='utf-8')
+          marker = "test('a year in a paid-leave note does not hide a paid monthly cadence'"
+          if marker not in ts:
+              ts += r'''
+          
+          test('a comma-separated salary after a leave label keeps its annual marker', () => {
+            assert.equal(compensationPeriod('Paid leave, salary: 50 k a year'), 'annual');
+            assert.equal(mid('Paid leave, salary: 50 k a year'), 50000);
+            assert.equal(parseAnnualCompensation('Paid leave, salary: 50 k a year')?.mid, 50000);
+          });
+          
+          test('a year in a paid-leave note does not hide a paid monthly cadence', () => {
+            const raw = '$4,000 (with paid leave, paid monthly for a year)';
+            assert.equal(compensationPeriod(raw), 'monthly');
+            assert.equal(parseAmount(raw), null);
+            assert.equal(parseAnnualCompensation(raw), null);
+          });
+          '''
+          t.write_text(ts, encoding='utf-8')
+          PY
+          git diff --stat
+      - name: Run tests
+        run: |
+          node --test tests/salary-text-paid-cadence.test.mjs
+          node --test tests/salary-text-review-edges.test.mjs
+          for f in tests/salary-text-pa-suffix.test.mjs tests/salary-text-indian-notation.test.mjs; do
+            out=$(node "$f" 2>&1) || { echo "$out"; exit 1; }
+            echo "$out"
+            if echo "$out" | grep -q "❌"; then echo "FAILED: $f"; exit 1; fi
+          done
+          echo "ALL FOUR SUITES PASSED"
+      - name: Commit and push
+        run: |
+          git config user.name "T Mohan Aditya"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add providers/_salary-text.mjs tests/salary-text-paid-cadence.test.mjs
+          git rm .github/workflows/pally-tmp-10775-cr.yml
+          git commit -m "fix(salary-text): keep annual marker after leave label; leave note must not hide paid monthly"
+          git push origin HEAD:fix/salary-paid-cadence
