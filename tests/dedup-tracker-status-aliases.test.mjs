@@ -79,6 +79,19 @@ ok('the same report under an alias status promotes the keeper instead of losing 
   });
 });
 
+// A pitch that went out (gambit) is ahead of an evaluation and behind an application.
+for (const [removed, keeper] of [['Speculative', 'Evaluated'], ['Applied', 'Speculative']]) {
+  ok(`under one report, the ${keeper} row takes the ${removed} status of the duplicate it absorbs`, () => {
+    withTracker([
+      `| 1 | 2026-09-01 | Acme | Backend Engineer | 4.5/5 | ${keeper} | ❌ | [7](reports/007-acme-2026-09-01.md) | first |`,
+      `| 2 | 2026-09-02 | Acme | Backend Engineer | 3.0/5 | ${removed} | ❌ | [7](reports/007-acme-2026-09-01.md) | second |`,
+    ], (rows) => {
+      assert.deepEqual(nums(rows), ['1']);
+      assert.equal(cells(rows[0])[6], removed);
+    });
+  });
+}
+
 ok('a states.yml alias below Applied still merges as before', () => {
   withTracker([
     '| 1 | 2026-09-01 | Acme | Backend Engineer | 4.5/5 | Evaluated | ❌ | — | first |',

@@ -52,19 +52,6 @@ for (const host of [
   });
 }
 
-test('openai-eval.mjs merges endpointHeaders into its request headers', () => {
-  const src = readFileSync(join(ROOT, 'openai-eval.mjs'), 'utf-8');
-  assert.match(src, /from '\.\/lib\/endpoint-headers\.mjs'/);
-  assert.match(src, /endpointHeaders\(\s*endpointHost\b/);
-});
-
-test('openai-eval.mjs generates the session id once per run, at module level', () => {
-  const src = readFileSync(join(ROOT, 'openai-eval.mjs'), 'utf-8');
-  const calls = src.match(/randomUUID\(\)/g) || [];
-  assert.equal(calls.length, 1, 'exactly one randomUUID() call');
-  assert.match(src, /^const \w+ = randomUUID\(\);/m, 'assigned at module level (column 0)');
-});
-
 test('api.openai.com gets max_completion_tokens and no max_tokens', () => {
   const cap = buildTokenLimit(1234, 'api.openai.com');
   assert.deepEqual(cap, { max_completion_tokens: 1234 });

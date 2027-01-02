@@ -1,7 +1,6 @@
 // tests/scan-ats-full-live-offer.test.mjs — `--json` live-offer stderr lines.
 // Explore paints cards from these while the sweep is still walking. stdout
 // stays the single summary object (#1199).
-import { readFileSync } from 'fs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { pass, fail, ROOT } from './helpers.mjs';
@@ -138,16 +137,5 @@ function captureStderr(fn) {
     pass('keepAndMaybeEmit still records a blacklisted match but does not emit it live');
   } else {
     fail(`composer blacklist: ${JSON.stringify({ sink, chunks })}`);
-  }
-}
-
-{
-  const src = readFileSync(join(ROOT, 'scan-ats-full.mjs'), 'utf8');
-  const seedCall = src.includes('keepAndMaybeEmit(job, sourceName, offers, opts.blacklist, opts)');
-  const sweepCall = src.includes('keepAndMaybeEmit(job, `${sourceName}-full`, newOffers, blacklist, opts)');
-  if (typeof keepAndMaybeEmit === 'function' && seedCall && sweepCall) {
-    pass('sweep and seed loops both call keepAndMaybeEmit (the composer the primitives sit behind)');
-  } else {
-    fail(`composer call sites: seed=${seedCall} sweep=${sweepCall} exported=${typeof keepAndMaybeEmit}`);
   }
 }

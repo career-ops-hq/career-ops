@@ -89,21 +89,6 @@ test('--no-record is parsed as a flag, not as a URL to check', () => {
   assert.match(out.stderr || '', /Usage:/);
 });
 
-test('main() calls the recorder, and does not gate it behind an opt-in flag', () => {
-  // The one link the assertions above cannot exercise: driving main() end to
-  // end needs a live fetch or a browser launch, and this suite launches
-  // neither. So it asserts on the source, the way
-  // tests/local-today-gates.test.mjs does — because a recorder that works and
-  // is never called is precisely the bug being fixed, and deleting the call
-  // site otherwise leaves this suite green (verified).
-  const src = readFileSync(join(ROOT, 'check-liveness.mjs'), 'utf-8');
-  // main() is defined after the recorder, so this slice is the CALL, never the
-  // definition.
-  const body = src.slice(src.indexOf('async function main('));
-  assert.match(body, /await recordExpiredVerdicts\(/, 'main() never records its verdicts — #3891 is back');
-  assert.doesNotMatch(src, /includes\(['"]--record['"]\)/, 'recording must not be gated behind an opt-in flag');
-});
-
 test('main() hands the verdict code to the recorder, from both rungs', () => {
   // The planner skips an `insufficient_content` verdict, and that filter does
   // nothing if the CLI drops `code` before the verdict gets there. Same

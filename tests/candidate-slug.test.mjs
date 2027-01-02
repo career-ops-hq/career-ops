@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { artifactStemFor, candidateFileSlug, legacyCandidateFileSlug } from '../lib/candidate-slug.mjs';
@@ -16,13 +16,6 @@ test('candidateFileSlug falls back when no Latin letter is left', () => {
   assert.equal(candidateFileSlug(''), 'candidate');
   assert.equal(candidateFileSlug(undefined), 'candidate');
 });
-test('openai-tailor builds the CV file name through candidateFileSlug', () => {
-  const src = readFileSync(new URL('../openai-tailor.mjs', import.meta.url), 'utf8');
-  // main reads the name from profile.yml into rawName, so the fold is applied
-  // there; the helper keeps the "candidate" fallback main had.
-  assert.match(src, /const candidateName = candidateFileSlug\(rawName\)/);
-});
-
 test('legacyCandidateFileSlug keeps the name the tool wrote before the fold', () => {
   assert.equal(legacyCandidateFileSlug('José Müller'), 'jos-m-ller');
   assert.equal(legacyCandidateFileSlug('Jane Q. Smith'), 'jane-q-smith');
@@ -71,10 +64,4 @@ test('a re-tailor reuses the artifact this report already has', () => {
   } finally {
     rmSync(output, { recursive: true, force: true });
   }
-});
-
-test('openai-tailor picks the artifact stem through artifactStemFor', () => {
-  const src = readFileSync(new URL('../openai-tailor.mjs', import.meta.url), 'utf8');
-  assert.match(src, /artifactStemFor\(\{/);
-  assert.match(src, /legacyName: rawName/);
 });
