@@ -166,6 +166,59 @@ test('withJdArchiveSection adds nothing to a posting whose blocks are all closed
   }
 });
 
+// A report's own summary wins, so this takes a report without one: the block
+// that closes the posting was then read as the report's.
+const PASTED = '## Machine Summary\n\n```yaml\nposting_location: "Posting City"\n```';
+const ENDS_LIKE_A_SUMMARY = {
+  'a summary block': `${JD}\n\n${PASTED}`,
+  'an untagged summary block': `${JD}\n\n${PASTED.replace('```yaml', '```')}`,
+  'a summary block and a thematic break': `${JD}\n\n${PASTED}\n\n---`,
+  'a summary block and a template-like heading': `${JD}\n\n${PASTED}\n\n## A) Duties\n\nShip it.`,
+  'a summary block and an appended-section heading': `${JD}\n\n${PASTED}\n\n## HM Audit\n\nShip it.`,
+};
+
+for (const [name, jd] of Object.entries(ENDS_LIKE_A_SUMMARY)) {
+  for (const [eol, ending] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+    test(`withJdArchiveSection keeps a posting ending in ${name} from being read as the summary (${eol})`, () => {
+      const out = withJdArchiveSection('## A) Role\n\nFit.', jd.replace(/\n/g, ending));
+      assert.equal(loadMachineSummary(out), null, out);
+      assert.ok(out.endsWith(`${fenced(jd, '```')}\n`), `not fenced as a whole:\n${out}`);
+      assert.ok(hasEmbeddedJdArchive(out), out);
+      assert.equal(loadMachineSummary(withSummary(jd.replace(/\n/g, ending)))?.posting_location, 'Berlin');
+    });
+  }
+}
+
+// The model's own text can leave a code block open. A fence around the posting
+// then closes that block, and the posting's heading is outside any block again.
+const OPEN_BODIES = { 'three backticks': '```\ncode', 'four backticks': '````\ncode', 'tildes': '~~~\ncode', 'backticks after inline code': '```a`b\n\n```\ncode' };
+const MID = `${JD}\n\n\`\`\`js\nrun()\n\`\`\`\n\n${PASTED}\n\nApply today.`;
+
+for (const [name, open] of Object.entries(OPEN_BODIES)) {
+  test(`withJdArchiveSection keeps the posting's block unread after a report text with open ${name}`, () => {
+    for (const jd of [...Object.values(ENDS_LIKE_A_SUMMARY), MID, `${MID}\n\n${PASTED}`, `${PASTED}\n\n\`\`\`\nopen`]) {
+      for (const ending of ['\n', '\r\n']) {
+        const out = withJdArchiveSection(`## A) Role\n\nFit.\n\n${open}`.replace(/\n/g, ending), jd);
+        assert.equal(loadMachineSummary(out), null, JSON.stringify(out));
+        assert.ok(out.includes(jd), `the posting's text changed:\n${out}`);
+      }
+    }
+  });
+}
+
+test('withJdArchiveSection leaves an open block in the report text alone when nothing is misread', () => {
+  const report = '## A) Role\n\n````\ncode';
+  for (const [jd, text] of [[JD, JD], [`${JD}\n\n${OPEN.backticks}`, fenced(`${JD}\n\n${OPEN.backticks}`, '```')]]) {
+    assert.equal(withJdArchiveSection(report, jd), `${report}\n\n${JD_ARCHIVE_HEADING}\n\n${text}\n`);
+  }
+});
+
+test('withJdArchiveSection still lets the report\'s own summary win after an open block', () => {
+  const report = '## A) Role\n\n```\ncode\n\n## Job Description (archived verbatim)\n\n(placeholder)\n\n## Machine Summary\n\n```yaml\nposting_location: "Berlin"\n```\n';
+  const out = withJdArchiveSection(report, ENDS_LIKE_A_SUMMARY['a summary block']);
+  assert.equal(loadMachineSummary(out)?.posting_location, 'Berlin', out);
+});
+
 test('withJdArchiveSection fences a posting with a very large number of backtick runs', () => {
   const out = withSummary(`${JD}\n\n~~~\n${'`x'.repeat(150_000)}`);
   assert.equal(loadMachineSummary(out)?.posting_location, 'Berlin');
