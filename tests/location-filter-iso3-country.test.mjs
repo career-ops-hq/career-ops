@@ -85,6 +85,7 @@ test('USA names the United States alone, after a state code and before a ZIP', (
     'Washington, DC, USA, 20008',
     'Fort Worth, TX, USA 76102',
     'Fort Worth, TX, USA 76102-1234',
+    'Fort Worth, TX, USA,76102',
     'Fort Worth, TX 76102 USA',
     'Cambridge, MA USA',
     'USA',
@@ -96,7 +97,7 @@ test('USA names the United States alone, after a state code and before a ZIP', (
     assert.equal(allow(place), true, `allow ${place}`);
     assert.equal(block(place), false, `block ${place}`);
   }
-  for (const place of ['USA (Oita, JP)', 'Usa', 'USA Street, Paris, FR', 'Perth, WA, AUSA', 'USA 1234567, Oita, JP']) {
+  for (const place of ['USA (Oita, JP)', 'Usa', 'USA Street, Paris, FR', 'Perth, WA, AUSA', 'USA 1234567, Oita, JP', 'USA12345', 'USA12345-6789']) {
     assert.equal(allow(place), false, `allow ${place}`);
     assert.equal(block(place), true, `block ${place}`);
   }
