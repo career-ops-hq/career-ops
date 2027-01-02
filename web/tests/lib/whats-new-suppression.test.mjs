@@ -285,10 +285,25 @@ test("two aggregator posting ids on one board are two postings", () => {
     ["https://www.linkedin.com/jobs/view/4001", "https://www.linkedin.com/jobs/view/4002"],
     // A region host is the same board, so the ids decide across it.
     ["https://uk.indeed.com/viewjob?jk=a", "https://www.indeed.com/viewjob?jk=b"],
+    // Landing.jobs and Hacker News hiring comments are aggregator hosts too: two
+    // jobs (or two comments) behind one company and title stay two postings.
+    ["https://landing.jobs/at/acme/staff-engineer-lisbon", "https://landing.jobs/at/acme/staff-engineer-porto"],
+    ["https://news.ycombinator.com/item?id=41234567", "https://news.ycombinator.com/item?id=41234568"],
   ];
   for (const [evaluated, scanned] of cases) {
     const { keys } = evaluatedWithReports([["Acme", "Staff Engineer", reportWithUrl(evaluated)]]);
     assert.equal(isEvaluated(keys, norm, "Acme", "Staff Engineer", scanned, aggregator), false, `${evaluated} vs ${scanned}`);
+  }
+});
+
+test("the same Landing.jobs or Hacker News posting under another spelling stays hidden", () => {
+  const cases = [
+    ["https://landing.jobs/at/acme/staff-engineer-lisbon", "https://landing.jobs/at/Acme/staff-engineer-lisbon/"],
+    ["https://news.ycombinator.com/item?id=41234567", "https://news.ycombinator.com/item?id=41234567&utm_source=x"],
+  ];
+  for (const [evaluated, scanned] of cases) {
+    const { keys } = evaluatedWithReports([["Acme", "Staff Engineer", reportWithUrl(evaluated)]]);
+    assert.equal(isEvaluated(keys, norm, "Acme", "Staff Engineer", scanned, aggregator), true, `${evaluated} vs ${scanned}`);
   }
 });
 
