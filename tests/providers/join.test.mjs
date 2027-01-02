@@ -591,6 +591,55 @@ try {
       fail('joinListingIdentity() accepted an id or slug that cannot form a strong identity');
     }
   }
+
+  // work model -> workplaceType (#10695)
+  {
+    const { buildWorkplaceFilter } = await import(pathToFileURL(joinPath(ROOT, 'scan.mjs')).href);
+    const remoteOnly = buildWorkplaceFilter({ allow: ['remote'] });
+    const knownOnly = buildWorkplaceFilter({ allow: ['remote'], include_unknown: false });
+    const rows = await joinProvider.fetch(entry, makeCtx(() => gqlPage([
+      job(1, 'On-site Engineer'),
+      { ...job(2, 'Remote Engineer'), workplaceType: 'REMOTE' },
+      { ...job(3, 'Hybrid Engineer'), workplaceType: 'HYBRID' },
+      { ...job(4, 'Unstated Engineer'), workplaceType: undefined },
+      { ...job(5, 'Unknown Code Engineer'), workplaceType: 'SOMETHING_ELSE' },
+    ])));
+    const byTitle = Object.fromEntries(rows.map((r) => [r.title, r]));
+
+    if (byTitle['On-site Engineer']?.workplaceType === 'onsite'
+        && byTitle['Remote Engineer']?.workplaceType === 'remote'
+        && byTitle['Hybrid Engineer']?.workplaceType === 'hybrid') {
+      pass('join.fetch() maps workplaceType ONSITE / REMOTE / HYBRID to workplaceType');
+    } else {
+      fail(`join workplaceType = ${JSON.stringify(rows.map((r) => [r.title, r.workplaceType]))}`);
+    }
+
+    if (!('workplaceType' in byTitle['Unstated Engineer'])
+        && !('workplaceType' in byTitle['Unknown Code Engineer'])) {
+      pass('join.fetch() leaves workplaceType unset for a missing or unknown workplaceType');
+    } else {
+      fail(`unexpected join workplaceType = ${JSON.stringify([byTitle['Unstated Engineer'], byTitle['Unknown Code Engineer']])}`);
+    }
+
+    if (byTitle['Remote Engineer']?.location === 'Remote'
+        && byTitle['Hybrid Engineer']?.location === 'Berlin (hybrid)'
+        && byTitle['On-site Engineer']?.location === 'Berlin') {
+      pass('join.fetch() keeps the location text built from workplaceType as before');
+    } else {
+      fail(`join locations = ${JSON.stringify(rows.map((r) => r.location))}`);
+    }
+
+    if (remoteOnly(byTitle['On-site Engineer'].workplaceType) === false
+        && remoteOnly(byTitle['Remote Engineer'].workplaceType) === true
+        && knownOnly(byTitle['Remote Engineer'].workplaceType) === true
+        && knownOnly(byTitle['On-site Engineer'].workplaceType) === false
+        && knownOnly(byTitle['Unstated Engineer'].workplaceType) === false) {
+      pass('join workplaceType feeds workplace_filter (remote-only rejects ONSITE, strict keeps REMOTE)');
+    } else {
+      fail('join workplace_filter outcomes wrong');
+    }
+  }
+
 } catch (e) {
   fail(`join provider tests crashed: ${e.message}`);
 }
