@@ -90,13 +90,17 @@ test('real Chromium: a text CV is verified, an image-only one is refused', { ski
     // every CV built from it.
     const templates = readdirSync(join(ROOT, 'templates')).filter((f) => /^(cv-template.*|cover-letter-template)\.html$/.test(f));
     assert.ok(templates.length >= 2, 'templates/ should ship HTML templates');
-    for (const [i, name] of templates.entries()) {
-      writeFileSync(join(dir, 'output', name), readFileSync(join(ROOT, 'templates', name)));
-      const out = `output/${name.replace(/\.html$/, '.pdf')}`;
-      const r = cli(`output/${name}`, out, String(100 + i));
-      assert.equal(r.status, 0, `${name}:\n${r.stdout}${r.stderr}`);
-      assert.match(r.stdout, /🔎 Verified with Poppler/, name);
-    }
+    const entries = templates.map((name) => ({ input: name, output: name.replace(/\.html$/, '.pdf') }));
+    for (const name of templates) writeFileSync(join(dir, 'output', name), readFileSync(join(ROOT, 'templates', name)));
+    const batch = join(dir, 'output', 'templates.json');
+    writeFileSync(batch, JSON.stringify(entries));
+    const r = spawnSync(process.execPath, [
+      join(ROOT, 'generate-pdf.mjs'), `--batch=${batch}`, '--format=letter', '--skip-fact-check',
+    ], { cwd: dir, env, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const results = JSON.parse(readFileSync(`${batch}.results.json`, 'utf8'));
+    assert.deepEqual(results.map(({ outputPath, ok: rendered, verification }) => [outputPath, rendered, verification]),
+      entries.map(({ output }) => [join(dir, 'output', output), true, 'verified']));
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

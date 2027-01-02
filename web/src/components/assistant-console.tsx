@@ -20,9 +20,10 @@ import { scoreNum } from "@/lib/format";
 import { canOpenFollowups } from "@/lib/nav-destinations.mjs";
 import { pendingActOpenerStart } from "@/lib/act-envelope.mjs";
 import { cleanMessages } from "@/lib/assistant-history.mjs";
+import { readAssistantStream } from "@/lib/assistant-stream.mjs";
 import { StatusConfirmationCard, type StatusConfirmationPart } from "@/components/assistant-status-confirmation";
 import { StatusWriteError, writeAssistantStatus } from "@/lib/assistant-status-write.mjs";
-import { postAssistantWrite } from "@/lib/assistant-file-write.mjs";
+import { postAssistantWrite, requestAssistantWrite } from "@/lib/assistant-file-write.mjs";
 import { cn } from "@/lib/cn";
 import { CONFIG_KEY, subscribeConfig } from "@/lib/config-events.mjs";
 import { useT } from "@/components/i18n-provider";
@@ -585,11 +586,13 @@ export function AssistantConsole() {
     }
     return copy;
   }
-  const setStreamText = (text: string) =>
+  const setStreamText = (update: string | ((previous: string) => string)) =>
     setMessages((ms) =>
       patchLastAssistant(ms, (m) => {
         const parts = [...m.parts];
         const idx = parts.findIndex((p) => p.type === "text");
+        const previous = idx < 0 ? undefined : parts[idx];
+        const text = typeof update === "function" ? update(previous?.type === "text" ? previous.text : "") : update;
         if (idx === -1) parts.unshift({ type: "text", text });
         else parts[idx] = { type: "text", text };
         return { ...m, parts };
@@ -645,6 +648,14 @@ export function AssistantConsole() {
       writePortals: (roles, location) =>
         postAssistantWrite("/api/portals", { roles, location }).then((failure) =>
           failure ? t("Your scan targets were NOT saved: {failure}.", { failure }) : null,
+        ),
+      fillPortals: (roles, location) =>
+        requestAssistantWrite("/api/portals", { roles, location, onlyIfUnset: true }).then((reply) =>
+          reply.failure !== null
+            ? { failure: t("Your scan targets were NOT saved: {failure}.", { failure: reply.failure }) }
+            : reply.data.filled
+              ? { failure: null, filled: reply.data.filled }
+              : { failure: t("It could not be confirmed whether your scan targets were saved.") },
         ),
       writePersonalization: (patch) =>
         postAssistantWrite("/api/personalization", patch).then((failure) => {
@@ -724,7 +735,8 @@ export function AssistantConsole() {
           if (!m.parts.some((p) => p.type === "confirm" && !p.statusChange && p.cid === cid)) return m;
           const parts: Part[] = m.parts.map((p) => p.type === "confirm" && !p.statusChange && p.cid === cid
             ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", saved: true }) : p);
-          if (!message && info.note) parts.push({ type: "note", text: info.note });
+          const note = info.savedNote?.() ?? info.note;
+          if (!message && note) parts.push({ type: "note", text: note });
           return { ...m, parts };
         }));
       });
@@ -801,15 +813,18 @@ export function AssistantConsole() {
         setStreamText(`⚠️ ${err.error || t("Assistant unavailable.")}`);
         return;
       }
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
       let acc = "";
       let display = "";
       let hasActionOutput = false;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        acc += dec.decode(value, { stream: true });
+      let notices = "";
+      for await (const event of readAssistantStream(res.body)) {
+        if (event.type !== "text") {
+          notices += event.text;
+          failed = failed || event.failed === true;
+          setStreamText((display + notices).trimStart());
+          continue;
+        }
+        acc += event.text;
 
         const { complete, hidePartialFrom } = parseEnvelopes(acc);
         const cuts: [number, number][] = complete.map((e) => [e.start, e.end]);
@@ -827,7 +842,7 @@ export function AssistantConsole() {
           shimRems.push(String(f).trim());
           return "";
         });
-        setStreamText(display.trimStart());
+        setStreamText((display + notices).trimStart());
 
         for (const e of complete) {
           const key = `${e.start}|${e.id}|${e.argsJson}`;
@@ -858,13 +873,13 @@ export function AssistantConsole() {
       }
       // Hidden/truncated envelopes are wire data, not a usable reply. A valid
       // action-only response still counts, without approving its confirmation.
-      if (!display.trim() && !hasActionOutput) {
+      if (!display.trim() && !hasActionOutput && !failed) {
         failed = true;
         setStreamText(t("_(no output — is the CLI authenticated?)_"));
       }
     } catch (error) {
       failed = true;
-      setStreamText(reachedAssistant ? t("⚠️ Connection error.") : t("⚠️ Request not sent: {error}", {
+      setStreamText(previous => reachedAssistant ? `${previous}\n\n${t("⚠️ Connection error.")}` : t("⚠️ Request not sent: {error}", {
         error: error instanceof Error ? error.message : t("conversation could not be saved"),
       }));
     } finally {
@@ -941,6 +956,8 @@ export function AssistantConsole() {
           ref={panelRef}
           role="region"
           aria-labelledby={panelTitleId}
+          // The panel stays open over the page: the shortcut keys of the list behind it stop here.
+          data-own-keys=""
           onKeyDown={(e) => {
             if (e.key === "Escape" && historyOpen) {
               e.preventDefault();

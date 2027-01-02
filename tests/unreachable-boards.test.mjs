@@ -271,21 +271,23 @@ provider.fetch = async (entry) => (entry.name === 'late-a'
 });
 
 test('a board still truncated after its retry is counted once, with a cause and a row', () => {
-  // Both boards come back truncated on both passes. The third watchdog is the
-  // first board's retry: it fires at once and the fetch returns afterwards.
-  const sweep = stubbedSweep('workday', ['late|wd5|careers', 'tail|wd5|careers'], `
+  // Two boards come back truncated on both passes; the third answers, since a
+  // sweep no board answers exits 2. The fourth watchdog is the first board's
+  // retry: it fires at once and the fetch returns afterwards.
+  const sweep = stubbedSweep('workday', ['late|wd5|careers', 'tail|wd5|careers', 'up|wd5|careers'], `
 let release;
 let watchdogs = 0;
 let lateCalls = 0;
 ${EXPIRE}
 globalThis.setTimeout = (fn, ms, ...args) => {
-  if (ms === 300000 && ++watchdogs === 3) {
+  if (ms === 300000 && ++watchdogs === 4) {
     return realSetTimeout(() => { expire(fn, ms); setImmediate(() => release(truncated())); }, 20);
   }
   return realSetTimeout(fn, ms, ...args);
 };
 const truncated = () => Object.assign([], { workdayTruncated: 'transient' });
 provider.fetch = async (entry) => {
+  if (entry.name === 'up') return [];
   if (entry.name === 'late' && ++lateCalls === 2) return new Promise((resolve) => { release = resolve; });
   return new Promise((resolve) => realSetTimeout(() => resolve(truncated()), lateCalls === 2 ? 300 : 0));
 };`);
@@ -301,11 +303,12 @@ provider.fetch = async (entry) => {
   }
 });
 
+// 'up-*' answers, since a sweep no board answers exits 2.
 const FAILING_BOARD = `
-provider.fetch = async () => { throw Object.assign(new Error('HTTP 503'), { status: 503 }); };`;
+provider.fetch = async (entry) => { if (entry.name.startsWith('up-')) return []; throw Object.assign(new Error('HTTP 503'), { status: 503 }); };`;
 
 test('a report that cannot be read does not stop the scan or get overwritten', () => {
-  const sweep = stubbedSweep('lever', ['down-a'], FAILING_BOARD);
+  const sweep = stubbedSweep('lever', ['down-a', 'up-b'], FAILING_BOARD);
   try {
     // A directory where the file should be: existsSync passes, readFileSync throws.
     mkdirSync(join(sweep.dir, 'data', 'unreachable-boards.tsv'));
@@ -322,7 +325,7 @@ test('a report that cannot be read does not stop the scan or get overwritten', (
 });
 
 test('the report pointer is not printed when the report write failed', () => {
-  const sweep = stubbedSweep('lever', ['down-a'], FAILING_BOARD);
+  const sweep = stubbedSweep('lever', ['down-a', 'up-b'], FAILING_BOARD);
   try {
     // A directory where the temp file goes: the write fails, the sweep goes on.
     mkdirSync(join(sweep.dir, 'data', 'unreachable-boards.tsv.tmp'));

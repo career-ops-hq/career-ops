@@ -20,7 +20,7 @@
  * reaching through the `@/` alias cannot be tested at all.
  */
 
-import { sanitizeQuestions } from "./questions.mjs";
+import { pastLimit, sanitizeQuestions } from "./questions.mjs";
 
 /**
  * The section heading, matched here rather than through the core module.
@@ -56,11 +56,14 @@ function asQuestions(raw) {
  *   state: string,
  *   freeText: Array<{question: string, answer: string}>,
  *   source?: "saved" | "block-h",
+ *   pastLimit: string,
  *   rest: {selections: unknown[], fieldValues: unknown[], files: unknown[]},
- * }} `readable` answers one question only: may a save replace this section.
+ * }} `readable` says whether the core understood the whole section. `pastLimit`
+ *   says what `freeText` leaves out of a saved section because the panel is
+ *   capped, "" when it is complete. Either one stops a save (mayReplaceSection).
  */
 export function readAnswersSection(mod, text) {
-  const blank = { present: false, readable: true, date: "", state: "", freeText: [], rest: EMPTY_REST };
+  const blank = { present: false, readable: true, date: "", state: "", freeText: [], pastLimit: "", rest: EMPTY_REST };
 
   if (!mod?.parseApplicationAnswersSection) {
     return { ...blank, readable: false, present: ANSWERS_SECTION_HEADING.test(text) };
@@ -86,6 +89,7 @@ export function readAnswersSection(mod, text) {
         state: String(parsed.state ?? ""),
         freeText: asQuestions(parsed.freeText),
         source: "saved",
+        pastLimit: pastLimit(parsed.freeText),
         rest: {
           selections: Array.isArray(parsed.selections) ? parsed.selections : [],
           fieldValues: Array.isArray(parsed.fieldValues) ? parsed.fieldValues : [],

@@ -8,7 +8,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.1
 	github.com/muesli/termenv v0.16.0
 	golang.org/x/sys v0.51.0
-	golang.org/x/text v0.3.8
+	golang.org/x/text v0.45.0
 )
 
 require (

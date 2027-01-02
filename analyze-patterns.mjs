@@ -219,6 +219,17 @@ export function withOutcomeRates(data) {
   };
 }
 
+/**
+ * Tracker numbers whose status log shows a reply or a later stage. The Status
+ * cell keeps only the last state, so an application rejected after an interview
+ * reads as if nobody had answered. Retracted entries prove nothing.
+ */
+export function repliedNums(statusLogContent) {
+  return new Set(parseStatusLogStages(statusLogContent)
+    .filter(({ from, to }) => [from, to].some(s => ADVANCED_STATUSES.has(normalizeStatus(s))))
+    .map(({ num }) => num));
+}
+
 /** Group entries by a key, count outcomes, attach rates. Largest bucket first. */
 function breakdownBy(enriched, labelKey, keyOf) {
   const map = new Map();
@@ -227,7 +238,7 @@ function breakdownBy(enriched, labelKey, keyOf) {
     if (!map.has(k)) map.set(k, newOutcomeCounts());
     const row = map.get(k);
     row.total++;
-    row[e.outcome]++;
+    row[e.reachedOutcome]++;
   }
   return [...map.entries()]
     .map(([label, data]) => ({ [labelKey]: label, ...withOutcomeRates(data) }))
@@ -1707,6 +1718,9 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
     return { error: 'No applications found in tracker.', noData: true };
   }
 
+  const statusLog = statusLogContent ?? readStatusLog();
+  const replied = repliedNums(statusLog);
+
   // Enrich entries with report data and classification
   const enriched = entries.map(e => {
     const reportTarget = firstLinkTarget(e.report);
@@ -1728,6 +1742,9 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
       }
     }
     const outcome = classifyOutcome(e.status);
+    const normalizedStatus = normalizeStatus(e.status);
+    const advanced = ADVANCED_STATUSES.has(normalizedStatus)
+      || (SUBMITTED_STATUSES.has(normalizedStatus) && replied.has(e.num));
     // The shared reader: `4,5/5`, `４.５/5` and `**4.5/5**` are all 4.5 (#9272).
     // Its 0 means the cell holds no number, so the report's score stands in.
     const trackerScore = parseScore(e.score);
@@ -1741,8 +1758,12 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
 
     return {
       ...e,
-      normalizedStatus: normalizeStatus(e.status),
+      normalizedStatus,
+      // `outcome` is how the application stands now and decides whose blockers
+      // and discard reasons are read. `reachedOutcome` is what every rate counts.
       outcome,
+      reachedOutcome: advanced ? 'positive' : outcome,
+      advanced,
       score,
       report: reportData,
       remoteBucket: classifyRemote(remoteSource),
@@ -1772,7 +1793,7 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
   // --- Score comparison by outcome ---
   const scoresByOutcome = Object.fromEntries(OUTCOME_BUCKETS.map((b) => [b, []]));
   for (const e of enriched) {
-    if (e.score > 0) scoresByOutcome[e.outcome].push(e.score);
+    if (e.score > 0) scoresByOutcome[e.reachedOutcome].push(e.score);
   }
 
   const scoreStats = (arr) => {
@@ -1823,7 +1844,7 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
   //
   // "Advanced" here is STRICTER than the outcome=='positive' bucket: a bare
   // 'applied' (submitted, no reply yet) does NOT count as passing screening.
-  const isAdvanced = (e) => ADVANCED_STATUSES.has(e.normalizedStatus);
+  const isAdvanced = (e) => e.advanced;
 
   // Only applications we actually submitted count toward channel yield (drop
   // 'evaluated' = never applied, and 'skip' = self-filtered).
@@ -1973,7 +1994,7 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
   const dates = enriched.map(e => e.date).filter(Boolean).sort();
 
   const byOutcome = Object.fromEntries(
-    OUTCOME_BUCKETS.map((bucket) => [bucket, enriched.filter(e => e.outcome === bucket).length])
+    OUTCOME_BUCKETS.map((bucket) => [bucket, enriched.filter(e => e.reachedOutcome === bucket).length])
   );
 
   return {
@@ -1989,7 +2010,7 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
     funnel,
     scoreComparison,
     archetypeBreakdown,
-    roleFamilyInterviewRate: buildRoleFamilyInterviewRate(enriched, statusLogContent ?? readStatusLog()),
+    roleFamilyInterviewRate: buildRoleFamilyInterviewRate(enriched, statusLog),
     blockerAnalysis,
     remotePolicy,
     companySizeBreakdown,

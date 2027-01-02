@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { ROOT, getBash, rmSync } from './helpers.mjs';
+import { ROOT, getBash, rmSync, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 // #8735: batch workers evaluated companies on the candidate's own
@@ -32,10 +32,10 @@ function runnerFixture({ blacklist, notes = 'first', brokenResolver = false }) {
   mkdirSync(batch);
   mkdirSync(bin);
   copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+  installHeadlessLaunch(join(batch, '..'));
   // The gate imports the real matchers from the project root.
   const shim = (path) => `export * from ${JSON.stringify(pathToFileURL(join(ROOT, path)).href)};\n`;
   writeFileSync(join(root, 'scan.mjs'), shim('scan.mjs'));
-  mkdirSync(join(root, 'lib'));
   writeFileSync(join(root, 'lib', 'blocklist-path.mjs'), shim('lib/blocklist-path.mjs'));
   // A resolver that cannot load is the case where the gate must not guess.
   if (brokenResolver) writeFileSync(join(root, 'scan.mjs'), 'throw new Error("resolver unavailable");\n');
@@ -151,6 +151,29 @@ test('a list that cannot be resolved leaves the offer pending instead of falling
     assert.equal(stateRow(f.state(), 1), undefined, 'the offer was recorded as handled');
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+// `[[ -f ]]` is false for both, so the runner took them for "no list".
+for (const [what, make] of [
+  ['a link to a file that is gone', (f, path) => symlinkSync(join(f.root, 'gone'), path, 'junction')],
+  ['a folder', (f, path) => mkdirSync(path)],
+]) {
+  test(`a list that is ${what} leaves the offer pending instead of running without the gate`, () => {
+    const f = runnerFixture({ blacklist: null, notes: 'Fabrikam - Staff Engineer' });
+    try {
+      mkdirSync(join(f.root, 'data'));
+      make(f, join(f.root, 'data', 'blacklist.md'));
+      const result = f.run();
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, describeSpawn(result));
+      const output = result.stdout + result.stderr;
+      assert.match(output, /your do-not-apply list .*blacklist\.md cannot be read/, describeSpawn(result));
+      assert.match(output, /Blacklist check failed for offer id=1/);
+      assert.doesNotMatch(output, /Report-number reservation/, 'the offer reached the allocator without the gate running');
+      assert.equal(existsSync(f.marker), false, 'a worker was launched without the gate running');
+      assert.equal(stateRow(f.state(), 1), undefined, 'the offer was recorded as handled');
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  });
+}
 
 test('the shell environment wins over DATA_ROOT/.env, the way dotenv leaves it', () => {
   const f = runnerFixture({ blacklist: null, notes: 'Fabrikam - Staff Engineer' });

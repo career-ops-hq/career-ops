@@ -17,6 +17,7 @@ import {
   earliestHistoryDates,
   formatScanHistoryRow,
   historyDayBound,
+  isOfferSeen,
   loadDedupSnapshot,
   seenJobKey,
 } from '../scan.mjs';
@@ -185,19 +186,39 @@ try {
   check(!redated.pending && !redated.added && /Filtered by age:\s+1 removed/.test(redated.out),
     'a URL skipped for age and later re-dated by its board stays skipped',
     `pending: ${redated.pending}, added row: ${redated.added}`);
-
-  const fresh = scanLane({ portals: portalsYaml() });
-  check(fresh.pending && fresh.added, 'a URL with no history is added as before', `pending: ${fresh.pending}`);
-
-  // An `added` row released by scan_history.recheck_after_days: the board
-  // re-dated it, but the scanner first saw it 40 days ago.
-  const released = scanLane({ portals: portalsYaml({ recheck: 14 }), historyRows: [seeded('added', 40, null)] });
-  check(!released.pending, 'a URL released by recheck_after_days is judged on the day it was first seen',
-    `pending: ${released.pending}`);
-
-  const widened = scanLane({ portals: portalsYaml({ maxAge: 0 }), historyRows: [seeded('skipped_age', 8, 40)] });
-  check(widened.pending, 'removing max_posting_age_days hands the posting back: the skipped_age row still pins nothing',
-    `pending: ${widened.pending}`);
 } catch (err) {
   fail(`scan over the re-dated fixture failed: ${err.message}`);
+}
+
+// ── 5. The same listing under other histories and settings ───────────
+// The two decisions main() makes for a re-dated listing, over a history file:
+// is the URL already seen, and is it too old. The scan in section 4 is the run
+// that wires them together.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'scan-age-history-verdict-'));
+  try {
+    const verdict = ({ maxAge = 30, recheck = null, historyRows = [] }) => {
+      const file = join(dir, 'scan-history.tsv');
+      writeFileSync(file, `${[HEADER, ...historyRows].join('\n')}\n`);
+      const ageFilter = buildPostingAgeFilter(maxAge);
+      const snapshot = loadDedupSnapshot({ recheckAfterDays: recheck }, undefined, {
+        scanHistoryPath: file, pipelinePath: join(dir, 'none.md'), applicationsPath: join(dir, 'none.md'), ageCutoff: ageFilter.cutoff,
+      });
+      const listing = { url: URL_8748, title: 'Platform Engineer', company: 'Fixture Redate', postedAt: Date.now() - 2 * DAY };
+      if (isOfferSeen(listing, snapshot.seen)) return 'seen';
+      return ageFilter(listing.postedAt, undefined, snapshot.historyDates.get(seenJobKey(URL_8748))) ? 'new' : 'too old';
+    };
+    for (const [label, lane, want] of [
+      ['a URL with no history is new', {}, 'new'],
+      ['an added row inside the recheck window still pins its URL', { recheck: 60, historyRows: [seeded('added', 40, null)] }, 'seen'],
+      // The board re-dated it, but the scanner first saw it 40 days ago.
+      ['a URL released by recheck_after_days is judged on the day it was first seen', { recheck: 14, historyRows: [seeded('added', 40, null)] }, 'too old'],
+      ['removing max_posting_age_days hands the posting back: the skipped_age row pins nothing', { maxAge: null, historyRows: [seeded('skipped_age', 8, 40)] }, 'new'],
+    ]) {
+      const got = verdict(lane);
+      check(got === want, label, `${got}, want ${want}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }

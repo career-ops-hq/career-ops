@@ -13,6 +13,8 @@
 // scanner stays zero-token). Breezy's authenticated REST API (api.breezy.hr) is
 // intentionally NOT used; only the public board feed.
 
+import { compensationCurrency, compensationPeriod, parseAnnualCompensation } from './_salary-text.mjs';
+
 const BREEZY_HOST_RE = /^[a-z0-9][a-z0-9-]*\.breezy\.hr$/;
 
 /** @param {string} url */
@@ -133,7 +135,7 @@ function placeNames(position) {
  * Parse a Breezy `<tenant>.breezy.hr/json` response. Exported for unit tests.
  *
  * Breezy returns a top-level array of positions:
- *   [{ name, url, published_date?,
+ *   [{ name, url, published_date?, salary?,
  *      location: { name?, city?, state?, country?: { name }, is_remote?,
  *                  remote_details?: { value, label } },
  *      locations?: [ ...same shape, the primary included ] }]
@@ -155,10 +157,11 @@ function placeNames(position) {
  *   ("remote", "remote-location" or "hybrid"; checked 2026-11-26).
  * - postedAt: parsed from the ISO `published_date` when present and valid — Breezy
  *   gives it for free in the list payload, so recency consumers can use it.
+ * - salary: only explicitly annual amounts, since the same field also carries hourly rates.
  *
  * @param {any} json
  * @param {string} companyName
- * @returns {Array<{title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number}>}
+ * @returns {import('./_types.js').Job[]}
  */
 export function parseBreezyResponse(json, companyName) {
   // [] is an empty board. Any other body ({}, { error }, a bare string) is a
@@ -194,6 +197,7 @@ export function parseBreezyResponse(json, companyName) {
       : base;
     const locations = places.filter((place) => !isWorkModelOnly(place));
 
+    /** @type {import('./_types.js').Job} */
     const job = {
       title: String(j.name),
       url,
@@ -205,6 +209,18 @@ export function parseBreezyResponse(json, companyName) {
     if (typeof j.published_date === 'string' && j.published_date.trim()) {
       const ts = Date.parse(j.published_date);
       if (!Number.isNaN(ts)) job.postedAt = ts;
+    }
+
+    // In "Monthly salary: USD 10,000 (plus annual bonus)", only the bonus is annual.
+    const salary = typeof j.salary === 'string'
+      ? j.salary.replace(/\b(?:annual|yearly)\s+(?:performance\s+)?bonus(?:es)?\b/gi, 'bonus')
+      : '';
+    if (salary && compensationPeriod(salary) === 'annual') {
+      const amount = parseAnnualCompensation(salary);
+      if (amount && amount.max > 0) {
+        const currency = compensationCurrency(salary);
+        job.salary = { min: amount.min, max: amount.max, ...(currency ? { currency } : {}) };
+      }
     }
 
     out.push(job);

@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ROOT, getBash, ownRootEnv, rmSync } from './helpers.mjs';
+import { ROOT, getBash, ownRootEnv, rmSync, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const DEFAULT_TRACKER = 'data/applications.md';
@@ -33,6 +33,7 @@ function rerun(status, { leftovers, report, linked = '', entry = ENTRY, unreadab
     const additions = join(batch, 'tracker-additions');
     for (const dir of [additions, bin, join(root, 'reports')]) mkdirSync(dir, { recursive: true });
     copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+    installHeadlessLaunch(root);
     writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
     writeFileSync(join(batch, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/1\ttest\t-\n');
     writeFileSync(join(batch, 'batch-state.tsv'), [HEADER, row('1', status), ...others, ''].join('\n'));
@@ -75,8 +76,11 @@ function rerun(status, { leftovers, report, linked = '', entry = ENTRY, unreadab
 
 for (const status of ['failed', 'processing']) {
   test(`rerunning a ${status} offer moves the old attempt's row and report aside first`, () => {
+    // A processing attempt was cut off with its runner, so it is set aside when
+    // the run starts, before the rerun reaches it.
+    const reason = status === 'processing' ? 'cut-off' : 'rerun';
     rerun(status, { leftovers: ['1'], report: true }, (now) => {
-      assert.deepEqual(now, { additions: [], reports: [], quarantine: ['1-rerun-001-001-acme-2026-01-31.md', '1-rerun-001-1.tsv'] });
+      assert.deepEqual(now, { additions: [], reports: [], quarantine: [`1-${reason}-001-001-acme-2026-01-31.md`, `1-${reason}-001-1.tsv`] });
     });
   });
 

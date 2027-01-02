@@ -360,13 +360,21 @@ func (m ViewerModel) renderAll() []string {
 
 		if strings.HasPrefix(trimmed, "```") {
 			i++
+			setIn := strings.HasPrefix(line, " ")
 			var codeLines []string
 			for i < len(m.lines) {
-				if strings.TrimSpace(m.lines[i]) == "```" {
+				next := m.lines[i]
+				if strings.TrimSpace(next) == "```" {
 					i++
 					break
 				}
-				codeLines = append(codeLines, m.lines[i])
+				// A set-in block belongs to a list item, such as a saved form
+				// answer, and ends where the next block starts at the left edge.
+				// Otherwise one that is never closed takes the rest of the report.
+				if setIn && !strings.HasPrefix(next, " ") && isSpecialBlockLine(next) {
+					break
+				}
+				codeLines = append(codeLines, next)
 				i++
 			}
 			codeStyle := lipgloss.NewStyle().Background(m.theme.Surface).Foreground(m.theme.Text)

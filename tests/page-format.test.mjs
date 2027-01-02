@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, NODE, linkRepoPackage } from './helpers.mjs';
 import { injectPrintPageCss } from '../generate-pdf.mjs';
+import { withPdfWorkspace } from './helpers/pdf-instance.mjs';
 import {
   DEFAULT_PAGE_FORMAT,
   PAGE_CSS_SIZE,
@@ -146,25 +147,18 @@ test('the web agrees with the CLI about the sheet', async (t) => {
 
 // --- the four consumers -------------------------------------------------
 
-test('injectPrintPageCss: the flagless sheet comes from the profile', () => {
-  // A child process, because injectPrintPageCss anchors the profile to
-  // workspaceRoot and generate-pdf.mjs fixes that at import. In-process the
-  // anchor is this checkout, so the assertion computed its expected value the
-  // way the code does. It then agreed with itself: dropping the profilePath
-  // option left it green on any machine carrying no config/profile.yml.
+test('injectPrintPageCss: the flagless sheet comes from the profile', async () => {
+  // A copy of the module loaded for this workspace, because generate-pdf.mjs
+  // anchors the profile to the workspace it finds at import. The copy imported
+  // above is anchored to the suite's own data root, so an assertion on it
+  // computed its expected value the way the code does. It then agreed with
+  // itself: dropping the profilePath option left it green on any machine
+  // carrying no config/profile.yml.
   // Both directions, for the same reason the CLI test below runs both. The a4
   // case alone passed against the old hardcoded `format = 'a4'`.
   for (const declared of ['letter', 'a4']) {
-    const dir = workspace(declared);
-    const probe = join(dir, 'probe.mjs');
-    writeFileSync(probe, [
-      `import { injectPrintPageCss } from ${JSON.stringify(pathToFileURL(join(ROOT, 'generate-pdf.mjs')).href)};`,
-      "process.stdout.write(injectPrintPageCss('<html><head></head><body></body></html>'));",
-      '',
-    ].join('\n'));
-    const res = spawnSync(NODE, [probe], { env: workspaceEnv(dir), encoding: 'utf-8' });
-    assert.equal(res.status, 0, describeSpawn(res));
-    assert.match(res.stdout, new RegExp(`@page \\{ size: ${PAGE_CSS_SIZE[declared]};`), res.stdout + res.stderr);
+    const html = await withPdfWorkspace(workspace(declared), (pdf) => pdf.injectPrintPageCss('<html><head></head><body></body></html>'));
+    assert.match(html, new RegExp(`@page \\{ size: ${PAGE_CSS_SIZE[declared]};`), html);
   }
 });
 

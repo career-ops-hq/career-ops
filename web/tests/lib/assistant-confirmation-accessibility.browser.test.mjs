@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { test } from "node:test";
 import { liveServerSkip } from "../helpers/live-server.mjs";
+import { assistantReply, assistantResponse } from "../helpers/assistant-stream.mjs";
 
 const url = process.env.ASSISTANT_CONFIRM_TEST_URL;
 
@@ -17,7 +18,7 @@ test("assistant confirmation context and keyboard continuation during streaming"
     for await (const chunk of request) { /* consume the fictional request */ }
     res.writeHead(200, { "Content-Type": "text/plain", "Access-Control-Allow-Origin": origin.origin });
     res.flushHeaders();
-    response = res;
+    response = assistantResponse(res);
   });
   await new Promise((resolve) => fixture.listen(0, "127.0.0.1", resolve));
   t.after(() => { response?.end(); fixture.closeAllConnections(); fixture.close(); });
@@ -163,12 +164,19 @@ test("assistant confirmations report settled writes and an empty launch accurate
     if (route.request().method() === "GET") return route.continue();
     writeResponse = route;
   });
+  const targetWrites = [];
+  await page.route("**/api/portals", (route) => {
+    targetWrites.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true, filled: { titles: false, locations: false } } });
+  });
   await page.route("**/api/assistant", (route) => {
     const message = route.request().postDataJSON().message;
-    const body = message === "Batch"
+    const body = message === "Save roles"
+      ? action("setProfile", { roles: ["Engineer"], location: "Hamburg" })
+      : message === "Batch"
       ? action("evaluateCompany", { company: "Fixture Co" }) + inbox.map(({ url, role }) => action("evaluate", { url, title: role })).join("")
       : action("setProfile", { location: message === "Refuse profile" ? "Berlin" : "Hamburg" });
-    return route.fulfill({ contentType: "text/plain", body });
+    return route.fulfill({ contentType: "application/x-ndjson", body: assistantReply(body) });
   });
   await page.route("**/api/run", (route) => {
     usedWorkerUrls.push(route.request().postDataJSON().input);
@@ -206,6 +214,19 @@ test("assistant confirmations report settled writes and an empty launch accurate
       assert.equal(await saveNote.count(), 0);
     }
   }
+
+  // The profile card only fills scan targets, and says what happened to them.
+  writeResponse = undefined;
+  await send("Save roles");
+  const saveRoles = latest.getByRole("button", { name: /^Confirm: Save your profile.*Titles and locations you already have stay as they are\.$/ });
+  await saveRoles.waitFor();
+  assert.deepEqual(targetWrites, [], "no scan target is written before the click");
+  await saveRoles.click();
+  for (let i = 0; i < 200 && !writeResponse; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.ok(writeResponse, "profile write reached the fixture");
+  await writeResponse.fulfill({ status: 200, json: { ok: true } });
+  await latest.getByText("Profile saved — your matches will sharpen. The scan targets you already had were not changed.", { exact: true }).waitFor();
+  assert.deepEqual(targetWrites, [{ roles: ["Engineer"], location: ["Hamburg"], onlyIfUnset: true }]);
 
   await send("Batch");
   const confirm = latest.getByRole("button", { name: /^Confirm: Evaluate 2 Fixture Co postings/ });

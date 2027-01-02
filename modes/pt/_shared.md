@@ -65,7 +65,7 @@ A avaliação pontua cinco dimensões, integradas em uma única nota global de 1
 |----------|------------|
 | Match com CV | Habilidades, experiência, alinhamento de proof points |
 | Alinhamento North Star | Quão bem a vaga encaixa nos arquétipos-alvo do usuário (de `_profile.md`) |
-| Remuneração | Salário vs mercado (5=quartil superior, 1=bem abaixo) |
+| Remuneração | Só o salário publicado na vaga, face a `config/profile.yml`: ver **Comp score** em `modes/_shared.md`; `unknown` quando a vaga não publica salário |
 | Sinais culturais | Cultura da empresa, crescimento, estabilidade, política de trabalho remoto |
 | Red flags | Bloqueadores, alertas (ajustes negativos) |
 | **Global** | Julgamento holístico que integra as cinco dimensões acima (sem fórmula aritmética) |

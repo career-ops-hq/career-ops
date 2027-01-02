@@ -54,6 +54,7 @@ import { decodeEntities } from './_html-entities.mjs';
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // `oraclecloud(?:[1-9][0-9]?)?` = oraclecloud.com plus oraclecloud1.com …
 // oraclecloud99.com. No leading zero, at most two digits — a bounded family,
@@ -69,6 +70,28 @@ const MAX_PAGES = 25;             // default cap (~5000 jobs) when the entry set
 export const HARD_MAX_PAGES = 100;
 const RETRY_POLICY = { retries: 3 };
 const INTER_PAGE_DELAY_MS = 250;  // WAF-aware spacing between same-host pages
+
+// WorkplaceTypeCode is the requisition's own work model. The same code already
+// adds a Remote/Hybrid hint to the location text (assembleLocation); mapping
+// ORA_ON_SITE / ORA_REMOTE / ORA_HYBRID to the shared workplaceType field lets
+// workplace_filter tell the three apart instead of treating every ORC posting
+// as unknown (#10695). Any other or missing code leaves the field unset.
+const WORKPLACE_CODES = new Map([
+  ['ORA_ON_SITE', 'onsite'],
+  ['ORA_REMOTE', 'remote'],
+  ['ORA_HYBRID', 'hybrid'],
+]);
+
+/**
+ * The `{ workplaceType }` field for a requisition's WorkplaceTypeCode, or {}
+ * when the code is missing or not one of the three ORC work models.
+ * @param {unknown} code
+ * @returns {{ workplaceType: 'remote' | 'hybrid' | 'onsite' } | {}}
+ */
+function workplaceTypeField(code) {
+  const mapped = typeof code === 'string' ? WORKPLACE_CODES.get(code.trim().toUpperCase()) : undefined;
+  return workplaceField(mapped);
+}
 
 // facetsList is a fixed constant on the finder; %3B is the encoded ';' separator.
 const FACETS_LIST = 'LOCATIONS%3BWORK_LOCATIONS%3BWORKPLACE_TYPES%3BTITLES%3BCATEGORIES%3BORGANIZATIONS%3BPOSTING_DATES%3BFLEX_FIELDS';
@@ -255,7 +278,7 @@ function assembleLocation(req, places) {
  * @param {any} json
  * @param {{host:string, lang:string, siteNumber:string}} site
  * @param {string} companyName
- * @returns {Array<{title:string, url:string, company:string, location:string, locations?:string[], description?:string, postedAt?:number}>}
+ * @returns {Array<{title:string, url:string, company:string, location:string, locations?:string[], workplaceType?:('remote'|'hybrid'|'onsite'), description?:string, postedAt?:number}>}
  */
 export function parseOracleResponse(json, site, companyName) {
   const item = Array.isArray(json?.items) ? json.items[0] : null;
@@ -290,6 +313,7 @@ export function parseOracleResponse(json, site, companyName) {
       company: companyName,
       location: assembleLocation(req, places),
       ...(locations.length > 0 ? { locations } : {}),
+      ...workplaceTypeField(req.WorkplaceTypeCode),
     };
     if (typeof req.ShortDescriptionStr === 'string' && req.ShortDescriptionStr.trim()) {
       job.description = decodeEntities(req.ShortDescriptionStr);
