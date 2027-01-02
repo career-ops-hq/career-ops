@@ -20,6 +20,7 @@ Career-ops is AI-agnostic and runs on several command-line agent tools. The core
 | DeepSeek Harness (`dsh`) | `AGENTS.md` | Interactive: `npx @deepseek-ai/dsh web`. Headless: `npx @deepseek-ai/dsh --profile headless "prompt"`. Batch: unsupported. See [`docs/deepseek.md`](deepseek.md) and [DeepSeek Harness (`dsh`)](#deepseek-harness-dsh) |
 | MiniMax Code (`mcode`) | `AGENTS.md` | Interactive: `mcode` (then `/career-ops`). Headless: `mcode exec --permission full "prompt"`. Batch: unsupported. See [MiniMax Code](#minimax-code-mcode) |
 | AtomCode | `AGENTS.md` | Interactive: `atomcode` (then `/career-ops`). Batch and web UI workers: unsupported. |
+| Saetta AI Code | `AGENTS.md` | Interactive: `saettaai` (then use plain text). Batch and web UI workers: unsupported. |
 
 ## Antigravity CLI and batch
 
