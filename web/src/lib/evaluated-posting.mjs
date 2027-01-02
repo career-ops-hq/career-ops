@@ -1,4 +1,4 @@
-import { normalizeUrl, postingUrlRelation } from "./core/url-key.mjs";
+import { canonicalJobKey, normalizeUrl, postingUrlRelation } from "./core/url-key.mjs";
 
 export function matchEvaluatedPosting(evaluated, offer, norm) {
   const rows = evaluated ?? [];
@@ -6,7 +6,10 @@ export function matchEvaluatedPosting(evaluated, offer, norm) {
   if (offerKey) {
     for (const row of rows) {
       if (!normalizeUrl(row?.url)) continue;
-      if (postingUrlRelation(row.url, offer.url) === "same") return row;
+      // A row linked to a careers home page does not name the job at
+      // `/#/position/202`, so the keys that keep the `#` part must agree too.
+      if (postingUrlRelation(row.url, offer.url) === "same"
+        && canonicalJobKey(row.url) === canonicalJobKey(offer.url)) return row;
     }
   }
 

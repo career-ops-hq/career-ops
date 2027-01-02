@@ -12,6 +12,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { postingIdentityKey } from "../../src/lib/core/url-key.mjs";
 import { processedUrlKeys } from "../../src/lib/whats-new-suppression.mjs";
 
 const keys = (...lines) => processedUrlKeys(lines.join("\n"));
@@ -123,4 +124,11 @@ test("a token that is not a URL is dropped, not keyed to the empty string", () =
 test("no pipeline text at all is an empty set", () => {
   assert.equal(processedUrlKeys("").size, 0);
   assert.equal(processedUrlKeys(null).size, 0);
+});
+
+test("a processed job does not hide another job that differs only after the #", () => {
+  const link = (id) => `https://careers.acme.example/#/position/${id}`;
+  const got = keys(`- [x] ${link(101)} | Acme | Data Engineer`);
+  assert.equal(got.has(postingIdentityKey(link(101))), true);
+  assert.equal(got.has(postingIdentityKey(link(202))), false);
 });

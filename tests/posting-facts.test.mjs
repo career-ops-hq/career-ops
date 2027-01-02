@@ -322,6 +322,23 @@ test('a skipped_dup posted_at never becomes the posting date when no eligible ro
   assert.equal(facts.repostedAt, '2026-11-20');
 });
 
+test('two jobs named only after the # keep their own dates and liveness', () => {
+  const a = 'https://careers.acme.example/#/position/101';
+  const b = 'https://careers.acme.example/#/position/202';
+  const history = [
+    HEADER,
+    row({ url: a, first_seen: '2026-11-01', status: 'added', posted_at: '2026-10-30' }),
+    row({ url: b, first_seen: '2026-11-20', status: 'added' }),
+  ].join('\n');
+  const log = mergeLivenessLog('', [{ url: a, result: 'expired', code: 'expired_banner' }], '2026-11-21');
+  const index = postingFactsIndex(history, log);
+  assert.equal(postingFactsForUrl(index, a).firstSeen, '2026-11-01');
+  assert.equal(postingFactsForUrl(index, b).firstSeen, '2026-11-20');
+  assert.equal(postingFactsForUrl(index, b).postedAt, '');
+  assert.equal(postingFactsForUrl(index, a).check?.result, 'expired');
+  assert.equal(postingFactsForUrl(index, b).check, null, 'a closed job does not close its neighbour');
+});
+
 // Listed again under a new URL (#10753): detect-reposts.mjs's rules.
 const listing = (url, day, { title = 'Widget Engineer', company = 'Acme', posted = '' } = {}) =>
   row({ url, first_seen: day, portal: 'x', title, company, status: 'added', posted_at: posted });
@@ -390,4 +407,17 @@ test('strict aggregator loading throws on a broken portals.yml only', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('jobs named only after the # follow the relisting rules of any other link', () => {
+  const a = 'https://careers.acme.example/#/position/101';
+  const b = 'https://careers.acme.example/#/position/202';
+  const other = factsFor([listing(a, '2026-10-01'), listing(b, '2026-11-05', { title: 'Data Analyst' })]);
+  assert.equal(other(b).relisted, undefined, 'another job is not a relisting');
+  assert.equal(other(b).repostedAt, '');
+  const twin = factsFor([listing(a, '2026-10-01'), listing(`${a}?utm_source=x`, '2026-11-05')]);
+  assert.equal(twin(a).relisted, undefined, 'the same link is not a new URL');
+  const again = factsFor([listing(a, '2026-10-01'), listing(b, '2026-11-05')]);
+  assert.equal(again(a).relisted, undefined);
+  assert.equal(again(b).relisted, true);
 });

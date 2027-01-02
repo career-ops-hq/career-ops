@@ -148,3 +148,11 @@ ok('a URL-less row cannot bridge two different postings into one cluster', () =>
     assert.deepEqual(nums(rows), ['2', '3'], 'both postings survive; only the URL-less row merges');
   });
 });
+
+ok('two postings named only after the # both survive; one posting spelled twice still merges', () => {
+  const rowFor = (n, id, tag = '') =>
+    `| ${n} | 2026-09-0${n} | Acme | Backend Engineer | ${4 - n / 10}/5 | Evaluated | ❌ | [${n}](reports/00${n}-acme-2026-09-0${n}.md) | n | https://careers.acme.example/${tag}#/position/${id} |`;
+  withTracker(HEADER_URL, SEP_URL, [rowFor(1, 101), rowFor(2, 202), rowFor(3, 101, '?utm_source=x')], (rows) => {
+    assert.deepEqual(nums(rows), ['1', '2'], 'only the second spelling of 101 is a duplicate');
+  });
+});

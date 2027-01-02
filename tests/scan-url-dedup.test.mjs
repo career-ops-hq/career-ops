@@ -225,3 +225,16 @@ try {
 } catch (err) {
   fail(`scan.mjs Microsoft dedup tests crashed: ${err && err.message}`);
 }
+
+console.log('\nscan.mjs — two jobs named only after the # are not one seen job');
+try {
+  const { seenJobKey } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const link = (id) => `https://careers.acme.example/#/position/${id}`;
+  const { seen } = collectSeenUrls({ pipelineText: `- [x] ${link(101)} | Acme | Data Engineer\n` });
+  if (!seen.has(seenJobKey(link(202)))) pass('another job on the same site is still new to the scan');
+  else fail('a job was skipped because another job on its site had been seen');
+  if (seen.has(seenJobKey(`https://careers.acme.example/?utm_source=x#/position/101/`))) pass('the job itself is still recognised');
+  else fail(`the seen job was not recognised: ${JSON.stringify([...seen])}`);
+} catch (err) {
+  fail(`scan.mjs hash-route dedup tests crashed: ${err && err.message}`);
+}

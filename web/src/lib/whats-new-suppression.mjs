@@ -64,7 +64,7 @@
 // core/url-key.mjs, the parity-tested mirror the web already keys posting URLs
 // with on the server (Explore dedup, inbox reconcile).
 
-import { normalizeUrl, postingUrlRelation } from "./core/url-key.mjs";
+import { normalizeUrl, postingIdentityKey, postingUrlRelation } from "./core/url-key.mjs";
 import { unwrapReportUrlToken } from "./core/report-url-token.mjs";
 
 // The core's report-URL rule (merge-tracker.mjs resolveReportUrl,
@@ -236,9 +236,10 @@ const ROW_URLS = /https?:\/\/[^\s|]+/gi;
  * — so company + role misses it, and the aggregator URL lives only in the row's
  * note.
  *
- * The key is the core's normalizeUrl, the one the scan rows are keyed with
- * (postingId above), so a trailing slash or a tracking parameter does not make
- * one posting read as two. A token normalizeUrl cannot key is dropped.
+ * The key is the core's postingIdentityKey, which the route looks the scan rows
+ * up with, so a trailing slash or a tracking parameter does not make one posting
+ * read as two, and two jobs that differ only after the `#` stay two. A token it
+ * cannot key is dropped.
  *
  * @param {string} md - content of data/pipeline.md.
  * @returns {Set<string>}
@@ -246,7 +247,7 @@ const ROW_URLS = /https?:\/\/[^\s|]+/gi;
 export function processedUrlKeys(md) {
   const keys = new Set();
   const add = (raw) => {
-    const key = normalizeUrl(unwrapReportUrlToken(raw));
+    const key = postingIdentityKey(unwrapReportUrlToken(raw));
     if (key) keys.add(key);
   };
   for (const line of String(md ?? "").split(/\r?\n/)) {

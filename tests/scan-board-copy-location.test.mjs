@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const POSTING_URL = 'https://example.com/jobs/engineer';
 
-function scan({ boardFirst, ownLocation = 'Berlin, Germany', ownFails = false, ownMissing = false, unscanned = false, ownTitle = 'Engineer', ownOld = false, mixedOwn = false, dryRun = false }) {
+function scan({ boardFirst, ownLocation = 'Berlin, Germany', ownFails = false, ownMissing = false, unscanned = false, ownTitle = 'Engineer', ownOld = false, mixedOwn = false, dryRun = false, ownUrl = POSTING_URL, boardUrl = POSTING_URL + '?utm_source=portfolio' }) {
   const root = mkdtempSync(join(tmpdir(), 'scan-board-location-'));
   try {
     mkdirSync(join(root, 'data'));
@@ -26,7 +26,7 @@ provider.fetch = async entry => {
   appendFileSync(${JSON.stringify(join(root, 'order'))}, entry.name + '\\n');
   if (own && options.ownFails) throw new Error('Employer unavailable');
   if (own && options.ownMissing) return [];
-  const jobs = [{ title: own ? options.ownTitle : 'Engineer', postedAt: own && options.ownOld ? Date.parse('2000-01-01') : null, company: 'Acme', url: own ? ${JSON.stringify(POSTING_URL)} : ${JSON.stringify(POSTING_URL + '?utm_source=portfolio')}, location: own ? options.ownLocation : 'Berlin, MD, USA', description: '' }];
+  const jobs = [{ title: own ? options.ownTitle : 'Engineer', postedAt: own && options.ownOld ? Date.parse('2000-01-01') : null, company: 'Acme', url: own ? ${JSON.stringify(ownUrl)} : ${JSON.stringify(boardUrl)}, location: own ? options.ownLocation : 'Berlin, MD, USA', description: '' }];
   if (own && options.mixedOwn) jobs.unshift({ ...jobs[0], location: 'Berlin, Germany' });
   return jobs;
 };
@@ -117,3 +117,12 @@ test('employer age rejection does not block the board copy', () => {
   assert.match(result.pipeline, /Berlin, MD, USA/);
   assert.equal(result.receipt.added, 1);
 });
+
+for (const route of ['#/position/', '#/jobs/detail?id=']) {
+  test(`an employer rejection does not block another job on its site (${route})`, () => {
+    const link = (id) => `https://careers.acme.example/${route}${id}`;
+    const result = scan({ boardFirst: false, ownUrl: link(101), boardUrl: link(202) });
+    assert.deepEqual(result.pipelineUrls, [link(202)]);
+    assert.deepEqual(scan({ boardFirst: false, ownUrl: link(101), boardUrl: link(101) }).pipelineUrls, []);
+  });
+}

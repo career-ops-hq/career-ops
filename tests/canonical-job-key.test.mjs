@@ -290,6 +290,10 @@ const DIFFERENT = [
   ['https://careers-acme.icims.com/jobs/4412/data-engineer/job?in_iframe=1', 'https://careers-acme.icims.com/jobs/4413/data-engineer/job?in_iframe=1'],
   ['https://careers.example.com/jobs?id=1&msclkid=a', 'https://careers.example.com/jobs?id=2&msclkid=a'],
   ['https://jobs.example.com/careers#/jobs/123', 'https://jobs.example.com/careers#/jobs/456'],
+  // A route the key does not know: the part after the # is all that names the job.
+  ['https://careers.example.com/#/position/101', 'https://careers.example.com/#/position/202'],
+  // A route it knows, with the id in the query.
+  ['https://careers.example.com/#/jobs/detail?id=101', 'https://careers.example.com/#/jobs/detail?id=202'],
   ['https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply', 'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77903'],
   ['https://jobs.example.com/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply', 'https://jobs.example.com/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902'],
   ['https://apply.workable.com/acme/j/81B46579FE/', 'https://apply.workable.com/acme/j/19A136F8E2/'],

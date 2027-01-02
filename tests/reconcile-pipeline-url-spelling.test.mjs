@@ -164,3 +164,8 @@ test('a URL scan.mjs stored with escapes matches the URL the batch recorded, and
     }
   }
 });
+
+test('finishing one opening on a numbered page leaves the other openings on it Pending', () => {
+  const page = 'https://careers.acme.test/2026/openings';
+  assert.equal(isMoved(reconcile(`${page}#frontend`, `${page}#backend`)), false);
+});

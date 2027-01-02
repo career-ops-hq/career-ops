@@ -6,7 +6,7 @@
 
 import type { DiscoveredOffer } from "./explore";
 import { pendingOpenerLen } from "./stream-parse.mjs";
-import { normalizeUrl } from "./core/url-key.mjs";
+import { postingIdentityKey } from "./core/url-key.mjs";
 
 const OPEN = "<<offer:";
 const CLOSE = ">>";
@@ -17,18 +17,19 @@ export type AiTraceChunk =
   | { kind: "malformed"; raw: string };
 
 /**
- * Normalize a URL for dedup. Delegates to the parity-tested normalizeUrl
+ * Normalize a URL for dedup. Delegates to the parity-tested postingIdentityKey
  * mirror (url-key.mjs) instead of host+pathname — a bare host+path key
  * discarded the query string unconditionally, so two DIFFERENT postings that
  * share a path and differ only by a functional query id (e.g. Greenhouse's
  * `?gh_jid=`) collapsed onto one key and every opening after the first at
- * that host+path was silently dropped from AI Discover results.
+ * that host+path was silently dropped from AI Discover results. The part after
+ * the `#` stays in the key where only it tells two postings apart.
  *
  * Can return '' for an unparseable / non-http(s) input — callers must treat
  * that as NO KEY, never as a value that matches another ''.
  */
 export function canon(u: string): string {
-  return normalizeUrl(u);
+  return postingIdentityKey(u);
 }
 
 function toOffer(raw: unknown): DiscoveredOffer | null {

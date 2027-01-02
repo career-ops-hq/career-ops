@@ -367,3 +367,9 @@ test('a lookup does not read every dated row again', () => {
   assert.ok(few > 0);
   assert.equal(parsesForOneLookup(200), few);
 });
+
+test('a close day belongs to the job named after the #, not to every job on that site', () => {
+  const index = closeDatesByUrl(historyRow({ url: 'https://careers.acme.example/#/position/101', closes_at: '2026-12-01' }));
+  assert.equal(closeDateForUrl(index, 'https://careers.acme.example/?utm_source=x#/position/101/'), '2026-12-01');
+  assert.equal(closeDateForUrl(index, 'https://careers.acme.example/#/position/202'), '');
+});

@@ -1,4 +1,4 @@
-import { normalizeUrl } from "./core/url-key.mjs";
+import { postingIdentityKey } from "./core/url-key.mjs";
 import { evaluationNeedsReview } from "./job-gate.mjs";
 
 /**
@@ -15,11 +15,11 @@ import { evaluationNeedsReview } from "./job-gate.mjs";
  * @returns {{ kind: "running" | "review", jobId: string } | { kind: "idle" }}
  */
 export function rescoreState(jobs, url) {
-  const key = normalizeUrl(url);
+  const key = postingIdentityKey(url);
   let latest = null;
   for (const job of jobs) {
     if (job.kind !== "evaluate") continue;
-    if (job.input !== url && (!key || normalizeUrl(job.input) !== key)) continue;
+    if (job.input !== url && (!key || postingIdentityKey(job.input) !== key)) continue;
     if (!latest || job.startedAt > latest.startedAt) latest = job;
   }
   if (!latest) return { kind: "idle" };

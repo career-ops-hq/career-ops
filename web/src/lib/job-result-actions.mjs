@@ -1,4 +1,4 @@
-import { normalizeUrl } from "./core/url-key.mjs";
+import { postingIdentityKey } from "./core/url-key.mjs";
 import { statusToken } from "./pipeline-sankey.mjs";
 import { postingHref, soleMarkdownLinkTarget } from "./posting-url.mjs";
 
@@ -22,7 +22,7 @@ function reportNumberFromTarget(cell) {
  */
 export function jobResultTargets(job, applications, inbox) {
   const href = postingHref(job.input);
-  const urlKey = normalizeUrl(href);
+  const urlKey = postingIdentityKey(href);
   const reportN = job.reportN;
   const hasReport = typeof reportN === "number" && Number.isSafeInteger(reportN) && reportN > 0;
   const linked = hasReport ? applications.filter((app) => reportNumberFromTarget(app.report) === reportN) : [];
@@ -32,7 +32,7 @@ export function jobResultTargets(job, applications, inbox) {
   const standaloneReport = hasReport && linked.length === 0 && !applications.some((item) => Number(item.n) === reportN);
   const reportId = app?.n ?? (standaloneReport ? String(reportN) : null);
   const discard = app?.status.trim() && statusToken(app.status) === "EVALUATED" ? app : null;
-  const pending = !hasReport && urlKey ? inbox.filter((item) => !item.done && normalizeUrl(item.url) === urlKey) : [];
+  const pending = !hasReport && urlKey ? inbox.filter((item) => !item.done && postingIdentityKey(item.url) === urlKey) : [];
   const skipUrl = pending.length === 1 ? pending[0].url : null;
   return { posting: urlKey ? href : "", reportId, discard, skipUrl };
 }

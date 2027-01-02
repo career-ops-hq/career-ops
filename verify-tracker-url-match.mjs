@@ -38,7 +38,7 @@ import { basename, join } from 'node:path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveTrackerPath, trackerLinkDirsFor, reportUrlToken } from './tracker-utils.mjs';
 import { detectColumns, isHeaderRow, isSeparatorRow, parseTrackerRow, parseMarkdownLinks, LEGACY_COLMAP } from './tracker-parse.mjs';
-import { normalizeUrl, isAggregatorUrl, postingUrlRelation } from './url-key.mjs';
+import { normalizeUrl, isAggregatorUrl, postingIdentityKey, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -85,8 +85,8 @@ function resolveReportPath(target, trackerDirs, dataRoot) {
  * @returns {{verdict: 'match'|'mismatch'|'skip', reason: string}}
  */
 export function classifyPair(rowUrlRaw, reportUrlRaw) {
-  const rowKey = normalizeUrl(rowUrlRaw);
-  const reportKey = normalizeUrl(reportUrlRaw);
+  const rowKey = postingIdentityKey(rowUrlRaw);
+  const reportKey = postingIdentityKey(reportUrlRaw);
   // '' is NO KEY, never a value that can match another '' (url-key.mjs contract).
   if (!rowKey) return { verdict: 'skip', reason: 'row-url-missing' };
   if (!reportKey) return { verdict: 'skip', reason: 'report-url-missing' };

@@ -6797,7 +6797,7 @@ async function main() {
         }
         // job.title is passed so a role whose remoteness is stated in the title
         // ("Program Manager - Remote") isn't rejected for a city-only location.
-        const locationUrl = normalizeUrlForDedup(job.url);
+        const locationUrl = seenJobKey(job.url);
         // An earlier read of this posting's page dropped it for its place. The list
         // still gives none ("N/A" on iCIMS), so filter on that place instead of reading
         // the page again. Once the filter allows it, the page is read for its place now.

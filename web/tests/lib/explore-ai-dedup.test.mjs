@@ -76,3 +76,12 @@ test("two scheme-valid but URL-unparseable offers BOTH survive — an empty key 
   assert.equal(offers[0].offer.url, unparseableA);
   assert.equal(offers[1].offer.url, unparseableB);
 });
+
+test("two postings named only after the # are BOTH kept", () => {
+  const parser = makeAiStreamParser();
+  const link = (id) => `https://careers.acme.example/#/position/${id}`;
+  const offers = [101, 202, 101]
+    .flatMap((id) => parser.feed(envelope({ url: link(id), company: "Acme", title: `Role ${id}` })))
+    .filter((c) => c.kind === "offer");
+  assert.deepEqual(offers.map((c) => c.offer.url), [link(101), link(202)]);
+});
