@@ -54,3 +54,33 @@ try {
 } catch (error) {
   fail(`nested user-data ignore checks crashed: ${error.stack || error.message}`);
 }
+
+// A nested data root (CAREER_OPS_ROOT=private/) lives inside the checkout:
+// its output/, data/ and reports/ must be ignored at any depth, while the
+// tracked source directories sharing those names and the root scaffolds stay
+// visible (#10720).
+{
+  const root = mkdtempSync(join(tmpdir(), 'career-ops-gitignore-nested-root-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), canonicalIgnore);
+    execFileSync('git', ['init', '--quiet', root]);
+    const cases = [
+      ['private/output/gemini-pipeline-eval-20261231T120000Z.md', true],
+      ['private/data/applications.md', true],
+      ['private/reports/001-acme.md', true],
+      ['data/.gitkeep', false],
+      ['output/.gitkeep', false],
+      ['reports/.gitkeep', false],
+      ['dashboard/internal/data/new_file.go', false],
+      ['web/src/app/output/new_page.tsx', false],
+      ['web/src/app/api/output/route.ts', false],
+    ];
+    for (const [file, expected] of cases) {
+      const actual = checkIgnored(root, file);
+      if (actual === expected) pass(`nested data root: ${file} ${expected ? 'is ignored' : 'stays visible to git'}`);
+      else fail(`nested data root: ${file} is ${actual ? 'ignored' : 'not ignored'}, expected ${expected ? 'ignored' : 'visible'}`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
