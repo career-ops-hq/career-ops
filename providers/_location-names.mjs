@@ -107,7 +107,7 @@ export function locationNameVariants(keyword) {
 // end of the title, punctuation or a closing bracket. A hybrid or partial
 // qualifier anywhere in the title cancels it: "Teilweise Homeoffice" and
 // "Híbrido / Remoto" describe an office job.
-const MARKER_WORDS = String.raw`(?:home[ -]?office|telearbeit|telecommuting|t[eé]l[eé]travail|teletrabajo|teletrabalho|remoto|[àa] distance|lavoro da remoto|da remoto|thuiswerk|op afstand|distansarbete|hemarbete|p[aå] distans|praca zdalna|zdalnie)`;
+const MARKER_WORDS = String.raw`(?:home[ -]?office|work(?:ing)?[ -]from[ -]home|wfh|telearbeit|telecommuting|t[eé]l[eé]travail|teletrabajo|teletrabalho|remoto|[àa] distance|lavoro da remoto|da remoto|thuiswerk|op afstand|distansarbete|hemarbete|p[aå] distans|praca zdalna|zdalnie)`;
 const POSSIBLE_WORDS = String.raw`(?:m[oö]glich|possible|posible|poss[ií]vel|possibile|mogelijk|m[oö]jligt|mo[zż]liwa)`;
 // What a negation after the marker can deny: that it is possible, allowed or
 // available, in each gender and number ("non autorisés", "no permitidas",
@@ -150,11 +150,14 @@ const NEGATED_REMOTE_MARKER = new RegExp(
   'iu',
 );
 const REMOTE_PARTIAL = /(?<![\p{L}\p{N}])(?:hybrid|hybride|hybrido|h[ií]brido|ibrido|hybrydowa|hybrydowo|teilweise|teils|partiel|partiellement|parcial|parcialmente|parziale|parzialmente|gedeeltelijk|deels|delvis|cz[eę][sś]ciowo|onsite|on-site|vor ort|presencial|sur site|in sede|op locatie)(?![\p{L}\p{N}])/iu;
+// "2 days WFH", "WFH: 2-3 days" and "Occasional WFH" describe an office job too. Five days
+// at home is the whole week, and "5 days a week (WFH)" counts the week.
+const SOME_DAYS_AT_HOME = /(?<![\p{L}\p{N}])(?:[1-4]\s?days?(?:\s(?:a|per)\sweek)?\s|occasional(?:ly)?\s|partial(?:ly)?\s|temporar(?:y|ily)\s)(?:wfh|work(?:ing)?[ -]from[ -]home)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:wfh|work(?:ing)?[ -]from[ -]home)[\s:,(-]{1,3}[1-4](?:\s?-\s?[2-4])?\s?days?(?![\p{L}\p{N}])/iu;
 
 /**
  * Whether a title in German, Spanish, French, Italian, Portuguese, Dutch,
- * Swedish or Polish marks the role remote. Complements scan.mjs's English
- * marker; the two are combined by `titleSignalsRemote`.
+ * Swedish or Polish, or an English "Work From Home" or "WFH", marks the role
+ * remote. Complements scan.mjs's English marker; the two are combined by `titleSignalsRemote`.
  * @param {unknown} title
  * @returns {boolean}
  */
@@ -162,6 +165,6 @@ export function localizedTitleSignalsRemote(title) {
   if (typeof title !== 'string' || title.trim() === '') return false;
   const text = title.normalize('NFC');
   if (!NEW_REMOTE_MARKER.test(text)) return false;
-  if (NEGATED_REMOTE_MARKER.test(text) || REMOTE_PARTIAL.test(text)) return false;
+  if (NEGATED_REMOTE_MARKER.test(text) || REMOTE_PARTIAL.test(text) || SOME_DAYS_AT_HOME.test(text)) return false;
   return true;
 }
