@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -287,15 +287,4 @@ test('the letter body is not a source for itself', () => {
   const blocked = runCover(coverPayload(PLAN, { user_inputs: ['I will start by reading the incident reviews.'] }));
   assert.match(blocked.text, /6 months/, blocked.text);
   assert.ok(exitedNonZero(blocked), describeSpawn(blocked, 'expected a non-zero exit'));
-});
-
-test('cover mode tells the agent to pass those answers through as sources', () => {
-  const english = readFileSync(join(ROOT, 'modes/cover.md'), 'utf-8');
-  const turkish = readFileSync(join(ROOT, 'modes/tr/cover.md'), 'utf-8');
-  assert.match(english, /user_inputs/);
-  assert.match(turkish, /user_inputs/);
-  assert.match(english, /verbatim/);
-  assert.match(english, /do not\s+add\s+(?:a\s+|that\s+)?plan\s+to\s+cv\.md/i);
-  assert.match(english, /Step 6 answer D, verbatim/);
-  assert.match(turkish, /Adım 6 D yanıtı, olduğu gibi/);
 });

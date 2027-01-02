@@ -533,11 +533,13 @@ cover_letter:
 # Define cooldown windows for companies where you've recently applied.
 # The scanner will skip new postings at these companies during the window.
 # `applied_to` roles and the words of `cross_role_bucket` match a posting title
-# as a single title_filter keyword does: case and accents are ignored and runs
-# of spaces count as one. A word of two or three letters (PM, AI, EM) matches
-# only as a whole word, so `all_ops_roles` does not hold back "DevOps Engineer"
-# and `applied_to: ["PM"]` does not hold back "PMs" or "TPM"; list those words
-# too. A `word:` or `stem:` prefix works as it does in title_filter.
+# as a single title_filter keyword does: case and accents are ignored, runs of
+# spaces count as one, and a hyphen and a space between words match each other
+# ("Full-Stack", "Full Stack"). A hyphen you write next to a single letter or
+# digit matches only as written. A word of two or three letters (PM, AI, EM)
+# matches only as a whole word, so `all_ops_roles` does not hold back "DevOps
+# Engineer" and `applied_to: ["PM"]` does not hold back "PMs" or "TPM"; list
+# those words too. A `word:` or `stem:` prefix works as it does in title_filter.
 # `same_role_days` is a whole number without a unit and `applied_to` is a list. A
 # window that can't be read is off, and the scan says which field to correct.
 #
