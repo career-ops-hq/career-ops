@@ -49,6 +49,13 @@ and move any output you need to secure storage before its environment expires
 ([backup patterns](BACKUP_STRATEGIES.md)). Never force-add these paths. For a durable workspace shared across many
 sessions, use the local quick start below.
 
+### In a cloud assistant — dots, Grok Bot, Muse
+
+Assistants that come with their own computer in the cloud can install and run
+career-ops from the chat. Your files then live on the provider's computer, not
+on yours. Read [Running career-ops in a cloud assistant](CLOUD_ASSISTANTS.md)
+before you install: it says where your data goes, and what was tested in each one.
+
 ### Recommended — one command
 
 ```bash

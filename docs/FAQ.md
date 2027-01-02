@@ -126,3 +126,5 @@ Comment on it and we'll assign it (this is in CONTRIBUTING.md). A PR with no pri
 ## Can I use career-ops without a terminal?
 
 Yes: see [`docs/COWORK.md`](COWORK.md) which covers running it inside Claude Cowork, verified end to end. One step people trip on: Cowork's shell has no npm network access, so clone and `npm install` in a terminal *before* opening the folder.
+
+Assistants with their own computer in the cloud, such as dots, Grok Bot and Muse, can also install and run it from the chat. Your files then live on the provider's computer, not on yours: see [`docs/CLOUD_ASSISTANTS.md`](CLOUD_ASSISTANTS.md).
