@@ -1684,14 +1684,15 @@ function runSelfTest() {
   const hasIssue = (issues, substr) => issues.some(i => i.message.toLowerCase().includes(substr.toLowerCase()));
   const hasCritical = issues => issues.some(i => i.severity === 'critical');
   // Checks that auditing grows with the input, not with its square, by timing
-  // one audit of the full input against four audits of a quarter of it. That is
+  // seven audits of the full input against 28 audits of a quarter of it. That is
   // the same work for a linear scan and about four times less on the quarter
   // side for a quadratic one. Both are timed in this run, so the runner's speed
   // cancels out, where a fixed millisecond budget measured it. The time is CPU
   // time: on a busy runner the wall clock also counts the waits for a core, and
   // there a linear scan measured up to 3.4 times the quarters. Windows counts
-  // CPU time in steps of about 16 ms, so the rounds are added up, and the floor
-  // keeps a few steps from deciding the ratio.
+  // CPU time in steps of about 16 ms, so each side is one long block: short
+  // alternating ones can line up with the steps and be rounded the same way each
+  // time. The floor keeps a few steps from deciding the ratio.
   const checkLinear = (label, htmlOfSize, size) => {
     const cpuMs = (html, times) => {
       const started = process.cpuUsage();
@@ -1702,12 +1703,8 @@ function runSelfTest() {
     const quarter = htmlOfSize(size / 4);
     const full = htmlOfSize(size);
     cpuMs(quarter, 4); // warm-up
-    let quartersMs = 0;
-    let fullMs = 0;
-    for (let round = 0; round < 7; round++) {
-      quartersMs += cpuMs(quarter, 4);
-      fullMs += cpuMs(full, 1);
-    }
+    const quartersMs = cpuMs(quarter, 28);
+    const fullMs = cpuMs(full, 7);
     check(
       `${label} (CPU time: audits of a quarter ${quartersMs.toFixed(1)} ms, of the whole ${fullMs.toFixed(1)} ms)`,
       fullMs < 2 * Math.max(quartersMs, 32),
