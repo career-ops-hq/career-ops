@@ -48,6 +48,7 @@ import { writeFileAtomic } from './tracker-utils.mjs';
 import { releaseOrWarn, tryAcquireDirLockSync } from './lib/dir-lock.mjs';
 import { entryPosting, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { foldAccents } from './title-keywords.mjs';
 import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -149,10 +150,16 @@ export function loadLocationNeedles(profile) {
   const needles = new Set();
   for (const part of raw) {
     const s = String(part ?? '').trim();
-    if (s.length >= 2) needles.add(s.toLowerCase());
+    // Fold before measuring, as foldPlaceName in scan.mjs does: a needle of
+    // only combining marks folds to "" and would match every location, and an
+    // accented single letter folds to one letter. NFC recomposes so kana stay
+    // whole and a voiced kana cannot match its unvoiced spelling.
+    const folded = foldAccents(s.toLowerCase()).normalize('NFC');
+    if (folded.length >= 2) needles.add(folded);
   }
-  // Not \b, which is ASCII-only and never matches next to a letter like "Ł".
-  return [...needles].map(n => new RegExp(`(?<![\\p{L}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu'));
+  // Not \b, which is ASCII-only and never matches next to a letter like "Ł";
+  // \p{M} keeps a combining mark from splitting a word.
+  return [...needles].map(n => new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{M}\\p{N}])`, 'iu'));
 }
 
 // ── Scoring ─────────────────────────────────────────────────────────────────
@@ -225,7 +232,8 @@ export function assessLocation(location, needles) {
   // Both tests: a profile location of "Remote" is a needle too.
   const place = label.replace(NOT_REMOTE_RE, ' ');
   if (REMOTE_RE.test(place)) return { status: 'fit', label };
-  if (needles.some(re => re.test(place))) return { status: 'fit', label };
+  const folded = foldAccents(place.toLowerCase()).normalize('NFC');
+  if (needles.some(re => re.test(folded))) return { status: 'fit', label };
   return { status: 'mismatch', label };
 }
 
