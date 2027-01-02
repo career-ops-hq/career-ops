@@ -48,32 +48,36 @@ const PAGE_DELAY_MS = 120; // polite pacing between search requests
  * @returns {{origin: string, siteId: number, corpName: string, homeUrl: string, searchApi: string} | null}
  */
 export function resolveConfig(entry) {
-  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
-  if (!raw) return null;
-  let u;
-  try {
-    u = new URL(raw.trim());
-  } catch {
-    return null;
+  // Validate each candidate field in turn (`api`, then `careers_url`): a
+  // malformed or foreign `api` must not hide a usable careers_url.
+  for (const candidate of [entry?.api, entry?.careers_url]) {
+    if (typeof candidate !== 'string' || !candidate.trim()) continue;
+    let u;
+    try {
+      u = new URL(candidate.trim());
+    } catch {
+      continue;
+    }
+    // HTTPS only: the bootstrap Set-Cookie values are replayed on the search
+    // request, so an http: entry would put session cookies on the wire in clear.
+    if (u.protocol !== 'https:') continue;
+    if (u.username || u.password || u.port) continue;
+    const host = u.hostname.toLowerCase();
+    if (host !== 'csod.com' && !host.endsWith('.csod.com')) continue;
+    const m = u.pathname.match(/\/ux\/ats\/careersite\/(\d+)\//i) || u.pathname.match(/\/ux\/ats\/careersite\/(\d+)$/i);
+    if (!m) continue;
+    const siteId = Number(m[1]);
+    const corpName = u.searchParams.get('c') || host.split('.')[0];
+    const origin = `https://${host}`;
+    return {
+      origin,
+      siteId,
+      corpName,
+      homeUrl: `${origin}/ux/ats/careersite/${siteId}/home?c=${encodeURIComponent(corpName)}`,
+      searchApi: `${origin}/services/x/career-site/v1/search`,
+    };
   }
-  // HTTPS only: the bootstrap Set-Cookie values are replayed on the search
-  // request, so an http: entry would put session cookies on the wire in clear.
-  if (u.protocol !== 'https:') return null;
-  if (u.username || u.password || u.port) return null;
-  const host = u.hostname.toLowerCase();
-  if (host !== 'csod.com' && !host.endsWith('.csod.com')) return null;
-  const m = u.pathname.match(/\/ux\/ats\/careersite\/(\d+)\//i) || u.pathname.match(/\/ux\/ats\/careersite\/(\d+)$/i);
-  if (!m) return null;
-  const siteId = Number(m[1]);
-  const corpName = u.searchParams.get('c') || host.split('.')[0];
-  const origin = `https://${host}`;
-  return {
-    origin,
-    siteId,
-    corpName,
-    homeUrl: `${origin}/ux/ats/careersite/${siteId}/home?c=${encodeURIComponent(corpName)}`,
-    searchApi: `${origin}/services/x/career-site/v1/search`,
-  };
+  return null;
 }
 
 /**
@@ -177,12 +181,16 @@ export default {
   id: 'csod',
 
   detect(entry) {
-    const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
-    if (!raw) return null;
-    const url = raw.trim();
-    // Host check (not a path substring) so evil.com/x.csod.com can't spoof it,
-    // and the URL must carry the careersite path shape we know how to drive.
-    return resolveConfig({ api: url }) ? { url } : null;
+    // Validate each candidate in turn so a malformed or foreign `api` does not
+    // hide a valid `careers_url`.
+    for (const candidate of [entry?.api, entry?.careers_url]) {
+      if (typeof candidate !== 'string' || !candidate.trim()) continue;
+      const url = candidate.trim();
+      // Host check (not a path substring) so evil.com/x.csod.com can't spoof it,
+      // and the URL must carry the careersite path shape we know how to drive.
+      if (resolveConfig({ api: url })) return { url };
+    }
+    return null;
   },
 
   async fetch(entry, ctx) {
