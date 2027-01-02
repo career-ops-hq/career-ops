@@ -33,6 +33,7 @@ const LOCALIZED_LABELS = Object.freeze({
     'hybrydowa', 'hybrydowo', 'praca hybrydowa', 'tryb hybrydowy',
   ]),
   onsite: new Set([
+    'on site', 'in office',
     'vor ort', 'im buro', 'vor ort im buro', 'prasenz', 'praesenz', 'prasenzarbeit', 'buro',
     'presencial', 'presenciais', 'trabajo presencial', 'trabalho presencial', 'en el centro',
     'sur site', 'sur place', 'presentiel', 'en presentiel', 'travail sur site',
