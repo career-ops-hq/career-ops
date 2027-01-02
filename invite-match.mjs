@@ -54,6 +54,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation, loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
 import { findRefusedCall, inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
+import { frenchRejections } from './lib/french-replies.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 // Sibling scripts live next to this file in the *code* checkout, which is a
@@ -446,12 +447,19 @@ const APPLICATION_COMPANY_PATTERNS = [
 ];
 // "Applying to Senior Data Engineer" names the role.
 const ROLE_NAME_END = /(?:^|\s)(?:role|position|engineer|developer|manager|analyst|scientist|designer|architect|consultant|specialist|coordinator|director|assistant|associate|intern|internship|administrator|technician|representative|officer|lead)$/i;
+// "Votre candidature chez Acme", "votre candidature au poste de comptable chez Acme a
+// été étudiée". The name ends where the French sentence goes on: "Acme pour le poste",
+// not "Acme pour Tous" or "Acme et les Fils".
+const FRENCH_APPLICATION_COMPANY = new RegExp(
+  String.raw`\b[Cc]andidature\b[^\r\n.!?]{0,120}?[ \t](?:chez|au sein de)[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&'’ -]{1,60}?)`
+  + String.raw`(?:\.(?=\s|$)|[!?;:()\r\n]|,[ \t]+\p{Ll}|,?[ \t]+(?:n['’]|qu['’]|et[ \t]+l['’](?=\p{Ll})|(?:et[ \t]+(?:nous|vous|votre|notre|je|(?:le|la|les|pour)(?=[ \t]+\p{Ll}))|que|au[ \t]+poste|en[ \t]+tant|pour(?=[ \t]+\p{Ll})|nous|vous|malheureusement|mais|ne|a|est|sera)(?!\p{L}))|$)`, 'u');
 const COMPANY_LINE_PATTERNS = [
   /(?:^|\n)\s*company\s*[:\-]\s*(.+)/i,
   /interview(?:ing)?\s+(?:with|at)\s+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:[.,\n]|\s+(?:for|regarding|is|has|will|was)\s|$)/iu,
   /(?:phone screen|screening|interview)\s*[-–—:]\s*([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\s+opportunity)?(?:[.,\n]|$)/iu,
   /schedule your (?:phone screen|interview)\s*(?:[-–—:]\s*)?([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)\s*opportunity/iu,
   ...APPLICATION_COMPANY_PATTERNS,
+  FRENCH_APPLICATION_COMPANY,
   new RegExp(String.raw`\bapplying[ \t]+to[ \t]+(?![ \t])[^\r\n.!?]{1,120}?(?<![ \t])[ \t]+at[ \t]+${APPLICATION_COMPANY.source}`, 'iu'),
   new RegExp(String.raw`\b(?:interest[ \t]+in|application[ \t]+(?:to|at|with))[ \t]+${APPLICATION_COMPANY.source}`, 'iu'),
   /\bthe[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)[ \t]+(?:recruiting|talent)[ \t]+team\b/iu,
@@ -1163,12 +1171,15 @@ export function classifyEmail(text) {
   const stated = lower.replace(CONDITIONAL_REFUSAL, '');
   const strongMatches = REJECTION_PHRASES_STRONG.filter(p => stated.includes(p));
   const weakMatches = REJECTION_PHRASES_WEAK.filter(p => lower.includes(p));
-  const isStrongRejection = strongMatches.length > 0;
-  const isRejection = isStrongRejection || weakMatches.length >= 2;
+  // "Le poste a été pourvu" may come with an interview for another one, so on its own
+  // it never writes a status (weak). The others refuse the reader's own application.
+  const french = frenchRejections(text);
+  const isStrongRejection = strongMatches.length > 0 || french.some(phrase => !phrase.startsWith('le poste'));
+  const isRejection = isStrongRejection || weakMatches.length >= 2 || french.length > 0;
   if (isRejection) {
     return {
       classification: 'rejection',
-      matchedPhrases: [...strongMatches, ...weakMatches],
+      matchedPhrases: [...strongMatches, ...weakMatches, ...french],
       phraseStrength: isStrongRejection ? 'strong' : 'weak',
     };
   }

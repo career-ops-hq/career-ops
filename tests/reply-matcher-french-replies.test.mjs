@@ -120,3 +120,10 @@ test('an assessment that may come later is a receipt, not a Need Action', () => 
   assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature. Si votre profil correspond à nos besoins, nous vous inviterons à réaliser un test technique.'), 'Auto-confirmation');
   assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature. Merci de compléter le questionnaire en ligne.'), 'Need Action');
 });
+
+test('a date that was not chosen is not a rejection', () => {
+  for (const body of [
+    'Nous n’avons pas retenu de date pour notre entretien. Seriez-vous disponible jeudi ?',
+    "La date proposée n'a pas été retenue. Seriez-vous disponible jeudi ?",
+  ]) assert.notEqual(type('Votre candidature', body), 'Rejected', body);
+});
