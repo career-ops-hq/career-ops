@@ -227,12 +227,59 @@ export default {
   },
 };
 
+// Annualization multipliers for the feed's `salaryPeriod` values. The live feed
+// reports "yearly"; the other standard periods follow the same convention as
+// ashby/lever. A period missing from this table leaves `salary` off rather than
+// guessing a unit for the figure.
+const JOBICY_SALARY_PERIOD_MULTIPLIERS = {
+  yearly: 1,
+  annually: 1,
+  year: 1,
+  monthly: 12,
+  month: 12,
+  weekly: 52,
+  week: 52,
+  daily: 260,
+  day: 260,
+  hourly: 2080,
+  hour: 2080,
+};
+
+/**
+ * Map a Jobicy posting's structured pay fields (`salaryMin`, `salaryMax`,
+ * `salaryCurrency`, `salaryPeriod`) to the Job.salary shape ({ min, max,
+ * currency }, annualized), or undefined when the posting carries no usable
+ * range. Only a real number above 0 counts; a one-sided range fills the
+ * missing bound from the other, bounds are ordered, and an unrecognised or
+ * missing period leaves salary off.
+ *
+ * @param {any} j - one posting from the feed
+ * @returns {{min: number, max: number, currency: string} | undefined}
+ */
+export function parseJobicySalary(j) {
+  const period = typeof j?.salaryPeriod === 'string' ? j.salaryPeriod.trim().toLowerCase() : '';
+  if (!Object.hasOwn(JOBICY_SALARY_PERIOD_MULTIPLIERS, period)) return undefined;
+  const multiplier = JOBICY_SALARY_PERIOD_MULTIPLIERS[/** @type {keyof typeof JOBICY_SALARY_PERIOD_MULTIPLIERS} */ (period)];
+  const num = (/** @type {unknown} */ v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+  const minValue = num(j?.salaryMin);
+  const maxValue = num(j?.salaryMax);
+  if (minValue === undefined && maxValue === undefined) return undefined;
+  const low = /** @type {number} */ (minValue ?? maxValue);
+  const high = /** @type {number} */ (maxValue ?? minValue);
+  const currency = typeof j?.salaryCurrency === 'string' ? j.salaryCurrency.trim().toUpperCase() : '';
+  return {
+    min: Math.min(low, high) * multiplier,
+    max: Math.max(low, high) * multiplier,
+    currency,
+  };
+}
+
 /**
  * Parse a Jobicy API response. Exported for unit tests.
  *
  * @param {any} json - Raw response payload.
  * @param {string} defaultCompany - Fallback company name.
- * @returns {Array<{title: string, url: string, company: string, location: string}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, salary?: {min: number, max: number, currency: string}}>}
  */
 export function parseJobicyResponse(json, defaultCompany = 'Jobicy') {
   if (!json || !Array.isArray(json.jobs)) return [];
@@ -267,6 +314,7 @@ export function parseJobicyResponse(json, defaultCompany = 'Jobicy') {
       const company = (typeof j.companyName === 'string' ? decodeEntities(j.companyName).trim() : '') || defaultCompany;
       const location = typeof j.jobGeo === 'string' ? decodeEntities(j.jobGeo).trim() : '';
       const postedAt = toEpochMs(j.pubDate);
+      const salary = parseJobicySalary(j);
 
       return {
         title,
@@ -275,6 +323,7 @@ export function parseJobicyResponse(json, defaultCompany = 'Jobicy') {
         location,
         isRemote: true,
         ...(typeof j.jobDescription === 'string' ? { description: j.jobDescription } : {}),
+        ...(salary ? { salary } : {}),
         postedAt,
       };
     })
