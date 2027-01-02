@@ -36,11 +36,9 @@ const INTER_PAGE_DELAY_MS = 250;
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._~-]*$/;
 const RESERVED = /^(?:job|jobs|search|login|signup|about|careers|api|static|app|www|employee-records)$/i;
 
-/** @param {any} entry @returns {string | null} the brand slug as configured, or null */
-function resolveSlug(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const raw = typeof entry.api === 'string' && entry.api.trim() ? entry.api : entry.careers_url;
-  if (typeof raw !== 'string') return null;
+/** @param {unknown} raw @returns {string | null} the brand slug in one candidate URL, or null */
+function slugFromUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   let parsed;
   try {
     parsed = new URL(raw.trim());
@@ -58,6 +56,15 @@ function resolveSlug(entry) {
     return null;
   }
   return SLUG_RE.test(slug) && !RESERVED.test(slug) ? slug : null;
+}
+
+function resolveSlug(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  for (const raw of [entry.api, entry.careers_url]) {
+    const slug = slugFromUrl(raw);
+    if (slug) return slug;
+  }
+  return null;
 }
 
 /** @param {any} v */
