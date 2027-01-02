@@ -57,6 +57,20 @@ test('with no field that is clearly a place, the next one that is no role and no
     // After the type before before it.
     ['Acme | Multiple roles | Full-time | Berlin', 'Berlin'],
   ]);
+  for (const role of [
+    'Product Designer', 'UX/UI Designers', 'Tools Programmer', 'Technical Recruiter', 'Growth Marketer', 'Account Executive',
+    'Creative Director', 'Head of Sales', 'Director of Engineering', 'Lead, Product & Design', 'Member of Technical Staff',
+    'Senior SWE', 'SREs', 'CTO', 'Multiple roles',
+  ]) {
+    assert.equal(locationOf(`Acme | ${role} | Full-time | $150k`), '', role);
+    assert.equal(locationOf(`Acme | Berlin | Full-time | ${role}`), 'Berlin', role);
+  }
+  // Any other word can be the place. SWE is also the code of Sweden.
+  for (const field of [
+    'Product Designer (Berlin)', 'Product Designer, Berlin', 'Product Designer - Berlin', 'Product Designer @ Berlin',
+    'Product Designer in Berlin', 'Berlin Product Designer', 'Berlin / Product Designer', 'Berlin (lead office)',
+    'Head of Design, Berlin', 'Stockholm, SWE',
+  ]) assert.equal(locationOf(`Acme | ${field} | Full-time | $150k`), field, field);
 });
 
 test('a role is not read as a place', () => {
@@ -162,6 +176,21 @@ test('remote stated only in the role or the company field still counts', () => {
   }
 });
 
+test('a company with "remote" in its domain does not make the job remote', () => {
+  check([
+    ['Remote.com | Engineer | Full-time', ''],
+    ['Remote.com | Engineer | Full-time | Berlin', 'Berlin'],
+    ['Acme (remote-first.io) | Engineer | Full-time | Berlin', 'Berlin'],
+    ['Remote.com | Engineer (Remote) | Full-time', 'Remote'],
+    ['Remote.com (remote) | Engineer | Full-time', 'Remote'],
+    ['Acme (remote-first) | Engineer | Full-time', 'Remote'],
+    ['Acme. Remote. Equity | Engineer | Full-time', 'Remote'],
+    // Only the company field is read this way.
+    ['Acme | Berlin, Germany (remote.com) | Full-time | Hybrid', 'Berlin, Germany (remote.com) · Hybrid'],
+  ]);
+  assert.equal(kept({ allow: ['Remote'], remote_title_fallback: false }, 'Remote.com | Engineer | Full-time | Berlin'), false);
+});
+
 test('a header that names no place has no location', () => {
   check([
     ['Acme | Engineer | Full-time', ''],
@@ -178,6 +207,8 @@ test('every spelling of a field that states only an employment type is recognize
     'Full-time', 'full time', 'Full - Time', 'Fulltime', 'Part-time', 'Contract', 'Full-time (Contractor)', 'B2B contract',
     'INTERNS', 'Full time + Internships', 'Full time, interns/co-ops', 'Full-time or Contract', 'Part-or-full-time',
     'Contract to full-time', 'Contract-to-hire', 'Contract preferred', 'Full-Time (W-2)', 'Contract (1099)',
+    'Temporary', 'Temp', 'Temp-to-hire', 'Freelance', 'Freelancers', 'Full-time / Freelance', 'Fixed-term', 'Fixed-term contract',
+    'Short-term contract', 'Seasonal', 'Full-time, permanent',
   ]) assert.equal(locationOf(`Acme | Engineer | ${type} | Remote`), 'Remote', type);
 });
 
@@ -199,6 +230,23 @@ test('a very long field is read in linear time', () => {
   const start = Date.now();
   assert.equal(locationOf(`Acme | Engineer | Full-time | Oslo${', vor ort'.repeat(10000)}`).slice(0, 13), 'Oslo, vor ort');
   assert.ok(Date.now() - start < 1000);
+});
+
+test('a very long company or role field is read in linear time', () => {
+  for (const header of [
+    `${'remote-'.repeat(20000)} | Engineer | Full-time | Berlin`,
+    `${'Remote.'.repeat(20000)} | Engineer | Full-time | Berlin`,
+    `Acme | ${'lead '.repeat(20000)}! | Full-time`,
+    `Acme | ${'ux/ui '.repeat(20000)}! | Full-time`,
+  ]) {
+    let best = Infinity;
+    for (let i = 0; i < 3 && best >= 1500; i++) {
+      const start = performance.now();
+      locationOf(header);
+      best = Math.min(best, performance.now() - start);
+    }
+    assert.ok(best < 1500, `${header.slice(0, 20)} took ${Math.round(best)} ms`);
+  }
 });
 
 test('very many fields are read in linear time', () => {

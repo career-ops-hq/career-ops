@@ -104,10 +104,15 @@ import { namesRegion, stateCode } from '../lib/location-normalize.mjs';
 
 // The words of a field that states only an employment type: "Full time + Internships",
 // "Full-Time (W-2)". "or" needs a word after it, because "Full-time, OR" names Oregon.
-const EMPLOYMENT_WORD_RE = /\b(?:full|part|time|fulltime|contract(?:or)?|b2b|intern(?:ship)?s?|co-?ops?|w-?2|1099|preferred|to|hire|or(?=[\s-]\w))\b/gi;
+const EMPLOYMENT_WORD_RE = /\b(?:full|part|time|fulltime|contract(?:or)?|freelance(?:rs?)?|temp(?:orary)?|fixed|short|term|seasonal|permanent|b2b|intern(?:ship)?s?|co-?ops?|w-?2|1099|preferred|to|hire|or(?=[\s-]\w))\b/gi;
 const WORK_MODE_RE = /\b(?:remote|hybrid|on[- ]?site|in[- ]?office)\b/i;
 // "Hybrid Cloud Engineer" and "Remote Sensing Analyst" are roles, not work modes.
 const ROLE_RE = /\b(?:engineer|developer|scientist|architect|analyst|manager)s?\b/i;
+// The words of a field that states only another role: "Product Designer", "Head of Sales". Any other
+// word can be a place: "Product Designer (Berlin)", "Stockholm, SWE".
+const ROLE_WORD_RE = /\b(?:senior|sr|junior|jr|staff|principal|founding|lead|head|directors?|vp|c[eot]o|member|of|and|product|design(?:ers?)?|ux|ui|graphic|brand|creative|web|game|tools|programmers?|swes?|sres?|devops|engineering|technical|recruiters?|growth|marketing|marketers?|sales|account|executives?|multiple|various|roles?|positions?)\b/gi;
+// "Remote.com" and "remote-first.io", but not "Remote. Equity".
+const REMOTE_DOMAIN_RE = /\b[Rr]emote[\w-]{0,60}\.[a-z]{2,}/g;
 // The code at the end of "Engineering, GTM" or before the "remote" of "QA (Remote)".
 const CODE_RE = /,\s*([a-z]{2,3})$|(?:^|[,;&/]|\b(?:and|or)\b)\s*([a-z]{2,3})\W+remote\W*$/i;
 const AMOUNT_RE = /[$€£]|\dk/i;
@@ -116,6 +121,11 @@ const AMOUNT_RE = /[$€£]|\dk/i;
 function isOnlyEmploymentType(field) {
   return normalizeEmploymentType(field) !== undefined
     && !/[\p{L}\p{N}]/u.test(field.replace(EMPLOYMENT_WORD_RE, ''));
+}
+
+/** @param {string} field */
+function isOnlyRole(field) {
+  return !/[\p{L}\p{N}]/u.test(field.replace(ROLE_WORD_RE, ''));
 }
 
 /** @param {string} text */
@@ -164,11 +174,11 @@ function headerLocation(parts) {
     && !(denied && /\bremote\W*$/i.test(f) && !isPlace(f, false)));
   const places = fields.filter(f => isPlace(f, true));
   if (places.length > 0) return places.join(' · ');
-  const header = [company, before, ...after].join(' | ');
+  const header = [company.replace(REMOTE_DOMAIN_RE, ''), before, ...after].join(' | ');
   // "Engineer (Remote)": the role or the company field says it.
   if (!denied && REMOTE_TITLE.test(header.toLowerCase())) return 'Remote';
   const usable = new Set(fields);
-  const next = [...after, before].find(f => usable.has(f) && !AMOUNT_RE.test(f));
+  const next = [...after, before].find(f => usable.has(f) && !AMOUNT_RE.test(f) && !isOnlyRole(f));
   // An empty location passes `allow: ["Remote"]`, so a header that denies it keeps the third field.
   return next ?? (denied ? third : '');
 }
