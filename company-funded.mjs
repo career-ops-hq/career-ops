@@ -705,11 +705,31 @@ function isExcludedFundingItem(item) {
     /\b(public offering|registered direct offering|private placement|atm offering|offering of common stock)\b/i,
     /\braises?\s+\$[\d,.]+(?:\.\d+)?\s*(?:billion|million|bn|m|b|k)?\s+fund\b/i,
     /\b(venture fund|vc fund|investment fund|private equity fund|capital fund|fund ii|fund iii|fund iv|new fund)\b/i,
-    /\b(grant|grants|scholarship|scholarships|award|awards|donation|donates?)\b/i,
     /\b(how to raise|ways to raise|guide to fundraising|startup valuations|bubble fears)\b/i,
   ];
   if (exclusions.some((re) => re.test(text))) return true;
+  if (isGrantItem(item)) return true;
   return !hasFundingLanguage(text);
+}
+
+// A grant, scholarship, award or donation is not an equity round, so
+// "Foundation awards $5M scholarships and grants" is dropped. The rule used to
+// run \b(...)\b over title + body + categories, which threw out real rounds
+// over one word in the body: \b matches at the hyphen of "award-winning", and
+// startup coverage often mentions an earlier grant ("which received a SBIR
+// grant last year, raised a $40M Series B"). (?![\w-]) keeps the adjective
+// out, and the body only counts when the title does not already announce a
+// priced round.
+const GRANT_WORDS_RE = /(?<!\w)(grants?|scholarships?|awards?|donations?|donates?)(?![\w-])/i;
+// "secures $2M" alone can be a grant, so only a named round or "raises $X" counts.
+const TITLE_ROUND_RE = /(?<!\w)(?:series\s+[a-h]|pre-seed|seed\s+(?:round|funding))(?!\w)|(?<!\w)(?:raises?|raised)\s+[$€£]\d/i;
+
+function isGrantItem(item) {
+  const title = item.title || '';
+  const head = `${title} ${item.categories?.join(' ') || ''}`;
+  if (GRANT_WORDS_RE.test(head)) return true;
+  if (TITLE_ROUND_RE.test(title)) return false;
+  return GRANT_WORDS_RE.test(item.text || '');
 }
 
 function inferredDateFromText(text, now = new Date()) {
