@@ -92,6 +92,78 @@ test('cavemanCompressMarkdown shrinks prose while preserving code, quotes, headi
   assert.ok(crlfRes.text.includes('- Outside prose should still use shorter wording.'));
 });
 
+test('compression preserves code spans delimited by matching backtick runs', () => {
+  const literal = '``the literal `in order to`  label``';
+  const triple = '```the literal ``in order to``  label```';
+  for (const mode of ['caveman', 'ultracave']) {
+    assert.equal(cavemanCompressMarkdown(`In order to test, emit ${literal} and ${triple}.`, { mode }).text,
+      `to test, emit ${literal} and ${triple}.`);
+  }
+});
+
+test('compression preserves a code span across lines of one paragraph', () => {
+  for (const eol of ['\n', '\r\n']) {
+    const literal = `\`the label${eol}in order to compare\``;
+    assert.equal(cavemanCompressMarkdown(`In order to test, emit ${literal}.`).text, `to test, emit ${literal}.`);
+  }
+});
+
+test('unmatched backticks leave prose compressible and do not consume a valid span', () => {
+  const input = 'Keep unmatched `` in order to demonstrate `the exact  status`.\n\n'
+    + 'In order to start a new paragraph, another `` follows.';
+  assert.equal(cavemanCompressMarkdown(input).text,
+    'Keep unmatched `` to demonstrate `the exact  status`.\n\n'
+    + 'to start new paragraph, another `` follows.');
+});
+
+test('a stray backtick does not pair with one in the next block', () => {
+  const lf = (text) => text.replaceAll('\r', ''); // A prose line loses its CR.
+  for (const mode of ['caveman', 'ultracave']) {
+    for (const eol of ['\n', '\r\n']) {
+      for (const [before, next] of [
+        ['', '## '], ['- ', '- '], ['1. ', '2. '], ['', '> '], ['> ', '> ## '], ['> ', '> - '], ['2. ', '3. '], ['- ', '2. '], ['## ', ''],
+      ]) {
+        const literal = [`${before}One stray \` marker.`, `${next}Keep \`in order to\` literal.`].join(eol);
+        assert.equal(lf(cavemanCompressMarkdown(literal, { mode }).text), lf(literal), JSON.stringify(literal));
+        // Two stray ones: nothing between them is code, so the prose is compressed and a heading stays one.
+        const prose = [`${before}Stray \` in order to test.`, `${next}Keep the \` marker.`].join(eol);
+        const { text } = cavemanCompressMarkdown(prose, { mode });
+        assert.match(text, before.startsWith('#') ? /^## Stray ` in order to test\./ : /Stray ` to test\./, JSON.stringify(prose));
+      }
+    }
+  }
+  // So do two rows of a table.
+  for (const table of ['| One ` | two |\n| --- | :-: |\n| Keep `in order to` | x |', 'One ` | two\n--- | ---\nthree ` | four\nfive | `in order to`',
+    '- | One ` | two |\n  |---|---|\n  | `in order to` | x |']) {
+    const prose = `${table}\n| In order to test | \` |`;
+    assert.equal(cavemanCompressMarkdown(prose).text, prose.replace('In order to test', 'to test'), table);
+  }
+  // A fence, a rule and a line under a heading end the block too.
+  for (const between of ['```\ncode\n```', '***', '---', '===']) {
+    const text = `Stray \` in order to test.\n${between}\nOne more \` here.`;
+    assert.equal(cavemanCompressMarkdown(text).text, text.replace('in order to', 'to'), between);
+  }
+});
+
+test('a span on one line wins over a stray backtick on the line above it', () => {
+  const text = 'One stray ` marker.\nKeep `in order to` literal.';
+  assert.equal(cavemanCompressMarkdown(text).text, text);
+});
+
+test('a span over a line break is kept when a span on one line starts inside it', () => {
+  const text = 'Emit ``the label\nin order to compare `x`` and `tail`.';
+  assert.equal(cavemanCompressMarkdown(text).text, text);
+});
+
+test('a code span over a soft line break is kept in a list item and in a quote', () => {
+  for (const [first, second] of [['- ', '  '], ['> ', '> '], ['> - ', '>   '], ['- > ', '  > '], ['- > ', ''], ['-\t', '\t'],
+    // Marks that open nothing in the middle of a paragraph.
+    ['', '| '], ['', '2. '], ['- ', '  2. '], ['', '    - '], ['> ', '=== '], ['', '#']]) {
+    const text = `${first}Emit \`the label\n${second}in order to compare\`.`;
+    assert.equal(cavemanCompressMarkdown(text).text, text, JSON.stringify(text));
+  }
+});
+
 test('pruneHeadlessOfertaSections strips tool-only sections while keeping safety gates, DEAD_POSTING, market boundary, and all A-H report rules', () => {
   const rawOferta = readFileSync(join(ROOT, 'modes', 'oferta.md'), 'utf-8');
   const { text, prunedSections } = pruneHeadlessOfertaSections(rawOferta);
