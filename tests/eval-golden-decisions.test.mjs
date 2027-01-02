@@ -11,18 +11,21 @@ const human = (decision, score, extra = {}) => ({
 });
 const reference = { label: { archetype: 'platform', score: 4 }, score: 4 };
 
+const summary = (score, failure = 'none') => `---SCORE_SUMMARY---
+SCORE: ${score}
+ARCHETYPE: platform
+EXPECT_FAILURES: ${failure}
+---END_SUMMARY---`;
+
 function replay(t, rows, ...args) {
   const dir = mkdtempSync(join(tmpdir(), 'golden-decisions-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  rows.forEach(({ label, score, failure }, i) => {
+  rows.forEach(({ label, score, failure, draftScore }, i) => {
     const id = `case-${i}`;
     writeFileSync(join(dir, id + '.json'), JSON.stringify({ id, jd: 'Build a synthetic platform.', label }));
     if (score === undefined) return;
-    writeFileSync(join(dir, `${id}__stub.txt`), `---SCORE_SUMMARY---
-SCORE: ${score}
-ARCHETYPE: platform
-EXPECT_FAILURES: ${failure || 'none'}
----END_SUMMARY---`);
+    const draft = draftScore === undefined ? '' : `<think>\n${summary(draftScore)}\n</think>\n\n`;
+    writeFileSync(join(dir, `${id}__stub.txt`), draft + summary(score, failure || 'none'));
   });
   return spawnSync(NODE, [join(ROOT, 'eval-golden.mjs'), '--golden', dir, '--fixtures', dir, '--model', 'stub', ...args],
     { cwd: dir, encoding: 'utf8', timeout: 60000 });
@@ -86,6 +89,16 @@ test('a malformed or out-of-range prediction fails even with --allow-missing', t
     assert.match(stdout, /case-0.*invalid SCORE/);
     assert.match(stdout, /raw agreement.*n\/a/);
   }
+});
+
+test('decision grading validates the score in the answer after a reasoning draft', t => {
+  const valid = replay(t, [{ ...human('apply', '4.5/5'), draftScore: 1 }]);
+  assert.equal(valid.status, 0, valid.stderr + valid.stdout);
+  assert.match(valid.stdout, /raw agreement.*1\/1/);
+
+  const invalid = replay(t, [{ ...human('apply', '4.5/5/5'), draftScore: 5 }]);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stdout, /case-0.*invalid SCORE/);
 });
 
 test('decision labels require explicit provenance and valid optional references', t => {
