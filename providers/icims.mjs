@@ -16,6 +16,7 @@ import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { closesAtIso } from '../lib/posting-close.mjs';
 import { resolvePageBound } from './_page-bound.mjs';
+import { isJobPosting } from './_json-ld.mjs';
 
 // ~20 postings/page → 30 pages covers 600 postings; tenants bigger than that
 // are rare on iCIMS and a reverse scan only needs the fresh slice anyway.
@@ -266,11 +267,11 @@ export default {
     for (const [, raw] of String(html).matchAll(/<script\b[^>]*(?<![\w-])type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
       let data;
       try { data = JSON.parse(raw); } catch { continue; }
-      // Flatten the JSON-LD shapes iCIMS / schema.org emit: a bare JobPosting
-      // object, an array of nodes, or a graph document ({"@graph":[...]}).
-      if (Array.isArray(data)) nodes.push(...data);
-      else if (Array.isArray(data?.['@graph'])) nodes.push(...data['@graph']);
-      else nodes.push(data);
+      // Flatten every JSON-LD shape a page can emit: a bare JobPosting
+      // object, an array of nodes, a graph document ({"@graph":[...]}), or
+      // graphs nested inside either. Graph wrappers are skipped so their own
+      // fields cannot override or hide those of their @graph members.
+      nodes.push(...flattenGraphMembersFirst(data));
     }
     const ts = Date.parse(pickDatePosted(nodes) || '');
     if (!Number.isNaN(ts)) job.postedAt = ts;
@@ -319,16 +320,20 @@ function pickLocation(nodes) {
   return null;
 }
 
-function jobPostingType(node) {
-  const type = node?.['@type'];
-  return type === 'JobPosting' || (Array.isArray(type) && type.includes('JobPosting'));
+function flattenGraphMembersFirst(value) {
+  if (Array.isArray(value)) return value.flatMap(flattenGraphMembersFirst);
+  if (!value || typeof value !== 'object') return [];
+  const members = flattenGraphMembersFirst(value['@graph']);
+  // Match the old one-level code: a graph wrapper with an array @graph is
+  // not itself a posting candidate, only its members are.
+  return Array.isArray(value['@graph']) ? members : [...members, value];
 }
 
 function datedPostingNode(nodes) {
   let fallback = null;
   for (const node of nodes) {
     if (!node || typeof node !== 'object' || !node.datePosted) continue;
-    if (jobPostingType(node)) return node;
+    if (isJobPosting(node)) return node;
     if (fallback == null) fallback = node;
   }
   return fallback;
@@ -347,7 +352,7 @@ function pickClosesAt(nodes) {
   for (const node of nodes) {
     if (!node || typeof node !== 'object') continue;
     const day = closesAtIso(node);
-    if (jobPostingType(node)) {
+    if (isJobPosting(node)) {
       sawTyped = true;
       if (day) return day;
       continue;
