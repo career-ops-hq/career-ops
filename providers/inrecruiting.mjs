@@ -88,14 +88,13 @@ function visibleText(fragment) {
  * @param {import('./_types.js').PortalEntry} entry
  * @returns {{ host: string, origin: string, lang: string } | null}
  */
-export function resolveTenant(entry) {
-  const rawApi = typeof entry?.api === 'string' ? entry.api : '';
-  const rawCareers = typeof entry?.careers_url === 'string' ? entry.careers_url : '';
-  const raw = (rawApi || rawCareers).trim();
-  if (!raw) return null;
+function tenantFrom(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
   let parsed;
   try {
-    parsed = new URL(raw);
+    parsed = new URL(trimmed);
   } catch {
     return null;
   }
@@ -107,6 +106,10 @@ export function resolveTenant(entry) {
     ?? /^\/jobs\/[^/]+\/([a-z]{2})\/?$/.exec(parsed.pathname);
   const lang = langMatch ? langMatch[1] : DEFAULT_LANG;
   return { host, origin: `https://${host}`, lang };
+}
+
+export function resolveTenant(entry) {
+  return tenantFrom(entry?.api) ?? tenantFrom(entry?.careers_url);
 }
 
 /**
