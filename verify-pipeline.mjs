@@ -71,16 +71,19 @@ const CAREER_OPS = getCareerOpsRoot();
 // Support both layouts: data/applications.md (boilerplate) and applications.md (original).
 // CAREER_OPS_TRACKER overrides the path (used by tests and non-standard layouts).
 const APPS_FILE = resolveTrackerPath(CAREER_OPS);
+// Reports and jds/ live in the tracker's workspace, not the CAREER_OPS data
+// root, when CAREER_OPS_TRACKER points at a tracker in another workspace.
+const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
 
 const ADDITIONS_DIR = join(CAREER_OPS, 'batch/tracker-additions');
 // CAREER_OPS_REPORTS overrides the reports dir (used by tests, mirrors CAREER_OPS_TRACKER).
 const REPORTS_DIR = process.env.CAREER_OPS_REPORTS
   ? resolve(CAREER_OPS, process.env.CAREER_OPS_REPORTS)
-  : join(CAREER_OPS, 'reports');
+  : join(REPORTS_ROOT, 'reports');
 // CAREER_OPS_JDS overrides the jds/ dir (used by tests, mirrors CAREER_OPS_REPORTS).
 const JDS_DIR = process.env.CAREER_OPS_JDS
   ? resolve(CAREER_OPS, process.env.CAREER_OPS_JDS)
-  : join(CAREER_OPS, 'jds');
+  : join(REPORTS_ROOT, 'jds');
 const STATES_FILE = existsSync(join(CODE_ROOT, 'templates/states.yml'))
   ? join(CODE_ROOT, 'templates/states.yml')
   : join(CODE_ROOT, 'states.yml');
@@ -270,7 +273,6 @@ for (const e of entries) {
 // applies before it keeps both rows. A row's posting URL is its URL cell, or
 // else its report's **URL:** header (the default tracker has no URL cell). A
 // missing ID or URL is not enough to rule out a duplicate.
-const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
 const postingUrls = new Map();
 function postingUrl(e) {
   if (!isUnsetUrlCell(e.url)) return e.url;
