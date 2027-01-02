@@ -121,7 +121,7 @@ test('a stray backtick does not pair with one in the next block', () => {
   for (const mode of ['caveman', 'ultracave']) {
     for (const eol of ['\n', '\r\n']) {
       for (const [before, next] of [
-        ['', '## '], ['- ', '- '], ['1. ', '2. '], ['', '> '], ['> ', '> ## '], ['> ', '> - '], ['| ', '| '], ['## ', ''],
+        ['', '## '], ['- ', '- '], ['1. ', '2. '], ['', '> '], ['> ', '> ## '], ['> ', '> - '], ['2. ', '3. '], ['- ', '2. '], ['## ', ''],
       ]) {
         const literal = [`${before}One stray \` marker.`, `${next}Keep \`in order to\` literal.`].join(eol);
         assert.equal(lf(cavemanCompressMarkdown(literal, { mode }).text), lf(literal), JSON.stringify(literal));
@@ -131,6 +131,12 @@ test('a stray backtick does not pair with one in the next block', () => {
         assert.match(text, before.startsWith('#') ? /^## Stray ` in order to test\./ : /Stray ` to test\./, JSON.stringify(prose));
       }
     }
+  }
+  // So do two rows of a table.
+  for (const table of ['| One ` | two |\n| --- | :-: |\n| Keep `in order to` | x |', 'One ` | two\n--- | ---\nthree ` | four\nfive | `in order to`',
+    '- | One ` | two |\n  |---|---|\n  | `in order to` | x |']) {
+    const prose = `${table}\n| In order to test | \` |`;
+    assert.equal(cavemanCompressMarkdown(prose).text, prose.replace('In order to test', 'to test'), table);
   }
   // A fence, a rule and a line under a heading end the block too.
   for (const between of ['```\ncode\n```', '***', '---', '===']) {
@@ -144,8 +150,15 @@ test('a span on one line wins over a stray backtick on the line above it', () =>
   assert.equal(cavemanCompressMarkdown(text).text, text);
 });
 
+test('a span over a line break is kept when a span on one line starts inside it', () => {
+  const text = 'Emit ``the label\nin order to compare `x`` and `tail`.';
+  assert.equal(cavemanCompressMarkdown(text).text, text);
+});
+
 test('a code span over a soft line break is kept in a list item and in a quote', () => {
-  for (const [first, second] of [['- ', '  '], ['> ', '> '], ['> - ', '>   ']]) {
+  for (const [first, second] of [['- ', '  '], ['> ', '> '], ['> - ', '>   '], ['- > ', '  > '], ['- > ', ''], ['-\t', '\t'],
+    // Marks that open nothing in the middle of a paragraph.
+    ['', '| '], ['', '2. '], ['- ', '  2. '], ['', '    - '], ['> ', '=== '], ['', '#']]) {
     const text = `${first}Emit \`the label\n${second}in order to compare\`.`;
     assert.equal(cavemanCompressMarkdown(text).text, text, JSON.stringify(text));
   }
