@@ -1,0 +1,9 @@
+name: pally-probe-0300
+on: push
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo probe-ok
