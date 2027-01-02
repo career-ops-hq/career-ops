@@ -163,8 +163,11 @@ export default {
     const endpoint = `${board.origin}/ms/candidateapi/job/alljobs?companyId=${board.companyId}`;
 
     const maxPages = resolveMaxPages(entry);
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = ctxMaxPages > 0;
+    const rawCtxMaxPages = Number(ctx?.maxPages);
+    const probing = rawCtxMaxPages > 0;
+    // A positive caller bound is a probe, floored to at least one page so a
+    // fractional bound (0.5) never skips the loop.
+    const ctxMaxPages = probing ? Math.max(1, Math.floor(rawCtxMaxPages)) : 0;
     const pagesToFetch = probing ? Math.min(maxPages, ctxMaxPages) : maxPages;
 
     /** @type {import('./_types.js').Job[]} */
