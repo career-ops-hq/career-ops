@@ -20,6 +20,7 @@
 // https://www.comeet.com origin, rebuilt from the validated slug and uid.
 
 import { cachedLookup } from './_cached-lookup.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const COMEET_API_HOST = 'www.comeet.co';
 // Comeet documents its posting links on www.comeet.co/jobs/<slug>/<uid>/...; that
@@ -233,7 +234,7 @@ export default {
  * Parse a Comeet careers-api positions response. Exported for unit tests.
  *
  * Comeet returns a top-level ARRAY of position objects:
- *   [{ name, location: { name, is_remote }, url_active_page,
+ *   [{ name, workplace_type, location: { name, is_remote }, url_active_page,
  *      url_comeet_hosted_page, time_updated, ... }]
  *
  * - url: prefer `url_active_page` (the tenant's live careers page), fall back to
@@ -242,6 +243,11 @@ export default {
  *   they are NOT host-locked. Require a well-formed https: URL; a position whose
  *   two URLs are both missing/non-https/malformed is dropped (url is the dedup key).
  * - location: `location.name`, appending "Remote" when `location.is_remote`.
+ * - workplaceType: from the position's top-level `workplace_type` ("On-site",
+ *   "Hybrid" or "Remote"), falling back to `location.is_remote` (true →
+ *   "remote") when `workplace_type` is empty, independently of the location
+ *   text; omitted when neither says so, so workplace_filter treats it as
+ *   unknown rather than on-site.
  *
  * @param {any} json
  * @param {string} companyName
@@ -282,12 +288,19 @@ export function parseComeetResponse(json, companyName) {
       const location = remote && !/remote/i.test(base)
         ? [base, remote].filter(Boolean).join(', ')
         : base;
+      // workplace_type is Comeet's documented work model ("On-site", "Hybrid",
+      // "Remote"); location.is_remote is the deprecated fallback and is used
+      // only when workplace_type is empty.
+      const workplace = (typeof j.workplace_type === 'string' && j.workplace_type.trim())
+        ? j.workplace_type.trim()
+        : remote;
 
       return {
         title: (typeof j.name === 'string' ? j.name.trim() : ''),
         url,
         location,
         company: companyName,
+        ...workplaceField(workplace),
         postedAt: toEpochMs(j.time_updated),
       };
     })
