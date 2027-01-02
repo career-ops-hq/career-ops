@@ -151,7 +151,7 @@ function splitTitle(rawTitle, defaultCompany) {
  *
  * @param {string} xml - raw RSS feed body
  * @param {string} [defaultCompany] - fallback company for unsplittable titles
- * @returns {Array<{title: string, url: string, company: string, location: string, description?: string, postedAt?: number, employmentType?: string, country?: string, locations?: string[]}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, isRemote: true, workplaceType: 'remote', description?: string, postedAt?: number, employmentType?: string, country?: string, locations?: string[]}>}
  */
 export function parseWwrFeed(xml, defaultCompany = 'We Work Remotely') {
   if (typeof xml !== 'string') return [];
@@ -176,8 +176,11 @@ export function parseWwrFeed(xml, defaultCompany = 'We Work Remotely') {
       url,
       // Every posting on this board is remote, and its location field is an
       // eligibility label ("Worldwide", "Europe", "USA") with no Remote word.
-      // Without isRemote, workplace_policy reads it as an office location.
+      // Without isRemote, workplace_policy reads it as an office location,
+      // and without workplaceType a workplace_filter with include_unknown:false
+      // drops every row as unknown.
       isRemote: true,
+      workplaceType: 'remote',
       postedAt: toEpochMs(tagText(item, 'pubDate')),
     };
     // The posting's HTML is in this same feed, so it costs no request.
