@@ -32,6 +32,7 @@
 //     <li class='job-offer-item …' data-is-remote='false'
 //         data-job-postings-url='https://<tenant>.factorial.com/job_posting/<slug>-<id>' …>
 //       <div class="… factorial__headingFontFamily">Account Executive</div>
+//       <div class="… text-gray-350 text-left">Onsite</div>
 //
 // One request reads the whole board (94 postings on Factorial's own board,
 // measured 2026-11-01; no pagination was seen). The list carries no date and
@@ -39,6 +40,7 @@
 // robots.txt on the tenants read was `User-agent: * / Allow: /`.
 
 import { decodeEntities } from './_html-entities.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 /**
  * Factorial's own domains, from the `frame-ancestors` list in the
@@ -113,12 +115,17 @@ function attr(tag, name) {
 }
 
 const POSTING_HREF_RE = /\/job_posting\/[a-z0-9-]+/i;
+const WORKPLACE_LABEL_RE = /<div[^>]*\btext-gray-350\b[^>]*>([\s\S]*?)<\/div>/;
 
 /**
  * Parses a tenant board's home page. Exported for unit tests.
  *
  * Throws when the page links to postings but no card could be read (the
  * markup changed); a page with no posting links is an empty board.
+ *
+ * The card's work-model label (`text-gray-350`, e.g. "Onsite", "Híbrido")
+ * maps to `workplaceType` with workplaceField; a `data-is-remote="true"`
+ * card is remote even when the label is missing or unrecognised.
  *
  * @param {string} html
  * @param {string} origin - the board origin the page was read from
@@ -131,7 +138,7 @@ export function parseFactorialBoard(html, origin, company) {
   // One entry per posting URL. Offices and the remote flag are kept apart and
   // the location is rendered once at the end, so a posting listed under a
   // second office cannot repeat a place already in its location.
-  /** @type {Map<string, { job: Job, offices: string[], remote: boolean }>} */
+  /** @type {Map<string, { job: Job, offices: string[], remote: boolean, workplace: string }>} */
   const byUrl = new Map();
 
   // Each office group starts at its marker; a card's office is the heading of
@@ -159,6 +166,8 @@ export function parseFactorialBoard(html, origin, company) {
       if (!title) continue;
 
       const remote = attr(tag, 'data-is-remote') === 'true';
+      const labelMatch = WORKPLACE_LABEL_RE.exec(card);
+      const workplace = labelMatch ? text(labelMatch[1]) : '';
       const office = heading || attr(tag, 'data-location-key').replace(/^city:/, '');
 
       const key = url.href;
@@ -168,19 +177,21 @@ export function parseFactorialBoard(html, origin, company) {
         const job = { title, url: key, company, location: '' };
         const id = /-(\d+)\/?$/.exec(url.pathname);
         if (id) job.externalId = id[1];
-        entry = { job, offices: [], remote: false };
+        entry = { job, offices: [], remote: false, workplace: '' };
         byUrl.set(key, entry);
       }
       // The same posting listed under a second office: one row, both places.
       if (office && !entry.offices.includes(office)) entry.offices.push(office);
       entry.remote ||= remote;
+      if (!entry.workplace && workplace) entry.workplace = workplace;
     }
   }
 
-  const jobs = [...byUrl.values()].map(({ job, offices, remote }) => {
+  const jobs = [...byUrl.values()].map(({ job, offices, remote, workplace }) => {
     const places = [offices.join(' / ')];
     if (remote && !offices.some((o) => /\bremote\b/i.test(o))) places.push('Remote');
     job.location = places.filter(Boolean).join(' · ');
+    Object.assign(job, workplaceField(remote ? 'remote' : workplace));
     return job;
   });
   if (jobs.length === 0 && POSTING_HREF_RE.test(page)) {
