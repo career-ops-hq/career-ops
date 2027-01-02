@@ -36,7 +36,7 @@ func TestParseStatusLedgerLatestDate(t *testing.T) {
 		"6\t2026-06-03\tEvaluated\tApplied\tfuture-import\tunknown source on purpose",
 		// 7: a backfill line is the best information there is.
 		"7\t2026-05-20\tEvaluated\tApplied\tbackfill\t",
-		// 8: Reached still counts this line, but the date is unusable for display.
+		// 8: a bad date line is skipped by both Reached and LatestDate.
 		"8\t06/01/2026\tEvaluated\tApplied\tset-status\tbad date",
 		// 9: retraction on an empty timeline is a no-op, not a panic.
 		"9\t2026-06-02\t-\t-\tset-status\tnothing to retract",
@@ -72,11 +72,12 @@ func TestParseStatusLedgerLatestDate(t *testing.T) {
 			t.Errorf("LatestDate[%d] = %q, want no entry", absent, d)
 		}
 	}
-	// Reached has no date gate, so row 8's unusable date still counts. It
-	// drops retracted stages as funnel-stages.mjs does, so row 5's mis-clicked
+	// Reached gates on a real YYYY-MM-DD calendar date like funnel-stages.mjs
+	// isCalendarDate, so row 8's bad date line does not count. It drops
+	// retracted stages as funnel-stages.mjs does, so row 5's mis-clicked
 	// Interview does not count.
-	if got.Reached[8] != 1 {
-		t.Errorf("Reached[8] = %d, want 1 (the funnel has no date gate)", got.Reached[8])
+	if got.Reached[8] != 0 {
+		t.Errorf("Reached[8] = %d, want 0 (the ledger gates on a real calendar date)", got.Reached[8])
 	}
 	if got.Reached[5] != 1 {
 		t.Errorf("Reached[5] = %d, want 1 (the retracted Interview proves nothing)", got.Reached[5])
