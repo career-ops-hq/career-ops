@@ -126,6 +126,11 @@ test('the payday limit is $20,000, and the lowest figure decides', () => {
   assert.deepEqual(range('$5,000 - $6,000, paid twice a month'), [120000, 144000, 'USD', 'year']);
   // A period stated for the figure itself counts at any size.
   assert.deepEqual(range('$30,000 per month, paid biweekly'), [360000, 360000, 'USD', 'year']);
+  assert.deepEqual(range('Pay per month: $22,000 - $28,000'), [264000, 336000, 'USD', 'year']);
+  for (const text of ['$25,000 paid per month', '$25,000 pay /month', 'Pay a month: $25,000']) {
+    assert.deepEqual(range(text), [300000, 300000, 'USD', 'year'], text);
+  }
+  assert.equal(parseCompText('$120,000, paid annually').statedPeriod, 'year');
 });
 
 test('the payday limit follows the currency', () => {
@@ -133,12 +138,14 @@ test('the payday limit follows the currency', () => {
   assert.deepEqual(range('INR 2,500,000, paid monthly'), [2500000, 2500000, 'INR', 'year']);
   assert.deepEqual(range('JPY 400,000, paid monthly'), [4800000, 4800000, 'JPY', 'year']);
   assert.deepEqual(range('JPY 8,000,000, paid monthly'), [8000000, 8000000, 'JPY', 'year']);
+  assert.deepEqual(range('¥400,000, paid monthly'), [4800000, 4800000, 'JPY', 'year']);
   assert.deepEqual(range('HUF 800,000, paid monthly'), [9600000, 9600000, 'HUF', 'year']);
-  // A currency with no known rate keeps the payroll word as the period.
+  // A currency with no known rate, or two codes, keeps the payroll word as the period.
   for (const pay of ['NT$60,000', 'TWD $60,000', 'COP $5,000,000']) {
     const month = Number(pay.replace(/\D/g, ''));
     assert.equal(parseCompText(`${pay}, paid monthly`).min, month * 12, pay);
   }
+  assert.equal(parseCompText('USD 25,000, paid monthly to CAD accounts').min, 300000);
 });
 
 test('"a day" beside a payroll cadence keeps the stated daily period', () => {
