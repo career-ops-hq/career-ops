@@ -3,6 +3,7 @@
 
 import { htmlToText } from './_html-to-text.mjs';
 import { normalizeEmploymentType } from './_employment-type.mjs';
+import { compensationCurrency, parseAnnualCompensation } from './_salary-text.mjs';
 
 // Remotive provider — board-wide aggregator feed
 // (https://remotive.com/api/remote-jobs). Returns { jobs: [...] }. The full
@@ -37,7 +38,7 @@ export default {
    * Fetches and normalizes postings from the Remotive public feed.
    * @param {{ name?: string }} entry - The job_boards entry being processed.
    * @param {{ fetchJson: (url: string, opts?: { redirect?: 'error'|'follow'|'manual' }) => Promise<any> }} ctx - HTTP context.
-   * @returns {Promise<Array<{title: string, url: string, company: string, location: string, description?: string, postedAt?: number, employmentType?: string}>>}
+   * @returns {Promise<Array<{title: string, url: string, company: string, location: string, description?: string, postedAt?: number, employmentType?: string, salary?: {min: number, max: number, currency?: string}}>>}
    */
   async fetch(entry, ctx) {
     // redirect:'error' prevents SSRF via server-side redirects
@@ -75,6 +76,14 @@ export default {
         // internship | other. Freelance reads as contract; other sets nothing.
         const employmentType = normalizeEmploymentType(j.job_type);
         if (employmentType) job.employmentType = employmentType;
+        // `salary`: free text ("$90,000 - $120,000 USD", "$40/hr"), omitted
+        // when empty or not an annual figure; the currency is kept only when
+        // the text names exactly one.
+        const salary = parseAnnualCompensation(j.salary);
+        if (salary) {
+          const currency = compensationCurrency(j.salary);
+          job.salary = { min: salary.min, max: salary.max, ...(currency ? { currency } : {}) };
+        }
         return job;
       });
   },
