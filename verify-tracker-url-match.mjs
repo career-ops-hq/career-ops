@@ -37,7 +37,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveTrackerPath, trackerLinkDirsFor, reportUrlToken } from './tracker-utils.mjs';
-import { detectColumns, isHeaderRow, isSeparatorRow, parseTrackerRow, parseMarkdownLinks, LEGACY_COLMAP } from './tracker-parse.mjs';
+import { detectColumns, isHeaderRow, isSeparatorRow, parseTrackerRow, parseMarkdownLinks, markedNotesReportLinks, LEGACY_COLMAP } from './tracker-parse.mjs';
 import { normalizeUrl, isAggregatorUrl, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -139,7 +139,17 @@ export function runCheck() {
 
     // Every report link in the cell: a re-evaluation keeps two on record
     // ("[901](...) / [902](...)"), and both must be compared.
+    // A tracker with no Report column (or an empty cell) keeps its report link
+    // in Notes as merge-tracker writes it, "Report: [N](reports/...).", and
+    // merge-tracker, set-status and dedup already read it from there. Without
+    // this fallback every row of that layout was skipped as 'no-report-link'
+    // and its URL was never compared.
     const targets = parseMarkdownLinks(row.report).map(({ target }) => target).filter(Boolean);
+    if (targets.length === 0 && row.notes) {
+      for (const field of markedNotesReportLinks(row.notes)) {
+        for (const { target } of parseMarkdownLinks(field.link)) if (target) targets.push(target);
+      }
+    }
     if (targets.length === 0) { skip('no-report-link'); continue; }
     result.checked++;
     if (!normalizeUrl(row.url)) { result.checked--; skip('row-url-missing'); continue; }
