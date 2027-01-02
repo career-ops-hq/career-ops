@@ -49,9 +49,13 @@ test("a tracker row takes the shift of its own linked report only", (t2) => {
   const root = mkdtempSync(join(tmpdir(), "co-shift-"));
   const saved = process.env.CAREER_OPS_ROOT;
   process.env.CAREER_OPS_ROOT = root;
+  // An inherited tracker override would point the reader away from the fixture.
+  const tracker = process.env.CAREER_OPS_TRACKER;
+  delete process.env.CAREER_OPS_TRACKER;
   t2.after(() => {
     if (saved === undefined) delete process.env.CAREER_OPS_ROOT;
     else process.env.CAREER_OPS_ROOT = saved;
+    if (tracker !== undefined) process.env.CAREER_OPS_TRACKER = tracker;
     rmSync(root, { recursive: true, force: true });
   });
   mkdirSync(join(root, "data"));
