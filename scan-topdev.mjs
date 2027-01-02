@@ -167,7 +167,10 @@ export function regionIdFor(location) {
   if (typeof location !== 'string') return null;
   const key = location.trim().toLowerCase();
   if (!key) return null;
-  return REGION_IDS[key] ?? null;
+  // Own keys only: `constructor` and `__proto__` resolve to Object.prototype
+  // members on a bare lookup and would slip past normalizeSearchEntry as a
+  // region id, failing later as a fatal invalid-region error.
+  return Object.hasOwn(REGION_IDS, key) ? REGION_IDS[key] : null;
 }
 
 /**
