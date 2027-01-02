@@ -134,7 +134,7 @@ export default {
       throw new Error(`odoo: careers_url must be a public named https host (no credentials, port, IP address or local name) for ${entry?.name ?? 'entry'}`);
     }
     const company = String(entry?.name ?? '');
-    const ctxMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const ctxMax = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0 ? Math.max(1, Math.floor(ctx.maxPages)) : Infinity;
     const entryMax = resolveMaxPages(entry);
     const maxPages = Math.min(entryMax, ctxMax);
 
