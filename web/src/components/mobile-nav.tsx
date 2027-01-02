@@ -30,6 +30,8 @@ export function translateNavLabel(t: T, label: string): string {
       return t("Agent Inbox");
     case "Follow-ups":
       return t("Follow-ups");
+    case "Replies":
+      return t("Replies");
     case "Portals":
       return t("Portals");
     case "Analytics":

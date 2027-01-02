@@ -774,6 +774,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "repair portal slug": "reparer portal-slug",
   "repaired · re-check": "reparert · sjekk på nytt",
   "Repeat every": "Gjenta hver",
+  "Replies": "Svar",
   "Reply window": "Svarvindu",
   "Report": "Rapport",
   "Report #{id}": "Rapport nr. {id}",

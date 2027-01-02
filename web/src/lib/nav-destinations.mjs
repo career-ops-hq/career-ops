@@ -7,6 +7,7 @@ const destinations = /** @type {const} */ ([
   { href: "/pipeline", label: "Pipeline", icon: "ListChecks" },
   { href: "/inbox", label: "Agent Inbox", icon: "Inbox" },
   { href: "/followups", label: "Follow-ups", icon: "Send" },
+  { href: "/replies", label: "Replies", icon: "MessageSquareReply" },
   { href: "/portals", label: "Portals", icon: "Radar" },
   { href: "/analytics", label: "Analytics", icon: "BarChart3" },
   { href: "/cv", label: "CV", icon: "FileText" },
