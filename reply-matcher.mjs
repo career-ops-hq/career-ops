@@ -1391,7 +1391,9 @@ export function classifyReply(cand) {
   // "If selected, a recruiter will contact you to schedule an interview" says
   // what may happen later, as FRENCH_CONDITIONAL does for French. A promise to
   // "reach out" under the same condition is no answer yet either.
-  const decided = (reading, keywords) => blankSpans(reading, undecidedInvites(reading, keywordHits(reading, keywords))).toLowerCase();
+  // The condition is looked for in the whole text: `live` has a refused clause
+  // blanked, which can hold it ("there is no deadline" over "if selected, ...").
+  const decided = (reading, keywords) => blankSpans(reading, undecidedInvites(replyText, keywordHits(reading, keywords))).toLowerCase();
   const hasInterviewKeywords = check(interviewKeywords, decided(live, interviewKeywords))
     || checkFrench(frenchInvitePatterns, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW)
     || (frenchBodyRefuses && checkFrench(FRENCH_INVITATION_NEW_SLOT, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW));

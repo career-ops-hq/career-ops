@@ -260,6 +260,14 @@ for (const [label, body] of [
     same('analyzeInvite: and its evidence says so', read.inviteEvidence.calledOff, true);
     same('classifyReply: a cancellation under a line with "whether" still cancels', reply('Re: Invitation to interview', body), 'Unknown -> Needs Review');
   }
+  // A condition under a refusal still holds when the two lines are joined.
+  for (const body of [
+    'There is no deadline for this role\nif selected, a recruiter will contact you to schedule an interview.',
+    'We cannot schedule an interview yet\nif selected, we will contact you to schedule an interview.',
+  ]) {
+    const { type, suggestedTrackerUpdate } = classifyReply({ from: 'Jane Roe <jane@acme.example>', subject: 'Your application to Acme Robotics', body_snippet: body });
+    same(`classifyReply: "if selected" under a refusal is no invitation: ${show(body)}`, `${type} -> ${suggestedTrackerUpdate}`, 'Unknown -> Needs Review');
+  }
   // A time that only a joined line puts into the interview's sentence is not
   // the interview's time: --apply writes no date from it.
   for (const [label, body, when] of [
