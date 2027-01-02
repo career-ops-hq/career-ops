@@ -2114,6 +2114,8 @@ export async function mergeTracker(options = {}) {
     const tableStart = headerAt >= 0 ? headerAt : (separators[0] ?? 0);
     const tableEnd = separators.find(i => i > tableStart + 1) ?? Infinity;
     OTHER_TABLE_ROWS = new Set(appLines.filter((_, i) => i < tableStart || i >= tableEnd));
+    // An update finds its row by text, so a copy of a tracker row is read like the row.
+    for (const line of appLines.slice(tableStart, tableEnd)) OTHER_TABLE_ROWS.delete(line);
     if (COLMAP.location != null) console.log('🧭 Detected Location column.');
     if (COLMAP.via != null) console.log('🧭 Detected Via column.');
     if (COLMAP.url != null) console.log('🧭 Detected URL column (deterministic dedup active).');

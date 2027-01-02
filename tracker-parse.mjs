@@ -448,8 +448,9 @@ function joinNotes(parts, notesAt, joined, joiner) {
  * too far left. The gap goes where the fewest filled cells are out of place, but
  * only when that puts two or more right: people type `8/10` for a score or `pending`
  * for a report. Otherwise the last cell is the missing one, as in a row from before
- * the URL column, and the cells come back as typed. A status the project knows is
- * never moved out of Status, or left out of it when a gap would put it there.
+ * the URL column, and the cells come back as typed. A score or a date in a name or in
+ * Status is out of place. A status the project knows is never moved out of Status, or
+ * left out of it when a gap would put it there.
  *
  * Null when a gap in another place does as well and puts a value in another column:
  * with a Company or a Role missing, for one, nothing tells which of them it was.
@@ -478,12 +479,14 @@ export function restoreMissingCell(parts, line, colmap, { isState = () => false,
     report: (v) => FITS.report(v) || /^\[?\d+\]?$/.test(v),
     url: (v) => FITS.url(v) || /^local:/i.test(v),
   };
+  // `3.9/5`, `8/10`, `02/12/2026`: not a name or a status.
+  const isScoreOrDate = (v) => /^\d[\d.,]*\s*\/\s*\d+$|^\d{1,4}([./-])\d{1,2}\1\d{1,4}$/.test(v);
   const misfits = (cells) => {
     const [report, notes] = [at(cells, 'report'), at(cells, 'notes')];
     const strayLink = colmap.url != null && !fits.url(at(cells, 'url')) && isLink(notes)
       && (!/\s/.test(notes) || soleMarkdownLink(notes)) && !hasPosting({ report, notes });
     return Object.keys(fits).filter((k) => at(cells, k) && !fits[k](at(cells, k))).length
-      + ['company', 'via', 'role', 'location'].filter((k) => SCORE_CELL_RE.test(at(cells, k))).length
+      + ['company', 'via', 'role', 'location', 'status'].filter((k) => isScoreOrDate(at(cells, k))).length
       + (colmap.report != null && !fits.report(report) && fits.report(notes) ? 1 : 0)
       + (isState(at(cells, 'score')) ? 1 : 0)
       + (strayLink ? 2 : 0);

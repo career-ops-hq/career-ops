@@ -203,6 +203,39 @@ for (const url of [`**[Beta](${SAME})**`, `[Beta](${SAME}).`, `[Beta](${SAME})`]
   check('no Notes cell, right above a divider: another posting is added', rows.length === 2 && rows.includes(row), rows);
 }
 
+// A score or a date typed in another way doesn't decide which cell is missing.
+for (const [missing, change] of [
+  ['Status', { Score: '8/10' }], ['Role', { Date: '02/12/2026' }], ['Role', { Date: '2026-12-02' }],
+]) {
+  const row = rowWithout(missing, change);
+  const { rows, stderr } = run({ row, flags: ['--backfill-urls'] });
+  check(`no ${missing} cell and ${Object.entries(change)[0].join(' ')}: backfill leaves the row as it was and names it`,
+    rows.length === 1 && rows[0] === row && stderr.includes(row), { rows, stderr });
+}
+
+// A status in the user's own words stays, and digits can be a company's name.
+{
+  const columns = COLUMNS.filter((c) => c !== 'URL');
+  const own = run({ row: rowWithout('Score', { columns, Status: 'Applied (via Sam)', Report: '', Notes: '' }), columns, url: SAME });
+  check('no Score cell and a status with a remark: an update keeps the status', own.rows.length === 1 && own.read(own.rows[0])?.status === 'Applied (via Sam)', own.rows);
+  for (const name of ['37', '7-11']) {
+    const { rows, read } = run({ row: rowWithout('Date', { Company: name }), flags: ['--backfill-urls'] });
+    check(`no Date cell and the company ${name}: backfill keeps the name in Company`, read(rows[0])?.company === name && read(rows[0]).role === 'Accountant', rows);
+  }
+}
+
+// An archived copy of the row below the tracker, in a table without a Notes column.
+{
+  const row = rowWithout('Notes');
+  const after = `\n## Archive\n\n${header(COLUMNS.filter((c) => c !== 'Notes'))}\n${row}\n`;
+  const other = run({ row, after, url: OTHER });
+  check('no Notes cell, with an archived copy: another posting is added', other.rows.length === 3 && other.rows.filter((l) => l === row).length === 2, other.rows);
+  const same = run({ row, after, url: SAME });
+  const updated = same.read(same.rows[0]);
+  check('no Notes cell, with an archived copy: the same posting updates the tracker row only',
+    same.rows.length === 2 && updated?.status === 'Applied' && updated.score === '4.5/5' && updated.url === SAME && same.rows[1] === row, same.rows);
+}
+
 // Another table in the file has its own columns. None of its rows is short.
 {
   const archive = '| 1 | 2025-12-02 | Gamma | 3.9/5 | Applied | ❌ | [001](reports/001-gamma.md) | old one | https://jobs.example.com/gamma/1 |';
