@@ -52,7 +52,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation, loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
-import { cancellationReadings, findRefusedCall, inviteEvidence, joinWrappedLines, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { findRefusedCall, inviteEvidence, joinWrappedLines, outsideSpans, refusedInviteSpans, wrappedEvidence } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -1568,16 +1568,7 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // whatever the subject or calendar markers promote ("Subject: Invitation to
   // interview" over "we have decided not to move you forward to the next round").
   const body = joinWrappedLines(text);
-  const evidenceOf = (read) => inviteEvidence({ subject: subject.trim(), text: read, refusalHits: invitePhraseHits(read) });
-  // A joined line can turn a cancellation into a condition ("... has been
-  // cancelled" over "if you have any questions"), so a cancellation found in
-  // another reading of the text counts too, and its evidence is kept.
-  const joined = evidenceOf(body);
-  const read = (!joined.calledOff && cancellationReadings(text).map(evidenceOf).find((e) => e.calledOff)) || joined;
-  // The time stays the one the text as written holds: a joined line can put
-  // another date into the interview's sentence ("schedule your interview" over
-  // "our office is closed on 12.01.2027 at 10:00"), and --apply writes its day.
-  const evidence = read.when && evidenceOf(String(text || '')).when !== read.when ? { ...read, when: '' } : read;
+  const evidence = wrappedEvidence(text, (read, ignoreTimes) => inviteEvidence({ subject: subject.trim(), text: read, refusalHits: invitePhraseHits(read), ignoreTimes }));
   let classification = phrases.classification;
   if (classification !== 'rejection') {
     if (evidence.invite) classification = 'invite';

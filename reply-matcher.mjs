@@ -2,7 +2,7 @@
  * reply-matcher.mjs — deterministic matcher that maps email reply candidates to application tracker entries.
  */
 
-import { cancellationReadings, inviteEvidence, joinWrappedLines, refusedInviteSpans, undecidedInvites } from './lib/invite-evidence.mjs';
+import { inviteEvidence, joinWrappedLines, refusedInviteSpans, undecidedInvites, wrappedEvidence } from './lib/invite-evidence.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -1335,13 +1335,10 @@ export function classifyReply(cand) {
   // an Interview unless it asks for an action first. Receipt wording alone
   // still reads as one. Dates are read relative to when the email arrived.
   const received = new Date(cand?.received_at ?? cand?.receivedAt ?? cand?.email_date ?? cand?.date ?? NaN);
-  const evidenceOf = (text) => inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
-  const invite = evidenceOf(body);
+  const invite = wrappedEvidence(cand.body_snippet, (text, ignoreTimes) => inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text, ignoreTimes, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) }));
   // A cancelled interview, with nothing offered instead, is for the user to read:
-  // the interview words below would suggest Interview. A joined line can turn a
-  // cancellation into a condition ("... has been cancelled" over "if you have any
-  // questions"), so one found in another reading of the body counts too.
-  if (invite.calledOff || cancellationReadings(cand.body_snippet).some((read) => evidenceOf(read).calledOff)) {
+  // the interview words below would suggest Interview.
+  if (invite.calledOff) {
     return {
       type: 'Unknown',
       evidence: ['interview called off, nothing else invites'],

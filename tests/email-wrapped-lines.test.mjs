@@ -277,6 +277,26 @@ for (const [label, body] of [
     const result = analyzeInvite(`Subject: Interview at Acme\nDate: Thu, 31 Dec 2026 12:00:00 +0000\n\n${body}`, []);
     same(`analyzeInvite: ${label}`, `${result.classification} ${result.inviteEvidence.when}`.trim(), `invite ${when}`.trim());
   }
+  // Nor does it make the email an invitation.
+  {
+    const body = 'There is no news about your interview\nour office is closed on 12.01.2027 at 10:00.';
+    const result = analyzeInvite(`Subject: Interview update\nDate: Thu, 31 Dec 2026 12:00:00 +0000\n\n${body}`, []);
+    same('analyzeInvite: a date on the next line makes no invitation', `${result.classification} ${result.inviteEvidence.invite}`, 'unknown false');
+    const { type, suggestedTrackerUpdate } = classifyReply({ from: 'Jane Roe <jane@acme.example>', subject: 'Your application to Acme Robotics', body_snippet: body, received_at: '2026-12-31T12:00:00Z' });
+    same('classifyReply: a date on the next line makes no invitation', `${type} -> ${suggestedTrackerUpdate}`, 'Unknown -> Needs Review');
+  }
+  for (const [label, subject, body, inviteOf, reply] of [
+    ['a date on the next line outranks no refusal', 'Re: Interview scheduled', 'We have decided not to invite you to interview.\nThank you for your interest in the interview\nour office is closed on 12.01.2027 at 10:00.', 'unknown', 'Unknown -> Needs Review'],
+    ['a new time after a wrapped cancellation still invites', 'Re: Invitation to interview', 'Your interview has been\ncancelled. We can offer you a new slot on 14.01.2027 at 14:00.', 'invite', 'Interview -> Interview'],
+    ['a date on the next line outweighs no receipt', 'Your application to Acme Robotics', 'Thank you for your application. We will write to you once your interview is scheduled\nour office is closed on 12.01.2027 at 10:00.', 'unknown', 'Unknown -> Needs Review'],
+    ['a time on its own line still outweighs a receipt', 'Your application to Acme Robotics', 'Thank you for your application. The phone screen call is on 12.01.2027 at 10:00. Please confirm your\navailability.', 'invite', 'Interview -> Interview'],
+    ['another date on the line before keeps the interview', 'Your application to Acme Robotics', 'We received your answer on 01.01.2027 at 09:00\nyour interview is on 12.01.2027 at 14:00.', 'unknown', 'Interview -> Interview'],
+  ]) {
+    const result = analyzeInvite(`Subject: ${subject}\nDate: Thu, 31 Dec 2026 12:00:00 +0000\n\n${body}`, []);
+    same(`analyzeInvite: ${label}`, `${result.classification} ${result.inviteEvidence.when}`.trim(), inviteOf);
+    const { type, suggestedTrackerUpdate } = classifyReply({ from: 'Jane Roe <jane@acme.example>', subject, body_snippet: body, received_at: '2026-12-31T12:00:00Z' });
+    same(`classifyReply: ${label}`, `${type} -> ${suggestedTrackerUpdate}`, reply);
+  }
   // An invitation that depends on a condition stays none when the "if" is on the next line.
   {
     const body = 'Thank you for your application.\nWe would like to\ninvite you to an interview\nif your profile matches the role.';
