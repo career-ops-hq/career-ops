@@ -1427,28 +1427,21 @@ func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]i
 	offer := statusCounts["offer"] + statusCounts["hired"]
 	if len(history) > 0 {
 		applied, responded, assessment, interview, offer = 0, 0, 0, 0, 0
-		ranks := make(map[int]int)
-		var unnumberedRanks []int
+		// One rank per row, never one per tracker #: two rows may share
+		// a # (a merge leaves them, #1704) and each is its own
+		// application, as Tracked and the count without a ledger take it.
+		var rowRanks []int
 		for _, app := range apps {
 			if NormalizeStatus(app.Status) == "skip" {
 				continue
 			}
 			rank := funnelRank(app.Status)
-			if app.TrackerNumberMissing {
-				unnumberedRanks = append(unnumberedRanks, rank)
-				continue
-			}
-			if history[0][app.Number] > rank {
+			if !app.TrackerNumberMissing && history[0][app.Number] > rank {
 				rank = history[0][app.Number]
 			}
-			if rank > ranks[app.Number] {
-				ranks[app.Number] = rank
-			}
+			rowRanks = append(rowRanks, rank)
 		}
-		for _, rank := range ranks {
-			unnumberedRanks = append(unnumberedRanks, rank)
-		}
-		for _, rank := range unnumberedRanks {
+		for _, rank := range rowRanks {
 			if rank >= 1 {
 				applied++
 			}
