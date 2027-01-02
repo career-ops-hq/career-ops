@@ -11,7 +11,8 @@
 //     read as hidden text, although an `:empty` rule cannot hide any content.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { rmSync } from './helpers.mjs';
 import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -66,7 +67,14 @@ test('a CV built from the default template has no template-caused warnings', () 
       education: [{ title: 'B.S. Computer Science', org: 'State University', location: 'Berkeley, CA', year: '2018' }],
       skills: [{ category: 'Languages', items: 'Python, Go, SQL' }],
     }));
-    const r = spawnSync(process.execPath, [join(ROOT, 'build-cv-html.mjs'), input, output, join(ROOT, 'templates', 'cv-template.html')], { encoding: 'utf8' });
+    const env = {
+      ...process.env,
+      CAREER_OPS_PROFILE: join(dir, 'no-such-profile.yml'),
+      CAREER_OPS_ROOT: dir,
+      CAREER_OPS_DATA_DIR: '',
+      CAREER_OPS_TRACKER: '',
+    };
+    const r = spawnSync(process.execPath, [join(ROOT, 'build-cv-html.mjs'), input, output, join(ROOT, 'templates', 'cv-template.html')], { encoding: 'utf8', env });
     assert.equal(r.status, 0, r.stderr);
     const found = ids(readFileSync(output, 'utf8'));
     assert.ok(!found.includes('fonts'), `fonts issue on the default template: ${found.join(', ')}`);
@@ -94,4 +102,18 @@ test('escaped colon in selector is not treated as :empty pseudo-class', () => {
 test('nested @media :empty rule is allowed while attribute comma selector works', () => {
   assert.ok(!ids(doc('body{font-family:Arial} @media print { .cv-consent:empty { display: none; } }')).includes('hidden-text'));
   assert.ok(!ids(doc('body{font-family:Arial} [data-note="a,b"]:empty { display: none; }')).includes('hidden-text'));
+});
+
+test('unquoted url() inside :empty does not swallow later hidden-text rules', () => {
+  assert.ok(ids(doc('body{font-family:Arial} .a:empty { background: url(https://ex.com/{); } .kw { display: none; }')).includes('hidden-text'));
+  assert.ok(ids(doc('body{font-family:Arial} .a:empty { background: url(https://ex.com/a/*); } .kw { display: none; }')).includes('hidden-text'));
+});
+
+test('nested rules inside :empty are still audited for hidden text', () => {
+  assert.ok(ids(doc('body{font-family:Arial} .x:empty { & + .kw { display: none; } }')).includes('hidden-text'));
+  assert.ok(ids(doc('body{font-family:Arial} .x:empty { @media all { .kw { display: none; } } }')).includes('hidden-text'));
+});
+
+test('font-size:0 on :empty is still flagged (can inherit into ::before/::after)', () => {
+  assert.ok(ids(doc('body{font-family:Arial} .kw::before { content: "keywords"; } .kw:empty { font-size: 0; }')).includes('hidden-text'));
 });

@@ -1090,7 +1090,11 @@ function cssDeclarations(style, { blocks = false, skipEmptyRules = false } = {})
   let parts = null;
   let quote = 0;
   let customValue = false;
-  let skipDepth = 0;
+  const emptyBlockStack = [];
+  const isEmptyDisplayNone = (decl) => {
+    const parsed = parseCssDeclaration(decl);
+    return parsed !== null && parsed.prop === 'display' && /^none$/i.test(cssTrim(parsed.val));
+  };
   for (let i = 0; i < n; i++) {
     const c = style.charCodeAt(i);
     if (c === BACKSLASH && i + 1 < n) {
@@ -1114,35 +1118,31 @@ function cssDeclarations(style, { blocks = false, skipEmptyRules = false } = {})
     // to a rule: its block and the declarations inside it stay in one
     // declaration. Decided once per declaration, since `start` does not move
     // while the value runs.
-    if (skipDepth > 0) {
-      if (c === DOUBLE_QUOTE || c === SINGLE_QUOTE) quote = c;
-      else if (c === LBRACE) skipDepth++;
-      else if (c === RBRACE) {
-        skipDepth--;
-        if (skipDepth === 0) {
-          parts = null;
-          start = i + 1;
-        }
-      }
-      continue;
-    }
     if (blocks && c === LBRACE && depth === 0 && !customValue) {
       const head = parts === null ? style.slice(start, i) : parts.join('') + style.slice(start, i);
       if (CUSTOM_PROPERTY_HEAD.test(head)) customValue = true;
       else {
-        if (skipEmptyRules && isEmptyOnlySelectorList(head)) skipDepth = 1;
+        if (skipEmptyRules) emptyBlockStack.push(isEmptyOnlySelectorList(head));
         parts = null;
         start = i + 1;
         continue;
       }
     }
     if ((c === SEMICOLON || (blocks && c === RBRACE)) && depth === 0) {
+      let decl;
       if (parts === null) {
-        declarations.push(style.slice(start, i));
+        decl = style.slice(start, i);
       } else {
         if (i > start) parts.push(style.slice(start, i));
-        declarations.push(parts.join(''));
+        decl = parts.join('');
         parts = null;
+      }
+      const inEmptyBlock = skipEmptyRules && emptyBlockStack.length > 0 && emptyBlockStack[emptyBlockStack.length - 1];
+      if (!inEmptyBlock || !isEmptyDisplayNone(decl)) {
+        declarations.push(decl);
+      }
+      if (blocks && c === RBRACE && skipEmptyRules && emptyBlockStack.length > 0) {
+        emptyBlockStack.pop();
       }
       start = i + 1;
       customValue = false;
@@ -1179,12 +1179,17 @@ function cssDeclarations(style, { blocks = false, skipEmptyRules = false } = {})
     else if (c === LBRACE) closers[depth++] = RBRACE;
     else if (depth > 0 && c === closers[depth - 1]) depth--;
   }
-  if (skipDepth === 0) {
+  {
+    let decl;
     if (parts === null) {
-      declarations.push(style.slice(start));
+      decl = style.slice(start);
     } else {
       if (n > start) parts.push(style.slice(start));
-      declarations.push(parts.join(''));
+      decl = parts.join('');
+    }
+    const inEmptyBlock = skipEmptyRules && emptyBlockStack.length > 0 && emptyBlockStack[emptyBlockStack.length - 1];
+    if (!inEmptyBlock || !isEmptyDisplayNone(decl)) {
+      declarations.push(decl);
     }
   }
   return declarations;
