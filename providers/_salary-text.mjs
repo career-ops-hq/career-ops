@@ -503,22 +503,6 @@ function hasMonthlyPluralPay(text) {
   return monthly > 0 && largestNumber(rest.replace(HEADCOUNT_RE, '').replace(YEAR_RE, '')) <= monthly * 5;
 }
 
-// Czech and Slovak: "45 000 Kč měsíčně", "1 200 000 Kč ročně", "350 Kč za hodinu". Apart from
-// the word lists below, whose closing \b never holds after a final "ě". The first one
-// written is the figure's own ("45 000 Kč měsíčně, 13. plat ročně"). "Denně" is left
-// out: "8 hodin denně" is a schedule.
-const CS_PERIOD_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:`
-  + String.raw`(?<annual>ro[čc]n(?:[ěe]|[íi]\s+(?:mzd[ay]|plat)))`
-  + String.raw`|(?<monthly>m(?:[ěe]s[íi]|esa)[čc]n(?:[ěe]|[íi]\s+(?:mzd[ay]|plat))|za\s+m[ěe]s[íi]c)`
-  + String.raw`|(?<daily>za\s+den)|(?<hourly>za\s+hod(?:inu)?))(?![\p{L}\p{N}])`, 'iu');
-function czechPeriod(text) {
-  const named = CS_PERIOD_RE.exec(text)?.groups;
-  if (!named) return null;
-  if (named.annual) return 'annual';
-  if (named.monthly) return 'monthly';
-  return named.daily ? 'daily' : 'hourly';
-}
-
 /**
  * The pay period a compensation string names, or null when it names none.
  *
@@ -562,7 +546,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
     if (at !== -1 && (first === null || at < first.at)) first = { at, period };
   }
   if (first) return first.period;
-  return czechPeriod(value);
+  return null;
 }
 
 // Symbols that name exactly one currency. `$` does not (USD, CAD, AUD…).
