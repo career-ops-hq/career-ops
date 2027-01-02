@@ -83,6 +83,11 @@ test('parseScoreSummary drops a /5 that ends the sentence, and keeps any other s
   assert.equal(score('4.2/5.5'), '4.2/5.5');
 });
 
+test('parseScoreSummary can preserve the full score for decision grading', () => {
+  assert.equal(parseScoreSummary(BOLD, { keepScale: true }).score, '4.3/5');
+  assert.equal(parseScoreSummary(BOLD.replace('4.3/5', '4.3/5/5'), { keepScale: true }).score, '4.3/5/5');
+});
+
 test('parseScoreSummary returns null without a block and empty strings for absent keys', () => {
   assert.equal(parseScoreSummary(NO_BLOCK), null);
   const partial = parseScoreSummary('---SCORE_SUMMARY---\nSCORE: 3.1\n---END_SUMMARY---');
