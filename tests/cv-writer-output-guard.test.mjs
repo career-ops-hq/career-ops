@@ -12,7 +12,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ROOT } from './helpers.mjs';
@@ -117,6 +117,32 @@ test('build-cv-html still writes an output inside the workspace', () => {
   const r = run('build-cv-html.mjs', 'in.json', 'output/cv.html');
   assert.equal(r.status, 0, describeSpawn(r));
   assert.equal(existsSync(join(dir, 'output', 'cv.html')), true);
+});
+
+const skipLinks = process.platform === 'win32' && 'symlinks need extra rights on Windows';
+
+// macOS spells one temp folder /var/... and /private/var/...: a link to the
+// workspace stands in for that on every platform.
+test('an output named through a link to the workspace is inside it', { skip: skipLinks }, () => {
+  const { dir, run } = workspace();
+  const alias = `${dir}-alias`;
+  symlinkSync(dir, alias);
+  dirs.push(alias);
+  const r = run('build-cv-html.mjs', 'in.json', join(alias, 'output', 'cv.html'));
+  assert.equal(r.status, 0, describeSpawn(r));
+  assert.equal(existsSync(join(dir, 'output', 'cv.html')), true);
+});
+
+test('a link inside the workspace that leads outside is refused', { skip: skipLinks }, () => {
+  const { dir, run } = workspace();
+  const outside = dirname(outsidePath(dir, 'cv.html'));
+  mkdirSync(outside);
+  dirs.push(outside);
+  symlinkSync(outside, join(dir, 'output', 'out'));
+  const r = run('build-cv-html.mjs', 'in.json', join('output', 'out', 'cv.html'));
+  assert.equal(r.status, 1, describeSpawn(r));
+  assert.match(r.stderr, /Refusing to write the CV outside the tracker workspace/i);
+  assert.equal(existsSync(join(outside, 'cv.html')), false);
 });
 
 test('build-cv-html writes a preview into the OS temp dir', () => {

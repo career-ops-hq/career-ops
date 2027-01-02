@@ -9,13 +9,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { linkNodeModules } from './helpers.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const SCRIPT_FILES = ['generate-latex.mjs', 'path-resolver.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs', 'lib/rename-retry.mjs', 'lib/tex-macros.mjs'];
+const SCRIPT_FILES = ['generate-latex.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'tracker-parse.mjs', 'tracker-aliases.json', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs', 'lib/rename-retry.mjs', 'lib/tex-macros.mjs'];
 const TEX = '\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}\n';
 const skip = process.platform === 'win32' && 'the fake pdflatex is a shebang script';
 
@@ -26,6 +27,10 @@ function makeWorkspace(t, fakeSource) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     copyFileSync(join(ROOT, file), join(dir, file));
   }
+  // generate-latex.mjs imports tracker-utils.mjs, which needs the rest of lib/ and js-yaml.
+  cpSync(join(ROOT, 'lib'), join(dir, 'lib'), { recursive: true });
+  const depsReason = linkNodeModules(dir);
+  if (depsReason) throw new Error(depsReason);
   const fake = join(dir, 'pdflatex');
   writeFileSync(fake, `#!${process.execPath}\n${fakeSource}\n`);
   chmodSync(fake, 0o755);

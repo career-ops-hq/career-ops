@@ -563,8 +563,8 @@ export function resolveWorkspaceRootFor(rootDir) {
 }
 
 /**
- * True when an output path lands inside the tracker workspace, checked
- * lexically and again after resolving links (see pathIsInsideCanonical).
+ * True when an output path lands inside the tracker workspace once links are
+ * resolved on both sides (see realPathIsInside).
  *
  * Shared by every writer that publishes a CV/PDF artifact (generate-pdf.mjs,
  * img-to-pdf.mjs and the CV builders) so the boundary has one implementation.
@@ -574,7 +574,7 @@ export function resolveWorkspaceRootFor(rootDir) {
  * @returns {boolean} True only when the path is inside the workspace.
  */
 export function isWorkspaceOutput(outputPath, workspaceRoot = resolveWorkspaceRootFor(getCareerOpsRoot())) {
-  return pathIsInsideCanonical(outputPath, workspaceRoot);
+  return realPathIsInside(outputPath, workspaceRoot);
 }
 
 /**
@@ -591,7 +591,7 @@ export function isWorkspaceOutput(outputPath, workspaceRoot = resolveWorkspaceRo
  * @returns {boolean}
  */
 export function isWorkspaceOrTempOutput(outputPath, workspaceRoot = resolveWorkspaceRootFor(getCareerOpsRoot())) {
-  return isWorkspaceOutput(outputPath, workspaceRoot) || pathIsInsideCanonical(outputPath, tmpdir());
+  return isWorkspaceOutput(outputPath, workspaceRoot) || realPathIsInside(outputPath, tmpdir());
 }
 
 /**
@@ -742,6 +742,24 @@ function canonicalForContainment(absPath) {
   const existing = nearestExistingPath(absPath);
   const tail = relative(existing, absPath);
   return tail === '' ? realpathSync(existing) : resolve(realpathSync(existing), tail);
+}
+
+/**
+ * Containment for a file about to be WRITTEN: only the real paths are compared.
+ * macOS reaches one temp folder as /var/... and as /private/var/..., so the
+ * spelling check in pathIsInsideCanonical() refused outputs that are inside. A
+ * link that leads outside is still refused. Deletions keep the stricter check.
+ *
+ * @param {string} childPath - Candidate output path; it may not exist yet.
+ * @param {string} parentDir - Required parent directory boundary.
+ * @returns {boolean}
+ */
+function realPathIsInside(childPath, parentDir) {
+  try {
+    return pathIsInside(canonicalForContainment(resolve(childPath)), canonicalForContainment(resolve(parentDir)));
+  } catch {
+    return false;
+  }
 }
 
 /**
