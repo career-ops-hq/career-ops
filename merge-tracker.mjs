@@ -2607,8 +2607,9 @@ export async function mergeTracker(options = {}) {
               // orphaned; a placeholder (no score yet) is still completed,
               // except on a stopped row: replacing its score and report while
               // the row keeps its terminal status would bury the incoming
-              // evaluation.
-              if (isStoppedRow(cand)) return true;
+              // evaluation. A stopped addition stays apart the same way, so
+              // the stopped row is not buried whichever of the pair arrives first.
+              if (isStoppedRow(cand) || isStoppedRow(addition)) return true;
               return !isUnscoreable(addition.score) && !isUnscoreable(cand.score);
             }
             if (addHasUrl) {
@@ -3341,9 +3342,15 @@ export async function mergeTracker(options = {}) {
                 return false;
               };
               const entries = String(app.notes ?? '').split('; ').map(s => s.trim()).filter(Boolean);
-              if (entries.slice(1).some(entry => !generatedFragment(entry))) return true;
+              // A row whose complete Notes text is exactly what its archived
+              // evaluation wrote is that evaluation's own text, even when the
+              // note carries a `; ` clause no generated-fragment rule knows;
+              // only text the archive does not hold is treated as the user's.
+              const notesFromArchive = archived !== undefined
+                && sameNotesText(app.notes, archived.notes);
+              if (!notesFromArchive && entries.slice(1).some(entry => !generatedFragment(entry))) return true;
               const first = entries[0] ?? '';
-              if (first && !['\u2014', '-', 'N/A'].includes(first)) {
+              if (!notesFromArchive && first && !['\u2014', '-', 'N/A'].includes(first)) {
                 // No archive to compare against: provenance is unknown and the
                 // entry could be the user's, so keep the row.
                 if (archived === undefined) return true;
