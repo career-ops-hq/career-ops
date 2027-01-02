@@ -1238,7 +1238,8 @@ function nonAnnualFigureLookup(text, matches, cadenceEvents) {
       current.hasFigure ||= childHasFigure;
       current.chars.push(' ');
       current.lastChildEnd = current.chars.length;
-    } else if (char === ';' && stack.length === 0) {
+    } else if ((char === ';' || (char === '.' && (i + 1 === text.length || /\s/.test(text[i + 1]))))
+      && stack.length === 0 && !current.events.some((event) => event.offsetEnd > current.chars.length)) {
       current = makeContext();
     } else {
       while (eventIndex < events.length && events[eventIndex].index === i) {
