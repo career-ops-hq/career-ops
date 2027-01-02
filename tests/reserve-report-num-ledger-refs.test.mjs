@@ -186,6 +186,43 @@ async function check(name, dir, expect, peekOpts) {
   }
 }
 
+// A deduplicated application's history follows the redirect destination even
+// after that row is deleted. Reusing the destination gives the next app that history.
+{
+  const dir = scratchRoot([
+    '| 1 | 2026-10-01 | Acme | Backend Engineer | 4.0/5 | Evaluated | ❌ | — | |',
+    '| 3 | 2026-10-02 | Globex | Data Engineer | 3.8/5 | Applied | ❌ | — | |',
+  ], {
+    data: {
+      'follow-ups.md': '# Follow-ups\n\n- 2026-10-09 · #2 Globex — already contacted\n'
+        + '- moved #2 → #3 (2026-10-10)\n',
+    },
+  });
+  try {
+    const res = run(dir, ['tracker.mjs', 'delete', '--num', '3']);
+    const tracker = readFileSync(join(dir, 'data/applications.md'), 'utf-8');
+    if (res.status !== 0 || tracker.includes('| 3 |')) fail(`redirect fixture: deleting row #3 failed (${res.stderr.trim()})`);
+    else await check('a deleted redirect destination stays reserved for its follow-up history', dir, 4);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Reusing a redirect source would stop cadence from forwarding its history
+// because live applications take precedence over redirects.
+{
+  const dir = scratchRoot([
+    '| 1 | 2026-10-01 | Acme | Backend Engineer | 4.0/5 | Applied | ❌ | — | |',
+  ], {
+    data: { 'follow-ups.md': '- moved #3 -> #1 (2026-10-10) — deduplicated\n' },
+  });
+  try {
+    await check('an ASCII redirect keeps its historical source reserved', dir, 4);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // A ledger that exists but cannot be read fails the reservation instead of
 // counting as empty, which is how its numbers would be handed out again.
 {
