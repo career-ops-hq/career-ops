@@ -256,6 +256,35 @@ describe('tracker.mjs: a duplicate row keeps its observed history when its id mo
     });
   }
 
+  test('export --out over #01 and #1 alike in every cell but Status keeps each row\'s history', () => {
+    // Export writes them as 1 and 2, so the first row now reads like the second
+    // one did.
+    const a = TWIN_A.replace('| 42 |', '| 01 |');
+    const b = TWIN_B.replace('| 42 |', '| 1 |').replace('| second |', '| first |');
+    const sb = twinsByHand(a, b);
+    try {
+      run(sb, 'tracker.mjs', ['export', '--out', sb.tracker]);
+      sync(sb);
+      assert.deepEqual(history(sb, 1), { company: 'Acme', events: ['Evaluated', 'Discarded*'] });
+      assert.deepEqual(history(sb, 45), { company: 'Acme', events: ['Applied', 'Interview*'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
+  test('a notes edit that gives one twin the other\'s old notes never swaps their histories', () => {
+    const sb = twinsByHand();
+    try {
+      edit(sb, TWIN_B, TWIN_B.replace('| second |', '| third |'));
+      edit(sb, TWIN_A, TWIN_A.replace('| first |', '| second |'));
+      sync(sb);
+      assert.deepEqual(history(sb, 42), { company: 'Acme', events: ['Evaluated', 'Discarded*'] });
+      assert.deepEqual(history(sb, 45), { company: 'Acme', events: ['Applied', 'Interview*'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
   test('deleting one of two rows alike in every cell but Status drops the history instead of moving it', () => {
     const b = TWIN_B.replace('| second |', '| first |');
     const sb = twinsByHand(TWIN_A, b);

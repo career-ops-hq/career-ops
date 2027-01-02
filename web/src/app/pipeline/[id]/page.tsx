@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { careerOpsRoot, readReport, findApplication, trackerCanDelete } from "@/lib/career-ops";
-import { displayedRowIdentity } from "@/lib/displayed-row-identity";
+import { displayedRow } from "@/lib/displayed-row-identity";
 import { resolveTailoredCover } from "@/lib/apply/cover";
 import { ReportView } from "@/components/report-view";
 import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
@@ -18,10 +18,8 @@ export default async function ReportPage({ params, searchParams }: {
 }) {
   const { id } = await params;
   const query = pipelineQuery(await searchParams);
-  const app = findApplication(id);
-  // Right after the read above, before the slower lookups below, so both see the same tracker.
   const canDelete = trackerCanDelete();
-  const rowIdentity = app && canDelete ? await displayedRowIdentity(app) : null;
+  const { app, rowIdentity } = canDelete ? await displayedRow(id) : { app: findApplication(id), rowIdentity: null };
   const report = readReport(id);
   if (missingTrackedJob({ hasApplication: !!app, hasReport: !!report })) notFound();
   // Resolved here rather than in the component so the link is only rendered when

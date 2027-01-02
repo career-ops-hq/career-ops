@@ -189,6 +189,18 @@ function urlCell(field, raw) {
 }
 
 export function parseApplications(md, rootDir, systemRootDir) {
+  return applicationRows(md, rootDir, systemRootDir).map(({ row }) => row);
+}
+
+/**
+ * parseApplications() with the trimmed line each row was read from, for a caller
+ * that has to hand the same row to the core parser.
+ * @param {string} md
+ * @param {string} rootDir
+ * @param {string} [systemRootDir]
+ * @returns {{line: string, row: Record<string, string>}[]}
+ */
+export function applicationRows(md, rootDir, systemRootDir) {
   const lines = md.split("\n");
   const header = detectHeader(lines, loadHeaderAliases(rootDir, systemRootDir));
   const map = header?.map ?? null;
@@ -220,7 +232,7 @@ export function parseApplications(md, rootDir, systemRootDir) {
       // while the emitter dropped it, and Apply Link / Follow-up be resolved
       // by the shared alias table and thrown away the same way. A field the
       // map has no index for reads "", exactly as before.
-      rows.push(emptyRow((k) => urlCell(k, at(k))));
+      rows.push({ line, row: emptyRow((k) => urlCell(k, at(k))) });
     } else {
       // Legacy fixed order; tolerate the 8-cell variant where Notes is absent.
       if (!/^\d+$/.test(cells[0])) continue; // header / separator / malformed
@@ -229,7 +241,7 @@ export function parseApplications(md, rootDir, systemRootDir) {
       // fixed layout does not carry (via, location, applyLink, followUp)
       // stays "" without anyone having to remember to write it down.
       const positional = { n, date, company, role, score, status, pdf, report, notes: rest.join(" | ") };
-      rows.push(emptyRow((k) => urlCell(k, positional[k] ?? "")));
+      rows.push({ line, row: emptyRow((k) => urlCell(k, positional[k] ?? "")) });
     }
   }
   return rows;

@@ -31,9 +31,9 @@ after(() => {
 });
 
 async function load() {
-  const { displayedRowIdentity } = await import("@/lib/displayed-row-identity.ts");
+  const { displayedRow } = await import("@/lib/displayed-row-identity.ts");
   const { findApplication } = await import("@/lib/career-ops.ts");
-  return { displayedRowIdentity, findApplication };
+  return { displayedRow, findApplication };
 }
 
 function previewIdentity() {
@@ -47,37 +47,38 @@ function previewIdentity() {
 }
 
 test("the page's hash is the one the delete preview prints for the same row", async () => {
-  const { displayedRowIdentity, findApplication } = await load();
+  const { displayedRow, findApplication } = await load();
   writeFileSync(tracker, HEADER + ACME);
-  const shown = await displayedRowIdentity(findApplication("42"));
-  assert.match(shown, /^[a-f0-9]{64}$/);
-  assert.equal(previewIdentity(), shown);
+  const { app, rowIdentity } = await displayedRow("42");
+  assert.deepEqual(app, findApplication("42"));
+  assert.match(rowIdentity, /^[a-f0-9]{64}$/);
+  assert.equal(previewIdentity(), rowIdentity);
 });
 
 test("a page opened on one duplicate does not match the row left after cleanup", async () => {
-  const { displayedRowIdentity, findApplication } = await load();
+  const { displayedRow } = await load();
   writeFileSync(tracker, HEADER + ACME + BETA);
-  const shown = await displayedRowIdentity(findApplication("42"));
-  assert.match(shown, /^[a-f0-9]{64}$/);
+  const { app, rowIdentity } = await displayedRow("42");
+  assert.equal(app.company, "Acme");
+  assert.match(rowIdentity, /^[a-f0-9]{64}$/);
   writeFileSync(tracker, HEADER + BETA);
-  assert.notEqual(previewIdentity(), shown);
+  assert.notEqual(previewIdentity(), rowIdentity);
 });
 
-test("a row replaced between the page's two reads gets no hash", async () => {
-  const { displayedRowIdentity, findApplication } = await load();
+test("a number on no row, or no tracker, shows no application", async () => {
+  const { displayedRow } = await load();
+  const none = { app: null, rowIdentity: null };
   writeFileSync(tracker, HEADER + ACME);
-  const app = findApplication("42");
-  assert.equal(app.company, "Acme");
-  writeFileSync(tracker, HEADER + BETA);
-  assert.equal(await displayedRowIdentity(app), null);
-  writeFileSync(tracker, HEADER);
-  assert.equal(await displayedRowIdentity(app), null);
+  assert.deepEqual(await displayedRow("43"), none);
+  assert.deepEqual(await displayedRow("42abc"), none);
+  rmSync(tracker);
+  assert.deepEqual(await displayedRow("42"), none);
 });
 
 // The web reader doesn't fold a pipe typed in Notes, so with Notes left of # it
 // reads Acme as #43 while the core parser reads Beta.
 test("a page showing a different row than the core finds gets no hash", async () => {
-  const { displayedRowIdentity, findApplication } = await load();
+  const { displayedRow } = await load();
   writeFileSync(tracker, [
     "| Company | Role | Notes | # | Date | Score | Status | PDF | Report |",
     "|---|---|---|---|---|---|---|---|---|",
@@ -85,7 +86,24 @@ test("a page showing a different row than the core finds gets no hash", async ()
     "| Beta | SRE | b | 43 | 2026-09-02 | 4.1/5 | Applied | ❌ | — |",
     "",
   ].join("\n"));
-  const app = findApplication("43");
+  const { app, rowIdentity } = await displayedRow("43");
   assert.equal(app.company, "Acme");
-  assert.equal(await displayedRowIdentity(app), null);
+  assert.equal(rowIdentity, null);
+});
+
+// Here every cell the web reader shows is the same for both rows: it reads the
+// first as #42 with Notes "C" too. Only the line tells them apart.
+test("a misread row gets no hash when another row has the same cells", async () => {
+  const { displayedRow } = await load();
+  writeFileSync(tracker, [
+    "| Date | Company | Role | Score | Status | PDF | Report | Notes | # |",
+    "|---|---|---|---|---|---|---|---|---|",
+    "| 2026-09-01 | Acme | SRE | 4.0/5 | Applied | ❌ | — | C|42 | 43 |",
+    "| 2026-09-01 | Acme | SRE | 4.0/5 | Applied | ❌ | — | C | 42 |",
+    "",
+  ].join("\n"));
+  assert.match(previewIdentity(), /^[a-f0-9]{64}$/);
+  const { app, rowIdentity } = await displayedRow("42");
+  assert.equal(app.company, "Acme");
+  assert.equal(rowIdentity, null);
 });

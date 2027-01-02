@@ -987,17 +987,19 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  *
  * Each step looks only at the rows the steps before it left unpaired.
  *
- * 1. Every cell the same but Status, when exactly one row on each side has
- *    them. It tells rows alike in number, date, company and role apart by their
- *    other cells, so deleting one leaves the other with its history.
- * 2. Same number, date, company and role, when both sides have equally many
+ * 1. Same number, date, company and role, when both sides have equally many
  *    such rows; those pair in file order. With a different count, one of them
  *    left or arrived and nothing says which. The number is the parsed one, and
  *    a malformed # cell compares as written.
- * 3. Same date, company and role, when each such row's number is now the id the
+ * 2. Same date, company and role, when each such row's number is now the id the
  *    index gave the row in its place: `export --out` writes the ids into the
  *    # cells. Rows indexed before `num_cell` existed have no number on record,
  *    so for them equal counts are enough.
+ * 3. Every cell the same but Status, when exactly one row on each side has
+ *    them. Deleting one of two rows alike in number, date, company and role
+ *    leaves unequal counts, and the other cells tell which one stayed. Not
+ *    before steps 1 and 2: an export or a Notes edit can make one row read like
+ *    the other one did.
  * 4. Same number, company and role, when exactly one row on each side has them:
  *    a corrected date.
  * 5. Same number, date and either company or role, when that number belongs to
@@ -1039,11 +1041,11 @@ function pairPreviousRows(previous, apps) {
     }
   };
 
-  pairGroups((row) => [row.num_cell ?? row.numCell, row.date, row.company, row.role, row.score, row.pdf, row.report, row.notes, row.extras],
-    (before) => before.length === 1);
   pairGroups((row, number) => [number, row.date, row.company, row.role], () => true);
   pairGroups((row) => [row.date, row.company, row.role], (before, now) =>
     now.every((a, i) => before[i].num_cell === null || numberOf(a.numCell) === before[i].id));
+  pairGroups((row) => [row.num_cell ?? row.numCell, row.date, row.company, row.role, row.score, row.pdf, row.report, row.notes, row.extras],
+    (before) => before.length === 1);
   pairGroups((row, number) => [number, row.company, row.role], (before) => before.length === 1);
 
   const countNumbers = (cells) => {
