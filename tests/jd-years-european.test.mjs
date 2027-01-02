@@ -310,3 +310,24 @@ test("the employer's own years are no bar, also when it says it is hiring", () =
     "Développeur, fort de 5 ans d'expérience, vous maîtrisez Java.",
   ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
 });
+
+test('a job title is no company name, and the people being hired are no staff', () => {
+  for (const text of [
+    "Ingénieur, fort de 5 ans d'expérience, votre rôle sera de développer nos produits.",
+    "Développeur, fort de 5 ans d'expérience, votre mission sera de coder.",
+    "Comptable, fort de 5 ans d'expérience minimum.",
+    "Nous recherchons des ingénieurs, forts de 5 ans d'expérience.",
+    "Nous recherchons aussi deux ingénieurs avec 5 ans d'expérience.",
+    'Wir suchen Experten mit 5 Jahren Berufserfahrung.',
+  ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
+  for (const text of [
+    "Nos ingénieurs, forts de 15 ans d'expérience, recherchent un comptable.",
+    "Vous rejoignez nos ingénieurs, forts de 15 ans d'expérience.",
+    "Acme, forte de 15 ans d'expérience, votre partenaire de confiance.",
+  ]) assert.equal(parseYearsRequirement(text).display, 'none stated', text);
+});
+
+test('beginners refused after a hyphenated word are no other way in', () => {
+  const text = '5 Jahre Berufserfahrung. Keine Quer- und Berufseinsteiger sind willkommen.';
+  assert.equal(parseYearsRequirement(text).display, '5+');
+});
