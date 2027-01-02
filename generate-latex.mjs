@@ -37,7 +37,7 @@ import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
 import { callsTexCommand, definesTexCommand } from './lib/tex-macros.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -445,6 +445,43 @@ export async function runLatexFactGate(content, { root = getCareerOpsRoot(), ext
   }
 }
 
+/**
+ * Check cv.locked_sections on a .tex document before it is compiled, as
+ * generate-pdf.mjs does for HTML. The source is cv.md, or with compileOnly
+ * (latex-tex mode) the user's own .tex passed as --source. A locked section that
+ * .tex never had was not removed by tailoring, so it only gets a warning.
+ *
+ * @param {string} content - the .tex source
+ * @param {{root?: string, extraSources?: string[], compileOnly?: boolean}} [options]
+ * @returns {Promise<string|null>} what changed, or null when nothing did
+ */
+export async function runLatexLockedSections(content, { root = getCareerOpsRoot(), extraSources = [], compileOnly = false } = {}) {
+  const profilePath = hasProfileOverride() ? getProfilePath() : getProfilePath(root);
+  if (!existsSync(profilePath)) return null;
+  // Most profiles lock nothing. Imported lazily, as the fact gate does.
+  if (!(await readFile(profilePath, 'utf-8')).includes('locked_sections')) return null;
+  const { readLockedSections } = await import('./theme-style.mjs');
+  const { cvSourceSections, sectionKey } = await import('./generate-pdf.mjs');
+  const { validateLatexLockedSections } = await import('./lib/latex-locked-sections.mjs');
+  try {
+    const lockedKeys = readLockedSections(profilePath, sectionKey);
+    if (lockedKeys.length === 0) return null;
+    const cvPath = join(root, 'cv.md');
+    const cvSections = cvSourceSections(existsSync(cvPath) ? await readFile(cvPath, 'utf-8') : '');
+    const texSources = [];
+    for (const source of compileOnly ? extraSources : []) {
+      if (/\.tex$/i.test(source)) texSources.push(await readFile(resolve(source), 'utf-8'));
+    }
+    const unchecked = validateLatexLockedSections(content, { lockedKeys, cvSections, texSources, sectionKey });
+    if (unchecked.length) {
+      console.error(`⚠️  Locked section(s) not in the source .tex, so not checked: ${unchecked.join(', ')}`);
+    }
+    return null;
+  } catch (err) {
+    return err.message;
+  }
+}
+
 // ── CLI flags + help ──────────────────────────────────────
 
 const KNOWN_FLAGS = ['--compile-only', '--skip-fact-check', '--source', '--allow-ask', '--help', '-h'];
@@ -459,6 +496,7 @@ const USAGE = `Usage:
   node generate-latex.mjs --help|-h                                # print this usage block and exit
 
 The fact gate runs when the data root has a cv.md; a blocked document is not compiled.
+A document that changes a section in cv.locked_sections (config/profile.yml) is not compiled either.
 --allow-ask requires cv.md and cannot be combined with --skip-fact-check.
 Requires a repo-local tectonic (${INSTALL_HINT}) or tectonic/pdflatex on PATH.`;
 
@@ -574,6 +612,21 @@ async function main() {
     const { printFactWarnings } = await import('./verify-cv-facts.mjs');
     console.error(`⚠️  CV fact check warning: ${basename(absPath)}`);
     printFactWarnings(factCheck.result, console.error);
+  }
+
+  const lockedIssue = await runLatexLockedSections(content, { extraSources: sources, compileOnly });
+  if (lockedIssue) {
+    console.error(lockedIssue);
+    console.log(JSON.stringify({
+      file: basename(absPath),
+      path: absPath,
+      issues: [lockedIssue],
+      valid: false,
+      compileOnly,
+      compiled: false,
+      factCheck: { verdict: factCheck.verdict },
+    }, null, 2));
+    process.exit(1);
   }
 
   const report = await compileLatexFile(absPath, content, outputPath || null, compileOnly);
