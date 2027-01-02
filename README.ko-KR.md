@@ -19,15 +19,34 @@
   <a href="README.nb.md">Norsk (bokmål)</a> |
   <a href="README.ta.md">தமிழ்</a> |
   <a href="README.ar.md">العربية</a> |
+  <a href="README.fa.md">فارسی</a> |
   <a href="README.hi.md">हिन्दी</a> |
   <a href="README.tr.md">Türkçe</a> |
   <a href="README.vi.md">Tiếng Việt</a> |
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>이 번역은 영어 README보다 뒤처질 수 있습니다. 내용이 다르면 <a href="README.md">영어판</a>이 최신입니다.</sub></p>
+
+<details>
+<summary><strong>2.0의 새 기능 · career-ops Map.</strong> 이제 스캔으로 수만 개 기업의 수백만 개 채용 공고를 검색할 수 있습니다. <em>영상 보기 (33&nbsp;초)</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>우리 모두와 함께 검색하세요.</strong> Map은 누구나 기업을 추가할 수 있는 <a href="employers/">레지스트리</a>로 만들어집니다. <a href="https://career-ops.org/map">웹에서</a> 또는 <a href="employers/README.md">풀 리퀘스트로</a> 추가할 수 있습니다. 모든 기업은 추가되기 전에&nbsp;검토됩니다.<br>
+<strong>토큰 절약.</strong> Map의 공고는 에이전트의 웹 검색이 아니라 스캔 스크립트를 통해&nbsp;전달됩니다.<br>
+<strong>이력서는 절대 Map으로&nbsp;전송되지 않습니다.</strong>
+</p>
+
+<p align="center">사용 방법: <a href="#빠른-시작">아래에서 career-ops를 설치</a>하고 첫 스캔에서 물어보면 예라고 답하세요. · <a href="https://career-ops.org/map">브라우저에서 Map&nbsp;둘러보기</a></p>
+</details>
+
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;만든 사람: <a href="https://github.com/santifer"><strong>@santifer</strong></a>,&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ko-KR.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ko-KR.md#builders">800+명의 기여자</a>와 함께</p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;만든 사람: <a href="https://github.com/santifer"><strong>@santifer</strong></a>,&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ko-KR.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ko-KR.md#builders">1000+명의 기여자</a>와 함께</p>
 
 <p align="center">
 <strong>몇 달 동안 이력서를 보내도 답&#8288;이&nbsp;없&#8288;었&#8288;습&#8288;니&#8288;다.</strong><br>
@@ -154,7 +173,7 @@ career-ops는 구직자에게 영원히 무료입니다. 다음 기업들이 이
 - **당신이 아니라면?** 실제 이력서에 대고 직무를 점수 매기고, 맞지 않으면 건너뛰라고 말합니다. 무시할 수도 있습니다.
 - **해 볼 만하다면?** 이력서, 자기소개서, 답변의 초안을 씁니다. 당신이 읽습니다. 당신이 보냅니다.
 - **누구에게 말해야 하나?** 그 사람을 찾고 메모 초안을 씁니다. 보내는 일은 절대 하지 않습니다.
-- **이 모든 게 어디로 가나?** 모든 지원서는 당신의 컴퓨터에 남습니다. 우리에게 업로드되는 것은 없습니다.
+- **이 모든 게 어디로 가나?** 이력서는 당신이 선택한 AI 제공자와 당신이 지원하는 기업을 제외하면 당신의 컴퓨터를 떠나지 않습니다. 당신이 예라고 하지 않으면 당신에 대한 어떤 것도 공유되지 않습니다. 자세한 내용은 [당신의 컴퓨터를 떠나는 것](#당신의-컴퓨터를-떠나는-것)에 있습니다.
 - **무엇을 배워야 하나?** 거절이 이어진 뒤, 부족한 부분을 짚어 줍니다.
 
 처음 몇 번은 거칩니다. 아직 당신을 모르니까요. 말해 주세요: 당신의 이력서, 원하는 것, 거절하는 것. 리크루터의 첫 주라고 생각하세요.
@@ -165,10 +184,32 @@ career-ops는 구직자에게 영원히 무료입니다. 다음 기업들이 이
 
 - **지원서를 자동으로 제출하기.** 모든 항목의 답변 초안을 씁니다. 검토하고 제출 버튼을 누르는 것은 당신입니다. 스크립트는 절대 POST를 보내지 않습니다 (`prepare-application.mjs`).
 - **이메일 발송.** 초안만 작성합니다. 이 코드베이스 어디에도 메일 전송 기능은 없습니다.
-- **외부로 데이터 전송.** 텔레메트리도, 우리 쪽 백엔드도 없습니다. 당신의 이력서는 당신의 컴퓨터에서 당신이 고른 AI 제공자에게만 갑니다. 유일한 공개 기록은 이 저장소, 즉 `HIRED.md`와 그 이슈들입니다.
+- **당신이 예라고 하지 않았는데 당신에 대한 것을 공유하기.** 이력서와 프로필은 당신의 컴퓨터에서 당신이 고른 AI 제공자와 당신이 지원하는 기업으로만 가고, 다른 곳으로는 가지 않습니다. 공유 맵 검색은 당신의 선택입니다: 먼저 묻고, 검색 필터만 보내며, `index: off`로 끌 수 있습니다. 유일한 공개 기록은 이 저장소, 즉 `HIRED.md`와 그 이슈들입니다.
 - **4.0/5 미만 공고에 지원하라고 재촉.** 지원하지 말라고 말합니다. 무시할 수 있고, 그러면 그렇다고 알려줍니다.
 
 이력서를 다듬을 뿐, 절대 지어내서는 안 됩니다. 이력서에도 `article-digest.md`에도 없는 숫자나 사실이 들어간 PDF는 코드 검사가 막아 주지만, 바꿔 쓴 표현 하나하나를 판단하지는 아직 못합니다. 보내기 전에 모든 이력서를 읽어보세요. 자세한 내용은 [FAQ](#faq)에 있습니다.
+
+## career-ops Map
+
+누가 채용 중인지 보여 주는 공유 맵으로, 일자리를 찾는 사람들이 함께 만듭니다. 수만 개 기업의 채용 게시판에서 모은 수백만 개의 채용 공고. 모든 공고는 원래 게시물로 연결됩니다. 무료이며 계정이 필요 없습니다.
+
+- **우리 모두와 함께 검색하세요.** 처음 스캔할 때 career-ops가 묻습니다: "career-ops Map에서도 검색할까요? 검색 필터만 전송되며, 이력서는 절대 전송되지 않습니다." Map을 사용하면 스캔이 당신의 목록에 있는 기업 너머까지 살펴봅니다. [당신의 컴퓨터를 떠나는 것](#당신의-컴퓨터를-떠나는-것)을 참고하세요.
+- **토큰 절약.** Map의 공고는 에이전트의 웹 검색이 아니라 스캔 스크립트를 통해 전달됩니다.
+- **내 목록에 넣을 기업 고르기.** `node employers-pick.mjs --name telefonica`는 career-ops에 포함된 레지스트리에서 일치하는 채용 게시판을 보여 줍니다. `--write`를 추가하면 그것들을 `portals.yml`에 넣습니다. 네트워크도 AI도 사용하지 않습니다.
+- **오픈 레지스트리로 만들어집니다.** Map은 누구나 기업을 추가할 수 있는 [레지스트리](employers/)로 만들어집니다. [웹에서](https://career-ops.org/map) 또는 [풀 리퀘스트로](employers/README.md) 추가할 수 있습니다. 모든 기업은 추가되기 전에 검토됩니다.
+
+[career-ops.org/map](https://career-ops.org/map)에서 확인하세요.
+
+## 당신의 컴퓨터를 떠나는 것
+
+- **당신이 선택한 AI 제공자에게:** 읽어 달라고 요청한 모든 것, 이력서 포함. 그 제공자의 개인정보 처리방침이 적용됩니다.
+- **공유 맵에, 당신이 예라고 할 때만:** career-ops는 처음으로 맵을 검색하기 전에 묻습니다 (또는 당신이 `index: on`을 설정합니다). 그 후 각 스캔은 검색 필터를 보냅니다: 직함 필터의 단어와, 설정했다면 근무 형태, 고용 형태, 국가, 그리고 검색을 시작할 날짜입니다. 이력서, 프로필, 지원서는 절대 보내지 않습니다. 서버는 검색 텍스트를 저장하지 않습니다. 사용량 제한을 적용하기 위해 매일 바뀌는 무작위 지문 아래에서 주소별 요청 수를 세며, 그 수는 매일 삭제됩니다. 맵을 사용한다면 `doctor`가 서버가 작동 중인지도 확인합니다. 그만하려면 `index: off`를 설정하세요. `node scan.mjs --index-debug`를 실행하면 정확한 요청을 보내지 않고 출력합니다.
+- **career-ops.org에, 기업을 공유할 때만:** Map으로 스캔한 뒤, career-ops는 당신이 추적하지만 레지스트리에 아직 없는 채용 게시판을 공유할지 물어볼 수 있습니다 (많아야 한 달에 한 번). 예라고 하면, 먼저 각 게시판의 페이지 하나를 읽어 공고가 있는지 확인한 다음, 각 게시판의 주소를 career-ops.org로 보내며, 그 밖에는 아무것도 보내지 않습니다: 이름도, 이력서도, 검색도. 다른 웹사이트와 마찬가지로, 접속할 때 당신의 IP 주소를 봅니다. 실패하면 대신 공개 풀 리퀘스트를 열 수 있습니다: 그 경우 당신의 사용자 이름이 추가한 기업 옆에 공개되고, 커밋에는 당신의 GitHub 계정이 사용하는 이름과 이메일이 담깁니다. [Share a company you know](employers/README.md#share-a-company-you-know)를 참고하세요.
+- **지원할 때:** 기업의 양식에 입력한 내용은 그 기업으로 갑니다. 제출 버튼은 당신이 누릅니다.
+- **채용 게시판과 기타 서비스에:** 당신이 요청한 일에 필요한 요청으로, 당신의 컴퓨터에서 직접 보내며, 당신이 켠 플러그인도 포함됩니다. 웹 앱은 Google에서 기업 로고를 가져옵니다: Google은 career-ops가 그 기업에 대해 가지고 있거나 추측한 도메인(둘 이상 시도할 수 있음)과, 다른 요청과 마찬가지로 당신의 IP 주소를 받습니다. 또한 새 버전이 있는지 GitHub에 묻고, 설치할 때는 npm에서 패키지를, Playwright용 브라우저를 내려받습니다. 개발 모드에서는 Next.js도 자신의 최신 버전을 npm에서 확인합니다.
+- **저희에게는, 그 밖에 아무것도.** 도구에 분석 기능이 없고, 계정도 없습니다. career-ops.org 링크를 열면 그것은 일반적인 웹 방문이며, 그 사이트에는 자체 분석 기능이 있습니다.
+
+서버를 누가 운영하고 무엇을 얼마나 오래 보관하는지: [개인정보 처리방침](https://career-ops.org/privacy#index-server).
 
 ## 주요 기능
 
@@ -190,7 +231,7 @@ career-ops는 구직자에게 영원히 무료입니다. 다음 기업들이 이
 | **면접 스토리 뱅크**   | 평가 데이터 기반 STAR+Reflection 스토리 축적: 실제로 받는 행동 면접 질문에 맞춰 다듬어 쓸 수 있는 5~10개의 마스터 답변                                     |
 | **협상 전략 스크립트** | 연봉 협상 프레임워크, 거주지 기반 연봉 차등(Geographic Discount) 대응 논리, 경쟁 오퍼 활용 전략                                     |
 | **지원 이메일 초안**   | 리포트나 붙여넣은 JD로부터 리크루터, 추천, 콜드 지원용 정식 이메일을 작성: 제목, 첨부 체크리스트, 근거가 있는 적합성 포인트, 프로필 기반 연락처 블록 포함. 초안만 작성하며, career-ops는 절대 보내거나 제출하거나 클릭하지 않습니다. |
-| **포털 스캐너**        | 100개 이상의 기업 사전 설정 (Anthropic, OpenAI, ElevenLabs, Retool, n8n 등) + Ashby, Greenhouse, Lever, Wellfound 전반의 커스텀 웹 검색 |
+| **포털 스캐너**        | 50,000개 이상의 기업 레지스트리 포함: career-ops Map(옵트인)이 그 기업들의 채용 공고를 대신 검색해 주고, `employers-pick`으로 그중 어느 기업이든 내 목록에 추가할 수 있습니다. 내 목록은 180개 이상의 사전 설정 기업(Anthropic, OpenAI, ElevenLabs, Retool, n8n 등)으로 시작 + Ashby, Greenhouse, Lever, Wellfound 전반의 커스텀 웹 검색 |
 | **투자 유치 기업 발견** | 검토 우선 방식의 `company:funded` 명령이 구조화된 공개 피드에서 최근 투자를 유치한 기업과 소스 진단을 보여주며, 당신의 데이터는 수정하지 않습니다 |
 | **일괄 처리**          | 헤드리스 CLI 워커(`claude -p` / `opencode run`)로 병렬 평가                                                                          |
 | **Dashboard TUI**      | 터미널 UI에서 파이프라인 탐색, 필터링, 정렬                                                                                         |
@@ -291,7 +332,7 @@ npm i -g @santifer/career-ops
 
 `/career-ops`만 입력하면 명령어 메뉴가 표시됩니다 (이를 사용하는 CLI에서). 일상 언어는 지원하는 모든 CLI에서 동작합니다. Claude Code 플러그인으로 사용할 때 명령어는 `/career-ops:career-ops`입니다.
 
-모든 CLI가 하나의 라우터 `.agents/skills/career-ops/SKILL.md`와 같은 `modes/*.md` 파일을 공유하므로, 어떤 CLI든 요청을 같은 방식으로 라우팅합니다(브라우저를 많이 쓰는 모드는 Playwright 도구도 필요합니다). Codex에서는 슬래시 명령이 보장되지 않습니다. 일상 언어로 요청하거나 `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"`로 프롬프트 하나를 헤드리스로 실행하세요([docs/CODEX.md](docs/CODEX.md)). 지원하는 각 CLI에서 실행하는 방법, 헤드리스 명령이 있는 CLI의 해당 명령, CLI별 설정 참고 사항은 [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md)에 있습니다.
+모든 CLI가 하나의 라우터 `.agents/skills/career-ops/SKILL.md`와 같은 `modes/*.md` 파일을 공유하므로, 어떤 CLI든 요청을 같은 방식으로 라우팅합니다(브라우저를 많이 쓰는 모드는 Playwright 도구도 필요합니다). Codex에서는 슬래시 명령이 보장되지 않습니다. 일상 언어로 요청하거나 `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."`로 프롬프트 하나를 헤드리스로 실행하세요([docs/CODEX.md](docs/CODEX.md)). 지원하는 각 CLI에서 실행하는 방법, 헤드리스 명령이 있는 CLI의 해당 명령, CLI별 설정 참고 사항은 [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md)에 있습니다.
 
 ### 자주 쓰는 명령어
 
@@ -316,6 +357,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | 포털 스캔 및 새 공고 발견 |
 | [`discover`](modes/discover.md) | 기업 이름 목록을 스캔 가능한 ATS 보드로 변환합니다. 기본은 미리보기이며 `--write`를 줄 때만 `portals.yml`에 추가합니다 (토큰 사용 없음) |
 | [`pipeline`](modes/pipeline.md) | 인박스(`data/pipeline.md`)의 대기 중인 URL 처리 |
+| [`capture`](modes/capture.md) | 공고를 평가하지 않고 인박스에 기록 (공고 본문이 있으면 함께 저장). "나중에 볼 테니 저장해 줘"라고 할 때 사용 |
 | [`triage`](modes/triage.md) | 전체 평가 전에 `modes/_brief.md` 기준으로 지원 여부를 빠르게 1차 판정 (파일을 쓰지 않음) |
 | [`batch`](modes/batch.md) | 헤드리스 워커로 많은 공고 평가 (Claude에서는 병렬, 다른 CLI에서는 한 번에 하나씩) |
 | [`titles`](modes/titles.md) | 이력서를 바탕으로 비슷한 직무명을 제안해 탐색 범위 확장 |
@@ -341,7 +383,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | 직접 만든 `resume.tex`를 그 자리에서 맞춤화 (선택 사항, 기본값은 계속 `cv.md`) |
 | [`cover`](modes/cover.md) | 붙여 넣은 공고 또는 평가된 리포트로 커버레터 작성 (`cover {slug}`) |
 | [`email`](modes/email.md) | 정식 지원 이메일 초안. 초안만 작성: 발송, 제출, 클릭은 절대 하지 않음 |
+| [`proposal`](modes/proposal.md) | 채용 또는 Upwork 제안서를 markdown으로 작성. 초안만 작성: 제출은 절대 하지 않음 |
 | [`contacto`](modes/contacto.md) | 채용 담당자, 리크루터 또는 동료를 찾아 LinkedIn 메시지 초안 작성 |
+| [`gambit`](modes/gambit.md) | 회사가 공고하지 않은 포지션을 제안: 근거 있는 니즈를 조사한 뒤 포지션, 이력서, 커버레터, 제안 메시지 초안 작성. 초안만 작성: 발송은 절대 하지 않음 |
 | [`apply`](modes/apply.md) | 실시간 지원 도우미 (이 체크아웃의 Playwright 사용). 제출하지 않음 |
 
 **면접**
@@ -384,6 +428,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | 평가된 리포트 전체의 스킬 갭 분석 |
 | [`training`](modes/training.md) | 강의나 자격증을 North Star 기준으로 평가 |
 | [`project`](modes/project.md) | 포트폴리오 프로젝트 아이디어 평가 |
+| [`ideas`](modes/ideas.md) | 공고의 스킬 갭을 메울 프로젝트 및 자격증 아이디어 (무료 및 유료) |
 
 **시스템**
 
@@ -396,7 +441,7 @@ npm i -g @santifer/career-ops
 
 ## 사전 설정된 포털
 
-스캐너에는 바로 스캔할 수 있는 **100개 이상의 기업**과 주요 채용 사이트를 아우르는 **35개 이상의 검색 쿼리**가 포함되어 있습니다. `templates/portals.example.yml`을 `portals.yml`로 복사하고 원하는 것을 추가하세요:
+career-ops에는 **50,000개 이상의 기업** 레지스트리가 포함되어 있습니다. career-ops Map(옵트인)이 그 기업들의 채용 공고를 대신 검색해 주며, `employers-pick`으로 그중 어느 기업이든 내 목록에 추가할 수 있습니다. 내 목록은 **180개 이상의 기업**과 주요 채용 사이트를 아우르는 **40개 이상의 검색 쿼리**로 시작합니다. `templates/portals.example.yml`을 `portals.yml`로 복사하고 원하는 것을 추가하세요:
 
 **AI 연구소:** Anthropic, OpenAI, Mistral, Cohere, LangChain, Pinecone
 **음성 AI:** ElevenLabs, PolyAI, Parloa, Hume AI, Deepgram, Vapi, Bland AI
@@ -407,7 +452,7 @@ npm i -g @santifer/career-ops
 **자동화:** n8n, Zapier, Make.com
 **유럽:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**검색되는 채용 사이트:** 55개 이상의 프로바이더 모듈이 ATS API, 사이트 전체 피드, XML/RSS 피드, 마크다운 피드, 로컬 파서를 다룹니다. 전체 표는 [지원되는 채용 사이트](docs/SUPPORTED_JOB_BOARDS.md)를 참고하세요.
+**검색되는 채용 사이트:** 190개 이상의 프로바이더 모듈이 ATS API, 사이트 전체 피드, XML/RSS 피드, 마크다운 피드, 로컬 파서를 다룹니다. 전체 표는 [지원되는 채용 사이트](docs/SUPPORTED_JOB_BOARDS.md)를 참고하세요.
 
 기본적으로 `node scan.mjs`(즉 `npm run scan`)는 각 ATS 피드가 반환하는 내용을 신뢰합니다. 일부 기업은 채용이 끝난 뒤에도 공개 API에 오래된 공고를 남겨두기 때문에, 만료된 항목이 `pipeline.md`로 흘러들 수 있습니다. `--verify`를 넘기면 API 단계 후에 Playwright를 실행해 만료된 공고가 파이프라인에 들어가기 전에 걸러냅니다:
 
@@ -536,6 +581,17 @@ Go 대시보드 TUI, Node.js 스크립트, AI 에이전트 모드 모두 이 결
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
 </p>
 
+## career-ops 개발을 돕는 기업
+
+career-ops는 무료입니다. 다음 기업들은 직접 만든 제품을 제공해 돕고 있습니다. 그렇다고 로드맵에 대한 발언권이 생기지는 않습니다.
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
+</p>
+
 ## 관련 오픈소스 프로젝트
 
 - **[cv-santiago](https://github.com/santifer/cv-santiago)**: 포트폴리오 웹사이트 (santifer.io). AI 챗봇, LLMOps 대시보드, 케이스 스터디가 포함되어 있습니다. 취업 활동과 함께 보여줄 포트폴리오가 필요하다면, 포크해서 당신의 것으로 만드세요.
@@ -580,7 +636,7 @@ Wikidata: [Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org/
 
 **career-ops는 로컬 오픈소스 도구이며, 호스팅 서비스가 아닙니다.** 이 소프트웨어를 사용함으로써 다음 사항에 동의하는 것으로 간주됩니다:
 
-1. **데이터는 당신이 통제합니다.** 이력서, 연락처, 개인정보는 당신의 컴퓨터에 머물며, 당신이 선택한 AI 제공사(Anthropic, OpenAI 등)에게만 직접 전송됩니다. 저희는 어떤 데이터도 수집, 저장, 접근하지 않습니다.
+1. **데이터는 당신이 통제합니다.** 이력서, 연락처, 개인정보는 당신의 컴퓨터에 머물며, 당신이 선택한 AI 제공사(Anthropic, OpenAI 등)와 당신이 지원하는 기업에 직접 전송됩니다. 저희는 그것들을 수집하거나 저장하지 않습니다. career-ops Map에서 검색하기로 선택하면, 그 서버는 검색 필터를 받을 뿐 이력서는 절대 받지 않습니다: [당신의 컴퓨터를 떠나는 것](#당신의-컴퓨터를-떠나는-것)을 참고하세요.
 2. **AI는 당신이 통제합니다.** 기본 프롬프트는 AI가 지원서를 자동 제출하지 않도록 지시하지만, AI 모델은 예측 불가능하게 동작할 수 있습니다. 프롬프트를 수정하거나 다른 모델을 사용하는 경우 그 책임은 당신에게 있습니다. **제출 전에 항상 AI가 생성한 콘텐츠의 정확성을 확인하세요.**
 3. **제3자 약관은 당신이 준수합니다.** 채용 포털(Greenhouse, Lever, Workday, LinkedIn 등)의 이용약관에 따라 이 도구를 사용해야 합니다. 이 도구를 고용주에게 스팸을 보내거나 ATS 시스템에 과부하를 주는 용도로 사용하지 마세요.
 4. **보증은 없습니다.** 평가 결과는 추천이지 사실이 아닙니다. AI 모델은 스킬이나 경험을 허위로 생성할 수 있습니다. 저자는 채용 결과, 거절된 지원, 계정 제한 또는 기타 결과에 대해 책임지지 않습니다.

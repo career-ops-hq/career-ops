@@ -28,11 +28,13 @@ import { walkTree } from '../lib/walk-tree.mjs';
  * nothing and costs nothing.
  */
 export const GUARDED_PATHS = [
+  '.env',
   'cv.md',
   'article-digest.md',
   'voice-dna.md',
   'portals.yml',
   'config/profile.yml',
+  'config/privacy.yml',
   'config/plugins.yml',
   'modes/_profile.md',
   'modes/_custom.md',
@@ -44,6 +46,7 @@ export const GUARDED_PATHS = [
   'output',
   'jds',
   'writing-samples',
+  'templates.lock',
 ];
 
 /**

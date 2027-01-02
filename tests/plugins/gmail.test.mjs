@@ -116,7 +116,7 @@ try {
   fail(`decodeQuotedPrintable tests crashed: ${err && err.message}`);
 }
 
-console.log('\ngmail — getMessageBody() decodes only what declares quoted-printable');
+console.log('\ngmail — getMessageBody() decodes only what declares quoted-printable and still shows it');
 try {
   if (getMessageBody(qpPayload('a=3Db=\nc')) === 'a=bc') pass('a part declaring quoted-printable is decoded');
   else fail(`declared quoted-printable not decoded: ${JSON.stringify(getMessageBody(qpPayload('a=3Db=\nc')))}`);
@@ -135,6 +135,18 @@ try {
   };
   if (getMessageBody(nested) === 'plain 台北') pass('each nested part is decoded by its own declaration');
   else fail(`nested → ${JSON.stringify(getMessageBody(nested))}`);
+
+  // What Gmail's format=full usually returns: the part already decoded, its
+  // header still declaring quoted-printable. Decoding it again read `=2e` in
+  // `jk=2e3c…` as a byte and the `jk` parameter vanished from every Indeed link.
+  const decoded = 'Analyst\nAcme - Lisboa\nhttps://pt.indeed.com/rc/clk/dl?jk=2e3cae2d81bbe264&from=ja&bb=CA1R';
+  if (getMessageBody(qpPayload(decoded)) === decoded) pass('an already-decoded part that still declares quoted-printable is left alone');
+  else fail(`already-decoded part decoded again: ${JSON.stringify(getMessageBody(qpPayload(decoded)))}`);
+  const swept = extractUrls(getMessageBody(qpPayload(decoded))).filter(isCleanUrl);
+  if (swept.some(u => jkOf(u) === '2e3cae2d81bbe264')) pass('its posting URL keeps its `jk`');
+  else fail(`jk lost from ${JSON.stringify(swept)}`);
+  if (getMessageBody(qpPayload('soft=\nbreak only')) === 'softbreak only') pass('a declared part showing only a soft line break is still decoded');
+  else fail(`soft-break-only part → ${JSON.stringify(getMessageBody(qpPayload('soft=\nbreak only')))}`);
 
   // Gmail returns base64url, not base64: `-` and `_` stand in for `+` and `/`.
   const tricky = 'Ünïcode ✓ / plus + slash';

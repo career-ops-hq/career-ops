@@ -1,3 +1,4 @@
+// @ts-check
 // Same-origin / loopback guard for the local dashboard's API surface.
 //
 // The dashboard is local-first: its /api routes spawn child processes and read
@@ -42,21 +43,66 @@
 // directly, this module answers callers who arrive through a browser the user
 // already trusts.
 
-/** Lowercase a Host/authority, drop the port, unwrap a bracketed IPv6 literal. */
+/**
+ * Canonicalize a bare IPv6 literal to RFC 5952 compressed lowercase form.
+ * @param {string} raw
+ * @returns {string}
+ */
+function canonicalizeHostLiteral(raw) {
+  if (!raw || !raw.includes(":")) return raw;
+  try {
+    const parsed = new URL(`http://[${raw}]`).hostname;
+    // Only a bare literal may be canonicalized. The parser answers with a
+    // bracketed host just when the whole input was one: given
+    // "::1]@nas.local/" it reads the prefix as credentials and hands back
+    // "nas.local", a host this guard would then trust as if it had been
+    // validated. Anything else comes back exactly as written, so it fails the
+    // host check it was always meant to fail.
+    if (!parsed.startsWith("[") || !parsed.endsWith("]")) return raw;
+    return parsed.slice(1, -1);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Lowercase a Host/authority, drop the port, unwrap and canonicalize an IPv6
+ * literal.
+ *
+ * @param {string | null | undefined} hostHeader
+ * @returns {string}
+ */
 export function normalizeHost(hostHeader) {
   if (!hostHeader) return "";
   const host = String(hostHeader).trim().toLowerCase();
   if (host.startsWith("[")) {
     const end = host.indexOf("]");
-    return end === -1 ? host.slice(1) : host.slice(1, end);
+    if (end === -1) return canonicalizeHostLiteral(host.slice(1));
+    // Only a port may follow the bracket. "[::1]@nas.local" is not a host, and
+    // reading the literal out of it would answer loopback for a value that was
+    // never one.
+    const rest = host.slice(end + 1);
+    if (rest && !/^:\d*$/.test(rest)) return host;
+    return canonicalizeHostLiteral(host.slice(1, end));
   }
   // A single colon is host:port; two or more is a bare IPv6 literal (no port).
+  // Only a numeric (or empty) port is stripped — as the bracketed branch
+  // already requires. A malformed "localhost:abc" comes back as written and is
+  // not read as loopback.
   const colon = host.indexOf(":");
-  if (colon === -1 || host.indexOf(":", colon + 1) !== -1) return host;
+  if (colon === -1) return host;
+  if (host.indexOf(":", colon + 1) !== -1) return canonicalizeHostLiteral(host);
+  const portPart = host.slice(colon + 1);
+  if (!/^\d*$/.test(portPart)) return host;
   return host.slice(0, colon);
 }
 
-/** True for localhost, the whole 127.0.0.0/8 range, and the IPv6 loopback. */
+/**
+ * True for localhost, the whole 127.0.0.0/8 range, and the IPv6 loopback.
+ *
+ * @param {string | null | undefined} host
+ * @returns {boolean}
+ */
 export function isLoopbackHost(host) {
   const h = normalizeHost(host);
   if (h === "localhost" || h === "::1") return true;
@@ -74,6 +120,9 @@ export function isLoopbackHost(host) {
  *
  * Anything the URL parser refuses falls back to the plain string form, so an
  * unparseable entry still matches itself rather than vanishing from the list.
+ *
+ * @param {string | null | undefined} origin
+ * @returns {string}
  */
 export function normalizeOrigin(origin) {
   if (!origin) return "";
@@ -95,6 +144,9 @@ export function normalizeOrigin(origin) {
  * Parse the origin allowlist ("chrome-extension://abc, http://localhost:3000")
  * into a Set. Unset or blank means an empty Set: no extra origin is trusted
  * unless the user names it, so the guard's default behaviour is unchanged.
+ *
+ * @param {string | undefined} envValue
+ * @returns {Set<string>}
  */
 export function parseAllowedOrigins(envValue) {
   const out = new Set();
@@ -106,7 +158,12 @@ export function parseAllowedOrigins(envValue) {
   return out;
 }
 
-/** Parse the opt-in env value ("host1, host2:port host3") into a Set of hosts. */
+/**
+ * Parse the opt-in env value ("host1, host2:port host3") into a Set of hosts.
+ *
+ * @param {string | undefined} envValue
+ * @returns {Set<string>}
+ */
 export function parseAllowedHosts(envValue) {
   const out = new Set();
   if (!envValue) return out;
@@ -117,6 +174,7 @@ export function parseAllowedHosts(envValue) {
   return out;
 }
 
+/** @param {string} reason */
 function block(reason) {
   return { ok: false, status: 403, reason };
 }
@@ -164,13 +222,25 @@ export function checkRequest({ secFetchSite, origin, host, allowedHosts, allowed
   // If an Origin is present it must match Host; absent Origin (curl, server
   // fetch) cannot be a browser CSRF, so allow it.
   if (origin == null) return { ok: true };
-  let originHost;
+  let originUrl;
   try {
-    originHost = new URL(origin).host.toLowerCase();
+    originUrl = new URL(origin);
   } catch {
     return block("invalid Origin header"); // includes the opaque "null" origin
   }
-  if (originHost !== String(host).trim().toLowerCase()) {
+  const originHost = originUrl.host.toLowerCase();
+  // Normalize the Host header the same way the browser normalized Origin:
+  // new URL(origin) drops the scheme's default port (localhost:80 on http,
+  // localhost:443 on https), so compare against the host part of
+  // <origin scheme>//<Host>. A default-port deployment (e.g. PORT=80 behind a
+  // reverse proxy) is the same origin, not a mismatch.
+  let hostHost;
+  try {
+    hostHost = new URL(`${originUrl.protocol}//${String(host).trim()}`).host.toLowerCase();
+  } catch {
+    hostHost = String(host).trim().toLowerCase();
+  }
+  if (originHost !== hostHost) {
     return block("cross-origin request refused (Origin does not match Host)");
   }
   return { ok: true };

@@ -50,6 +50,21 @@ else fail(`icims.id is ${JSON.stringify(icims.id)}`);
   else fail(`second card: ${JSON.stringify(fork)}`);
 }
 
+// A page cap above the ceiling still reads 30 pages: the entry setting narrows
+// the walk, it cannot widen it past the absolute ceiling.
+{
+  const card = (n) => `<li class="iCIMS_JobCardItem"><a href="${ORIGIN}/jobs/${n}/role-${n}/job"><h3>Role ${n}</h3></a></li>`;
+  let calls = 0;
+  const all = await icims.fetch(
+    { name: 'acmefreight', careers_url: `${ORIGIN}/jobs/search`, max_pages: 5000 },
+    { fetchText: async (url) => { calls += 1; return `<ul>${card(calls)}</ul>`; }, sleep: async () => {} },
+  );
+  if (calls === 30) pass('max_pages above the ceiling reads 30 pages');
+  else fail(`max_pages: 5000 made ${calls} requests (expected 30)`);
+  if (all.length === 30 && all.icimsTruncated === true) pass('a walk stopped by the ceiling says it was truncated');
+  else fail(`ceiling walk: ${all.length} jobs, icimsTruncated=${all.icimsTruncated}`);
+}
+
 // Relative posting hrefs must resolve against the origin, not be dropped.
 {
   const relCard = `<li class="iCIMS_JobCardItem"><div class="col-xs-12 title">
@@ -341,6 +356,39 @@ Oslo</span></div>
   await icims.enrichDate(job, { fetchText: async () => detail });
   if (job.location === 'Denver, CO, United States') pass('enrichDate still handles a single jobLocation entry');
   else fail(`location: ${job.location}`);
+}
+// Several places are all kept, so a US filter sees Austin behind Toronto. The text
+// keeps the code, and the codes of addressCountry are given on their own.
+{
+  const at = (city, region, country) => `{"address":{"addressLocality":"${city}","addressRegion":"${region}","addressCountry":"${country}"}}`;
+  const detail = `<script type="application/ld+json">{"@type":"JobPosting","jobLocation":[${at('Toronto', 'ON', 'CA')},${at('Berlin', 'BE', 'DE')},${at('Austin', 'TX', 'US')},${at('Toronto', 'ON', 'CA')}]}</script>`;
+  const job = { title: 'X', url: `${ORIGIN}/jobs/1234/x/job`, company: 'acmefreight', location: '' };
+  await icims.enrichDate(job, { fetchText: async () => detail });
+  if (job.location === 'Toronto, ON, Canada; Berlin, BE, DE; Austin, TX, United States' && job.locationCountryCodes?.join() === 'DE,US' && job.country === undefined) pass('enrichDate keeps every place once, and gives their ISO codes except CA (California)');
+  else fail(`location: ${job.location}, codes: ${job.locationCountryCodes}, country: ${job.country}`);
+  const one = { title: 'X', url: `${ORIGIN}/jobs/1235/x/job`, company: 'acmefreight', location: '' };
+  await icims.enrichDate(one, { fetchText: async () => `<script type="application/ld+json">{"@type":"JobPosting","jobLocation":[${at('Berlin', 'BE', 'de')},${at('Munich', 'BY', 'DE')}]}</script>` });
+  if (one.location === 'Berlin, BE, DE; Munich, BY, DE' && one.locationCountryCodes?.join() === 'DE') pass('enrichDate gives a shared country code once');
+  else fail(`location: ${one.location}, codes: ${one.locationCountryCodes}`);
+  for (const [address, location, codes] of [
+    [at('Atlanta', 'Georgia', 'UNAVAILABLE'), 'Atlanta, Georgia', ''],
+    [at('Tbilisi', 'TB', 'GE'), 'Tbilisi, TB, GE', ''],
+    [at('Lebanon', 'UNAVAILABLE', 'UNAVAILABLE'), 'Lebanon', ''],
+    [at('Wilmington', 'DE', 'UNAVAILABLE'), 'Wilmington, DE', ''],
+    [at('Central', 'UNAVAILABLE', 'HK'), 'Central, HK', 'HK'],
+    [at('Lae', 'UNAVAILABLE', 'PG'), 'Lae, PG', 'PG'],
+    [at('Ankara', 'UNAVAILABLE', 'TR'), 'Ankara, TR', 'TR'],
+  ]) {
+    const place = { title: 'X', url: `${ORIGIN}/jobs/1236/x/job`, company: 'acmefreight', location: '' };
+    await icims.enrichDate(place, { fetchText: async () => `<script type="application/ld+json">{"@type":"JobPosting","jobLocation":[${address}]}</script>` });
+    if (place.location === location && place.locationCountryCodes?.join() === codes) pass(`enrichDate takes a country only from addressCountry: ${location}`);
+    else fail(`location: ${place.location}, codes: ${place.locationCountryCodes}`);
+  }
+  const remembered = icims.locationCountryCodes('Berlin, BE, DE; Haifa, IL; Ottawa, ON, CAN; Pune, India; Atlanta, GA, United States');
+  if (remembered.join() === 'DE,IL,IN,US') pass('a remembered place gives the country it ends in');
+  else fail(`codes: ${remembered}`);
+  if (icims.locationCountryCodes('Atlanta, Georgia').length === 0) pass('a remembered "Georgia" is the US state');
+  else fail(`codes: ${icims.locationCountryCodes('Atlanta, Georgia')}`);
 }
 // A location the list page did supply is authoritative: enrichment never
 // overwrites it.

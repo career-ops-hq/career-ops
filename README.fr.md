@@ -19,17 +19,36 @@
   <a href="README.nb.md">Norsk (bokmål)</a> |
   <a href="README.ta.md">தமிழ்</a> |
   <a href="README.ar.md">العربية</a> |
+  <a href="README.fa.md">فارسی</a> |
   <a href="README.hi.md">हिन्दी</a> |
   <a href="README.tr.md">Türkçe</a> |
   <a href="README.vi.md">Tiếng Việt</a> |
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>Cette traduction peut être en retard sur le README anglais. En cas de différence, la <a href="README.md">version anglaise</a> fait foi.</sub></p>
+
 <p align="center"><a href="https://career-ops.org/fr/docs?utm_source=readme&utm_content=fr">Documentation complète en français : career-ops.org/fr/docs</a></p>
+
+<details>
+<summary><strong>Nouveau dans la 2.0 · le career-ops Map.</strong> Ton scan peut désormais chercher parmi des millions d'offres d'emploi de dizaines de milliers d'entreprises. <em>Regarde (33&nbsp;s)</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>Cherche avec nous tous.</strong> Le Map est construit à partir d'<a href="employers/">un registre</a> auquel tout le monde peut ajouter des entreprises : <a href="https://career-ops.org/map">depuis le web</a> ou <a href="employers/README.md">par pull request</a>. Chacune est examinée avant d'être&nbsp;ajoutée.<br>
+<strong>Moins de tokens.</strong> Les offres du Map t'arrivent par le script de scan, pas par ton agent qui cherche sur le&nbsp;web.<br>
+<strong>Ton CV n'est jamais envoyé à la&nbsp;Map.</strong>
+</p>
+
+<p align="center">Pour l'avoir : <a href="#démarrage-rapide">installe career-ops ci-dessous</a> et réponds oui quand ton premier scan te le demande. · <a href="https://career-ops.org/map">Explore le Map dans ton&nbsp;navigateur</a></p>
+</details>
 
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Créé par <a href="https://github.com/santifer"><strong>@santifer</strong></a>, avec&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.fr.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.fr.md#builders">800+ contributeurs</a></p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Créé par <a href="https://github.com/santifer"><strong>@santifer</strong></a>, avec&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.fr.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.fr.md#builders">1000+ contributeurs</a></p>
 
 <p align="center">
 <strong>Des mois à envoyer des CV dans le&nbsp;silence.</strong><br>
@@ -156,7 +175,7 @@ Colle une offre. Il te dit si la soirée en vaut la peine.
 - **Pas pour toi ?** Il note le poste face à ton vrai CV et te dit de passer si ça colle mal. Tu peux passer outre.
 - **Ça vaut le coup ?** Il rédige le CV, la lettre de motivation et les réponses. Tu les lis. Tu les envoies.
 - **À qui je parle ?** Il trouve la personne et rédige le message. Il ne l'envoie jamais.
-- **Où va tout ça ?** Chaque candidature reste sur ta machine. Rien n'est envoyé chez nous.
+- **Où va tout ça ?** Ton CV ne quitte jamais ta machine, sauf vers le fournisseur d'IA que tu as choisi et les employeurs auprès desquels tu postules. Rien sur toi n'est partagé sans ton oui. Détails dans [Ce qui quitte ton ordinateur](#ce-qui-quitte-ton-ordinateur).
 - **Qu'est-ce que je devrais apprendre ?** Après une série de non, il nomme la lacune.
 
 Les premiers passages sont bruts. Il ne te connaît pas encore. Parle-lui : ton CV, ce que tu veux, ce que tu refuses. Vois ça comme la première semaine d'un recruteur.
@@ -167,10 +186,32 @@ Au premier lancement, il te demande tout ça dans le chat. Rien à configurer à
 
 - **Envoyer une candidature automatiquement.** Il rédige la réponse de chaque champ ; tu relis et tu cliques sur Envoyer. Le script ne fait jamais de POST (`prepare-application.mjs`).
 - **Envoyer un e-mail.** Brouillons uniquement. Il n'y a aucun transport de courrier dans ce code.
-- **Téléphoner à la maison.** Pas de télémétrie, pas de backend à nous. Ton CV va de ta machine au fournisseur d'IA que tu as choisi, et nulle part ailleurs. Le seul registre public, c'est ce dépôt : `HIRED.md` et ses issues.
+- **Partager quoi que ce soit sur toi sans ton oui.** Ton CV et ton profil vont de ta machine au fournisseur d'IA que tu as choisi et aux employeurs auprès desquels tu postules, et nulle part ailleurs. Chercher dans la carte partagée, c'est ton choix : il demande d'abord, n'envoie que tes filtres de recherche, et tu peux le couper avec `index: off`. Le seul registre public, c'est ce dépôt : `HIRED.md` et ses issues.
 - **Te pousser à postuler sous 4,0/5.** Il te dira de ne pas le faire. Tu peux passer outre, et il te le dira.
 
 Il reformule ton CV ; il ne doit jamais l'inventer. Un contrôle dans le code bloque un PDF dont les chiffres ou les faits ne figurent ni dans ton CV ni dans ton `article-digest.md`, mais il ne sait pas encore juger chaque reformulation. Relis chaque CV avant de l'envoyer. Détails dans la [FAQ](#faq).
+
+## Le career-ops Map
+
+La carte partagée de qui recrute, construite par celles et ceux qui cherchent. Des millions d'offres d'emploi issues des pages emploi de dizaines de milliers d'entreprises. Chaque offre renvoie à l'annonce d'origine. Gratuit, sans compte.
+
+- **Cherche avec nous tous.** La première fois que tu lances un scan, career-ops te demande : « Chercher aussi dans le career-ops Map ? Seuls tes filtres de recherche sont envoyés, jamais ton CV. » Avec le Map, ton scan regarde au-delà des entreprises de ta liste. Voir [Ce qui quitte ton ordinateur](#ce-qui-quitte-ton-ordinateur).
+- **Moins de tokens.** Les offres du Map t'arrivent par le script de scan, pas par ton agent qui cherche sur le web.
+- **Choisis des entreprises pour ta propre liste.** `node employers-pick.mjs --name telefonica` affiche les pages emploi correspondantes dans le registre fourni avec career-ops. Ajoute `--write` pour les mettre dans ton `portals.yml`. Il n'utilise ni le réseau ni l'IA.
+- **Construite à partir d'un registre ouvert.** Le Map est construit à partir d'[un registre](employers/) auquel tout le monde peut ajouter des entreprises : [depuis le web](https://career-ops.org/map) ou [par pull request](employers/README.md). Chacune est examinée avant d'être ajoutée.
+
+Vois-la sur [career-ops.org/map](https://career-ops.org/map).
+
+## Ce qui quitte ton ordinateur
+
+- **Au fournisseur d'IA que tu as choisi :** tout ce que tu lui demandes de lire, y compris ton CV. Sa politique de confidentialité s'applique.
+- **À la carte partagée, seulement si tu dis oui :** career-ops demande avant de chercher dans la carte pour la première fois (ou tu mets `index: on`). Ensuite, chaque scan envoie tes filtres de recherche : les mots de ton filtre de titres et, si tu les as définis, le mode de travail, le type de contrat et le pays, plus la date à partir de laquelle chercher. Jamais ton CV, ton profil ni tes candidatures. Le serveur ne stocke pas le texte de ta recherche. Pour appliquer les limites d'utilisation, il compte les requêtes par adresse sous une empreinte aléatoire qui change chaque jour ; ces comptes sont supprimés chaque jour. Si tu utilises la carte, `doctor` vérifie aussi que le serveur répond. Mets `index: off` pour arrêter ; lance `node scan.mjs --index-debug` pour afficher les requêtes exactes sans les envoyer.
+- **À career-ops.org, seulement si tu partages des entreprises :** après un scan avec le Map, career-ops peut te demander si tu veux partager les pages emploi que tu suis et que le registre n'a pas encore (au plus une fois par mois). Si tu dis oui, il lit d'abord une page de chacune pour vérifier qu'elle liste des offres, puis envoie l'adresse de chacune à career-ops.org, et rien d'autre : ni ton nom, ni ton CV, ni ta recherche. Comme tout site web, il voit ton adresse IP quand tu te connectes. Si ça échoue, tu peux ouvrir une pull request publique à la place : là, ton nom d'utilisateur est public à côté des entreprises que tu ajoutes, et le commit porte le nom et l'e-mail qu'utilise ton compte GitHub. Voir [Share a company you know](employers/README.md#share-a-company-you-know).
+- **Quand tu postules :** ce que tu mets dans le formulaire de l'employeur va à cet employeur. C'est toi qui cliques sur Envoyer.
+- **Aux sites d'emploi et autres services :** les requêtes nécessaires à ce que tu demandes, envoyées directement depuis ta machine, y compris par tout plugin que tu actives. L'application web récupère les logos des entreprises chez Google : Google reçoit le domaine que career-ops a ou devine pour cette entreprise (il peut en essayer plusieurs) et, comme pour toute requête, ton adresse IP. Elle demande aussi à GitHub s'il existe une nouvelle version, et l'installer télécharge des paquets depuis npm et un navigateur pour Playwright. En mode développement, Next.js vérifie aussi sur npm sa propre dernière version.
+- **À nous, rien d'autre.** Pas d'analytics dans l'outil, pas de compte. Si tu ouvres un lien vers career-ops.org, c'est une visite web normale, et le site a ses propres analytics.
+
+Qui gère le serveur et combien de temps il garde quoi : [avis de confidentialité](https://career-ops.org/privacy#index-server).
 
 ## Fonctionnalités
 
@@ -192,7 +233,7 @@ Il reformule ton CV ; il ne doit jamais l'inventer. Un contrôle dans le code bl
 | **Banque d'histoires d'entretien** | Accumule des récits STAR+Réflexion au fil des évaluations : 5 à 10 histoires maîtresses que tu peux adapter aux questions comportementales qu'on te pose |
 | **Scripts de négociation** | Cadres de négociation salariale, réponse aux décotes géographiques, levier des offres concurrentes                                     |
 | **Brouillons d'e-mails de candidature** | E-mails formels pour recruteur, cooptation ou candidature spontanée à partir d'un rapport ou d'une description collée, avec objet, liste des pièces jointes, points d'adéquation sourcés et bloc de contact issu de ton profil. Brouillon uniquement : career-ops n'envoie, ne soumet et ne clique jamais rien. |
-| **Scanner de portails**  | 100+ entreprises préconfigurées (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + requêtes de recherche web personnalisées sur Ashby, Greenhouse, Lever, Wellfound |
+| **Scanner de portails**  | Livré avec un registre de 50 000+ entreprises : le career-ops Map (sur option) cherche pour toi les offres de ces entreprises, et `employers-pick` ajoute n'importe laquelle d'entre elles à ta propre liste, qui démarre avec 180+ préconfigurées (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + requêtes de recherche web personnalisées sur Ashby, Greenhouse, Lever, Wellfound |
 | **Découverte d'entreprises financées** | La commande `company:funded`, pensée pour relire avant d'agir, fait remonter les entreprises récemment financées et des diagnostics de source à partir de flux publics structurés, sans toucher à tes données |
 | **Traitement par lots**  | Évaluation en parallèle avec des workers CLI sans interface (`claude -p` / `opencode run`)                                               |
 | **Dashboard TUI**        | Interface terminal pour parcourir, filtrer et trier ton pipeline                                                                         |
@@ -293,7 +334,7 @@ Colle l'URL ou la description d'une offre dans ta CLI d'IA. career-ops vérifie 
 
 `/career-ops` seul affiche le menu des commandes dans les CLI qui l'utilisent. Le langage naturel fonctionne dans toutes les CLI prises en charge. En tant que plugin Claude Code, la commande est `/career-ops:career-ops`.
 
-Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les mêmes fichiers `modes/*.md` : toutes les CLI aiguillent donc une demande de la même façon (les modes qui sollicitent beaucoup le navigateur ont aussi besoin des outils Playwright). Les commandes slash ne sont pas garanties dans Codex : demande en langage naturel, ou lance un prompt en mode headless avec `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` ([docs/CODEX.md](docs/CODEX.md)). La façon de lancer career-ops dans chaque CLI prise en charge, les commandes headless quand une CLI en a une, et les notes de configuration propres à chaque CLI sont dans [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
+Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les mêmes fichiers `modes/*.md` : toutes les CLI aiguillent donc une demande de la même façon (les modes qui sollicitent beaucoup le navigateur ont aussi besoin des outils Playwright). Les commandes slash ne sont pas garanties dans Codex : demande en langage naturel, ou lance un prompt en mode headless avec `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` ([docs/CODEX.md](docs/CODEX.md)). La façon de lancer career-ops dans chaque CLI prise en charge, les commandes headless quand une CLI en a une, et les notes de configuration propres à chaque CLI sont dans [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
 
 ### Les commandes du quotidien
 
@@ -318,6 +359,7 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`scan`](modes/scan.md) | Scanner les portails et découvrir de nouvelles offres |
 | [`discover`](modes/discover.md) | Convertir une liste de noms d'entreprises en tableaux ATS scannables. Par défaut, simple aperçu : l'ajout à `portals.yml` n'a lieu qu'avec `--write` (sans token) |
 | [`pipeline`](modes/pipeline.md) | Traiter les URL en attente de la boîte d'entrée (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Enregistrer une offre dans la boîte d'entrée (avec le texte de la description si tu l'as) sans l'évaluer. Pour « garde ça pour plus tard » |
 | [`triage`](modes/triage.md) | Premier tri rapide go/no-go d'après `modes/_brief.md`, avant une évaluation complète (n'écrit aucun fichier) |
 | [`batch`](modes/batch.md) | Évaluer de nombreuses offres avec des workers headless (en parallèle avec Claude, une par une avec les autres CLI) |
 | [`titles`](modes/titles.md) | Suggérer des intitulés de poste proches à partir de ton CV pour élargir la recherche |
@@ -343,7 +385,9 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`latex-tex`](modes/latex-tex.md) | Adapter ton propre `resume.tex` sur place (optionnel ; `cv.md` reste la valeur par défaut) |
 | [`cover`](modes/cover.md) | Lettre de motivation, à partir d'une description collée ou d'un rapport évalué (`cover {slug}`) |
 | [`email`](modes/email.md) | Brouillon d'e-mail de candidature formel. Brouillon uniquement : n'envoie, ne soumet et ne clique jamais |
+| [`proposal`](modes/proposal.md) | Proposition pour un emploi ou pour Upwork en markdown. Brouillon uniquement : ne soumet jamais |
 | [`contacto`](modes/contacto.md) | Trouver le responsable du recrutement, un recruteur ou un pair, et rédiger un message LinkedIn |
+| [`gambit`](modes/gambit.md) | Proposer un poste que l'entreprise n'a pas publié : rechercher un besoin étayé par des preuves, puis rédiger le poste, le CV, la lettre de motivation et le pitch. Brouillon uniquement : n'envoie jamais |
 | [`apply`](modes/apply.md) | Assistant de candidature en direct (Playwright depuis ce dépôt). Ne soumet pas |
 
 **Entretien**
@@ -386,6 +430,7 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`upskill`](modes/upskill.md) | Analyse des lacunes de compétences sur l'ensemble de tes rapports évalués |
 | [`training`](modes/training.md) | Évaluer un cours ou une certification par rapport à ton North Star |
 | [`project`](modes/project.md) | Évaluer une idée de projet de portfolio |
+| [`ideas`](modes/ideas.md) | Idées de projets et de certifications (gratuits et payants) pour combler les lacunes de compétences d'une description de poste |
 
 **Système**
 
@@ -398,7 +443,7 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 
 ## Portails préconfigurés
 
-Le scanner est livré avec **100+ entreprises** prêtes à être scannées et **35+ requêtes de recherche** sur les principaux sites d'emploi. Copie `templates/portals.example.yml` vers `portals.yml` et ajoute les tiennes :
+career-ops est livré avec un registre de **50 000+ entreprises**. Le career-ops Map (sur option) cherche pour toi les offres de ces entreprises ; ajoute n'importe laquelle d'entre elles à ta propre liste avec `employers-pick`. Ta liste démarre avec **180+ entreprises** et **40+ requêtes de recherche** sur les principaux sites d'emploi. Copie `templates/portals.example.yml` vers `portals.yml` et ajoute les tiennes :
 
 **Labos d'IA :** Anthropic, OpenAI, Mistral, Cohere, LangChain, Pinecone
 **IA vocale :** ElevenLabs, PolyAI, Parloa, Hume AI, Deepgram, Vapi, Bland AI
@@ -409,7 +454,7 @@ Le scanner est livré avec **100+ entreprises** prêtes à être scannées et **
 **Automatisation :** n8n, Zapier, Make.com
 **Europe :** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**Sites d'emploi parcourus :** 55+ modules fournisseurs couvrent les API d'ATS, les flux de sites entiers, les flux XML/RSS, les flux markdown et les analyseurs locaux. Le tableau complet est dans [Sites d'emploi pris en charge](docs/SUPPORTED_JOB_BOARDS.md).
+**Sites d'emploi parcourus :** 190+ modules fournisseurs couvrent les API d'ATS, les flux de sites entiers, les flux XML/RSS, les flux markdown et les analyseurs locaux. Le tableau complet est dans [Sites d'emploi pris en charge](docs/SUPPORTED_JOB_BOARDS.md).
 
 Par défaut, `node scan.mjs` (alias `npm run scan`) fait confiance à ce que renvoie chaque flux ATS. Certaines entreprises laissent des annonces périmées dans leur API publique même après la clôture du poste, si bien que ces entrées expirées peuvent se glisser dans `pipeline.md`. Passe `--verify` pour lancer Playwright après le passage par l'API et écarter les annonces expirées avant qu'elles n'atteignent le pipeline :
 
@@ -538,6 +583,17 @@ Le dashboard TUI en Go, les scripts Node.js et les modes d'agent IA respectent t
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
 </p>
 
+## Des entreprises qui aident à construire career-ops
+
+career-ops est gratuit. Ces entreprises nous aident en nous donnant ce qu'elles font. Cela ne leur donne aucun droit de regard sur la feuille de route.
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
+</p>
+
 ## Également en open source
 
 - **[cv-santiago](https://github.com/santifer/cv-santiago)** : le site portfolio (santifer.io) avec chatbot IA, tableau de bord LLMOps et études de cas. Si tu as besoin d'un portfolio pour accompagner ta recherche d'emploi, forke-le et fais-en le tien.
@@ -582,7 +638,7 @@ Wikidata : [Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org
 
 **career-ops est un outil local et open source, PAS un service hébergé.** En utilisant ce logiciel, tu reconnais que :
 
-1. **Tu contrôles tes données.** Ton CV, tes coordonnées et tes données personnelles restent sur ta machine et sont envoyés directement au fournisseur d'IA que tu choisis (Anthropic, OpenAI, etc.). Nous ne collectons, ne stockons ni n'avons accès à aucune de tes données.
+1. **Tu contrôles tes données.** Ton CV, tes coordonnées et tes données personnelles restent sur ta machine et sont envoyés directement au fournisseur d'IA que tu choisis (Anthropic, OpenAI, etc.) et aux employeurs auprès desquels tu postules. Nous ne les collectons ni ne les stockons. Si tu choisis de chercher dans le career-ops Map, son serveur reçoit tes filtres de recherche, jamais ton CV : voir [Ce qui quitte ton ordinateur](#ce-qui-quitte-ton-ordinateur).
 2. **Tu contrôles l'IA.** Les prompts par défaut demandent à l'IA de ne pas soumettre de candidatures automatiquement, mais les modèles d'IA peuvent se comporter de manière imprévisible. Si tu modifies les prompts ou utilises d'autres modèles, tu le fais à tes risques. **Vérifie toujours l'exactitude du contenu généré par l'IA avant de l'envoyer.**
 3. **Tu respectes les conditions d'utilisation des tiers.** Tu dois utiliser cet outil conformément aux conditions d'utilisation des portails de recrutement avec lesquels tu interagis (Greenhouse, Lever, Workday, LinkedIn, etc.). N'utilise pas cet outil pour spammer les employeurs ni pour saturer les systèmes ATS.
 4. **Aucune garantie.** Les évaluations sont des recommandations, pas des vérités. Les modèles d'IA peuvent halluciner des compétences ou de l'expérience. Les auteurs ne sont pas responsables des résultats d'embauche, des candidatures refusées, des restrictions de compte ni d'aucune autre conséquence.

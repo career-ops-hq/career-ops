@@ -166,102 +166,25 @@ try {
     fail(`normalizeAgenticJob() should omit absent optional fields: ${JSON.stringify(noExtras)}`);
   }
 
-  // fetch() — pagination, cross-page dedup, and the zero-jobs canary (mocked ctx)
-  const mkJob = (n) => ({ title: `Engineer ${n}`, companyName: `Company ${n}`, slug: `engineer-${n}`, location: 'Remote' });
-  const mkCtx = (pages, { sleep = true } = {}) => {
-    const calls = [];
-    return {
-      calls,
-      ctx: {
-        fetchJson: async (url, opts) => {
-          calls.push({ url, opts });
-          const pageNum = Number(new URL(url).searchParams.get('page'));
-          return pages[pageNum - 1] ?? { data: [], meta: { total: 0, page: pageNum, per_page: 50 } };
-        },
-        ...(sleep ? { sleep: async () => {} } : {}),
-      },
-    };
+  // fetch() is retired: agentic-engineering-jobs.com has no deployment behind
+  // it (every path answers Vercel's DEPLOYMENT_NOT_FOUND 404), so the provider
+  // fails fast with an explanation and makes no request.
+  let networkCalls = 0;
+  const deadCtx = {
+    fetchJson: async () => { networkCalls++; throw new Error('HTTP 404'); },
+    fetchText: async () => { networkCalls++; throw new Error('HTTP 404'); },
+    sleep: async () => {},
   };
-
-  const onePage = mkCtx([{ data: [mkJob(1), mkJob(2)], meta: { total: 2, page: 1, per_page: 50 } }]);
-  const onePageJobs = await agentic.fetch({ name: 'Agentic Engineering Jobs', provider: 'agentic-jobs' }, onePage.ctx);
-  if (
-    onePageJobs.length === 2 &&
-    onePage.calls.length === 1 &&
-    onePage.calls[0].url === 'https://agentic-engineering-jobs.com/api/v1/jobs?page=1' &&
-    onePage.calls[0].opts.redirect === 'error'
-  ) {
-    pass('agentic-jobs.fetch() stops after a short (< PAGE_SIZE) page');
-  } else {
-    fail(`agentic-jobs.fetch() one-page: ${onePageJobs.length} jobs, calls=${JSON.stringify(onePage.calls.map((c) => c.url))}`);
-  }
-
-  const fullPage = Array.from({ length: 50 }, (_, i) => mkJob(i + 1));
-  const twoPages = mkCtx([
-    { data: fullPage, meta: { total: 51, page: 1, per_page: 50 } },
-    { data: [mkJob(51)], meta: { total: 51, page: 2, per_page: 50 } },
-  ]);
-  const twoPageJobs = await agentic.fetch({ name: 'X', provider: 'agentic-jobs' }, twoPages.ctx);
-  if (twoPageJobs.length === 51 && twoPages.calls.length === 2) {
-    pass('agentic-jobs.fetch() pages until meta.total is covered');
-  } else {
-    fail(`agentic-jobs.fetch() two-page: ${twoPageJobs.length} jobs, ${twoPages.calls.length} calls`);
-  }
-
-  const dupePage = mkCtx([{ data: [mkJob(1), mkJob(1)], meta: { total: 2, page: 1, per_page: 50 } }]);
-  const dupeJobs = await agentic.fetch({ name: 'X', provider: 'agentic-jobs' }, dupePage.ctx);
-  if (dupeJobs.length === 1) {
-    pass('agentic-jobs.fetch() dedups by URL within a page');
-  } else {
-    fail(`agentic-jobs.fetch() dedup: expected 1 job, got ${dupeJobs.length}`);
-  }
-
-  // Cross-page dedup: a job re-appearing on the next page (a live listing can
-  // shift rank between requests) must not be double-counted.
-  const crossPageDupe = mkCtx([
-    { data: [mkJob(1), mkJob(2)], meta: { total: 3, page: 1, per_page: 2 } },
-    { data: [mkJob(2), mkJob(3)], meta: { total: 3, page: 2, per_page: 2 } },
-  ]);
-  const crossPageJobs = await agentic.fetch({ name: 'X', provider: 'agentic-jobs' }, crossPageDupe.ctx);
-  if (crossPageJobs.length === 3 && new Set(crossPageJobs.map((j) => j.url)).size === 3) {
-    pass('agentic-jobs.fetch() dedups a job repeated across two different pages');
-  } else {
-    fail(`agentic-jobs.fetch() cross-page dedup: expected 3 unique jobs, got ${JSON.stringify(crossPageJobs.map((j) => j.url))}`);
-  }
-
-  // A malformed page (missing/non-array `data`) after already collecting real
-  // jobs must fail loudly, not silently truncate the run as if it were a
-  // legitimate short/last page.
-  const malformedMidPagination = mkCtx([
-    { data: [mkJob(1), mkJob(2)], meta: { total: 99, page: 1, per_page: 2 } },
-    { meta: { total: 99, page: 2, per_page: 2 } }, // "data" missing entirely
-  ]);
-  let malformedThrew = false;
+  let fetchErr = null;
   try {
-    await agentic.fetch({ name: 'X', provider: 'agentic-jobs' }, malformedMidPagination.ctx);
+    await agentic.fetch({ name: 'Agentic Engineering Jobs', provider: 'agentic-jobs' }, deadCtx);
   } catch (e) {
-    if (e instanceof Error && e.message.includes('unexpected API response shape on page 2')) malformedThrew = true;
-    else throw e;
+    fetchErr = e;
   }
-  if (malformedThrew) {
-    pass('agentic-jobs.fetch() throws on a malformed mid-pagination page instead of silently truncating');
+  if (networkCalls === 0 && fetchErr && /no longer serves a site/i.test(fetchErr.message) && /#7887/.test(fetchErr.message)) {
+    pass('agentic-jobs.fetch() throws a retirement message (#7887) without touching the network');
   } else {
-    fail('agentic-jobs.fetch() should throw when a later page has a missing/non-array "data" field');
-  }
-
-  let zeroJobsThrew = false;
-  try {
-    await agentic.fetch({ name: 'X', provider: 'agentic-jobs' }, mkCtx([{ data: [], meta: { total: 0, page: 1, per_page: 50 } }]).ctx);
-  } catch (e) {
-    // Match the specific canary message — an unrelated error (e.g. a bug
-    // elsewhere) must not make this assertion pass by accident.
-    if (e instanceof Error && e.message.includes('parsed 0 jobs from the API')) zeroJobsThrew = true;
-    else throw e;
-  }
-  if (zeroJobsThrew) {
-    pass('agentic-jobs.fetch() throws when the API yields zero jobs (response-shape-change canary)');
-  } else {
-    fail('agentic-jobs.fetch() should throw when no jobs parse');
+    fail(`agentic-jobs.fetch() should throw a retirement message with zero requests, got: networkCalls=${networkCalls}, error=${fetchErr ? fetchErr.message : '(did not throw)'}`);
   }
 } catch (e) {
   fail(`agentic-jobs provider tests crashed: ${e.message}`);

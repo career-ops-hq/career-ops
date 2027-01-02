@@ -75,9 +75,11 @@ export function parsePostedAt(text, nowMs = Date.now()) {
   if (date) {
     const month = MONTHS.indexOf(date[2]);
     if (month === -1) return undefined;
-    const year = new Date(nowMs).getFullYear();
-    const ms = new Date(year, month, Number(date[1])).getTime();
-    return ms > nowMs ? new Date(year - 1, month, Number(date[1])).getTime() : ms;
+    const day = Number(date[1]);
+    let year = new Date(nowMs).getFullYear();
+    if (new Date(year, month, day).getTime() > nowMs) year -= 1;
+    // Not before the day starts in UTC (see _posted-date.mjs).
+    return Math.max(new Date(year, month, day).getTime(), Date.UTC(year, month, day));
   }
   if (text === 'Přidáno dnes') return nowMs;
   if (text === 'Přidáno včera') return nowMs - 86_400_000;
@@ -88,7 +90,7 @@ export function parsePostedAt(text, nowMs = Date.now()) {
 
 /** @param {string|undefined} html */
 function cleanText(html) {
-  return decodeEntities((html ?? '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  return decodeEntities((html ?? '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -114,7 +116,7 @@ export function parseJobsCzPage(html, nowMs = Date.now()) {
     });
   }
 
-  const text = decodeEntities(html.replace(/<[^>]*>/g, ' '));
+  const text = decodeEntities(html.replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag)));
   if (!cards.length) {
     if (text.includes('Nenašli jsme žádné nabídky')) return { total: 0, jobs: [] };
     throw new Error('jobscz: no result cards and no empty-result notice — page markup changed?');

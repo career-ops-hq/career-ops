@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * claude-invocation.mjs — how a headless `claude` run is invoked: which tools each
  * web worker kind may use, and the argv that carries that decision (#2185).
@@ -150,10 +151,15 @@ export function grantsWriteCapability(scope) {
  * Assembled here, not in the route, so a guard can assert on the command line
  * that actually ships instead of on source text that can be rewritten around it.
  *
- * @param {{kind: string, prompt: string}} args
+ * `codeRoot` is set only when the worker's cwd (the data root) is not the code
+ * checkout: Claude Code treats a path outside its cwd as outside the allowed set,
+ * so a split-root install needs `--add-dir` for the worker to read modes/ and the
+ * scripts there. Omitted for a single-root install, whose argv is unchanged.
+ *
+ * @param {{kind: string, prompt: string, codeRoot?: string}} args
  * @returns {string[]}
  */
-export function claudeCliArgs({ kind, prompt }) {
+export function claudeCliArgs({ kind, prompt, codeRoot }) {
   const scope = toolScopeFor(kind);
   return [
     "-p", prompt,
@@ -169,7 +175,28 @@ export function claudeCliArgs({ kind, prompt }) {
     ...(capabilitiesFor(kind).writes ? [] : ["--strict-mcp-config"]),
     "--allowedTools", scope.allowed,
     "--disallowedTools", scope.disallowed,
+    ...addDirArgs(codeRoot),
   ];
+}
+
+/**
+ * The `--add-dir` tail of a Claude argv: `["--add-dir", dir]`, or nothing.
+ *
+ * Every Claude worker the web app starts in the data root appends this after
+ * its tool flags, so a split-root install grants exactly one extra directory
+ * and a single-root install (no dir) keeps the argv it always had. Pass the
+ * value core/code-root.mjs's codeRootAddDir() returns; it is undefined when
+ * the code root is the cwd. The path is one argv element, so a space in it
+ * needs no quoting: no shell ever parses this array.
+ *
+ * Claude-only. Codex, Gemini and the rest take their own argv from their spec
+ * (or from cli-fencing.mjs), and nothing here adds a directory to theirs.
+ *
+ * @param {string | undefined} dir
+ * @returns {string[]}
+ */
+export function addDirArgs(dir) {
+  return dir ? ["--add-dir", dir] : [];
 }
 
 /**

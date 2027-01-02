@@ -89,7 +89,8 @@ export function recommendationFor(score, { hardStop = false, suspicious = false 
 export function triageVerdict(score, passMin = TRIAGE_PASS_MIN) {
   const n = finiteScore(score);
   if (n === null || n < SCORE_MIN || n > SCORE_MAX) return null;
-  const line = Number.isFinite(Number(passMin)) ? Number(passMin) : TRIAGE_PASS_MIN;
+  const override = passMin === null || passMin === '' ? TRIAGE_PASS_MIN : passMin;
+  const line = Number.isFinite(Number(override)) ? Number(override) : TRIAGE_PASS_MIN;
   if (n >= line) return 'PASS';
   if (n >= MAYBE_MIN) return 'MARGINAL';
   return 'FAIL';
@@ -104,7 +105,7 @@ export function triageVerdict(score, passMin = TRIAGE_PASS_MIN) {
  */
 export function pdfGateAllows(score, threshold = PDF_GATE_DEFAULT) {
   const n = finiteScore(score);
-  const line = Number(threshold);
+  const line = Number(threshold === null || threshold === '' ? PDF_GATE_DEFAULT : threshold);
   if (n === null || !Number.isFinite(line)) return false;
   return n >= line;
 }

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 
 // Comment-preserving writes to config/profile.yml (#5662). js-yaml never emits
 // comments, so a parse → merge → yaml.dump round trip drops every one of them,
@@ -208,7 +209,47 @@ export function patchProfileText(source, patch, expected) {
   if (lines[lines.length - 1] !== "") lines.push("");
   const text = lines.join(eol);
   try {
-    return isDeepStrictEqual(yaml.load(text), expected) ? text : null;
+    return isDeepStrictEqual(loadYaml(text), expected) ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Set or remove one top-level `key: "value"` line in profile.yml text, keeping
+ * every other line. patchProfileText places keys one level under a section; a
+ * setting that sits at the top of the file, such as `page_format`, needs this.
+ *
+ * Same contract as patchProfileText: the edited text must parse to exactly
+ * `expected`, otherwise this returns null and the caller writes
+ * `yaml.dump(expected)`. A key whose value is not a single-line scalar, or one
+ * written as a quoted key, never matches that check, so it falls back too.
+ *
+ * @param {string} source the profile text the route parsed
+ * @param {string} key
+ * @param {string | undefined} value the new scalar; undefined removes the key
+ * @param {unknown} expected
+ * @returns {string | null}
+ */
+export function patchTopLevelKey(source, key, value, expected) {
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const lines = source.split(/\r?\n/);
+  const at = lines.findIndex((line) => line.startsWith(`${key}:`));
+  if (at === -1) {
+    if (value !== undefined) {
+      if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+      if (lines.length > 0 && lines[lines.length - 1].trim() !== "") lines.push("");
+      lines.push(`${key}: ${q(value)}`);
+    }
+  } else if (value === undefined) {
+    lines.splice(at, 1);
+  } else {
+    lines[at] = `${key}: ${q(value)}${trailingComment(lines[at].slice(key.length + 1))}`;
+  }
+  if (lines[lines.length - 1] !== "") lines.push("");
+  const text = lines.join(eol);
+  try {
+    return isDeepStrictEqual(loadYaml(text), expected) ? text : null;
   } catch {
     return null;
   }
@@ -234,7 +275,7 @@ const EXAMPLE_PERSON = {
  * @returns {string}
  */
 export function firstProfileText(template) {
-  const seed = yaml.load(template);
+  const seed = loadYaml(template);
   if (!seed || typeof seed !== "object" || Array.isArray(seed)) return template;
   /** @type {Record<string, unknown>} */
   const expected = { ...seed };

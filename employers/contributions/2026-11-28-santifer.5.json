@@ -1,0 +1,18 @@
+{
+  "id": "2026-11-28-santifer.5",
+  "contributor": "santifer",
+  "signed_by": "career-ops maintainers",
+  "rows": 51,
+  "source": "web-index:commoncrawl@2026-11-23",
+  "origin": "Career sites in the Common Crawl URL index (CC-MAIN-2026-43; host and path only), site ids read from each tenant's public career page, each checked live; the employer's name comes from a web search, checked against the site's address; checked on 2026-11-27 by an automated job of the maintainers, written with AI assistance: each board answered and listed at least one posting.",
+  "no_conflicting_contract": true,
+  "personal_data": false,
+  "exclusive": false,
+  "license": "CC-BY-4.0",
+  "also_permits": [
+    "ODbL-1.0",
+    "CC0-1.0"
+  ],
+  "attribution": "Sites from the Common Crawl URL index, CC-MAIN-2026-43 (Common Crawl terms of use)",
+  "date": "2026-11-28"
+}

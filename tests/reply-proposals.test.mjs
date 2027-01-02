@@ -119,7 +119,9 @@ function run(f, input = '', env = {}) {
   const result = spawnSync(process.execPath, [join(f.code, 'reply-watch.mjs')], {
     cwd: f.cwd, input, encoding: 'utf8', timeout: 30_000, env: envFor(f, env),
   });
-  assert.equal(result.error, undefined, result.error?.message);
+  // A run with nothing to review exits without reading its input, and writing
+  // that input can then fail with EPIPE. The exit status still has to be 0.
+  if (result.error?.code !== 'EPIPE') assert.equal(result.error, undefined, result.error?.message);
   assert.equal(result.status, 0, describeSpawn(result, `\n`));
   return result;
 }
@@ -207,6 +209,14 @@ test('comma-separated tracker row IDs accept only the selected proposals', t => 
   assert.equal(apps(f)[0].notes, 'existing note');
   assert.deepEqual(readFileSync(f.log, 'utf8').trim().split('\n').map(line => Number(line.split('\t')[0])), [12, 19]);
   assert.deepEqual(read(f).recommendations.map(row => row.num), [7]);
+});
+
+test('a tracker row with no Notes cell still gets its proposal read', t => {
+  const f = fixture(t);
+  drop(f);
+  const rows = apps(f).map(({ notes, ...row }) => row);
+  const result = readReplyProposals(f.data, f.tracker, rows, STATES);
+  assert.deepEqual(result.recommendations.map(row => row.num), [7]);
 });
 
 test('identical files deduplicate despite key order; accepted source cannot replay after a later reversal', t => {

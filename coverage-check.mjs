@@ -11,21 +11,24 @@
 // missing roles. Whether a miss is a one-off (an agency or aggregator posting,
 // an off-target role) is the caller's judgment, recorded with --note.
 
-import { appendFileSync, existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { buildLocationFilter, extractPipelineCompanyRole, seenJobKey, APPLICATIONS_PATH, PORTALS_PATH, SCAN_HISTORY_PATH, PIPELINE_PATH } from './scan.mjs';
+import { buildLocationFilter, seenJobKey, APPLICATIONS_PATH, PORTALS_PATH, SCAN_HISTORY_PATH, PIPELINE_PATH } from './scan.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { mergeProviderPlugins } from './plugins/_engine.mjs';
 import { parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
-import { normalizeCompany } from './tracker-utils.mjs';
+import { appendLedgerRows, normalizeCompany } from './tracker-utils.mjs';
+import { withPipelineLock } from './pipeline-lock.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { scanHistoryDataLines } from './lib/scan-history-columns.mjs';
+import { REGIONAL_BOARD_URL_BUILDERS } from './lib/ats-board-url.mjs';
 
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -62,21 +65,50 @@ export function atsFromUrl(url) {
   // A stray % in a pasted URL ("100%-remote") is not a valid escape and makes
   // decodeURIComponent throw; keep such a segment as written.
   const decode = (segment) => { try { return decodeURIComponent(segment); } catch { return segment; } };
-  const seg = u.pathname.split('/').filter(Boolean).map(decode);
+  const raw = u.pathname.split('/').filter(Boolean);
+  const seg = raw.map(decode);
   if (/(^|\.)greenhouse\.io$/.test(host)) {
-    if (seg[0] && !['embed', 'v1'].includes(seg[0])) return { ats: 'greenhouse', slug: seg[0].toLowerCase(), host };
+    if (seg[0] === 'v1' && seg[1] === 'boards' && seg[2]) return { ats: 'greenhouse', slug: seg[2].toLowerCase(), board: raw[2], host };
+    if (seg[0] && !['embed', 'v1'].includes(seg[0])) return { ats: 'greenhouse', slug: seg[0].toLowerCase(), board: raw[0], host };
     const forParam = u.searchParams.get('for');
     if (forParam) return { ats: 'greenhouse', slug: forParam.toLowerCase(), host };
   }
-  if (/(^|\.)lever\.co$/.test(host) && seg[0]) return { ats: 'lever', slug: seg[0].toLowerCase(), host };
-  if (host === 'jobs.ashbyhq.com' && seg[0]) return { ats: 'ashby', slug: seg[0].toLowerCase(), host };
-  if (host === 'apply.workable.com' && seg[0]) return { ats: 'workable', slug: seg[0].toLowerCase(), host };
+  if (/^api\.(?:eu\.)?lever\.co$/.test(host)) {
+    if (seg[0] === 'v0' && seg[1] === 'postings' && seg[2]) return { ats: 'lever', slug: seg[2].toLowerCase(), board: raw[2], host };
+  } else if (/(^|\.)lever\.co$/.test(host) && seg[0]) {
+    return { ats: 'lever', slug: seg[0].toLowerCase(), board: raw[0], host };
+  }
+  if (host === 'jobs.ashbyhq.com' && seg[0]) return { ats: 'ashby', slug: seg[0].toLowerCase(), board: raw[0], host };
+  if (host === 'api.ashbyhq.com' && seg[0] === 'posting-api' && seg[1] === 'job-board' && seg[2]) {
+    return { ats: 'ashby', slug: seg[2].toLowerCase(), board: raw[2], host };
+  }
+  if (host === 'apply.workable.com' && seg[0]) {
+    if (seg[0].toLowerCase() === 'j' && seg[1] && seg[1].toLowerCase() !== 'j') return { ats: 'workable', slug: null, host };
+    if (seg[0].toLowerCase() === 'api') {
+      const accIdx = seg.findIndex(s => s.toLowerCase() === 'accounts');
+      if (accIdx > 0 && seg[accIdx + 1]) return { ats: 'workable', slug: seg[accIdx + 1].toLowerCase(), host };
+    } else {
+      return { ats: 'workable', slug: seg[0].toLowerCase(), host };
+    }
+  }
   const wd = host.match(/^([^.]+)\.(wd\d+)\.myworkdayjobs\.com$/);
   if (wd) {
-    // /{locale}/{site}/job/... or /{site}/job/...: the site is the segment before "job".
+    // /wday/cxs/{tenant}/{site}/..., /{locale}/{site}/job/... or /{site}/job/...:
+    const isCxs = seg[0]?.toLowerCase() === 'wday' && seg[1]?.toLowerCase() === 'cxs';
     const jobIdx = seg.indexOf('job');
-    const site = (jobIdx > 0 ? seg[jobIdx - 1] : seg.find(s => !/^[a-z]{2}-[A-Z]{2}$/.test(s))) || '';
-    return { ats: 'workday', slug: `${wd[1]}|${wd[2]}|${site}`.toLowerCase(), host };
+    const site = isCxs
+      ? (seg[3] || '')
+      : ((jobIdx > 0 ? seg[jobIdx - 1] : (seg.length > 1 && /^[a-z]{2}-[a-z]{2}$/i.test(seg[0]) ? seg[1] : seg[0])) || '');
+    if (site) return { ats: 'workday', slug: `${wd[1]}|${wd[2]}|${site}`.toLowerCase(), host };
+  }
+  // The same boards on Workday's other host form, tenant in the path:
+  // /recruiting/{tenant}/{site}/..., optionally after a locale.
+  const wds = host.match(/^(wd\d+)\.myworkdaysite\.com$/);
+  if (wds) {
+    const at = /^[a-z]{2}-[a-z]{2}$/i.test(seg[0] || '') ? 1 : 0;
+    if (seg[at]?.toLowerCase() === 'recruiting' && seg[at + 1] && seg[at + 2]) {
+      return { ats: 'workday', slug: `${seg[at + 1]}|${wds[1]}|${seg[at + 2]}`.toLowerCase(), host, workdayHost: 'site' };
+    }
   }
   const ic = host.match(/^(?:careers-)?([^.]+)\.icims\.com$/);
   if (ic) return { ats: 'icims', slug: ic[1].toLowerCase(), host };
@@ -85,16 +117,24 @@ export function atsFromUrl(url) {
   return { ats: null, host };
 }
 
-export function careersUrlFor({ ats, slug }) {
+// slug is lowercased and decoded so it can be compared with portals.yml entries
+// and the reverse-sweep lists; board is the id as the URL wrote it. The URL is
+// built from board: Lever ids are case-sensitive (api.lever.co/v0/postings/AIFund
+// answers, /aifund is a 404), and an Ashby id with a space only answers encoded.
+export function careersUrlFor({ ats, slug, board, workdayHost, host }) {
   if (!slug) return null;
+  const id = board || slug;
   switch (ats) {
-    case 'greenhouse': return `https://job-boards.greenhouse.io/${slug}`;
-    case 'lever': return `https://jobs.lever.co/${slug}`;
-    case 'ashby': return `https://jobs.ashbyhq.com/${slug}`;
+    case 'greenhouse': return `https://job-boards.greenhouse.io/${id}`;
+    // An EU board (jobs.eu.lever.co, api.eu.lever.co) is not the US board of the same slug.
+    case 'lever': return REGIONAL_BOARD_URL_BUILDERS.lever[host?.endsWith('.eu.lever.co') ? 'eu' : 'us'](id);
+    case 'ashby': return `https://jobs.ashbyhq.com/${id}`;
     case 'workable': return `https://apply.workable.com/${slug}`;
-    case 'icims': return `https://careers-${slug}.icims.com/jobs`;
+    // A portal keeps its own host: jobs-acme.icims.com is not careers-jobs-acme.icims.com.
+    case 'icims': return host ? `https://${host}/jobs` : `https://careers-${slug}.icims.com/jobs`;
     case 'workday': {
       const [tenant, wd, site] = slug.split('|');
+      if (workdayHost === 'site') return `https://${wd}.myworkdaysite.com/recruiting/${tenant}/${site}`;
       return `https://${tenant}.${wd}.myworkdayjobs.com/${site}`;
     }
     default: return null;
@@ -125,9 +165,9 @@ const hostOf = (url) => {
 // Every posting on disk that names a URL: scan history, pipeline and tracker.
 function knownPostings(ctx) {
   const rows = [...ctx.history.values()].map(row => ({ url: row[0], company: row[4], source: 'scan history' }));
-  for (const line of ctx.pipelineText.split('\n')) {
-    const entry = extractPipelineCompanyRole(line);
-    if (entry) rows.push({ url: entry.url, company: entry.company, source: 'pipeline' });
+  for (const entry of pipelineEntries(ctx.pipelineText)) {
+    const posting = entryPosting(entry);
+    if (posting) rows.push({ url: posting.url, company: posting.company, source: 'pipeline' });
   }
   const trackerLines = (ctx.trackerText || '').split('\n');
   const colmap = resolveColumns(trackerLines);
@@ -192,6 +232,24 @@ function siteVerdict(posting, target, ctx) {
 }
 
 /**
+ * The title_filter scan.mjs applies to a tracked entry's postings (#7244): the
+ * entry's own title_filter replaces the global one, and an entry with no usable
+ * positive keyword keeps the global positives alongside its own negatives. The
+ * same rule as resolveEntryTitleGate() in scan.mjs; null when the entry has no
+ * title_filter of its own.
+ *
+ * @param {any} entry a tracked_companies entry
+ * @param {any} globalFilter portals.yml's top-level title_filter
+ * @returns {object|null}
+ */
+export function entryTitleFilter(entry, globalFilter) {
+  const own = entry?.title_filter;
+  if (!own || typeof own !== 'object' || Array.isArray(own)) return null;
+  const hasPositives = Array.isArray(own.positive) && own.positive.some(k => typeof k === 'string' && k.trim().length > 0);
+  return !hasPositives && globalFilter?.positive ? { ...own, positive: globalFilter.positive } : own;
+}
+
+/**
  * @param {{url: string, company: string, title: string, location?: string}} posting
  * @param {{config: any, entries: any[], providers: Map<string, any>, history: Map<string, string[]>,
  *          historyCompanies: Map<string, Set<string>>, pipelineText: string, trackerText?: string,
@@ -247,6 +305,9 @@ export function diagnose(posting, ctx) {
         if (better) {
           return { gap: 'tracked-no-provider', evidence, fix: `point "${entry.name}".careers_url at ${better} (the posting lives on ${target.ats})` };
         }
+        if (target.ats === 'workable') {
+          return { gap: 'tracked-no-provider', evidence, fix: `point "${entry.name}".careers_url at https://apply.workable.com/<account> (share link carries no account slug)` };
+        }
         const site = siteVerdict(posting, target, ctx);
         if (site.count) evidence.push(site.count);
         return {
@@ -258,7 +319,18 @@ export function diagnose(posting, ctx) {
       }
       evidence.push(`no provider for the portals.yml entry, but scanned as ${scanners.join(', ')}`);
     }
-    if (!titleOk(title)) return { gap: 'tracked-title-filter', evidence, fix: `title keyword: no title_filter keyword matches "${title}"` };
+    // The scanner judges this entry's postings by its own title_filter when it
+    // has one, so a miss (or a pass) under the global filter says nothing here.
+    const ownFilter = entryTitleFilter(entry, ctx.config.title_filter);
+    if (ownFilter) evidence.push(`"${entry.name}" has its own title_filter, which replaces the global one for its postings`);
+    if (!(ownFilter ? buildTitleFilter(ownFilter) : titleOk)(title)) {
+      return {
+        gap: 'tracked-title-filter', evidence,
+        fix: ownFilter
+          ? `title keyword: the title_filter of "${entry.name}" drops "${title}"`
+          : `title keyword: no title_filter keyword matches "${title}"`,
+      };
+    }
     if (locationOk === false) return { gap: 'tracked-location-filter', evidence, fix: `location: location_filter drops "${location}"` };
     // An enabled provider plugin that cannot run (missing key, failed
     // integrity check) resolves to a stub: the scanner never reads this board.
@@ -292,7 +364,10 @@ export function diagnose(posting, ctx) {
   const careersUrl = careersUrlFor(target);
   if (!careersUrl) {
     const site = siteVerdict(posting, target, ctx);
-    evidence.push(target.ats ? `${target.ats} posting on a custom domain, board token unknown` : site.reads || 'no provider reads this URL');
+    const unknownSlugEvidence = target.ats === 'workable'
+      ? 'workable share link, account slug not in URL'
+      : `${target.ats} posting on a custom domain, board token unknown`;
+    evidence.push(target.ats ? unknownSlugEvidence : site.reads || 'no provider reads this URL');
     if (site.count) evidence.push(site.count);
     return {
       gap: 'untracked-unsupported-ats', evidence,
@@ -344,6 +419,8 @@ export function loadDatasets(dir) {
 
 const clean = (s) => String(s ?? '').replace(/[\t\r\n]+/g, ' ').trim();
 
+// Call it with the lock on `file` held, so that the check for a logged URL and the
+// append (or the undo of a failed one) see the same file.
 export function appendMiss(file, posting, result, note, date) {
   const existing = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const key = seenJobKey(posting.url);
@@ -353,9 +430,7 @@ export function appendMiss(file, posting, result, note, date) {
   });
   if (logged) return false;
   const row = [date, posting.url, posting.company, posting.title, result.gap, result.fix, note].map(clean).join('\t');
-  // An unterminated last row (a hand edit) is closed first, or the new row fuses onto it.
-  const lead = existing ? (existing.endsWith('\n') ? '' : '\n') : MISSES_HEADER + '\n';
-  appendFileSync(file, lead + row + '\n');
+  appendLedgerRows(file, (existing ? '' : MISSES_HEADER + '\n') + row + '\n', { rollback: 'own' });
   return true;
 }
 
@@ -382,7 +457,7 @@ async function main() {
   const result = diagnose(posting, ctx);
   const log = args.includes('--log');
   const logged = log && result.gap !== 'surfaced'
-    ? appendMiss(MISSES_PATH, posting, result, flagValue(args, '--note') || '', localToday())
+    ? await withPipelineLock(MISSES_PATH, () => appendMiss(MISSES_PATH, posting, result, flagValue(args, '--note') || '', localToday()), { maxWaitMs: 8_000 })
     : false;
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ...posting, ...result, meaning: GAPS[result.gap], logged }, null, 2));

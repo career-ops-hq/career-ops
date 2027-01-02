@@ -41,6 +41,35 @@ test('slugify and decodeHtml', () => {
   assert.strictEqual(decodeHtml('&#99999999;'), '&#99999999;');
 });
 
+test('decodeHtml uses the shared entity decoder: nbsp, hex, named letters, no NUL', () => {
+  // The private map knew only &lt; &gt; &quot; &#39;/&apos; &amp; and decimal
+  // references, so these reached the pipeline as written.
+  assert.strictEqual(decodeHtml('Senior&nbsp;Engineer'), 'Senior Engineer');
+  assert.strictEqual(decodeHtml('Dev &#x26; Ops'), 'Dev & Ops');
+  assert.strictEqual(decodeHtml('R&amp;D &ndash; Lead'), 'R&D \u2013 Lead');
+  assert.strictEqual(decodeHtml('Caf&eacute; Manager'), 'Caf\u00e9 Manager');
+  // A reference to a code point that cannot appear in text stays as written
+  // instead of putting a control character in the title.
+  assert.strictEqual(decodeHtml('A&#0;B'), 'A&#0;B');
+  assert.strictEqual(decodeHtml('A&#1;B'), 'A&#1;B');
+  assert.strictEqual(decodeHtml('It&#39;s &#039;q&#039; &apos;a&apos;'), "It's 'q' 'a'");
+});
+
+test('parseSeekPage decodes nbsp and hex references in title, company and salary', () => {
+  const html = `<html><script>window.SEEK_REDUX_DATA = ${JSON.stringify({
+    results: { results: { jobs: [
+      { id: '81000009', title: 'Senior&nbsp;Engineer &#x2013; Platform',
+        advertiser: { description: 'Dev &#x26; Ops&#0; Ltd' },
+        location: 'Auckland', salaryLabel: '&pound;60,000', teaser: 'R&amp;D &ndash; team' },
+    ] } },
+  })};</script></html>`;
+  const [offer] = parseSeekPage(html);
+  assert.strictEqual(offer.title, 'Senior Engineer \u2013 Platform');
+  assert.strictEqual(offer.company, 'Dev & Ops&#0; Ltd');
+  assert.strictEqual(offer.salary, '\u00a360,000');
+  assert.strictEqual(offer.teaser, 'R&D \u2013 team');
+});
+
 test('local gate: title, seen URL, same-role dedup within and across runs', () => {
   const gate = createLocalGate({
     gateOptions: {
@@ -278,7 +307,7 @@ test('seek page parsing reads SEEK_REDUX_DATA, dedups ids, decodes text', () => 
     salary: '$110k - $130k',
     teaser: 'Join our "insights" team',
     workTypes: ['Full time'],
-    postedAt: '2026-11-02',
+    postedAt: Date.UTC(2026, 10, 2),
     source: 'seek-nz',
   });
   assert.strictEqual(offers[1].postedAt, '');
@@ -344,3 +373,30 @@ test('scan-seek.mjs: --help exits 0 without scanning; unknown flag, missing oper
   assert.strictEqual(run('--pages', '0').status, 1);
 });
 
+
+test('local gate: a KK and a GK with the same stripped key are not deduped together', () => {
+  const open = { titleFilter: () => true, locationFilter: () => true, blacklist: new Map(), seen: new Set() };
+  const gate = createLocalGate({ gateOptions: open, seenRoles: new Set() });
+  const kk = { url: 'https://seek.test/job/1', company: '株式会社アカネ', title: 'Platform Engineer', location: 'Tokyo' };
+  assert.strictEqual(gate.check(kk), null);
+  assert.strictEqual(gate.check({ ...kk, url: 'https://seek.test/job/2' }), 'duplicate-role');
+  // Same title, same stripped key, different legal entity: admitted, not deduped.
+  const gk = { ...kk, url: 'https://seek.test/job/3', company: '合同会社アカネ' };
+  assert.strictEqual(gate.check(gk), null);
+  assert.strictEqual(gate.check({ ...gk, url: 'https://seek.test/job/4' }), 'duplicate-role');
+});
+
+test('local gate: a bare name dedupes against the abbreviated explicit form', () => {
+  const open = () => ({ titleFilter: () => true, locationFilter: () => true, blacklist: new Map(), seen: new Set() });
+  const gate = createLocalGate({ gateOptions: open(), seenRoles: new Set() });
+  const abbr = { url: 'https://seek.test/job/1', company: 'アカネ（株）', title: 'Platform Engineer', location: 'Tokyo' };
+  assert.strictEqual(gate.check(abbr), null);
+  assert.strictEqual(gate.check({ ...abbr, url: 'https://seek.test/job/2', company: 'アカネ' }), 'duplicate-role');
+  const gate2 = createLocalGate({ gateOptions: open(), seenRoles: new Set() });
+  const bare = { url: 'https://seek.test/job/3', company: 'アカネ', title: 'Platform Engineer', location: 'Tokyo' };
+  assert.strictEqual(gate2.check(bare), null);
+  assert.strictEqual(gate2.check({ ...bare, url: 'https://seek.test/job/4', company: '株式会社アカネ' }), 'duplicate-role');
+  // A bare name is compatible with either entity, so it dedupes against both;
+  // only two EXPLICIT conflicting forms (KK vs GK) stay separate.
+  assert.strictEqual(gate2.check({ ...bare, url: 'https://seek.test/job/5', company: '合同会社アカネ' }), 'duplicate-role');
+});

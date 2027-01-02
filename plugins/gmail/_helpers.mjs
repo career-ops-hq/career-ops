@@ -3,9 +3,17 @@
 // contributed by @SparshGarg999 in #1203 (with thanks). Files prefixed with _
 // are never discovered as plugins.
 
+import { decodeEntities } from '../../providers/_html-entities.mjs';
+import { HTML_TAG_RE } from '../../providers/_html-to-text.mjs';
+import { fragmentPostingId } from '../../url-key.mjs';
+
+/** `&` as HTML writes it in a link: `&amp;`, `&#38;` or `&#x26;`. */
+const AMPERSAND_RE = /&(?:amp|#0*38|#x0*26);/gi;
+const TEXT_BREAK_RE = /^<\/?(?:br|hr|p|div|li|ul|ol|h[1-6]|section|article|header|footer|main|blockquote|pre|table|tr|th|td)[\s/>]/i;
+
 /**
  * Extract all http/https URLs from a string (plain text or HTML). Normalizes
- * &amp; and strips trailing punctuation. Dedups.
+ * encoded ampersands and strips trailing punctuation. Dedups.
  * @param {string} body
  * @returns {string[]}
  */
@@ -15,10 +23,60 @@ export function extractUrls(body) {
   const regex = /https?:\/\/[^\s"'<>\(\)]+/gi;
   let match;
   while ((match = regex.exec(body)) !== null) {
-    const url = match[0].replace(/[.,;:!?]+$/, '').replace(/&amp;/g, '&');
+    const url = match[0].replace(/[.,;:!?]+$/, '').replace(AMPERSAND_RE, '&');
     urls.push(url);
   }
   return [...new Set(urls)];
+}
+
+/**
+ * Visible text of each `<a href>` in an HTML body, keyed by its URL (with
+ * ampersands decoded, as extractUrls returns it). A digest alert (one email,
+ * many jobs, e.g. x28 / jobagent.ch) names each job only in its link text; the
+ * subject names none. First text wins for a URL linked twice. A link with the
+ * `hidden` attribute is skipped; CSS visibility is not evaluated.
+ * @param {string} body
+ * @returns {Map<string, string>}
+ */
+export function extractLinkTexts(body) {
+  const texts = new Map();
+  if (!body) return texts;
+  // Match whole tags so a quoted ">" or "<!--" stays inside its attribute.
+  const tags = new RegExp(`<!--|${HTML_TAG_RE.source}`, 'gi');
+  const attrs = /\s([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+  let url = '';
+  let parts = [];
+  let start = 0;
+  for (let match; (match = tags.exec(body));) {
+    const tag = match[0];
+    if (url && match.index > start) parts.push(decodeEntities(body.slice(start, match.index)));
+    if (tag === '<!--') {
+      const end = body.indexOf('-->', tags.lastIndex);
+      if (end < 0) break;
+      tags.lastIndex = end + 3;
+    } else if (/^<(script|style)[\s/>]/i.test(tag)) {
+      const close = /^<script/i.test(tag) ? /<\/script\s*>/gi : /<\/style\s*>/gi;
+      close.lastIndex = tags.lastIndex;
+      if (!close.test(body)) break;
+      tags.lastIndex = close.lastIndex;
+    } else if (/^<a[\s>]/i.test(tag)) {
+      parts = [];
+      const values = new Map();
+      for (const [, rawName, double, single, bare] of tag.matchAll(attrs)) {
+        const name = rawName.toLowerCase();
+        if (!values.has(name)) values.set(name, double ?? single ?? bare ?? '');
+      }
+      url = values.has('hidden') ? '' : (values.get('href') ?? '').replace(AMPERSAND_RE, '&');
+    } else if (url && TEXT_BREAK_RE.test(tag)) {
+      parts.push(' ');
+    } else if (url && /^<\/a\s*>$/i.test(tag)) {
+      const text = parts.join('').replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (text && !texts.has(url)) texts.set(url, text);
+      url = '';
+    }
+    start = tags.lastIndex;
+  }
+  return texts;
 }
 
 /** File types that are page furniture (logos, webfonts, media), never a posting. */
@@ -29,28 +87,62 @@ const ASSET_EXT_RE =
 const ASSET_HOST_PREFIXES = ['cdn.', 'static.', 'assets.', 'img.', 'images.', 'media.'];
 
 /**
+ * Mail-vendor and ad-network domains. Matched anywhere in the hostname: a
+ * posting is never hosted on one of these.
+ */
+const TRACKER_HOST_PARTS = [
+  'doubleclick', 'googleadservices', 'googlesyndication', 'mailgun', 'mandrill',
+  'mjml', 'openpixel', 'sendgrid', 'w3.org',
+];
+
+/**
+ * Words that mark a click tracker, pixel or list-management link. Matched only
+ * as a whole hostname word or a whole path segment, never as a substring of the
+ * URL: `boards.greenhouse.io/clickhouse/jobs/1`, `jobs.lever.co/acme/fast-track-engineer`
+ * and `?gh_src=newsletter` are all real postings.
+ */
+const TRACKER_WORDS = new Set([
+  'click', 'clicks', 'newsletter', 'newsletters', 'openpixel', 'opt-out', 'optout',
+  'profile', 'subscribe', 'subscription', 'subscriptions', 'track', 'tracker', 'tracking',
+  'unsubscribe',
+]);
+
+/** Host-plus-path fragments that are account or legal pages, not postings. */
+const NON_POSTING_PATHS = [
+  'github.com/login', 'linkedin.com/help', 'linkedin.com/legal', 'linkedin.com/settings',
+];
+
+/**
  * Is a URL clean and relevant (not a click tracker, unsubscribe link, or pixel)?
+ * The query string is never read for tracker words: ATS postings routinely
+ * carry `gh_src=newsletter` or `utm_medium=click` and are still postings.
  * @param {string} url
  * @returns {boolean}
  */
 export function isCleanUrl(url) {
   try {
     const u = new URL(url);
-    const lowerUrl = url.toLowerCase();
-    const badKeywords = [
-      'click', 'track', 'openpixel', 'sendgrid', 'unsubscribe', 'optout',
-      'newsletter', 'subscribe', 'w3.org', 'doubleclick', 'googlesyndication',
-      'googleadservices', 'mailgun', 'mandrill', 'mjml', 'github.com/login',
-      'linkedin.com/legal', 'linkedin.com/help', 'linkedin.com/settings',
-    ];
-    if (badKeywords.some(kw => lowerUrl.includes(kw))) return false;
+    const host = u.hostname.toLowerCase();
+    const path = u.pathname.toLowerCase();
+    if (TRACKER_HOST_PARTS.some(part => host.includes(part))) return false;
+    // Hostname words: `click.mail.example.com`, `email-tracking.example.com`.
+    // A label is split on `-` so a tracker word joined to another word still
+    // counts, while `clickup.wd5.myworkdayjobs.com` does not.
+    if (host.split('.').flatMap(label => label.split('-')).some(w => TRACKER_WORDS.has(w))) return false;
+    // Path segments, whole, with any file extension dropped: `/ls/click`,
+    // `/track/open`, `/unsubscribe.php`. A slug such as `fast-track-engineer`
+    // or `trackman` is one segment and does not match.
+    const segments = path.split('/').map(seg => {
+      try { return decodeURIComponent(seg); } catch { return seg; }
+    }).map(seg => seg.toLowerCase().replace(/\.[a-z0-9]+$/, ''));
+    if (segments.some(seg => TRACKER_WORDS.has(seg))) return false;
+    if (NON_POSTING_PATHS.some(prefix => `${host}${path}`.includes(prefix))) return false;
     // Page assets, not postings. Job-alert emails embed one company logo per job,
     // and those URLs pass every check above: https, no tracker keyword, hosted on
     // the board's own domain. They land in the pipeline as untitled "job leads" you
     // have to click to discover are 160x160 PNGs. Extension check first (query
     // string included, since CDNs append cache-busters), then the CMS upload paths
     // and asset subdomains that serve files without one.
-    const host = u.hostname.toLowerCase();
     if (ASSET_EXT_RE.test(u.pathname + u.search)) return false;
     if (/\/(wp-content|wp-includes)\//i.test(u.pathname)) return false;
     if (host === 'fonts.googleapis.com' || host === 'fonts.gstatic.com') return false;
@@ -60,6 +152,11 @@ export function isCleanUrl(url) {
     // file. Only reachable since quoted-printable parts are decoded — before that
     // the URL arrived cut at the fold (`https://subscriptio=`).
     if (/^subscriptions?\./.test(host)) return false;
+    // A board's homepage (alert footers link it, often with utm_ or language tags)
+    // is never a posting; a root URL carrying a real query such as `?gh_jid=` is kept,
+    // and so is a hash-routed posting such as `/#/jobs/123`.
+    if (path === '/' && !fragmentPostingId(u.hash)
+      && [...u.searchParams.keys()].every(k => /^(utm_|lang$|locale$|hl$)/i.test(k))) return false;
     return u.protocol === 'https:';
   } catch {
     return false;
@@ -155,7 +252,11 @@ export function isAuthenticEmail(headers) {
 }
 
 /**
- * Parse "{Role} at {Company}" from a subject line.
+ * Parse a role and company from a job-alert subject line.
+ * Supports:
+ * - "{Company} is hiring (a|an|:)? {Role}" (LinkedIn alerts)
+ * - "{Role} at {Company}" (generic / recruiter alerts)
+ * - "{Role} @ {Company}" (Indeed alerts; requires spaces around `@` so email addresses never match)
  * @param {string} subject
  * @returns {{ role: string, company: string } | null}
  */
@@ -163,14 +264,25 @@ export function parseRoleAtCompany(subject) {
   if (!subject) return null;
   let clean = subject.replace(/^(re|fwd|new match|job alert|alert|match|notification|alert for|daily alert for):\s*/i, '').trim();
   clean = clean.split(/\s+[-|]\s+/)[0].trim();
-  const match = clean.match(/^(.+?)\s+at\s+(.+)$/i);
-  if (match) {
-    const role = match[1].trim();
-    const company = match[2].trim();
-    if (role && company && role.length < 100 && company.length < 100) {
+  const stripEllipsis = (s) => s.replace(/(?:\.\.\.|…)+$/, '').trim();
+  const accept = (rawRole, rawCompany) => {
+    const role = stripEllipsis(rawRole);
+    const company = stripEllipsis(rawCompany);
+    if (role && company && !/^(?:a|an)$/i.test(role) && role.length < 100 && company.length < 100) {
       return { role, company };
     }
+    return null;
+  };
+  const splitRoleCompany = (text) =>
+    text.match(/^(.+?)\s+@\s+(.+)$/) || text.match(/^(.+?)\s+at\s+(.+)$/i);
+  const hiringMatch = clean.match(/^(.+?)\s+is\s+hiring:?(?:\s+(?:a|an)\b)?\s+(.+)$/i);
+  if (hiringMatch) {
+    const nested = splitRoleCompany(hiringMatch[2]);
+    if (nested) return accept(nested[1], nested[2]);
+    return accept(hiringMatch[2], hiringMatch[1]);
   }
+  const match = splitRoleCompany(clean);
+  if (match) return accept(match[1], match[2]);
   return null;
 }
 
@@ -216,15 +328,34 @@ const partHeader = (part, name) =>
   (part?.headers || []).find(h => h.name?.toLowerCase() === name)?.value || '';
 
 /**
+ * Whether text still reads as quoted-printable: it has an `=`, and every `=`
+ * opens an escape (two uppercase hex digits, RFC 2045 §6.7) or a soft line
+ * break. Encoded text can hold no other `=`, since a literal one is written
+ * `=3D`. Decoded text almost always has one: any query string does
+ * (`from=ja`, `q=python`).
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function stillQuotedPrintable(text) {
+  return text.includes('=') && !/=(?![0-9A-F]{2}|\r?\n)/.test(text);
+}
+
+/**
  * Decode one MIME part's own body: base64url off the wire, then its declared
- * transfer encoding.
+ * transfer encoding when the body still carries it.
  *
  * Only a part that *declares* quoted-printable is decoded. Sniffing the content
- * for a trailing-`=` fold looks tempting and is wrong in the common case: RFC 2045
- * makes 7bit the default, plenty of senders omit the header entirely, and an
- * ordinary 7bit body that happens to wrap after `?gh_src=` would then have the
- * fold eaten and `=ab` read as a byte. Gmail's `format=full` gives every part its
- * headers, so a part that really is quoted-printable says so.
+ * of an undeclared part for a trailing-`=` fold looks tempting and is wrong in
+ * the common case: RFC 2045 makes 7bit the default, plenty of senders omit the
+ * header entirely, and an ordinary 7bit body that happens to wrap after
+ * `?gh_src=` would then have the fold eaten and `=ab` read as a byte.
+ *
+ * The declaration alone is not enough either. Gmail's `format=full` usually
+ * hands a part over already decoded while its header still reads
+ * `quoted-printable`; decoding that a second time reads every `=XX` that
+ * happens to follow an `=` as a byte, so `jk=2e3cae2d81bbe264` loses its `jk`
+ * parameter and the posting URL is gone. A declared part is therefore decoded
+ * only while it still reads as encoded (stillQuotedPrintable).
  * @param {any} part
  * @returns {string}
  */
@@ -233,19 +364,21 @@ function decodePartText(part) {
   const base64 = part.body.data.replace(/-/g, '+').replace(/_/g, '/');
   const text = Buffer.from(base64, 'base64').toString('utf-8');
   const encoding = partHeader(part, 'content-transfer-encoding').trim().toLowerCase();
-  return encoding === 'quoted-printable' ? decodeQuotedPrintable(text) : text;
+  return encoding === 'quoted-printable' && stillQuotedPrintable(text) ? decodeQuotedPrintable(text) : text;
 }
 
 /**
  * Recursively decode a Gmail message payload's body parts to text: base64url,
  * then each part's declared transfer encoding.
  * @param {any} payload
+ * @param {string[]} [htmlParts] Collect each HTML part separately for link titles.
  * @returns {string}
  */
-export function getMessageBody(payload) {
+export function getMessageBody(payload, htmlParts) {
   if (!payload) return '';
   let body = decodePartText(payload);
-  for (const part of payload.parts || []) body += getMessageBody(part);
+  if (body && /^text\/html(?:;|$)/i.test(payload.mimeType)) htmlParts?.push(body);
+  for (const part of payload.parts || []) body += getMessageBody(part, htmlParts);
   return body;
 }
 

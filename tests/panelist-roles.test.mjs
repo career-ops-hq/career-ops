@@ -73,6 +73,23 @@ for (const [n, title] of [['Al Alvarez', 'Privacy Officer'], ['Ed Edwards', 'Rec
 }
 eq('prefix name after a dropped greeting', brief(analyzePanel('Hello Al Alvarez - Privacy Officer', table)).map((x) => x.slice(0, 2)), [['Al Alvarez', 'Privacy Officer']]);
 
+// 2c. "Title | Company" in a signature is not a panelist named after the title
+{
+  const r = analyzePanel([
+    'You will meet Robin Hale - Engineering Manager.',
+    '',
+    'Best regards,',
+    'Taylor Morgan',
+    'Talent Acquisition Partner | Acme Corp',
+  ].join('\n'), table);
+  eq('title | company: no panelist named after the title', r.panelists.map((p) => p.name), ['Robin Hale', 'Taylor Morgan']);
+  eq('title | company: a surname that is a title word keeps its title', brief(analyzePanel('Meeting with Pat Head | Engineering Manager', table)).map((x) => x.slice(0, 2)), [['Pat Head', 'Engineering Manager']]);
+  eq('title | company: outside a sign-off, an unmatched title still keeps its person', brief(analyzePanel('Meeting with Pat Head | Biostatistician', table)).map((x) => x.slice(0, 2)), [['Pat Head', 'Biostatistician']]);
+  for (const line of ['You will meet Pat Head - Biostatistician', 'Meeting with Pat Head | Biostatistician']) {
+    eq(`title | company: inside a sign-off, "${line}" keeps its title`, brief(analyzePanel(`Thanks,\n${line}`, table)).filter((x) => x[0]).map((x) => x.slice(0, 2)), [['Pat Head', 'Biostatistician']]);
+  }
+}
+
 // 3. A title that itself contains commas stays whole, and its inner words are not a second panelist
 {
   const r = analyzePanel('Meeting with Casey Brown - Director, Clinical Support Services, Privacy Officer', table);
@@ -152,6 +169,29 @@ eq('whole-word keyword: lead is not leadership', classifyTitle('Leadership Coach
 eq('trimTitle: and myself', trimTitle('Hiring Manager and myself.'), 'Hiring Manager');
 eq('trimTitle: dangling clause', trimTitle('Recruiter, who will walk you through the day'), 'Recruiter');
 eq('trimTitle: balanced parentheses kept', trimTitle('Director (Privacy)'), 'Director (Privacy)');
+
+// 10b. trimTitle stays linear on long runs in untrusted invite text. Each probe
+// took several seconds when the clause, trailing-punctuation and abbreviation
+// patterns retried a long run from every position in it.
+{
+  const timed = (label, raw, expected) => {
+    const started = Date.now();
+    const got = trimTitle(raw);
+    const ms = Date.now() - started;
+    eq(`trimTitle: ${label} result`, got, expected);
+    eq(`trimTitle: ${label} stays under 1s (took ${ms}ms)`, ms < 1000, true);
+  };
+  timed('50K spaces before a trailing "!"', `Engineering Manager${' '.repeat(50000)}!`, 'Engineering Manager !');
+  timed('50K spaces before a plain word', `Engineering Manager${' '.repeat(50000)}x`, 'Engineering Manager x');
+  timed('a 40K ", " run before a word', `Recruiter${', '.repeat(40000)}x`, `Recruiter${', '.repeat(80)}`.slice(0, 160));
+  timed('a 40K "Sr. " abbreviation chain', `${'Sr. '.repeat(40000)}Recruiter. Thanks`, `${'Sr. '.repeat(40)}`.slice(0, 160));
+  const started = Date.now();
+  const r = analyzePanel(`Hi,\nAnn Lee - Engineering Manager${' '.repeat(50000)}!\n`, table);
+  const ms = Date.now() - started;
+  eq('analyzePanel: long space run after a dash title', brief(r), [['Ann Lee', 'Engineering Manager !', 'hiring-manager']]);
+  eq(`analyzePanel: long space run stays under 1s (took ${ms}ms)`, ms < 1000, true);
+  eq('trimTitle: a line separator does not keep a dangling clause', trimTitle('Recruiter, who will walk you\u2028through the day'), 'Recruiter');
+}
 
 // 11. Table validation and a custom table
 {

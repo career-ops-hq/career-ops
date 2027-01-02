@@ -2,6 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { decodeEntities } from './_html-entities.mjs';
+import { isJobPosting } from './_json-ld.mjs';
 
 // HiringRoom provider — a LATAM/AR applicant-tracking system used by many
 // companies, each on its own `<company>.hiringroom.com` subdomain. There is no
@@ -99,7 +100,7 @@ export function parseHiringRoomJobs(html, origin, company = 'HiringRoom') {
 
     const titleM = block.match(/name__vacancy[^>]*>([\s\S]*?)<\/h4>/i);
     if (!titleM) continue;
-    const title = decodeEntities(titleM[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    const title = decodeEntities(titleM[1].replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag))).replace(/\s+/g, ' ').trim();
     if (!title) continue;
 
     const url = origin + href;
@@ -119,7 +120,7 @@ const VACANCY_PATH_RE = /^\/jobs\/get_vacancy\/[a-f0-9]+$/i;
 
 /** @param {string} s */
 function htmlToText(s) {
-  return decodeEntities(s.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').replace(/\s+([.,;:])/g, '$1').trim();
+  return decodeEntities(s.replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag))).replace(/\s+/g, ' ').replace(/\s+([.,;:])/g, '$1').trim();
 }
 
 /** @param {unknown} loc */
@@ -163,7 +164,7 @@ function parseJsonLdJobs(html, origin, company) {
     const items = Array.isArray(data?.itemListElement) ? data.itemListElement : [];
     for (const el of items) {
       const posting = el?.item;
-      if (!posting || posting['@type'] !== 'JobPosting') continue;
+      if (!isJobPosting(posting)) continue;
       const title = typeof posting.title === 'string' ? htmlToText(posting.title) : '';
       if (!title) continue;
 

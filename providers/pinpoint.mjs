@@ -14,6 +14,8 @@
 // match on `<safe-slug>.pinpointhq.com` rather than a static allowlist, the
 // same approach as the recruitee provider.
 
+import { workplaceField } from './_workplace-type.mjs';
+
 // The tenant label must be a valid DNS label: it may contain hyphens but must
 // not start or end with one (so `acme-.pinpointhq.com` is rejected). The
 // optional trailing group keeps single-character labels (e.g. `a.pinpointhq.com`)
@@ -30,13 +32,17 @@ function assertPinpointUrl(url) {
     throw new Error(`pinpoint: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`pinpoint: URL must use HTTPS: ${url}`);
-  if (!PINPOINT_HOST_RE.test(parsed.hostname)) {
+  if (parsed.username || parsed.password) throw new Error(`pinpoint: URL must not include credentials: ${url}`);
+  if (parsed.port && parsed.port !== '443') throw new Error(`pinpoint: unexpected port "${parsed.port}" in ${url}`);
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!PINPOINT_HOST_RE.test(hostname)) {
     throw new Error(`pinpoint: untrusted hostname "${parsed.hostname}" — must match <slug>.pinpointhq.com`);
   }
   return url;
 }
 
 function resolveApiUrl(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   const raw = typeof entry.careers_url === 'string' ? entry.careers_url : '';
   if (!raw) return null;
   let parsed;
@@ -45,9 +51,10 @@ function resolveApiUrl(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:') return null;
-  if (!PINPOINT_HOST_RE.test(parsed.hostname)) return null;
-  return `https://${parsed.hostname}/postings.json`;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!PINPOINT_HOST_RE.test(hostname)) return null;
+  return `https://${hostname}/postings.json`;
 }
 
 /**
@@ -113,6 +120,27 @@ function isPinpointDemoPosting(j) {
 }
 
 /**
+ * The yearly pay of a posting, or undefined when it states none. Pay per hour,
+ * week or month is left out rather than converted: `Job.salary` is annual and
+ * never inferred. Boards also publish 0 for pay they do not state ("£0 / year",
+ * seen live 2026-12-31). As an amount, it would make salary_filter drop the posting.
+ *
+ * @param {any} j
+ * @returns {import('./_types.js').Job['salary'] | undefined}
+ */
+function yearlySalary(j) {
+  if (j.compensation_visible !== true || j.compensation_frequency !== 'year') return undefined;
+  const amounts = [j.compensation_minimum, j.compensation_maximum].filter(n => Number.isFinite(n) && n > 0);
+  if (amounts.length === 0) return undefined;
+  const code = typeof j.compensation_currency === 'string' ? j.compensation_currency.trim().toUpperCase() : '';
+  return {
+    min: Math.min(...amounts),
+    max: Math.max(...amounts),
+    ...(/^[A-Z]{3}$/.test(code) ? { currency: code } : {}),
+  };
+}
+
+/**
  * Parse a Pinpoint /postings.json response. Exported for unit tests.
  *
  * Pinpoint returns:
@@ -129,6 +157,8 @@ function isPinpointDemoPosting(j) {
  *   - company:  the source carries no per-posting company name (each feed is a
  *               single tenant), so it is sourced from the portal entry name,
  *               mirroring the recruitee provider.
+ *   - salary:   the visible `compensation_*` amounts, only when they are per
+ *               year (see yearlySalary).
  *
  * Rows missing a usable title or a valid `https:` URL are dropped — an empty
  * URL would corrupt the scanner's URL-based dedup key. A row identified as
@@ -139,7 +169,7 @@ function isPinpointDemoPosting(j) {
  * @param {any} json
  * @param {string} companyName
  * @param {string|null} [boardSlug] The tenant label the board was fetched at; without it no row carries a `listingIdentity`.
- * @returns {Array<{title: string, url: string, company: string, location: string, listingIdentity?: {ats_provider: 'pinpoint', board_slug: string, posting_id: string}}>}
+ * @returns {import('./_types.js').Job[]}
  */
 export function parsePinpointResponse(json, companyName, boardSlug = null) {
   // { data: [] } is an empty board. Any other envelope ({}, { error }, a bare
@@ -152,18 +182,19 @@ export function parsePinpointResponse(json, companyName, boardSlug = null) {
   }
   return postings
     .map(j => {
+      if (!j || typeof j !== 'object') return null;
       if (isPinpointDemoPosting(j)) return null;
 
-      const title = typeof j?.title === 'string' ? j.title.trim() : '';
+      const title = typeof j.title === 'string' ? j.title.trim() : '';
       if (!title) return null;
 
       // url: require a well-formed https: URL (display-only; see doc above).
       let url = '';
-      const rawUrl = typeof j?.url === 'string' ? j.url.trim() : '';
+      const rawUrl = typeof j.url === 'string' ? j.url.trim() : '';
       if (rawUrl) {
         try {
           const parsed = new URL(rawUrl);
-          if (parsed.protocol === 'https:') url = parsed.href;
+          if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) url = parsed.href;
         } catch {
           // malformed URL → leave url = '' → dropped below
         }
@@ -177,8 +208,21 @@ export function parsePinpointResponse(json, companyName, boardSlug = null) {
       const province = typeof loc.province === 'string' ? loc.province.trim() : '';
       const location = name || [city, province].filter(Boolean).join(', ');
 
+      // `workplace_type` is the board's own work model (onsite / hybrid /
+      // remote). Without it a remote role only read as remote when its office
+      // label happened to say so, and workplace_filter saw no type at all
+      // (#9860).
       const listingIdentity = pinpointListingIdentity(boardSlug, j?.id);
-      return { title, url, location, company: companyName, ...(listingIdentity ? { listingIdentity } : {}) };
+      const salary = yearlySalary(j);
+      return {
+        title,
+        url,
+        location,
+        company: companyName,
+        ...workplaceField(j?.workplace_type),
+        ...(salary ? { salary } : {}),
+        ...(listingIdentity ? { listingIdentity } : {}),
+      };
     })
     .filter(Boolean);
 }

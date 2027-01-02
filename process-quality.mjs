@@ -33,18 +33,12 @@
  * Issue #1466 — github.com/career-ops-hq/career-ops
  */
 
-import { readFileSync, existsSync } from 'fs';
-import { join, dirname } from 'path';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { readFileSync, statSync } from 'fs';
+import { join } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { flagValue, validateFlags, safeIntFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
-
-const CAREER_OPS = getCareerOpsRoot();
-const DEFAULT_ACTIVE_INTERVIEWS_PATH = existsSync(join(CAREER_OPS, 'data/active-interviews.md'))
-  ? join(CAREER_OPS, 'data/active-interviews.md')
-  : join(CAREER_OPS, 'active-interviews.md');
 
 const FRICTION_TAG = /\[process-friction(?::\s*([^\]]+))?\]/i;
 
@@ -57,9 +51,6 @@ const selfTestMode = args.includes('--self-test');
 // controlled temp path instead of depending on whatever data/active-interviews.md
 // happens to exist (or not) in the caller's real workspace.
 const fileFlagValue = flagValue(args, '--file');
-const ACTIVE_INTERVIEWS_PATH = fileFlagValue !== undefined
-  ? fileFlagValue
-  : DEFAULT_ACTIVE_INTERVIEWS_PATH;
 // safeIntFlag, not parseInt: this file had NO shape check, so unlike
 // detect-reposts it did not even fall back — `--min-threshold
 // 999999999999999999999` was ACCEPTED and reported as `"minThreshold": 1e+21`,
@@ -79,6 +70,22 @@ const MIN_THRESHOLD = Number.isFinite(rawMinThreshold) && rawMinThreshold >= 0 ?
 export function findColumn(row, name) {
   const key = Object.keys(row || {}).find(k => k.trim().toLowerCase() === name);
   return key ? String(row[key] ?? '') : '';
+}
+
+// --- Split one table row into trimmed cells ---
+//
+// `\|` is a literal pipe inside a cell, as the scripts that write markdown
+// tables escape it; a `|` after an even run of backslashes still separates.
+// Splitting on every `|` gave such a row one cell too many, and it was dropped.
+export function splitTableRow(line) {
+  // The pipe comes first and the lookbehind second, so a long run of
+  // backslashes is only walked back from a pipe, not from every position.
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|(?<=(?<!\\)(?:\\\\)*\|)$/, '')
+    .split(/\|(?<=(?<!\\)(?:\\\\)*\|)/)
+    .map(cell => cell.replace(/\\\|/g, '|').trim());
 }
 
 // --- Parse data/active-interviews.md ---
@@ -113,23 +120,15 @@ export function parseActiveInterviews(content) {
   }
   if (tableLines.length < 2) return [];
 
-  const splitRow = line =>
-    line
-      .trim()
-      .replace(/^\|/, '')
-      .replace(/\|$/, '')
-      .split('|')
-      .map(cell => cell.trim());
-
   const isSeparatorRow = cells => cells.every(cell => /^:?-+:?$/.test(cell));
 
-  const header = splitRow(tableLines[0]);
+  const header = splitTableRow(tableLines[0]);
   const colCount = header.length;
   if (colCount === 0) return [];
 
   const rows = [];
   for (const line of tableLines.slice(1)) {
-    const cells = splitRow(line);
+    const cells = splitTableRow(line);
     if (isSeparatorRow(cells)) continue;
     if (cells.length !== colCount) continue;
 
@@ -236,9 +235,29 @@ export function aggregateProcessQuality(rows, minThreshold = 1) {
   return results;
 }
 
-function loadActiveInterviews(path = ACTIVE_INTERVIEWS_PATH) {
-  if (!existsSync(path)) return [];
-  return parseActiveInterviews(readFileSync(path, 'utf-8'));
+function readActiveInterviews(path, allowMissing) {
+  let content;
+  try {
+    if (!statSync(path).isFile()) throw new Error('expected a regular file');
+    content = readFileSync(path, 'utf-8');
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+      if (allowMissing) return null;
+      throw new Error(`file not found: ${path}`, { cause: error });
+    }
+    throw new Error(`cannot read ${path}: ${error.message}`, { cause: error });
+  }
+  return parseActiveInterviews(content);
+}
+
+function loadActiveInterviews(filePath) {
+  if (filePath !== undefined) return readActiveInterviews(filePath, false);
+
+  const root = getCareerOpsRoot();
+  // Only a missing preferred file falls back to the older root-level layout.
+  return readActiveInterviews(join(root, 'data', 'active-interviews.md'), true)
+    ?? readActiveInterviews(join(root, 'active-interviews.md'), true)
+    ?? [];
 }
 
 // --- Summary mode ---
@@ -377,7 +396,16 @@ if (isMainModule(import.meta.url)) {
     runSelfTest();
   }
 
-  const rows = loadActiveInterviews();
+  // An explicit --file names the data to report on, so a path that does not
+  // exist is an error. Only the default path may be absent (no interviews yet).
+  let rows;
+  try {
+    rows = loadActiveInterviews(fileFlagValue);
+  } catch (error) {
+    console.error(`process-quality: ${error.message}`);
+    process.exit(1);
+  }
+
   const signals = aggregateProcessQuality(rows, MIN_THRESHOLD);
 
   if (summaryMode) {

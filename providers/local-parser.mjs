@@ -180,10 +180,17 @@ function resolveInvocation(entry) {
   return { command, args, cwd };
 }
 
+function trimStr(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function normalizeJobUrl(rawUrl, baseUrl) {
-  if (!rawUrl) return '';
+  const trimmed = trimStr(rawUrl);
+  if (!trimmed) return '';
   try {
-    return new URL(String(rawUrl).trim(), baseUrl || undefined).href;
+    const parsed = new URL(trimmed, baseUrl || undefined);
+    // Reject non-HTTP(S) schemes (javascript:, data:, file:) that survive new URL(raw, base).
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
   } catch {
     return '';
   }
@@ -244,9 +251,9 @@ function firstPostedAt(...candidates) {
 export function normalizeParserJob(job, entry) {
   if (!job || typeof job !== 'object') return null;
 
-  const title = String(job.title || job.name || '').trim();
+  const title = trimStr(job.title) || trimStr(job.name);
   const url = normalizeJobUrl(
-    job.url || job.jobUrl || job.job_url || job.applyUrl || job.apply_url,
+    trimStr(job.url) || trimStr(job.jobUrl) || trimStr(job.job_url) || trimStr(job.applyUrl) || trimStr(job.apply_url),
     entry.careers_url,
   );
   if (!title || !url) return null;
@@ -274,7 +281,7 @@ export function normalizeParserJob(job, entry) {
     ...rest,
     title,
     url,
-    company: String(job.company || entry.name || '').trim(),
+    company: trimStr(job.company) || trimStr(entry.name),
     location: normalizeLocation(job.location || job.locations),
   };
 

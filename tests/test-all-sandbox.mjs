@@ -82,13 +82,18 @@ export function createRunnerSandbox(prefix) {
 
     /** Run the sandboxed runner. CAREER_OPS_TEST_JOBS is blank unless a case sets it. */
     runner(args, env = {}) {
+      // The suites that use this sandbox run in GitHub Actions themselves, and
+      // a fixture run fails on purpose. Left to inherit these two, it would
+      // append its recap to the real job summary and print annotations. A case
+      // that wants the Actions output passes them in `env`, which is spread last.
+      const { GITHUB_ACTIONS: _ga, GITHUB_STEP_SUMMARY: _gss, ...plainEnv } = process.env;
       const r = spawnSync(NODE, [join(sandbox, 'test-all.mjs'), ...args], {
         cwd: sandbox,
         encoding: 'utf-8',
         timeout: 120_000,
         // CAREER_OPS_TEST_QUEUE=0: a fixture run must not wait behind a real
         // full run in another session (lib/test-queue.mjs).
-        env: { ...process.env, CAREER_OPS_TEST_JOBS: '', CAREER_OPS_TEST_QUEUE: '0', ...env },
+        env: { ...plainEnv, CAREER_OPS_TEST_JOBS: '', CAREER_OPS_TEST_QUEUE: '0', ...env },
       });
       // The runner names a suite by its path relative to the repo, in the
       // platform's own spelling: `tests\order\a.test.mjs` on Windows. The

@@ -3,7 +3,9 @@ import path from "node:path";
 import { careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusForReport, readReport } from "@/lib/career-ops";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
-import { hasToken, isStandardName, matchesCompanyKeys, matchesTailoredCover, sortNewestFirst, standardKind } from "./cv-match.mjs";
+import { reportNumberFromCell } from "./cv-selection.mjs";
+import { trackerApplications } from "@/lib/apply/cv";
+import { hasToken, isStandardName, keysHeldByOtherCompanies, matchesCompanyKeys, matchesTailoredCover, preferFoldedSlug, sortNewestFirst, standardKind } from "./cv-match.mjs";
 
 /** The length generate-cover-letter.mjs truncates a role slug to when it builds
  *  a default output filename (`role.slice(0, 30)`). A role longer than this is
@@ -46,6 +48,7 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
 
   // Resolved once: the index lookup and the standard-name filter below must
   // agree on which report this row is, including the report-file fallback.
+  const linkedReport = app ? reportNumberFromCell(app.report) != null : false;
   const reportNumber = n && app ? reportNumberFor(n, app, readReport(n)?.file ?? null) : null;
   if (n && app) {
     if (reportNumber != null) {
@@ -61,14 +64,30 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
 
   let files: string[];
   try {
-    files = fs
+    const listed = fs
       .readdirSync(dir)
-      .filter((f) => f.toLowerCase().endsWith(".pdf"))
-      // With an application row a standard name is selected by report number
-      // below, not by company: its company segment is the report's slug, which
-      // can carry the role (031-acme-engineer-cover-...) and so differ from the
-      // tracker company's slug.
-      .filter((f) => (app && isStandardName(f.toLowerCase())) || matchesCompanyKeys(matchesTailoredCover, f.toLowerCase(), key.keys))
+      .filter((f) => f.toLowerCase().endsWith(".pdf"));
+    // When the row's own Report cell links its report, a standard name is
+    // selected by that report number below, not by company: its company
+    // segment is the report's slug, which can carry the role
+    // (031-acme-engineer-cover-...) and so differ from the tracker company's
+    // slug. A number found only through readReport's numeric fallback is not
+    // proof the report belongs to this row, so those names keep the company
+    // filter.
+    const byReport = (name: string) => linkedReport && isStandardName(name);
+    // A legacy slug that another tracker company answers to now is that
+    // company's ("caf" is CAF, not Café), so it is not tried. The folded-slug
+    // preference is applied below, AFTER the role and report filters: preferring
+    // first can keep only a cover the role filter then drops, and resolve
+    // nothing while this row's legacy-named cover is right there.
+    // Same rule as the CV side: an unreadable tracker must not turn a cover that
+    // is on disk into a 404, and it must not drop the cross-company reservation
+    // either — with the company list unknown, a standard name may not use a
+    // legacy slug at all.
+    const apps = trackerApplications();
+    const otherKeys = keysHeldByOtherCompanies((apps ?? []).map((a) => a.company ?? ""), key.keys[0]);
+    files = listed.filter((f) => byReport(f.toLowerCase())
+      || matchesCompanyKeys(matchesTailoredCover, f.toLowerCase(), key.keys, { otherKeys, trackerKnown: apps !== null }))
       // sortNewestFirst drops directories and files that vanish under it, but
       // not a symlink PLACED in output/ that resolves elsewhere: that one stats
       // as a regular file. Same realpath guard /api/cv-pdf applies, here rather
@@ -95,6 +114,8 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
     });
   }
 
+  // Among the covers still eligible for THIS row, the folded spelling wins.
+  files = preferFoldedSlug(matchesTailoredCover, files, key.keys[0]);
   if (!files.length) return null;
   const sorted = sortNewestFirst(dir, files);
   if (!sorted.length) return null;

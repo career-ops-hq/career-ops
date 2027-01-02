@@ -20,8 +20,11 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { dirname, join, resolve } from 'path';
+import { postingKey } from '../../url-key.mjs';
+import { resolvePipelinePath } from '../../path-resolver.mjs';
+import { entryUrl, isLabeledCell, pipelineEntries } from '../../lib/pipeline-md.mjs';
 import {
-  extractUrls, isCleanUrl, isAuthenticEmail, parseRoleAtCompany,
+  extractUrls, extractLinkTexts, isCleanUrl, isAuthenticEmail, parseRoleAtCompany,
   getMessageBody, companyFromUrl,
 } from './_helpers.mjs';
 
@@ -37,6 +40,20 @@ const statePath = (ctx) => join(ctx?.dataRoot || process.cwd(), STATE_FILE);
 // Where the cursor was kept before: relative to the working directory, which is
 // the data root only when the two happen to coincide.
 const legacyStatePath = () => resolve(STATE_FILE);
+
+// The hook returns before the engine writes its jobs. A message is acknowledged
+// on the next ingest, once its admitted leads can be read back from the pipeline.
+// An absent/unreadable pipeline must leave the message retryable.
+function queuedPostingKeys(ctx) {
+  let text;
+  try { text = readFileSync(resolvePipelinePath(ctx?.dataRoot || process.cwd()), 'utf-8'); } catch { return new Set(); }
+  const keys = new Set();
+  for (const entry of pipelineEntries(text)) {
+    const url = entryUrl(entry);
+    if (url) keys.add(postingKey(url));
+  }
+  return keys;
+}
 
 /** Exchange the long-lived refresh token for a short-lived access token. */
 async function getAccessToken({ clientId, clientSecret, refreshToken }, fetchFn = globalThis.fetch) {
@@ -123,8 +140,13 @@ export default {
     } while (pageToken);
 
     const processedIds = loadProcessedIds(ctx);
+    const queuedKeys = queuedPostingKeys(ctx);
     const seenUrls = new Set();
     const jobs = [];
+    let cleanUrlCount = 0;
+    let admittedCount = 0;
+    let rejectedByAdmission = 0;
+    let fallbackTitleRejected = 0;
 
     for (const m of messages) {
       if (processedIds.has(m.id)) continue;
@@ -147,18 +169,56 @@ export default {
       }
 
       const seed = parseRoleAtCompany(subject);
-      const cleanUrls = extractUrls(getMessageBody(msg.payload)).filter(isCleanUrl);
-      for (const url of cleanUrls) {
-        if (seenUrls.has(url)) continue;
-        seenUrls.add(url);
-        jobs.push({
-          title: seed?.role || 'Job lead (email)',
-          url,
-          company: companyFromUrl(url) || seed?.company || '',
-          location: '',
-        });
+      const htmlParts = [];
+      const body = getMessageBody(msg.payload, seed?.role ? undefined : htmlParts);
+      // Keyed by posting, not exact URL: the plain-text part links the same job
+      // without the HTML part's tracking params and carries no link text.
+      const digestTitles = new Map();
+      for (const html of htmlParts) {
+        for (const [url, text] of extractLinkTexts(html)) {
+          if (!isCleanUrl(url)) continue;
+          const key = postingKey(url);
+          if (digestTitles.has(key)) continue;
+          // A digest can use "role|location|company", but a lone unspaced pipe can be part of a role.
+          const fields = text.split('|');
+          const hasSuffix = fields.length >= 3 || text.includes(' |') || text.includes('| ');
+          const role = hasSuffix ? fields[0].trim() : text;
+          if (!role) continue;
+          const title = isLabeledCell(role) ? role.replace(/:\s*/, ' - ').slice(0, 200) : role;
+          digestTitles.set(key, title);
+        }
       }
-      processedIds.add(m.id);
+      const cleanUrls = extractUrls(body).filter(isCleanUrl);
+      const candidates = cleanUrls.map(url => ({
+        title: seed?.role || digestTitles.get(postingKey(url)) || 'Job lead (email)',
+        url,
+        company: companyFromUrl(url) || seed?.company || '',
+        location: '',
+      }));
+      // The CLI deliberately drops known/filtered leads. Only admitted leads
+      // need a durable pipeline entry; older hosts retry every clean URL.
+      const admitted = ctx.admitJobs ? ctx.admitJobs(candidates) : candidates;
+      cleanUrlCount += cleanUrls.length;
+      admittedCount += admitted.length;
+      const dropped = candidates.length - admitted.length;
+      if (dropped > 0) {
+        rejectedByAdmission += dropped;
+        if (!seed) fallbackTitleRejected += dropped;
+      }
+      const pending = admitted.filter(job => !queuedKeys.has(postingKey(job.url)));
+      for (const job of pending) {
+        if (seenUrls.has(job.url)) continue;
+        seenUrls.add(job.url);
+        jobs.push(job);
+      }
+      if (pending.length === 0) processedIds.add(m.id);
+    }
+
+    if (rejectedByAdmission > 0) {
+      const fallbackNote = fallbackTitleRejected > 0
+        ? ` (${fallbackTitleRejected} used fallback title "Job lead (email)" because the subject had no parsed role)`
+        : '';
+      ctx.log(`gmail: found ${cleanUrlCount} clean URL(s), admitted ${admittedCount}, filtered out ${rejectedByAdmission}${fallbackNote}`);
     }
 
     if (!ctx?.dryRun) saveProcessedIds(processedIds, ctx);

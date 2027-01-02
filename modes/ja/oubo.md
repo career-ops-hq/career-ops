@@ -35,6 +35,7 @@ Application answers を生成する前に、form が意図した active job を�
 2. URL がある場合、Playwright で liveness を確認する：
    - active posting evidence: title/role + job description または form fields + submit/apply path
    - closed posting evidence: expired/closed/no longer accepting applications、JD がなく nav/footer だけ、generic careers/search への hard redirect、404/410
+   - `/apply` で終わる Workday link の 404 はまだ closed ではない：`/apply` と query string を外し、その listing URL を確認する（`modes/apply.md` の Known ATS Quirks → **Workday — a direct `/apply` link can 404 while the posting is live (#6417)**）
 3. Visible company と posting を matched report と比較する（下の **Posting identity** を参照）。
 4. Identity が成り立たない場合、matched report は別の application のもの。drafting 前に stop して聞く：
    "The form appears to be for [visible company] -- [visible role], which is not the posting in the matched report, [report company] -- [report role]. Do you want me to evaluate this posting as a new one, draft answers without saving them to a report, or stop?"

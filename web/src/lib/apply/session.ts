@@ -3,19 +3,24 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium, type Browser, type BrowserContext, type Page, type Frame, type Response } from "playwright-core";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
-import { extractForm, type ApplyField, type ExtractedForm } from "./extract";
+import { extractForm, type ApplyField, type Asked, type ExtractedForm } from "./extract";
+import { restoreAgentTags } from "./agent-interpret";
 import { parseGreenhouse, fetchGreenhouseSchema } from "./greenhouse";
 import { statusBlock, dismissConsent, tryApplyTrigger, blockedAfterAction, waitForBlankPopup, dropNewTabs, classifyEmpty, captchaWarning, multiStepInfo, verifyFill, LOGIN_WALL_MESSAGE, type ApplyIssue } from "./diagnose";
 import { interpretFormWithAgent, type AgentInterpretation } from "./agent-interpret";
+import { armSubmitBlock, endDrive, handOver, stillHeld, takeDrive, watchFrame } from "./drive-action.mjs";
+import { fillIssue } from "./handoff-gate.mjs";
 import { pickComboboxOption } from "./option-match.mjs";
 import { checkboxOptionWanted, checkboxSelections, confirmCheckbox } from "./checkbox-options.mjs";
 import { isResumeLabel } from "./resume-label.mjs";
+import { isConsentLabel } from "./sensitive-questions.mjs";
 import { cvUploadFile } from "./upload-name.mjs";
 import { resolveCli } from "../clis";
 import { fencingReport } from "../cli-fencing.mjs";
 import { CAPS } from "../worker-capabilities.mjs";
 import { assertSafeApplyUrl, installApplyEgressGuard, isUnsafeApplyUrlError, isBlockedNavigation, UnsafeApplyUrlError } from "./url-guard.mjs";
 import { unsupportedAtsMessage, unsupportedInAppAts } from "./unsupported-ats.mjs";
+import { readHandoffHosts } from "./handoff-hosts.mjs";
 
 type ApplyLaunch = { headless?: boolean; channel?: string; args?: string[] };
 
@@ -137,15 +142,16 @@ function looksLikeApplicationForm(form: ExtractedForm): boolean {
 
 /** ATS forms are often embedded in an <iframe> on a company career site
  *  (greenhouse/lever/smartrecruiters embeds), sometimes cross-origin — the main
- *  frame then has 0 fields. Extract from EVERY frame and keep the richest one. */
-async function pickFormFrame(page: Page): Promise<{ frame: Frame; form: ExtractedForm }> {
+ *  frame then has 0 fields. Extract from EVERY frame and keep the richest one.
+ *  The options are extractForm's, but it only looks unless `tag` is set. */
+async function pickFormFrame(page: Page, options: Parameters<typeof extractForm>[1] = {}): Promise<{ frame: Frame; form: ExtractedForm }> {
   let best: { frame: Frame; form: ExtractedForm } = {
     frame: page.mainFrame(),
     form: { title: "", url: page.url(), fields: [] },
   };
   for (const fr of page.frames()) {
     try {
-      const form = await extractForm(fr);
+      const form = await extractForm(fr, { tag: false, ...options });
       if (form.fields.length > best.form.fields.length) best = { frame: fr, form };
     } catch {
       /* detached / cross-origin restriction → skip */
@@ -179,17 +185,23 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
   }
 }
 
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string> };
+// handoffHosts: the apply.handoff_hosts list read when the session opened, kept
+// so the streamed drive refuses those hosts with the same list (refusedDestination).
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; moved?: boolean; handoffHosts?: string[] };
+
+// Which question each field id stands for (askedAs), kept as long as the session:
+// the page may still hold the fields of an earlier read. One list per reader.
+type ReadAs = { asked?: Asked[]; agentAsked?: Asked[] };
 
 declare global {
   // eslint-disable-next-line no-var
-  var __coApplySessions: Map<string, Session> | undefined;
+  var __coApplySessions: Map<string, Session & ReadAs> | undefined;
   // eslint-disable-next-line no-var
   var __coHeadedBrowser: Browser | undefined;
   // eslint-disable-next-line no-var
   var __coIdleTimer: ReturnType<typeof setTimeout> | undefined;
 }
-const SESSIONS: Map<string, Session> = (globalThis.__coApplySessions ??= new Map());
+const SESSIONS: Map<string, Session & ReadAs> = (globalThis.__coApplySessions ??= new Map());
 
 async function headedBrowser(): Promise<Browser> {
   const b = globalThis.__coHeadedBrowser;
@@ -244,8 +256,13 @@ type UnsupportedApplySession = { unsupported: { vendor: string; label: string; p
 
 export async function openSession(url: string, cliId?: string, forceAgent?: boolean, noApplyBtn?: boolean): Promise<OpenedApplySession | UnsupportedApplySession> {
   // Workday, iCIMS, and UKG have no in-app fill. Refuse before Chrome starts.
-  const blockedAts = await unsupportedInAppAts(url);
-  if (blockedAts) return { unsupported: blockedAts, message: unsupportedAtsMessage(blockedAts.label) };
+  // apply.handoff_hosts is read once, before any window opens: a broken profile
+  // throws here with nothing to clean up, and every later check in this session
+  // (landed URL, Apply trigger, empty-page diagnosis) reuses the same list
+  // instead of re-reading a file that could fail after the context exists.
+  const handoffHosts = readHandoffHosts();
+  const blockedAts = await unsupportedInAppAts(url, { handoffHosts });
+  if (blockedAts) return { unsupported: blockedAts, message: unsupportedAtsMessage(blockedAts) };
   // Refuse before launching any navigation, so an obviously-internal target
   // never reaches Playwright at all.
   await assertSafeApplyUrl(url);
@@ -260,6 +277,19 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
     await context.close().catch(() => {});
     if (SESSIONS.size === 0) scheduleIdleClose();
     throw new Error(msg);
+  };
+  // The first of these URLs that is a refused host (Workday, iCIMS, UKG or
+  // apply.handoff_hosts) closes this window and becomes the refusal panel.
+  // Used once the page or a frame of it may have moved since navigation.
+  const refuseAt = async (...hrefs: string[]): Promise<UnsupportedApplySession | null> => {
+    for (const href of hrefs) {
+      const hit = await unsupportedInAppAts(href, { handoffHosts });
+      if (!hit) continue;
+      await context.close().catch(() => {});
+      if (SESSIONS.size === 0) scheduleIdleClose();
+      return { unsupported: hit, message: unsupportedAtsMessage(hit, true) };
+    }
+    return null;
   };
   // Capture the real form as we read it → a "behind the scenes" progress strip
   // that proves we genuinely opened + parsed THEIR form (not magic). The last
@@ -284,11 +314,11 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   }
   // A career page can redirect onto a blocked portal. Close before scroll,
   // screenshots, or the Apply click that opens a second window.
-  const landedAts = await unsupportedInAppAts(page.url());
+  const landedAts = await unsupportedInAppAts(page.url(), { handoffHosts });
   if (landedAts) {
     await context.close().catch(() => {});
     if (SESSIONS.size === 0) scheduleIdleClose();
-    return { unsupported: landedAts, message: unsupportedAtsMessage(landedAts.label, true) };
+    return { unsupported: landedAts, message: unsupportedAtsMessage(landedAts, true) };
   }
   await snap(); // first paint
   const sBlock = statusBlock(resp?.status(), resp ? resp.headers() : {});
@@ -303,18 +333,22 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   await Promise.race(page.frames().map((f) => f.waitForSelector(formSel, { timeout: 12_000 }).catch(() => null))).catch(() => {});
   await page.waitForTimeout(1200);
   await dropNewTabs(page); // make any "Apply" link/popup navigate in OUR tab
-  const settledAts = await unsupportedInAppAts(page.url());
+  const settledAts = await unsupportedInAppAts(page.url(), { handoffHosts });
   if (settledAts) {
     await context.close().catch(() => {});
     if (SESSIONS.size === 0) scheduleIdleClose();
-    return { unsupported: settledAts, message: unsupportedAtsMessage(settledAts.label, true) };
+    return { unsupported: settledAts, message: unsupportedAtsMessage(settledAts, true) };
   }
   await snap(); // settled
 
   // 4) Extract from the richest frame; if nothing yet, try (a) a scroll pass to
   //    trigger lazy/virtualized fields, then (b) clicking an "Apply" button (SPA;
   //    never a submit) — re-settling and re-extracting after each.
-  let { frame, form } = await pickFormFrame(page);
+  let { frame, form } = await pickFormFrame(page, { tag: true });
+  // A form embedded from a refused host gets the refusal panel, even when it
+  // is a sign-in form (checked first, so it is not reported as a login wall).
+  const embeddedAts = await refuseAt(frame.url());
+  if (embeddedAts) return embeddedAts;
   // A password box is a login wall. Stop before scroll, Apply clicks, or the
   // agent, so nothing is typed into the password field.
   if (formHasPassword(form)) return abort(LOGIN_WALL_MESSAGE);
@@ -323,38 +357,53 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   if (!looksLikeApplicationForm(form)) {
     await nudgeScroll(page);
     await page.waitForTimeout(400);
-    ({ frame, form } = await pickFormFrame(page));
+    ({ frame, form } = await pickFormFrame(page, { tag: true }));
+    // The scroll can move the page. A refused host gets its own panel, not
+    // the login-wall message its password field would otherwise trigger.
+    const moved = await refuseAt(page.url(), frame.url());
+    if (moved) return moved;
     if (formHasPassword(form)) return abort(LOGIN_WALL_MESSAGE);
   }
   if (!noApplyBtn && !looksLikeApplicationForm(form)) {
-    const trigger = await tryApplyTrigger(page);
+    const trigger = await tryApplyTrigger(page, handoffHosts);
     // The Apply control points at Workday, iCIMS, or UKG. Close this window
     // instead of following it or handing the page to the drive agent.
     if (trigger && typeof trigger === "object" && "blocked" in trigger) {
-      const hit = await unsupportedInAppAts(trigger.blocked);
+      const hit = await unsupportedInAppAts(trigger.blocked, { handoffHosts });
       await context.close().catch(() => {});
       if (SESSIONS.size === 0) scheduleIdleClose();
-      if (hit) return { unsupported: hit, message: unsupportedAtsMessage(hit.label, true) };
+      if (hit) return { unsupported: hit, message: unsupportedAtsMessage(hit, true) };
     } else if (trigger && typeof trigger === "object" && "followed" in trigger) {
       await Promise.race(page.frames().map((f) => f.waitForSelector(formSel, { timeout: 6_000 }).catch(() => null))).catch(() => {});
       await page.waitForTimeout(800);
       await dropNewTabs(page);
       await waitForBlankPopup(page, trigger.followed);
-      const lateUrl = await blockedAfterAction(page, trigger.followed, false);
-      const lateAts = lateUrl ? await unsupportedInAppAts(lateUrl) : null;
+      const lateUrl = await blockedAfterAction(page, trigger.followed, false, handoffHosts);
+      const lateAts = lateUrl ? await unsupportedInAppAts(lateUrl, { handoffHosts }) : null;
       if (lateAts) {
         await context.close().catch(() => {});
         if (SESSIONS.size === 0) scheduleIdleClose();
-        return { unsupported: lateAts, message: unsupportedAtsMessage(lateAts.label, true) };
+        return { unsupported: lateAts, message: unsupportedAtsMessage(lateAts, true) };
       }
-      ({ frame, form } = await pickFormFrame(page));
+      ({ frame, form } = await pickFormFrame(page, { tag: true }));
+      const followedAts = await refuseAt(page.url(), frame.url());
+      if (followedAts) return followedAts;
       if (formHasPassword(form)) return abort(LOGIN_WALL_MESSAGE);
       await snap();
     }
   }
+  // Recovering the form above (scroll, a second pickFormFrame) gives the page
+  // time to move on its own. Check where it is now, with the same list, before
+  // a usable form there is enriched, interpreted or registered: a refused host
+  // must not slip through just because it showed a form. The form's own frame
+  // is checked too: an unlisted page can embed a listed host's form, while an
+  // embedded form on an unlisted host stays supported.
+  const finalAts = await refuseAt(page.url(), frame.url());
+  if (finalAts) return finalAts;
   await enrichFromAts(url, form.fields); // clean labels + real options for known ATS (Greenhouse)
   await snap();
 
+  let agentAsked: Asked[] | undefined;
   let aiInterpreted = false;
   // Whether the user's CLI was actually LAUNCHED over the form, as reported by
   // the interpreter. Kept apart from aiInterpreted: a launched agent can come
@@ -367,6 +416,9 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   // result) — for users who'd rather pay tokens than risk a heuristic miss.
   if (forceAgent && cliId) {
     const aiFrame = await richestControlFrame(page);
+    // The agent reads this frame's controls, which may not be the form's frame.
+    const aiAts = await refuseAt(aiFrame.url());
+    if (aiAts) return aiAts;
     const ai: AgentInterpretation = await interpretFormWithAgent(aiFrame, cliId, form.title || (await page.title().catch(() => ""))).catch(() => ({ fields: [] as ApplyField[], spawned: false }));
     agentSpawned = ai.spawned;
     agentRefused = ai.refused;
@@ -374,6 +426,7 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
     if (aiFields.length) {
       frame = aiFrame;
       form = { ...form, fields: aiFields };
+      agentAsked = ai.asked;
       aiInterpreted = true;
       await snap();
     }
@@ -385,14 +438,14 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   //    A challenge/login/listing/expired/Workday page has no form to interpret,
   //    so we abort directly with the right message (no wasted AI run).
   if (!aiInterpreted && !looksLikeApplicationForm(form)) {
-    const why = await classifyEmpty(page, url);
+    const why = await classifyEmpty(page, url, handoffHosts);
     // Driveable (controls present, not a hard block) + we have an agent → KEEP the
     // session open and hand off to the STREAMED drive route, so the user watches
     // the agent reach the form live (/api/apply/drive). Otherwise abort.
     if (cliId && why.code === "no-form") {
       const id = `apply-${crypto.randomUUID()}`;
       const title = form.title || (await page.title().catch(() => "")) || "Application";
-      SESSIONS.set(id, { id, url, title, fields: [], context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1] });
+      SESSIONS.set(id, { id, url, title, fields: [], context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1], handoffHosts, asked: [] });
       return { id, title, fields: [], shots, issues: [], needsDrive: true };
     }
     return abort(why.message);
@@ -421,7 +474,7 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   if (unlabeled > 0) issues.push({ level: "warn", code: "unlabeled-fields", message: `${unlabeled} field${unlabeled > 1 ? "s" : ""} couldn't be labelled cleanly — double-check ${unlabeled > 1 ? "them" : "it"} before submitting.` });
 
   const id = `apply-${crypto.randomUUID()}`;
-  SESSIONS.set(id, { id, url, title: form.title, fields: form.fields, context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1] });
+  SESSIONS.set(id, { id, url, title: form.title, fields: form.fields, context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1], handoffHosts, asked: form.asked, agentAsked });
   return { id, title: form.title, fields: form.fields, shots, issues };
 }
 
@@ -429,28 +482,24 @@ export function getSession(id: string): Session | undefined {
   return SESSIONS.get(id);
 }
 
-/** Open a bare headed page on a URL (for the agentic drive loop / validation),
- *  without the full extract pipeline. Caller must close the context. */
-export async function newDrivePage(url: string): Promise<{ page: Page; context: BrowserContext }> {
-  await assertSafeApplyUrl(url);
-  if (globalThis.__coIdleTimer) clearTimeout(globalThis.__coIdleTimer);
-  const browser = await headedBrowser();
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  await installApplyEgressGuard(context);
-  context.setDefaultTimeout(8000);
-  const page = await context.newPage();
+/** Put the ids of these fields on the controls that ask their questions now. The
+ *  page may have changed since they were read: reloaded, a question more, or
+ *  another question in the same box. A field whose question is gone finds no
+ *  control, and is reported as not filled. Check refusedDestination after this:
+ *  it can put an id on a page that was not there before. */
+export async function restoreTags(id: string, fields: ApplyField[]): Promise<void> {
+  const s = SESSIONS.get(id);
+  if (!s) return;
+  const byAgent = s.agentAsked && fields.some((f) => f.id.startsWith("ai"));
   try {
-    await gotoResilient(page, url);
-    await dismissConsent(page).catch(() => {});
-    await page.waitForTimeout(1000);
-    return { page, context };
-  } catch (e) {
-    await context.close().catch(() => {});
-    throw e;
+    if (byAgent) s.agentAsked = await restoreAgentTags(s.frame, s.agentAsked!);
+    else s.asked = (await extractForm(s.frame, { known: s.asked })).asked;
+  } catch {
+    /* the page is moving on: the fill finds no controls and says so */
   }
 }
 
-/** Extract+enrich the current page (used after the drive loop reaches a form). */
+/** Extract+enrich the current page (the drive loop asks whether it is a form yet). */
 export async function extractCurrent(page: Page, url: string): Promise<{ frame: Frame; form: ExtractedForm }> {
   const r = await pickFormFrame(page);
   await enrichFromAts(url, r.form.fields);
@@ -464,10 +513,42 @@ export function isApplicationFormFn(form: ExtractedForm): boolean {
 /** After the streamed drive loop reaches a form, extract+enrich it (Tier-3
  *  interpret as a last resort), UPDATE the open session, and return the fields +
  *  issues. Returns null if no real application form materialised. */
-export async function finalizeDrivenSession(id: string, cliId?: string): Promise<{ title: string; fields: ApplyField[]; issues: ApplyIssue[] } | null> {
+/** Whether an open session's page has moved onto a refused host (Workday,
+ *  iCIMS, UKG or the apply.handoff_hosts read when it opened): the page itself,
+ *  or the frame its form would be read from. A hit closes the session's window,
+ *  as the checks in openSession do. The streamed drive calls this before its
+ *  first step and between steps, so a listed site is never driven. */
+export async function refusedDestination(id: string): Promise<UnsupportedApplySession["unsupported"] | null> {
   const s = SESSIONS.get(id);
   if (!s) return null;
-  let { frame, form } = await pickFormFrame(s.page);
+  const { frame } = await pickFormFrame(s.page);
+  // The frame that was filled may have moved to a page with no fields yet.
+  return refuseSessionAt(id, s, [s.page.url(), frame.url(), s.frame.url()]);
+}
+
+// The first of these URLs that is a refused host closes the session's window
+// and is returned; otherwise null.
+async function refuseSessionAt(id: string, s: Session, hrefs: string[]): Promise<UnsupportedApplySession["unsupported"] | null> {
+  for (const href of hrefs) {
+    const hit = await unsupportedInAppAts(href, { handoffHosts: s.handoffHosts });
+    if (!hit) continue;
+    await closeSession(id);
+    return hit;
+  }
+  return null;
+}
+
+export async function finalizeDrivenSession(id: string, cliId?: string): Promise<{ title: string; fields: ApplyField[]; issues: ApplyIssue[] } | { unsupported: UnsupportedApplySession["unsupported"] } | null> {
+  const s = SESSIONS.get(id);
+  if (!s) return null;
+  let { frame, form } = await pickFormFrame(s.page, { tag: true, known: s.asked });
+  // Kept even when this turns out to be no form: the tags are on the page now.
+  s.asked = form.asked ?? s.asked;
+  // A drive that ended on a refused host must not leave a form to fill there.
+  // The frame checked is the one this form was read from, so nothing loaded
+  // after the check can supply the form.
+  const refused = await refuseSessionAt(id, s, [s.page.url(), frame.url()]);
+  if (refused) return { unsupported: refused };
   await enrichFromAts(s.url, form.fields);
   if (formHasPassword(form)) return null;
   let aiInterpreted = false;
@@ -475,13 +556,16 @@ export async function finalizeDrivenSession(id: string, cliId?: string): Promise
   let agentRefused: string | undefined;
   if (!looksLikeApplicationForm(form) && cliId) {
     const aiFrame = await richestControlFrame(s.page);
-    const ai: AgentInterpretation = await interpretFormWithAgent(aiFrame, cliId, form.title || s.title).catch(() => ({ fields: [] as ApplyField[], spawned: false }));
+    const aiHit = await refuseSessionAt(id, s, [aiFrame.url()]);
+    if (aiHit) return { unsupported: aiHit };
+    const ai: AgentInterpretation = await interpretFormWithAgent(aiFrame, cliId, form.title || s.title, s.agentAsked).catch(() => ({ fields: [] as ApplyField[], spawned: false }));
     agentSpawned = ai.spawned;
     agentRefused = ai.refused;
     const aiFields = ai.fields;
     if (aiFields.length && looksLikeApplicationForm({ title: form.title, url: form.url, fields: aiFields })) {
       frame = aiFrame;
       form = { ...form, fields: aiFields };
+      s.agentAsked = ai.asked;
       aiInterpreted = true;
     }
   }
@@ -524,36 +608,19 @@ function isResumeField(f: ApplyField): boolean {
   return f.type === "file" && isResumeLabel(f.label);
 }
 
-/** Fill the real form with verified answers, screenshotting after each field.
- *  Attaches the tailored CV PDF to résumé/CV file fields (cvPath). NEVER clicks a
- *  submit/apply control — only fills/selects/checks/attaches. */
-export async function fillSession(
-  id: string,
+/** The fields themselves. `mayFill` is asked before each one: false leaves it to the
+ *  human. */
+async function fillFields(
+  s: Session,
+  frame: Frame,
   answers: Record<string, string>,
   fieldsMeta: ApplyField[],
+  mayFill: () => Promise<boolean>,
   cvPath?: string,
   cvUploadName?: string,
-  /** Answers to compare at read-back. Defaults to the map this call typed. */
-  readbackAnswers?: Record<string, string>,
-): Promise<{ steps: FillStep[]; navigated: boolean; issues: ApplyIssue[] }> {
-  const s = SESSIONS.get(id);
-  if (!s) throw new Error("apply session not found (it may have expired)");
-  if (formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) || await pageHasPassword(s.page)) {
-    return { steps: [], navigated: false, issues: [{ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE }] };
-  }
+): Promise<FillStep[]> {
   const byId = new Map(fieldsMeta.map((f) => [f.id, f]));
   const steps: FillStep[] = [];
-  // Belt-and-suspenders: if filling ever navigates the page (i.e. something got
-  // submitted), the URL path changes. We never submit by construction, but we
-  // report it so the caller can flag it instead of silently "succeeding".
-  const startPath = (() => {
-    try {
-      return new URL(s.frame.url()).pathname;
-    } catch {
-      return s.frame.url();
-    }
-  })();
-
   const shoot = async () => {
     try {
       const buf = await s.page.screenshot({ type: "jpeg", quality: 38 });
@@ -575,8 +642,16 @@ export async function fillSession(
       if (!isResumeField(meta)) continue;
       let ok = false;
       try {
-        await s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first().setInputFiles(cvFile);
-        ok = true;
+        if (!(await mayFill())) throw new Error("not filled");
+        const box = frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`);
+        // Nothing on the page is this box any more (restoreTags): nothing to wait for.
+        if (await box.count()) {
+          await box.first().setInputFiles(cvFile);
+          ok = true;
+          // The label may now become this name (askedAs).
+          const { asked = [], agentAsked = [] } = SESSIONS.get(s.id) ?? {};
+          for (const q of [...asked, ...agentAsked]) if (q.id === meta.id) q.file = cvUploadName || path.basename(cvPath);
+        }
       } catch {
         // A replaced/missing resume control does not identify another upload.
         // The first file input may be a cover letter or portfolio: leave it for
@@ -595,14 +670,20 @@ export async function fillSession(
     // Defense-in-depth: NEVER auto-tick a legal consent/agreement checkbox — the
     // human must affirmatively accept. (The planner already flags these
     // needs_confirmation; this guarantees it even if it slips.)
-    if (meta.type === "checkbox" && /\b(i (have )?read|i agree|i consent|i accept|consent to|privacy notice|terms|gdpr|data protection)\b/i.test(meta.label || "")) {
+    if (meta.type === "checkbox" && isConsentLabel(meta.label)) {
       steps.push({ fieldId: fid, label: `${meta.label} — you confirm`, ok: false, thumb: undefined });
+      continue;
+    }
+    // Nothing on the page asks this any more (restoreTags): nothing to wait for. Only
+    // asked while the page may be filled: one that has moved on may never answer.
+    if (!(await mayFill()) || !(await frame.locator(`[data-co-field="${cssAttr(fid)}"]`).count().catch(() => 0))) {
+      steps.push({ fieldId: fid, label: meta.label, ok: false, thumb: undefined });
       continue;
     }
     let ok = false;
     let gaveUp = false;
     try {
-      const loc = s.frame.locator(`[data-co-field="${cssAttr(fid)}"]`).first();
+      const loc = frame.locator(`[data-co-field="${cssAttr(fid)}"]`).first();
       if (meta.combobox) {
         // react-select: open, type to filter, CLICK the matching option. We never
         // press Enter — in a form, Enter can submit. Clicking an option can't.
@@ -616,7 +697,7 @@ export async function fillSession(
         });
         await s.page.waitForTimeout(300);
         const menu = '.select__menu .select__option, .select__menu-list [role="option"], [class*="menu" i] [role="option"]';
-        const options = s.frame.locator(menu);
+        const options = frame.locator(menu);
         const pick = pickComboboxOption(await options.allInnerTexts(), value);
         if (pick >= 0) {
           await options.nth(pick).click();
@@ -632,8 +713,7 @@ export async function fillSession(
         });
       } else if (meta.type === "checkbox" && meta.options?.length) {
         const wanted = checkboxSelections(value, meta.options);
-        const consent = (label: string) => /\b(i (have )?read|i agree|i consent|i accept|consent to|privacy notice|terms|gdpr|data protection)\b/i.test(label);
-        const boxes = s.frame.locator(`[data-co-field="${cssAttr(fid)}"]`);
+        const boxes = frame.locator(`[data-co-field="${cssAttr(fid)}"]`);
         const count = await boxes.count();
         let checked = 0;
         let missed = 0;
@@ -643,7 +723,7 @@ export async function fillSession(
           // A consent option keeps its own words, or the mark set when a shared
           // consent label was replaced by the control's value. The group title
           // does not make the whole group consent. Leave the box untouched.
-          if (consent(opt) || (await box.getAttribute("data-co-consent")) === "1") continue;
+          if (isConsentLabel(opt) || (await box.getAttribute("data-co-consent")) === "1") continue;
           const want = checkboxOptionWanted(wanted, opt);
           const did = await confirmCheckbox(
             (state, opts) => box.setChecked(state, opts),
@@ -653,7 +733,7 @@ export async function fillSession(
           if (!did) missed += 1;
           else if (want) checked += 1;
         }
-        const actionable = wanted.filter((opt) => !consent(opt));
+        const actionable = wanted.filter((opt) => !isConsentLabel(opt));
         gaveUp = missed > 0 || checked !== actionable.length || actionable.length !== wanted.length;
       } else if (meta.type === "checkbox") {
         const want = ["true", "1", "yes", "on", "checked"].includes(value.toLowerCase());
@@ -668,7 +748,7 @@ export async function fillSession(
             done = true;
           } else {
             const cid = await loc.getAttribute("id").catch(() => null);
-            const lab = cid ? s.frame.locator(`label[for="${cssAttr(cid)}"]`).first() : null;
+            const lab = cid ? frame.locator(`label[for="${cssAttr(cid)}"]`).first() : null;
             if (lab && (await lab.count())) {
               await lab.click().catch(() => {});
               done = true;
@@ -684,11 +764,11 @@ export async function fillSession(
         }
         gaveUp = !done;
       } else if (meta.type === "radio") {
-        const r = s.frame.locator(`[data-co-field="${cssAttr(fid)}"][data-co-option="${cssAttr(value)}"]`).first();
+        const r = frame.locator(`[data-co-field="${cssAttr(fid)}"][data-co-option="${cssAttr(value)}"]`).first();
         await r.check({ timeout: 3000 }).catch(async () => {
           await r.check({ force: true }).catch(async () => {
             const rid = await r.getAttribute("id").catch(() => null);
-            if (rid) await s.frame.locator(`label[for="${cssAttr(rid)}"]`).first().click().catch(() => { gaveUp = true; });
+            if (rid) await frame.locator(`label[for="${cssAttr(rid)}"]`).first().click().catch(() => { gaveUp = true; });
             else gaveUp = true;
           });
         });
@@ -713,37 +793,143 @@ export async function fillSession(
     }
     steps.push({ fieldId: fid, label: meta.label, ok, thumb: await shoot() });
   }
-  const endPath = (() => {
-    try {
-      return new URL(s.frame.url()).pathname;
-    } catch {
-      return s.frame.url();
+  return steps;
+}
+
+/** `takenOver` says whether another fill has started on the page since. */
+type FillResult = { steps: FillStep[]; navigated: boolean; movedNow: boolean; issues: ApplyIssue[]; takenOver?: () => boolean };
+
+/** The answer to a fill of a page that an earlier one left blocked, and that does not
+ *  answer. Null when the page can be filled. */
+export async function heldFill(id: string): Promise<FillResult | null> {
+  const s = SESSIONS.get(id);
+  if (!s || !(await stillHeld(s.page))) return null;
+  return { steps: [], navigated: !!s.moved, movedNow: false, issues: [...(s.moved ? [fillIssue("page-moved")] : []), fillIssue("submit-held")] };
+}
+
+/** Fill the real form with verified answers, screenshotting after each field.
+ *  Attaches the tailored CV PDF to résumé/CV file fields (cvPath). NEVER clicks a
+ *  submit/apply control — only fills/selects/checks/attaches. A form can submit
+ *  itself once it has its answers, so the page's own submission is blocked from
+ *  before the first field until the page is quiet again (armSubmitBlock lists what
+ *  that leaves). */
+export async function fillSession(
+  id: string,
+  answers: Record<string, string>,
+  fieldsMeta: ApplyField[],
+  cvPath?: string,
+  cvUploadName?: string,
+  /** Answers to compare at read-back. Defaults to the map this call typed. */
+  readbackAnswers?: Record<string, string>,
+  /** Run once this fill has the page, right before its first field. False: the page is
+   *  not to be filled. */
+  prepare?: () => Promise<boolean>,
+): Promise<FillResult> {
+  const s = SESSIONS.get(id);
+  if (!s) throw new Error("apply session not found (it may have expired)");
+  const aboutMove = () => (s.moved ? [fillIssue("page-moved")] : []);
+  // One fill or drive at a time on this page: the first to finish would take the
+  // block off under the other.
+  // An AI drive that is just ending can find the form in another frame. This fill keeps
+  // to its own, and stops then.
+  const { frame } = s;
+  const run = await takeDrive(s.page, frame);
+  // The earlier one may have left a page that no longer answers.
+  const held = await heldFill(id);
+  if (held) return held;
+  let ready = run.ended;
+  const wall: ApplyIssue[] = [];
+  try {
+    if (!ready && (!prepare || await prepare())) {
+      // Closed meanwhile, by the refusal of an earlier fill or because it expired.
+      if (SESSIONS.get(id) !== s) throw new Error("apply session not found (it may have expired)");
+      ready = !formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) && !(await pageHasPassword(s.page));
+      if (!ready) wall.push({ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE });
     }
-  })();
-  // Read the real form back: did every answer actually land? any validation
-  // error? — so we warn the user about silent divergence before the handoff.
-  const issues = await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
-    { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
-  ] as ApplyIssue[]);
-  return { steps, navigated: endPath !== startPath, issues };
+  } finally {
+    if (!ready) await endDrive(s.page, run);
+  }
+  if (!ready) return { steps: [], navigated: !!s.moved, movedNow: false, issues: [...wall, ...aboutMove()] };
+  // Belt-and-suspenders: if the page moves on during the fill, something may have
+  // been submitted after all. The URL path shows it, or the document, which is a
+  // new one even when the form posts back to its own address. We report it so the
+  // caller can flag it instead of silently "succeeding". `moved` keeps it for
+  // every later fill, by the AI too: the application may still have been sent.
+  // `navigated` is that memory, `movedNow` is about this fill alone.
+  const watch = watchFrame(s.page, frame);
+  let finished = () => {};
+  run.acting = new Promise<void>((resolve) => { finished = resolve; });
+  let blockable = true;
+  // Before every field: a page that rewrites itself with document.open() loses the
+  // block's listeners. False leaves the rest of the form alone. A new document has
+  // none of these fields, and each would wait out its timeout.
+  const mayFill = async () => {
+    if (run.ended || !blockable || watch.replaced || s.frame !== frame) return false;
+    blockable = await frame.evaluate(armSubmitBlock, null).then(() => true, () => false);
+    return blockable && !run.ended && !watch.replaced && s.frame === frame;
+  };
+  let steps: FillStep[];
+  let late = 0;
+  let readback: ApplyIssue[] = [];
+  try {
+    try {
+      steps = await fillFields(s, frame, answers, fieldsMeta, mayFill, cvPath, cvUploadName);
+      // The settling time runs from the end of the last field, not from its start.
+      if (steps.length) await mayFill();
+    } finally {
+      // The human submits from this page next, so the block never outlives the fill,
+      // unless the page is still trying to submit.
+      finished();
+      late = await endDrive(s.page, run);
+    }
+    // Read the real form back: did every answer actually land? any validation
+    // error? — so we warn the user about silent divergence before the handoff.
+    // A page that is still blocked is not opened, and it may never answer.
+    if (!run.ended && !run.held && !watch.replaced) {
+      readback = await verifyFill(frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
+        { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
+      ] as ApplyIssue[]);
+    }
+  } finally {
+    watch.stop();
+  }
+  // Only now: the page can also move while it is read.
+  const movedNow = watch.moved;
+  const navigated = (s.moved ||= movedNow);
+  // A new document has none of the fields that were filled.
+  const issues: ApplyIssue[] = [...(watch.replaced ? [] : readback), ...aboutMove()];
+  // A page that moved could not be blocked because it was on its way out.
+  if (!blockable && !movedNow) issues.push(fillIssue("submit-unblockable"));
+  // Another fill started, perhaps only while this one read the form back: handing the
+  // page over would end that one.
+  const takenOver = () => run.ended || s.frame !== frame;
+  if (takenOver()) issues.push(fillIssue("fill-ended"));
+  if (run.held) issues.push(fillIssue("submit-held"));
+  else if (late && !movedNow) issues.push(fillIssue("submit-stopped"));
+  return { steps, navigated, movedNow, issues, takenOver };
 }
 
 /** Hand the real (now pre-filled) form to the HUMAN to review + submit. The
  *  window was kept OFF-SCREEN during fill, so bringToFront alone wouldn't make it
- *  visible — we reposition it on-screen via CDP first. We never submit. */
-export async function handoffSession(id: string): Promise<void> {
+ *  visible — we reposition it on-screen via CDP first. We never submit. False when
+ *  the form keeps trying to submit itself: it stays blocked, and off-screen. */
+export async function handoffSession(id: string): Promise<boolean> {
   const s = SESSIONS.get(id);
-  if (!s) throw new Error("apply session not found");
-  try {
-    const cdp = await s.context.newCDPSession(s.page);
-    const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };
-    await cdp.send("Browser.setWindowBounds", {
-      windowId,
-      bounds: { left: 80, top: 60, width: 1280, height: 920, windowState: "normal" },
-    });
-    await cdp.detach().catch(() => {});
-  } catch {
-    /* CDP unavailable → bringToFront still raises it */
-  }
-  await s.page.bringToFront().catch(() => {});
+  if (!s) throw new Error("apply session not found (it may have expired)");
+  // A drive that is still running would act on the human's page and stop their
+  // submit. A client that lost its stream can get here through a plain fill.
+  return await handOver(s.page, async () => {
+    try {
+      const cdp = await s.context.newCDPSession(s.page);
+      const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };
+      await cdp.send("Browser.setWindowBounds", {
+        windowId,
+        bounds: { left: 80, top: 60, width: 1280, height: 920, windowState: "normal" },
+      });
+      await cdp.detach().catch(() => {});
+    } catch {
+      /* CDP unavailable → bringToFront still raises it */
+    }
+    await s.page.bringToFront().catch(() => {});
+  });
 }

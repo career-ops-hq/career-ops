@@ -43,6 +43,20 @@ try {
 
   check(allowed(mainDocUrl, 'document', true), 'the CV document loads in the main frame');
   check(!allowed(mainDocUrl, 'document', false), 'the CV document does not load again inside a frame');
+  {
+    // Chromium upper-cases a Windows drive letter; pathToFileURL keeps `c:`.
+    const lower = 'file:///c:/work/career-ops/.career-ops-web/pdf-tmp/.career-ops-render-x.html';
+    const upper = 'file:///C:/work/career-ops/.career-ops-web/pdf-tmp/.career-ops-render-x.html';
+    const onWindows = { mainDocUrl: lower, baseDir, photoPath: null, platform: 'win32' };
+    check(pdfRequestAllowed({ url: upper, resourceType: 'document', isMainDocument: true }, onWindows),
+      'the CV document loads when Chromium upper-cases the drive letter');
+    check(!pdfRequestAllowed({ url: upper, resourceType: 'document', isMainDocument: false }, onWindows),
+      'a drive-letter variant of the CV document still does not load inside a frame');
+    // On a case-sensitive POSIX filesystem /c:/ and /C:/ are different directories.
+    const onPosix = { mainDocUrl: lower, baseDir, photoPath: null, platform: 'linux' };
+    check(!pdfRequestAllowed({ url: upper, resourceType: 'document', isMainDocument: true }, onPosix),
+      'on POSIX a case-variant of the CV document path is a different file and is refused');
+  }
   check(allowed('data:font/woff2;base64,AAAA', 'font'), 'data: assets load (inlined template fonts)');
   check(allowed(url(join(baseDir, 'img', 'logo.png')), 'image'), 'an image under the CV directory loads');
   check(allowed(url(join(baseDir, 'img', 'logo.png')), 'stylesheet') && allowed(url(join(baseDir, 'img', 'logo.png')), 'font'),

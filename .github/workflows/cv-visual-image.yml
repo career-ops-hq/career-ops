@@ -1,0 +1,51 @@
+name: Publish the cv-visual image
+
+# Builds tests/cv-visual/Dockerfile once per version and publishes it to GHCR.
+# The cv-visual and tool-suites jobs in test.yml pull it, so a pull request does
+# not depend on snapshot.ubuntu.com, whose outages failed the build on pull
+# requests that had not touched it (#6555). The tag is the Dockerfile's hash, so
+# those jobs can compute it and an edited Dockerfile never matches an old image.
+#
+# The jobs pull without a token: the package has to be public.
+#
+# No concurrency group: it would drop a queued publish when a newer one arrives,
+# and that Dockerfile version would never get its image. Each has its own tag.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cv-visual-image.yml'
+      - 'tests/cv-visual/Dockerfile'
+  # To publish again after a failed run.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish the cv-visual image
+    # A dispatch can name any branch; only main's Dockerfile is published.
+    if: github.repository == 'career-ops-hq/career-ops' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Dockerfile goes in on stdin, with no build context, so a COPY fails
+      # here instead of adding files the tag's hash does not cover. The label
+      # links the package to this repository.
+      - name: Build and push the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/career-ops-hq/career-ops-cv-visual:${{ hashFiles('tests/cv-visual/Dockerfile') }}
+        run: |
+          docker build --platform linux/amd64 --tag "$IMAGE" \
+            --label org.opencontainers.image.source=https://github.com/career-ops-hq/career-ops \
+            - < tests/cv-visual/Dockerfile
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"

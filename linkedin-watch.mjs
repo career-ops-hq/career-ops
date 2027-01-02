@@ -21,6 +21,16 @@ schedule reads that folder for you.
 
 async function main() {
   const args = process.argv.slice(2);
+  // `--dir ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--dir=` and a swallowed flag. Read as
+  // absent, it imported from data/linkedin-alerts instead of the folder asked
+  // for, and a missing default folder exited 0. Checked before validateFlags,
+  // which exits 0 on --help: requireOperand reports an operand error ahead of
+  // help, so `--dir "" --help` must fail as `--dir= --help` does.
+  if (flagValue(args, '--dir') === '') {
+    console.error('Error: --dir requires a value');
+    process.exit(1);
+  }
   validateFlags(args, ['--dir', '--dry-run', '--json', '--help', '-h'], USAGE, {
     valueFlags: ['--dir'],
     requireOperand: true,

@@ -13,18 +13,27 @@
 //   5. GitHub Actions output: ::error/::warning annotations and the step
 //      summary, only when GITHUB_ACTIONS is true.
 //
+// The rule tests (groups 4, 5 and the own-domain cases) change a copy of a
+// registry for each scenario. They copy the small valid registry in
+// tests/fixtures/employers-valid/, not employers/: a copy of the real registry
+// per scenario made this suite's run time grow with every fold, until it ran
+// past test-all's budget on Windows CI (#7561). The real registry is copied
+// once (COMMITTED), and once more for the one test that adds a contribution on
+// top of it.
+//
 // Run:  node --test tests/employers-registry.test.mjs
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ROOT, unlistedEmployerBoard, unusedEmployerContributionDay } from './helpers.mjs';
+import { resolveProvider } from '../providers/_registry.mjs';
 
 import {
-  BOARD_ATS, DNS_LABEL_ATS, OPTIONAL_REGION_BOARD_URL_BUILDERS, REGIONAL_BOARD_URL_BUILDERS, REGIONS, SUBDOMAIN_LABEL_RE,
+  BOARD_ATS, DNS_LABEL_ATS, OWN_DOMAIN_ATS, OPTIONAL_REGION_BOARD_URL_BUILDERS, REGIONAL_BOARD_URL_BUILDERS, REGIONS, SUBDOMAIN_LABEL_RE,
   SUBDOMAIN_RESERVED_LABELS, WORKDAY_HOSTS, buildBoardUrl, regionsOf,
 } from '../lib/ats-board-url.mjs';
 import { parseBoardUrl } from '../seeds/employers-import.mjs';
@@ -60,17 +69,33 @@ import taleez from '../providers/taleez.mjs';
 import teamtailor from '../providers/teamtailor.mjs';
 import trakstar from '../providers/trakstar.mjs';
 import turbohire from '../providers/turbohire.mjs';
+import varbi from '../providers/varbi.mjs';
 import zohoRecruit from '../providers/zoho-recruit.mjs';
+import avature from '../providers/avature.mjs';
+import clearcompany from '../providers/clearcompany.mjs';
+import jobvite from '../providers/jobvite.mjs';
+import eightfold from '../providers/eightfold.mjs';
+import adpMyjobs from '../providers/adp-myjobs.mjs';
+import successfactorsClassic from '../providers/successfactors-classic.mjs';
+import oraclecloud from '../providers/oraclecloud.mjs';
+import csod from '../providers/csod.mjs';
+import paylocity from '../providers/paylocity.mjs';
+import pageup from '../providers/pageup.mjs';
+import phenom from '../providers/phenom.mjs';
+import successfactors from '../providers/successfactors.mjs';
+import peoplesoft from '../providers/peoplesoft.mjs';
 
 const PROVIDERS = {
   greenhouse, ashby, lever, workable, smartrecruiters, rippling, join: joinProvider,
   recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio,
-  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, 'zoho-recruit': zohoRecruit, workday,
+  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, paylocity, pageup, phenom, successfactors, peoplesoft, workday,
 };
 
 const VALIDATOR = join(ROOT, 'seeds', 'employers-validate.mjs');
 const REGISTRY = join(ROOT, 'employers');
 const GARBAGE = join(ROOT, 'tests', 'fixtures', 'employers-garbage');
+/** A small valid registry for the rule tests; it is the base of every scenario that copies it. */
+const VALID = join(ROOT, 'tests', 'fixtures', 'employers-valid');
 
 // The suite itself runs in GitHub Actions, so the validator's environment is
 // set explicitly: plain output unless a case asks for the Actions one.
@@ -91,23 +116,39 @@ function rowsOf(dir) {
 }
 
 /**
- * A scratch checkout holding a copy of the real registry, without its inbox.
- * A pull request may add a file to employers/inbox/, and a board of it that the
- * registry already lists is a warning, not an error: the fold skips it. So the
- * tests of the registry read a copy without the inbox; the inbox has its own
- * tests, and one test below runs the validator on the tree as it is.
+ * A scratch checkout holding a copy of a registry (the real one unless `from`
+ * names another), without its inbox. A pull request may add a file to
+ * employers/inbox/, and a board of it that the registry already lists is a
+ * warning, not an error: the fold skips it. So the tests of the registry read a
+ * copy without the inbox; the inbox has its own tests, and one test below runs
+ * the validator on the tree as it is.
+ * @param {string} [from] The registry directory to copy.
  */
-const notTheInbox = (src) => relative(REGISTRY, src).split(sep)[0] !== 'inbox';
-function checkout() {
+function checkout(from = REGISTRY) {
   const dir = mkdtempSync(join(tmpdir(), 'co-employers-'));
-  cpSync(REGISTRY, join(dir, 'employers'), { recursive: true, filter: notTheInbox });
+  cpSync(from, join(dir, 'employers'), { recursive: true, filter: (src) => relative(from, src).split(sep)[0] !== 'inbox' });
   return dir;
 }
+/** A scratch copy of the fixture registry, for a scenario to change. */
+const scenario = () => checkout(join(VALID, 'employers'));
 /** The committed registry, without its inbox: what every test below calls "the registry". */
 const COMMITTED = checkout();
 process.on('exit', () => rmSync(COMMITTED, { recursive: true, force: true }));
 /** The one warning a contribution waiting in the inbox may bring. */
 const ALREADY_LISTED = /^warning: employers\/inbox\/[^:]+:\d+: \d+ boards? (?:is|are) already in the registry and will be skipped when the inbox is folded in \(lines? [^)]*\)$/;
+/**
+ * The one aggregate warning the committed registry legitimately carries:
+ * board slugs shared across ATSes under different employer names (see
+ * seeds/employers-validate.mjs, "Cross-ATS slug collisions"). Assertions
+ * that used to demand a warning-free committed registry now demand exactly
+ * this one — any OTHER warning still fails them, so new findings cannot
+ * hide behind the slug signal.
+ */
+const SLUG_COLLISION_WARNING = /^warning: employers\/boards\/[^:]+:\d+: \d+ board slug\(s\) appear on more than one ATS under different employer names/;
+const onlySlugCollision = (stderrText) => {
+  const lines = stderrText.split('\n').filter(Boolean);
+  return lines.length === 0 || (lines.length === 1 && SLUG_COLLISION_WARNING.test(lines[0]));
+};
 const reg = (dir, ...p) => join(dir, 'employers', ...p);
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
 const writeJson = (p, v) => writeFileSync(p, `${JSON.stringify(v, null, 2)}\n`);
@@ -132,17 +173,21 @@ test('the committed registry passes the validator', () => {
   const r = run(COMMITTED);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /employer registry is valid: \d+ rows/);
-  assert.equal(r.stderr, '', 'no warnings either');
+  assert.ok(onlySlugCollision(r.stderr), `no warnings other than the known slug-collision aggregate, got:\n${r.stderr}`);
 });
 
 test('the tree as it is, inbox included, passes the validator, and warns only of inbox boards the registry already lists', () => {
   const r = run(ROOT);
   assert.equal(r.status, 0, r.stderr);
-  for (const line of r.stderr.split('\n').filter(Boolean)) assert.match(line, ALREADY_LISTED);
+  // Inbox-known warnings, plus the one known slug-collision aggregate —
+  // nothing else may warn on the tree as it is.
+  for (const line of r.stderr.split('\n').filter(Boolean)) {
+    assert.ok(ALREADY_LISTED.test(line) || SLUG_COLLISION_WARNING.test(line), line);
+  }
 });
 
 test('a contribution waiting in the inbox with a board the registry already lists: a warning, and the registry still passes', () => {
-  const dir = checkout();
+  const dir = scenario();
   try {
     const { row } = rowsOf(reg(dir))[0];
     mkdirSync(reg(dir, 'inbox'), { recursive: true });
@@ -169,11 +214,14 @@ test('every admitted ATS has the provider that reads it, and that provider reads
   assert.deepEqual(Object.keys(PROVIDERS).sort(), [...BOARD_ATS].sort());
   for (const ats of BOARD_ATS) {
     assert.equal(PROVIDERS[ats].id, ats);
-    const board = ats === 'workday' ? 'acme/wd5/External' : 'acme';
+    // ClearCompany and Paylocity boards use GUIDs.
+    const board = ats === 'workday' ? 'acme/wd5/External' : ['clearcompany', 'paylocity'].includes(ats) ? '0f8fad5b-d9cb-469f-a165-70867728950e' : ats === 'successfactors-classic' ? 'career5/eu/ACME001' : ats === 'oraclecloud' ? 'acme.fa.us2.oraclecloud.com/CX_1001' : ats === 'csod' ? 'acme/4/acme' : ats === 'pageup' ? '1045/cw/en-us' : ats === 'peoplesoft' ? 'recruit.acme.example/acme1' : OWN_DOMAIN_ATS.includes(ats) ? 'careers.acme.example' : 'acme';
     const regions = Object.hasOwn(REGIONAL_BOARD_URL_BUILDERS, ats) ? regionsOf(ats) : [undefined, ...regionsOf(ats)];
     for (const region of regions) {
       const url = buildBoardUrl({ ats, region, board, workday_host: ats === 'workday' ? 'jobs' : undefined });
       assert.ok(url, `${ats} ${region ?? ''}`);
+      // A careers site on a company's own domain is read with `provider:` set: no URL names its system.
+      if (OWN_DOMAIN_ATS.includes(ats)) continue;
       assert.ok(PROVIDERS[ats].detect({ name: 'Acme', careers_url: url }), `${ats}.detect() rejects ${url}`);
     }
   }
@@ -181,8 +229,17 @@ test('every admitted ATS has the provider that reads it, and that provider reads
 
 test('every committed row is read by its own provider', () => {
   const rows = rowsOf(REGISTRY);
+  const providers = new Map(Object.entries(PROVIDERS));
   assert.ok(rows.length >= 40, `expected the first hand-picked boards, found ${rows.length}`);
   for (const { file, row } of rows) {
+    if (OWN_DOMAIN_ATS.includes(row.ats)) {
+      assert.equal(buildBoardUrl({ ats: row.ats, board: row.board }), row.careers_url, file);
+      const entry = { name: row.name, careers_url: row.careers_url, provider: row.ats };
+      const resolved = resolveProvider(entry, providers);
+      assert.ok(resolved?.provider, file);
+      assert.equal(resolved.provider, PROVIDERS[row.ats], file);
+      continue;
+    }
     const detected = PROVIDERS[row.ats].detect({ name: row.name, careers_url: row.careers_url });
     assert.ok(detected, `${file}: ${row.ats}.detect() rejects ${row.careers_url}`);
   }
@@ -324,7 +381,27 @@ test('sourceProblem: web-index:<name>@<date> needs a lowercase name and a real d
   ]) {
     assert.match(sourceProblem(bad) ?? '', /^source .* (is not one of|does not end in a real calendar date)/, bad);
   }
-  assert.match(sourceProblem('scraped'), /web-index:<name>@<YYYY-MM-DD>$/);
+  assert.match(sourceProblem('scraped'), /web-index:<name>@<YYYY-MM-DD>, user-submissions@<YYYY-MM-DD>, public-inbox@<YYYY-MM-DD>$/);
+});
+
+test('sourceProblem: user-submissions@<date> needs a real date and nothing else', () => {
+  for (const ok of ['user-submissions@2026-11-23', 'user-submissions@2024-02-29']) assert.equal(sourceProblem(ok), null, ok);
+  for (const bad of [
+    'user-submissions', 'user-submissions@', 'user-submissions@2026-11', 'user-submissions@2026-02-30', 'user-submissions@2025-02-29',
+    'User-submissions@2026-11-23', 'user-submissions:acme@2026-11-23', 'user-submissions@2026-11-23 ', 'user_submissions@2026-11-23',
+  ]) {
+    assert.match(sourceProblem(bad) ?? '', /^source .* (is not one of|does not end in a real calendar date)/, bad);
+  }
+});
+
+test('sourceProblem: public-inbox@<date> needs a real date and nothing else', () => {
+  for (const ok of ['public-inbox@2026-12-21', 'public-inbox@2024-02-29']) assert.equal(sourceProblem(ok), null, ok);
+  for (const bad of [
+    'public-inbox', 'public-inbox@', 'public-inbox@2026-12', 'public-inbox@2026-02-30', 'public-inbox@2025-02-29',
+    'Public-inbox@2026-12-21', 'public-inbox:web@2026-12-21', 'public-inbox@2026-12-21 ', 'public_inbox@2026-12-21',
+  ]) {
+    assert.match(sourceProblem(bad) ?? '', /^source .* (is not one of|does not end in a real calendar date)/, bad);
+  }
 });
 
 test('schema.json: the manifest id pattern accepts and rejects what the validator does', () => {
@@ -365,36 +442,47 @@ function addContribution(dir, row = NEW_ROW) {
   // No CHANGELOG.md edit: a contribution does not touch it.
 }
 // Not retired, so that retiring it is a change.
-const firstRow = () => rowsOf(REGISTRY).find((r) => !r.row.retired).row;
+const firstRow = () => rowsOf(join(VALID, 'employers')).find((r) => !r.row.retired).row;
 
-/** Run one PR scenario: base is the real registry, head is a copy changed by `change`. */
+/** Run one PR scenario: base is the fixture registry, head is a copy changed by `change`. */
 function pr(change) {
-  const head = checkout();
+  const head = scenario();
   try {
     change(head);
-    return run(head, ['--base', COMMITTED]);
+    return run(head, ['--base', VALID]);
   } finally {
     rmSync(head, { recursive: true, force: true });
   }
 }
 
-test('--base: a contribution with its own manifest passes, without touching CHANGELOG.md', () => {
-  const r = pr((head) => {
+test('--base: a contribution with its own manifest passes on top of the real registry, without touching CHANGELOG.md', () => {
+  // The one scenario on the real registry: a new row must not collide with anything already merged.
+  const head = checkout();
+  try {
     addContribution(head);
     assert.equal(readFileSync(reg(head, 'CHANGELOG.md'), 'utf8'), readFileSync(join(REGISTRY, 'CHANGELOG.md'), 'utf8'));
-  });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stderr, '', 'no warnings either');
+    const r = run(head, ['--base', COMMITTED]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(onlySlugCollision(r.stderr), `no warnings other than the known slug-collision aggregate, got:\n${r.stderr}`);
+  } finally { rmSync(head, { recursive: true, force: true }); }
 });
 
 test('--base: a base with no registry (the bootstrap PR) counts every row as new', () => {
   const empty = mkdtempSync(join(tmpdir(), 'co-employers-base-'));
-  // A registry that starts has no retired row (a new row cannot be retired), and the real one may
-  // have some: the copy it is checked from drops those marks.
-  const head = checkout();
+  // A registry that starts has no retired row (a new row cannot be retired), and the fixture has
+  // one: the copy it is checked from drops those marks.
+  const head = scenario();
   try {
-    for (const { row } of rowsOf(reg(head)).filter((r) => r.row.retired === true)) {
-      editRow(head, row.careers_url, ({ retired, retired_reason, ...rest }) => rest);
+    for (const ats of readdirSync(reg(head, 'boards'))) {
+      for (const f of readdirSync(reg(head, 'boards', ats))) {
+        const path = reg(head, 'boards', ats, f);
+        const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean);
+        const next = lines.map((l) => {
+          const { retired, retired_reason, ...rest } = JSON.parse(l);
+          return retired === true ? JSON.stringify(rest) : l;
+        });
+        if (next.some((l, i) => l !== lines[i])) writeFileSync(path, `${next.join('\n')}\n`);
+      }
     }
     const r = run(head, ['--base', empty]);
     assert.equal(r.status, 0, r.stderr);
@@ -457,7 +545,8 @@ test('--base: the provenance of an existing row is fixed', () => {
 // A second spelling of a merged board fails on the newcomer, wherever it sorts.
 // Workday's API answers any letter case, so the registry stores the case of the
 // careers page's canonical link; CrowdStrike's is all lowercase, which makes an
-// uppercase newcomer sort BEFORE the merged row.
+// uppercase newcomer sort BEFORE the merged row. The fixture holds both rows as
+// they are committed in employers/.
 const CROWDSTRIKE = 'https://crowdstrike.wd5.myworkdayjobs.com/crowdstrikecareers';
 const GUIDEWIRE = 'https://wd5.myworkdaysite.com/recruiting/guidewire/external';
 
@@ -486,13 +575,13 @@ test('the committed Workday rows keep the case of the careers page canonical lin
 });
 
 test('--base: a letter-case variant of a merged board fails on the new row, even when it sorts first', () => {
-  const head = checkout();
+  const head = scenario();
   try {
     const order = addWorkdayVariant(head, 'crowdstrike/wd5/CrowdStrikeCareers', 'jobs');
     const newLine = order.indexOf('https://crowdstrike.wd5.myworkdayjobs.com/CrowdStrikeCareers') + 1;
     const keptLine = order.indexOf(CROWDSTRIKE) + 1;
     assert.ok(newLine < keptLine, 'the variant sorts before the merged row');
-    const r = run(head, ['--base', COMMITTED]);
+    const r = run(head, ['--base', VALID]);
     assert.equal(r.status, 1);
     const file = 'employers/boards/workday/c.ndjson';
     assert.match(r.stderr, new RegExp(`${file}:${newLine}: careers_url differs only in letter case from ${file}:${keptLine}, which is already merged and keeps its spelling`));
@@ -501,12 +590,12 @@ test('--base: a letter-case variant of a merged board fails on the new row, even
 });
 
 test('--base: a merged Workday board added again under the other host form fails on the new row', () => {
-  const head = checkout();
+  const head = scenario();
   try {
     const order = addWorkdayVariant(head, 'guidewire/wd5/external', 'jobs');
     const newLine = order.indexOf('https://guidewire.wd5.myworkdayjobs.com/external') + 1;
     const keptLine = order.indexOf(GUIDEWIRE) + 1;
-    const r = run(head, ['--base', COMMITTED]);
+    const r = run(head, ['--base', VALID]);
     assert.equal(r.status, 1);
     const file = 'employers/boards/workday/g.ndjson';
     assert.match(r.stderr, new RegExp(`${file}:${newLine}: the same Workday board as ${file}:${keptLine}, which is already merged and keeps its spelling, under the other host form`));
@@ -524,23 +613,62 @@ function addRows(dir, rows) {
   }
 }
 
+test('Paylocity registry rows require a lowercase GUID and its canonical URL', () => {
+  const ats = 'paylocity';
+  const board = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const careers_url = 'https://recruiting.paylocity.com/Recruiting/Jobs/All/0f8fad5b-d9cb-469f-a165-70867728950e';
+  const valid = pr((head) => addRows(head, [{ ats, board, careers_url }]));
+  assert.equal(valid.status, 0, valid.stderr);
+
+  const mismatch = pr((head) => addRows(head, [{ ats, board, careers_url: `${careers_url}/` }]));
+  assert.equal(mismatch.status, 1, mismatch.stdout);
+  assert.ok(mismatch.stderr.includes(`is not the canonical URL for this board; expected "${careers_url}"`), mismatch.stderr);
+
+  const uppercase = pr((head) => addRows(head, [{ ats, board: board.toUpperCase(), careers_url }]));
+  assert.equal(uppercase.status, 1, uppercase.stdout);
+  assert.match(uppercase.stderr, /paylocity boards are the tenant's id, a lowercase GUID/);
+});
+
+test('PageUp registry rows require a production site, lowercase id and canonical listing URL', () => {
+  const ats = 'pageup';
+  const board = '1045/cw/en-us';
+  const careers_url = 'https://careers.pageuppeople.com/1045/cw/en-us/listing/';
+  const valid = pr((head) => addRows(head, [{ ats, board, careers_url }]));
+  assert.equal(valid.status, 0, valid.stderr);
+
+  const mismatch = pr((head) => addRows(head, [{ ats, board, careers_url: `${careers_url}?page=1` }]));
+  assert.equal(mismatch.status, 1, mismatch.stdout);
+  assert.ok(mismatch.stderr.includes(`is not the canonical URL for this board; expected "${careers_url}"`), mismatch.stderr);
+
+  for (const [invalid, reason] of [
+    [board.toUpperCase(), /must be tenant\/site\/lang/],
+    ['01045/cw/en-us', /without leading zeros/],
+    ['1045/demo/en-us', /is a test site/],
+    ['1045/cwuat/en-us', /is a test site/],
+  ]) {
+    const result = pr((head) => addRows(head, [{ ats, board: invalid, careers_url }]));
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, reason);
+  }
+});
+
 test('--base: rows of the new subdomain ATS pass, and one Zoho Recruit tenant on two data-centre domains is two boards', () => {
-  const zoho = unlistedEmployerBoard('zoho-recruit', 'fixture-co');
+  const zoho = 'fixture-co';
   const r = pr((head) => addRows(head, [
     { ats: 'zoho-recruit', board: zoho },
     { ats: 'zoho-recruit', region: 'eu', board: zoho },
     { ats: 'zoho-recruit', region: 'au', board: zoho },
   ]));
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stderr, '', 'no warnings either');
+  assert.ok(onlySlugCollision(r.stderr), `no warnings other than the known slug-collision aggregate, got:\n${r.stderr}`);
   for (const [ats, region] of [['teamtailor'], ['personio'], ['personio', 'com'], ['trakstar'], ['hibob']]) {
-    const one = pr((head) => addRows(head, [{ ats, region, board: unlistedEmployerBoard(ats, 'fixture-co') }]));
+    const one = pr((head) => addRows(head, [{ ats, region, board: 'fixture-co' }]));
     assert.equal(one.status, 0, `${ats} ${region ?? ''}: ${one.stderr}`);
   }
 });
 
 test('Zoho Recruit and the new subdomain ATS: region, case, own subdomains and the canonical URL are checked', () => {
-  const zoho = unlistedEmployerBoard('zoho-recruit', 'fixture-co');
+  const zoho = 'fixture-co';
   const dotCom = buildBoardUrl({ ats: 'zoho-recruit', board: zoho });
   const cases = [
     [{ ats: 'zoho-recruit', region: 'us', board: zoho, careers_url: dotCom },
@@ -550,19 +678,18 @@ test('Zoho Recruit and the new subdomain ATS: region, case, own subdomains and t
     [{ ats: 'zoho-recruit', board: zoho.toUpperCase(), careers_url: dotCom }, 'zoho-recruit boards are lowercase'],
   ];
   for (const [row, message] of cases) {
-    const head = checkout();
+    const head = scenario();
     try {
       addRows(head, [row]);
       const { errors } = validateRegistry({ root: head });
       assert.ok(errors.some((x) => x.message.includes(message)), `${message}\n${JSON.stringify(errors)}`);
     } finally { rmSync(head, { recursive: true, force: true }); }
   }
-  const head = checkout();
+  const head = scenario();
   try {
-    const teamtailor = unlistedEmployerBoard('teamtailor', 'fixture-co');
+    const teamtailor = 'fixture-co';
     addRows(head, [
       { ats: 'teamtailor', region: 'eu', board: teamtailor, careers_url: buildBoardUrl({ ats: 'teamtailor', board: teamtailor }) },
-      // A reserved label is never a committed board, so it needs no unlisted name.
       { ats: 'taleez', board: 'aide', careers_url: 'https://aide.taleez.com' },
     ]);
     const { errors } = validateRegistry({ root: head });
@@ -610,30 +737,37 @@ test("each new subdomain ATS's reserved labels are refused by its own provider",
 
 test('boards/ has no hard size limit: above 25 MB it is a warning, never an error', () => {
   assert.equal(BOARDS_WARN_BYTES, 25 * 1024 * 1024);
-  const head = checkout();
+  const head = scenario();
   try {
     // One oversized row: its name is an error of its own, but the size is only a warning.
     mkdirSync(reg(head, 'boards', 'breezy'), { recursive: true });
     writeFileSync(reg(head, 'boards', 'breezy', 'f.ndjson'), `${JSON.stringify({ ...NEW_ROW, name: 'x'.repeat(BOARDS_WARN_BYTES) })}\n`);
     const { errors, warnings } = validateRegistry({ root: head });
-    assert.ok(warnings.some((w) => w.file === 'employers/boards' && /^boards\/ is \d+\.\d+ MB, above 25 MB/.test(w.message)), JSON.stringify(warnings));
+    assert.ok(warnings.some((w) => w.file === 'employers/boards' && /^boards\/ is \d+(?:\.\d+)? MB, above 25 MB/.test(w.message)), JSON.stringify(warnings));
     assert.deepEqual(errors.filter((e) => e.file === 'employers/boards'), [], 'the size is never an error');
   } finally { rmSync(head, { recursive: true, force: true }); }
 });
 
 test('boards/ under the warning size is quiet, and the threshold is the only trigger', () => {
+  // "Quiet" now means: nothing but the known slug-collision aggregate. The
+  // size threshold remains the only *size* trigger — lowering it adds
+  // exactly the boards/ size warning on top of that one aggregate.
   const quiet = validateRegistry({ root: COMMITTED });
-  assert.deepEqual(quiet.warnings, []);
+  assert.equal(quiet.warnings.length, 1, JSON.stringify(quiet.warnings, null, 2));
+  assert.match(quiet.warnings[0].message, /board slug\(s\) appear on more than one ATS/);
   const tight = validateRegistry({ root: COMMITTED, boardsWarnBytes: 1024 });
   assert.deepEqual(tight.errors, []);
-  assert.deepEqual(tight.warnings.map((w) => w.file), ['employers/boards']);
+  assert.deepEqual(
+    tight.warnings.map((w) => w.file).sort(),
+    ['employers/boards', quiet.warnings[0].file].sort(),
+  );
 });
 
 test('CHANGELOG.md is generated by --write-changelog and not compared with the manifests', () => {
-  const manifests = readdirSync(join(REGISTRY, 'contributions')).map((f) => readJson(join(REGISTRY, 'contributions', f)));
+  const manifests = readdirSync(join(VALID, 'employers', 'contributions')).map((f) => readJson(join(VALID, 'employers', 'contributions', f)));
   for (const m of manifests) assert.ok(renderChangelog(manifests).includes(`\`${m.id}\` (${m.rows} boards, source \`${m.source}\`): ${m.attribution}`));
 
-  const head = checkout();
+  const head = scenario();
   try {
     writeFileSync(reg(head, 'CHANGELOG.md'), '# edited by hand\n');
     const stale = run(head);
@@ -683,7 +817,7 @@ test('in GitHub Actions, the garbage fixture fails with one ::error per finding 
     assert.equal(errorCommands.length, EXPECTED.length, r.stdout);
     assert.equal(warningCommands.length, 1, r.stdout);
     assert.ok(errorCommands.includes('::error file=employers/boards/greenhouse/a.ndjson,line=2::duplicate careers_url, already at employers/boards/greenhouse/a.ndjson:1'), r.stdout);
-    assert.ok(errorCommands.includes('::error file=employers/notes.txt::unexpected entry; the registry holds only README.md, LICENSE, THIRD_PARTY_NOTICES.md, CHANGELOG.md, schema.json, contributions, boards, inbox'), r.stdout);
+    assert.ok(errorCommands.includes('::error file=employers/notes.txt::unexpected entry; the registry holds only README.md, LICENSE, THIRD_PARTY_NOTICES.md, CHANGELOG.md, schema.json, contributions, boards, inbox, OWN_DOMAIN_CONTRIBUTORS'), r.stdout);
     assert.match(warningCommands[0], /^::warning file=employers\/boards\/lever\/e\.ndjson,line=2::website "euco\.example" is also on /);
     // The plain per-finding lines are not repeated; the closing count stays.
     assert.ok(!r.stderr.split('\n').some((l) => l.startsWith('employers/') || l.startsWith('warning: ')), r.stderr);
@@ -705,12 +839,20 @@ test('in GitHub Actions, a valid registry passes with no ::error and a summary o
     writeFileSync(summary, '# an earlier step\n');
     const r = run(COMMITTED, [], { GITHUB_ACTIONS: 'true', GITHUB_STEP_SUMMARY: summary });
     assert.equal(r.status, 0, r.stderr);
-    assert.ok(!r.stdout.includes('::error') && !r.stdout.includes('::warning'), r.stdout);
+    // The known slug-collision aggregate warns (it is a warning, so the run
+    // still passes); every other annotation must stay absent.
+    assert.ok(!r.stdout.includes('::error'), r.stdout);
+    const warningCommands = r.stdout.split('\n').filter((l) => l.startsWith('::warning '));
+    assert.equal(warningCommands.length, 1, r.stdout);
+    assert.match(warningCommands[0], /board slug\(s\) appear on more than one ATS/);
     const md = readFileSync(summary, 'utf8');
     assert.ok(md.startsWith('# an earlier step\n## Employer registry\n'), 'the summary is appended, not overwritten');
     const n = readdirSync(join(REGISTRY, 'contributions')).filter((f) => f.endsWith('.json')).length;
-    assert.match(md, new RegExp(`\\*\\*Valid\\*\\*: \\d+ rows in \\d+ files, ${n} contribution${n === 1 ? '' : 's'}; 0 errors, 0 warnings\\.`));
-    assert.ok(!md.includes('| Level |'), 'no table without findings');
+    assert.match(md, new RegExp(`\\*\\*Valid\\*\\*: \\d+ rows in \\d+ files, ${n} contribution${n === 1 ? '' : 's'}; 0 errors, 1 warning\\.`));
+    // Exactly one findings-table row: the slug-collision aggregate.
+    const tableRows = md.split('\n').filter((l) => /^\| warning \|/.test(l));
+    assert.equal(tableRows.length, 1, md);
+    assert.match(tableRows[0], /board slug/);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
@@ -742,4 +884,57 @@ test('the step summary lists the first findings only, errors first, and makes re
   const row = one.split('\n').find((l) => l.startsWith('| warning |'));
   assert.equal(row, '| warning | employers/boards/ashby/b.ndjson | 1 | a \\| pipe, \\<b\\>html\\</b\\> and \\`code\\` second line |');
   assert.ok(one.includes('**Valid**: 1 row in 1 file, 1 contribution; 0 errors, 1 warning.'), one);
+});
+
+// ── Careers sites on a company's own domain (phenom, successfactors, peoplesoft) ──
+
+const MARK = { mark: 'phenompeople-assets', checked_on: NEW_DAY };
+const ownRow = (over = {}) => ({ ats: 'phenom', board: 'careers.fixture-own.example', own_domain_mark: MARK, ...over });
+const allowNewcomer = (head) => appendFileSync(reg(head, 'OWN_DOMAIN_CONTRIBUTORS'), '\nnewcomer\n');
+
+test('own domain: rows from a contributor in OWN_DOMAIN_CONTRIBUTORS pass, for each of the three systems', () => {
+  const r = pr((head) => {
+    allowNewcomer(head);
+    addRows(head, [
+      ownRow(),
+      { ats: 'successfactors', board: 'jobs.fixture-own.example/Brand', own_domain_mark: { mark: 'rmkcdn-assets', checked_on: NEW_DAY } },
+      { ats: 'peoplesoft', board: 'recruit.fixture-own.example/own1', own_domain_mark: { mark: 'hrs-cg-search', checked_on: NEW_DAY } },
+    ]);
+  });
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('own domain: the contributor, the mark, the host and the board are checked', () => {
+  const cases = [
+    [(head) => addRows(head, [ownRow()]), 'comes only from a contribution of OWN_DOMAIN_CONTRIBUTORS'],
+    [(head) => { allowNewcomer(head); addRows(head, [ownRow({ own_domain_mark: undefined })]); }, 'own_domain_mark is required on phenom rows'],
+    [(head) => { allowNewcomer(head); addRows(head, [ownRow({ own_domain_mark: { mark: 'jobs2web', checked_on: NEW_DAY } })]); }, 'own_domain_mark.mark "jobs2web" is not one of: phenompeople-assets'],
+    [(head) => { allowNewcomer(head); addRows(head, [ownRow({ own_domain_mark: { mark: 'phenompeople-assets', checked_on: '2999-01-01' } })]); }, 'is in the future'],
+    [(head) => { allowNewcomer(head); addRows(head, [ownRow(), { ats: 'successfactors', board: 'careers.fixture-own.example', own_domain_mark: { mark: 'jobs2web', checked_on: NEW_DAY } }]); }, 'a company\'s own domain is on one row'],
+    [(head) => { allowNewcomer(head); addRows(head, [ownRow({ board: 'careers.phenompeople.com' })]); }, 'not on a vendor\'s domain'],
+    [(head) => { allowNewcomer(head); addRows(head, [ownRow({ board: 'jobs.fixture-own.local' })]); }, 'not local'],
+    [(head) => { allowNewcomer(head); addRows(head, [ownRow({ board: 'careers.fixture-own.example/Brand' })]); }, 'must be the site\'s host'],
+    [(head) => { allowNewcomer(head); addRows(head, [{ ats: 'peoplesoft', board: 'recruit.fixture-own.example', own_domain_mark: { mark: 'hrs-cg-search', checked_on: NEW_DAY } }]); }, 'must be host/site'],
+    [(head) => addRows(head, [{ ats: 'teamtailor', board: 'fixture-co', own_domain_mark: MARK }]), 'own_domain_mark is only used on phenom, successfactors, peoplesoft rows'],
+  ];
+  for (const [change, message] of cases) {
+    const head = scenario();
+    try {
+      change(head);
+      const { errors } = validateRegistry({ root: head });
+      assert.ok(errors.some((x) => x.message.includes(message)), `${message}\n${JSON.stringify(errors)}`);
+    } finally { rmSync(head, { recursive: true, force: true }); }
+  }
+});
+
+test('own domain: OWN_DOMAIN_CONTRIBUTORS is a file, and the committed one names only the maintainer', () => {
+  const lines = readFileSync(reg(ROOT, 'OWN_DOMAIN_CONTRIBUTORS'), 'utf8').split('\n').map((l) => l.split('#')[0].trim()).filter(Boolean);
+  assert.deepEqual(lines, ['santifer']);
+  const head = scenario();
+  try {
+    rmSync(reg(head, 'OWN_DOMAIN_CONTRIBUTORS'), { force: true });
+    mkdirSync(reg(head, 'OWN_DOMAIN_CONTRIBUTORS'));
+    const { errors } = validateRegistry({ root: head });
+    assert.ok(errors.some((x) => x.file === 'employers/OWN_DOMAIN_CONTRIBUTORS' && x.message === 'must be a file'), JSON.stringify(errors));
+  } finally { rmSync(head, { recursive: true, force: true }); }
 });

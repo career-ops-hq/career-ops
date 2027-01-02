@@ -35,16 +35,16 @@ language:
   modes_dir: modes/tr
 ```
 
-Ardından ilk oturumda Claude'a bu ayarı hatırlat ("profile.yml'e baktım, `language.modes_dir` ayarlanmış"). Bundan sonra Claude otomatik olarak Türkçe modları kullanır.
+career-ops yönlendiricisi her oturumda `config/profile.yml` içindeki `language.modes_dir` değerini okur ve `modes/tr/` altındaki modları kendisi yükler. Ajana bunu hatırlatman gerekmez.
 
 ## Mevcut Modlar
 
 | Dosya | Kaynak | Amaç |
 |-------|--------|------|
 | `_shared.md` | `modes/_shared.md` (EN) | Paylaşılan bağlam, arketipler, global kurallar, Türkiye piyasa özelinde terimler |
-| `is-ilani.md` | `modes/oferta.md` (ES) | Tek bir ilanın tam değerlendirmesi (Bloklar A-H) |
+| `is-ilani.md` | `modes/oferta.md` (EN) | Tek bir ilanın tam değerlendirmesi (Bloklar A-H) |
 | `basvuru.md` | `modes/apply.md` (EN) | Başvuru formu için canlı asistan |
-| `pipeline.md` | `modes/pipeline.md` (ES) | URL gelen kutusu / biriktirilmiş ilanlar için ikinci beyin |
+| `pipeline.md` | `modes/pipeline.md` (EN) | URL gelen kutusu / biriktirilmiş ilanlar için ikinci beyin |
 | `project.md` | `modes/project.md` (EN) | Portfolyo projesi değerlendirmesi |
 | `training.md` | `modes/training.md` (EN) | Eğitim ve kurs değerlendirmesi |
 | `tracker.md` | `modes/tracker.md` (EN) | Başvuru takipçisi |
@@ -68,7 +68,7 @@ Ardından ilk oturumda Claude'a bu ayarı hatırlat ("profile.yml'e baktım, `la
 - **SGK** — Sosyal güvenlik primleri ve brüt/net maaş hesabı
 - **Kıdem tazminatı** — Her hizmet yılı için yasal tazminat
 - **İhbar süresi** — Kanuni bildirim süreleri (2-8 hafta, kıdeme göre)
-- **Deneme süresi** — Yasal maksimum 2 ay
+- **Deneme süresi** — En fazla 2 ay. Toplu iş sözleşmesiyle 4 aya kadar uzatılabilir (4857 sayılı İş Kanunu, m. 15).
 - **Yıllık izin** — Kıdeme göre 14-26 gün yasal minimum
 - **Prim/Bonus** — Performans primleri
 - **Yemek kartı** — Ticket Restaurant, Sodexo, Multinet gibi kartlar
@@ -99,7 +99,7 @@ Modları özelleştirirken veya genişletirken bu kelime dağarcığına uy — 
 | Cover letter | Ön yazı |
 | Resume / CV | Özgeçmiş |
 | Salary | Maaş / Ücret |
-| Compensation | Tazminat |
+| Compensation | Ücret paketi (maaş + yan haklar) |
 | Skills | Beceriler |
 | Interview | Mülakat |
 | Hiring manager | İşe alım yöneticisi / Hiring Manager |

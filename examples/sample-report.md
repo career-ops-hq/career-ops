@@ -65,7 +65,7 @@ Work authorization: the role is US-remote and the candidate is US-based, so spon
 
 **Company type:** Growth-stage startup / VC-backed startup, high confidence: the JD says "Acme AI is a Series B startup".
 
-**Compensation reliability:** High. This company type is usually Medium, but the JD states the figure as base salary.
+**Posted pay:** $190,000 - $230,000 USD, which the JD labels base salary.
 
 | Data Point | Value | Source |
 |------------|-------|--------|
@@ -219,9 +219,9 @@ _Scanned: cv-example.md._
 
 **Present (10):** ML platform, regression testing, model monitoring, drift detection, Kubernetes, AWS, Python, CI/CD, feature store, model registry
 
-**Thin — mentioned once, consider reinforcing (8):** regression testing, model monitoring, drift detection, Kubernetes, AWS, Python, CI/CD, model registry
-
 **Missing (6):** LLM serving, inference optimization, evaluation harness, alerting, observability, mentoring
+
+Missing means the keyword was not matched by this check. Your CV may describe the skill in other words.
 
 > Diagnostic only. Add a missing keyword **only** if it reflects real experience — reformulated from your background, never fabricated.
 

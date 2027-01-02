@@ -6,9 +6,10 @@ Career-ops includes a local-first web interface located in the `web/` directory.
 
 ## Getting Started
 
-The web UI has its own dependencies. Install them once:
+The web UI needs the main career-ops packages and its own. Install both once, from the career-ops folder:
 
 ```bash
+npm install
 npm --prefix web ci
 ```
 

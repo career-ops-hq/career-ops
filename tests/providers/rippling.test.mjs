@@ -7,6 +7,7 @@
 import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { BROWSER_LIKE_USER_AGENT } from '../../user-agent.mjs';
 
 console.log('\nProvider — rippling');
 
@@ -24,6 +25,23 @@ try {
     pass('rippling.detect() resolves ats.rippling.com/<slug>/jobs → v2 board API URL');
   } else {
     fail(`rippling.detect() returned ${JSON.stringify(hit)}`);
+  }
+
+  // A locale and/or /embed/ before the slug: the same board (the shape employers embed).
+  for (const url of ['https://ats.rippling.com/en-GB/acme-corp/jobs', 'https://ats.rippling.com/embed/acme-corp/jobs',
+    'https://ats.rippling.com/en-GB/embed/acme-corp/jobs']) {
+    const located = rippling.detect({ name: 'Acme', careers_url: url });
+    if (located && located.url === 'https://ats.rippling.com/api/v2/board/acme-corp/jobs?page=0&pageSize=1000') {
+      pass(`rippling.detect() reads past the locale/embed in ${url}`);
+    } else {
+      fail(`rippling.detect(${url}) returned ${JSON.stringify(located)}`);
+    }
+  }
+  // Paths on the host that are not boards.
+  for (const url of ['https://ats.rippling.com/cdn-cgi/challenge-platform/scripts/jsd/main.js',
+    'https://ats.rippling.com/api/v2/board/acme/jobs', 'https://ats.rippling.com/en-GB/embed']) {
+    if (rippling.detect({ name: 'X', careers_url: url }) === null) pass(`rippling.detect() claims no board in ${url}`);
+    else fail(`rippling.detect(${url}) should return null`);
   }
 
   // detect() also works when careers_url is just /<slug> (no /jobs suffix).
@@ -176,6 +194,17 @@ try {
     pass('rippling.fetch() passes redirect:"error" to fetchJson (SSRF guard)');
   } else {
     fail(`rippling.fetch() should pass redirect:"error", got: ${JSON.stringify(capturedOpts)}`);
+  }
+
+  const sentHeaders = new Headers(capturedOpts?.headers);
+  if (sentHeaders.get('user-agent') === BROWSER_LIKE_USER_AGENT
+      && sentHeaders.get('accept') === 'application/json'
+      && sentHeaders.get('accept-language') === 'en-US,en;q=0.9'
+      && sentHeaders.get('referer') === 'https://ats.rippling.com/acme-corp/jobs'
+      && !sentHeaders.has('origin')) {
+    pass('rippling.fetch() sends the browser-like headers with the board page as referer and no origin');
+  } else {
+    fail(`rippling.fetch() headers = ${JSON.stringify([...sentHeaders])}`);
   }
 
   if (fetched.length === 4 && fetched[0]?.company === 'Acme') {
@@ -431,6 +460,135 @@ try {
       pass('ripplingListingIdentity() accepts only a clean slug and a clean string id');
     } else {
       fail('ripplingListingIdentity() accepted an id or slug that cannot form a strong identity');
+    }
+  }
+
+  // Fanned-out location rows and country folding (live Rippling board shape):
+  // Rippling emits one items[] row per location sharing the same posting id/url,
+  // and puts the country in `country` while `name` is often just "New York, NY"
+  // or "Remote, US".
+  {
+    const sharedUrl = 'https://ats.rippling.com/rippling/jobs/51ec1407-4563-4927-8b39-ee89d589dc7c';
+    const fanned = parseRipplingPage({
+      items: [
+        { id: '51ec1407', name: 'Engineering Manager, HRIS Flow Platform', url: sharedUrl, locations: [{ name: 'New York, NY', country: 'United States', workplaceType: 'ON_SITE' }] },
+        { id: '51ec1407', name: 'Engineering Manager, HRIS Flow Platform', url: sharedUrl, locations: [{ name: 'Toronto, Canada', country: 'Canada', workplaceType: 'ON_SITE' }] },
+        { id: '51ec1407', name: 'Engineering Manager, HRIS Flow Platform', url: sharedUrl, locations: [{ name: 'Remote (United States)', country: 'United States', workplaceType: 'REMOTE' }] },
+        { id: '51ec1407', name: 'Engineering Manager, HRIS Flow Platform', url: sharedUrl, locations: [{ name: 'new york, ny', country: 'United States', workplaceType: 'ON_SITE' }] },
+        { id: 'ad23b635', name: 'Claims Lead', url: 'https://ats.rippling.com/rippling/jobs/ad23b635', locations: [{ name: 'Remote, US', country: 'United States', workplaceType: 'REMOTE' }] },
+        { id: 'remote-uk', name: 'Payroll Engineer', url: 'https://ats.rippling.com/rippling/jobs/remote-uk', locations: [{ name: 'London, United Kingdom', country: 'United Kingdom', workplaceType: 'REMOTE' }] },
+      ],
+    }, 'Rippling', 'rippling');
+
+    if (fanned.rawCount === 6 && fanned.jobs.length === 3) {
+      pass('parseRipplingPage folds fanned-out sibling items sharing a posting URL while keeping rawCount exact');
+    } else {
+      fail(`parseRipplingPage fanned-out counts = rawCount:${fanned.rawCount}, jobs:${fanned.jobs.length} (expected 6 and 3)`);
+    }
+
+    if (fanned.jobs[0]?.location === 'New York, NY, United States · Toronto, Canada · Remote (United States)'
+        && fanned.jobs[0]?.listingIdentity?.posting_id === '51ec1407') {
+      pass('parseRipplingPage joins distinct sibling locations in order and appends missing country names without duplicating existing ones');
+    } else {
+      fail(`parseRipplingPage folded row 0 = ${JSON.stringify(fanned.jobs[0])}`);
+    }
+
+    if (fanned.jobs[1]?.location === 'Remote, US, United States'
+        && fanned.jobs[2]?.location === 'London, United Kingdom, Remote') {
+      pass('parseRipplingPage appends full country to ISO-abbreviated names and marks REMOTE workplaceType when absent from name');
+    } else {
+      fail(`parseRipplingPage country/remote rows = ${JSON.stringify([fanned.jobs[1]?.location, fanned.jobs[2]?.location])}`);
+    }
+
+    // Cross-page sibling folding: when a posting's fanned-out rows straddle a
+    // page boundary, fetch() folds them into one Job rather than emitting two.
+    const crossUrl = 'https://ats.rippling.com/bigco/jobs/straddle-uuid';
+    let straddlePage = 0;
+    const straddleJobs = await rippling.fetch(bigEntry, {
+      sleep: async () => {},
+      fetchJson: async () => {
+        straddlePage++;
+        if (straddlePage === 1) {
+          const p0 = pageOf(0, 999);
+          p0.items.push({ id: 'straddle-uuid', name: 'Staff Engineer', url: crossUrl, locations: [{ name: 'Seattle, WA', country: 'United States' }] });
+          return p0;
+        }
+        return {
+          page: 1, pageSize: 1000, totalItems: 1001, totalPages: 2,
+          items: [{ id: 'straddle-uuid', name: 'Staff Engineer', url: crossUrl, locations: [{ name: 'Toronto, Canada', country: 'Canada' }] }],
+        };
+      },
+    });
+    const straddled = straddleJobs.filter((j) => j.url === crossUrl);
+    if (straddleJobs.length === 1000 && straddled.length === 1
+        && straddled[0].location === 'Seattle, WA, United States · Toronto, Canada') {
+      pass('rippling.fetch() folds fanned-out sibling rows across page boundaries');
+    } else {
+      fail(`rippling.fetch() cross-page fold: total=${straddleJobs.length}, straddled=${JSON.stringify(straddled)}`);
+    }
+  }
+
+
+  // work model -> workplaceType (#10695)
+  {
+    const { buildWorkplaceFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    const remoteOnly = buildWorkplaceFilter({ allow: ['remote'] });
+    const knownOnly = buildWorkplaceFilter({ allow: ['remote'], include_unknown: false });
+    const jobUrl = (id) => `https://ats.rippling.com/acme/jobs/${id}`;
+    const { jobs: wJobs } = parseRipplingPage({
+      items: [
+        { id: 'w1', name: 'Site Role', url: jobUrl('w1'), locations: [{ name: 'Austin, TX', country: 'United States', workplaceType: 'ON_SITE' }] },
+        { id: 'w2', name: 'Remote Role', url: jobUrl('w2'), locations: [{ name: 'Austin, TX', country: 'United States', workplaceType: 'REMOTE' }] },
+        { id: 'w3', name: 'Hybrid Role', url: jobUrl('w3'), locations: [{ name: 'Austin, TX', country: 'United States', workplaceType: 'HYBRID' }] },
+        { id: 'w4', name: 'Two Site Places', url: jobUrl('w4'), locations: [
+          { name: 'Austin, TX', country: 'United States', workplaceType: 'ON_SITE' },
+          { name: 'Denver, CO', country: 'United States', workplaceType: 'ON_SITE' },
+        ] },
+        { id: 'w5', name: 'Mixed Places', url: jobUrl('w5'), locations: [
+          { name: 'Austin, TX', country: 'United States', workplaceType: 'ON_SITE' },
+          { name: 'Remote (United States)', country: 'United States', workplaceType: 'REMOTE' },
+        ] },
+        { id: 'w6', name: 'Unstated Role', url: jobUrl('w6'), locations: [{ name: 'Austin, TX', country: 'United States' }] },
+        // fanned-out sibling rows for one posting URL with the same model
+        { id: 'w7', name: 'Folded Remote Role', url: jobUrl('w7'), locations: [{ name: 'Austin, TX', country: 'United States', workplaceType: 'REMOTE' }] },
+        { id: 'w8', name: 'Folded Remote Role', url: jobUrl('w7'), locations: [{ name: 'Denver, CO', country: 'United States', workplaceType: 'REMOTE' }] },
+      ],
+    }, 'Acme', 'acme');
+    const byTitle = Object.fromEntries(wJobs.map((j) => [j.title, j]));
+
+    if (byTitle['Site Role']?.workplaceType === 'onsite'
+        && byTitle['Remote Role']?.workplaceType === 'remote'
+        && byTitle['Hybrid Role']?.workplaceType === 'hybrid'
+        && byTitle['Two Site Places']?.workplaceType === 'onsite'
+        && byTitle['Folded Remote Role']?.workplaceType === 'remote') {
+      pass('parseRipplingPage maps location workplaceType ON_SITE / REMOTE / HYBRID to workplaceType');
+    } else {
+      fail(`rippling workplaceType = ${JSON.stringify(wJobs.map((j) => [j.title, j.workplaceType]))}`);
+    }
+
+    if (!('workplaceType' in byTitle['Mixed Places'])
+        && !('workplaceType' in byTitle['Unstated Role'])) {
+      pass('parseRipplingPage leaves workplaceType unset when locations differ or state none');
+    } else {
+      fail(`mixed/unstated rippling rows = ${JSON.stringify([byTitle['Mixed Places'], byTitle['Unstated Role']])}`);
+    }
+
+    if (byTitle['Remote Role']?.location === 'Austin, TX, United States, Remote'
+        && byTitle['Site Role']?.location === 'Austin, TX, United States'
+        && byTitle['Hybrid Role']?.location === 'Austin, TX, United States') {
+      pass('parseRipplingPage keeps the location text as before');
+    } else {
+      fail(`rippling locations = ${JSON.stringify(wJobs.map((j) => j.location))}`);
+    }
+
+    if (remoteOnly(byTitle['Site Role'].workplaceType) === false
+        && remoteOnly(byTitle['Remote Role'].workplaceType) === true
+        && knownOnly(byTitle['Remote Role'].workplaceType) === true
+        && knownOnly(byTitle['Site Role'].workplaceType) === false
+        && knownOnly(byTitle['Unstated Role'].workplaceType) === false) {
+      pass('rippling workplaceType feeds workplace_filter (remote-only rejects ON_SITE, strict keeps REMOTE)');
+    } else {
+      fail('rippling workplace_filter outcomes wrong');
     }
   }
 

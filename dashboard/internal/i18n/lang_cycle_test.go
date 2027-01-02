@@ -78,7 +78,7 @@ func TestEveryDeclaredCatalogIsInTheCycle(t *testing.T) {
 	for _, entry := range languages {
 		inCycle[entry.catalog] = true
 	}
-	byName := map[string]*Catalog{"En": &En, "Tr": &Tr, "Es": &Es}
+	byName := map[string]*Catalog{"En": &En, "Tr": &Tr, "Es": &Es, "Nb": &Nb}
 
 	for _, m := range declared {
 		name := m[1]
@@ -103,6 +103,7 @@ func TestSetLangStillMatchesOnPrefix(t *testing.T) {
 		{"en", "en"}, {"en_US", "en"}, {"english", "en"},
 		{"tr", "tr"}, {"tr_TR", "tr"},
 		{"es", "es"}, {"es_ES", "es"}, {"espanol", "es"},
+		{"nb", "nb"}, {"nb_NO.UTF-8", "nb"},
 		{"fr", "en"}, {"", "en"}, {"  ES_es  ", "es"},
 	} {
 		SetLang(tc.in)

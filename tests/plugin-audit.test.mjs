@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { auditPlugin } from '../plugin-audit.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { AUDIT_LIMIT_MS, withinLinearBudget } from './helpers/linear-budget.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCRIPT = join(ROOT, 'plugin-audit.mjs');
@@ -917,7 +918,7 @@ test('a decrement and a comparison are not HTML-like comments', () => {
 // Time must grow with the size of the file. A regex literal that never closes
 // on its line used to be rescanned to the end of the line for every `/` after
 // it, and a `\u{` with no `}` searched the rest of the file each time.
-function auditCli(files, limitMs = 6000) {
+function auditCli(files, limitMs = AUDIT_LIMIT_MS) {
   const dir = pluginWith({ 'index.mjs': 'export default {};\n', ...files });
   try {
     const started = Date.now();
@@ -930,21 +931,26 @@ function auditCli(files, limitMs = 6000) {
   }
 }
 
+function assertLinear(label, make, units) {
+  const overhead = auditCli({}).ms;
+  const small = auditCli({ [label]: make(Math.ceil(units / 4)) });
+  const r = auditCli({ [label]: make(units) });
+  assert.ok(withinLinearBudget(small.ms, r.ms, overhead), `${label}: ${r.ms}ms for ${units} units, ${small.ms}ms for a quarter, ${overhead}ms fixed startup`);
+  return r;
+}
+
 test('a long line of slashes that open a regex class is scanned in linear time', () => {
-  const r = auditCli({ 'slashes.mjs': `import '${NET}';\nconst z = 1${' /['.repeat(120000)}\n` });
-  assert.ok(r.ms < 4000, `took ${r.ms}ms`);
+  const r = assertLinear('slashes.mjs', (n) => `import '${NET}';\nconst z = 1${' /['.repeat(n)}\n`, 120000);
   assert.match(r.all, /forbidden import "node:net"/);
 });
 
 test('many unclosed \\u{ escapes are scanned in linear time', () => {
-  const r = auditCli({ 'braces.mjs': `import '${NET}';\nconst z = '${'\\u{'.repeat(1000000)}';\n` });
-  assert.ok(r.ms < 4000, `took ${r.ms}ms`);
+  const r = assertLinear('braces.mjs', (n) => `import '${NET}';\nconst z = '${'\\u{'.repeat(n)}';\n`, 1000000);
   assert.match(r.all, /forbidden import "node:net"/);
 });
 
 test('many ambiguous slashes stop at a cap and fail closed', () => {
-  const r = auditCli({ 'forks.mjs': `import '${NET}';\n${'x = {} / 1 / 2;\n'.repeat(5000)}` });
-  assert.ok(r.ms < 4000, `took ${r.ms}ms`);
+  const r = assertLinear('forks.mjs', (n) => `import '${NET}';\n${'x = {} / 1 / 2;\n'.repeat(n)}`, 5000);
   assert.equal(r.status, 1);
   assert.match(r.all, /forks\.mjs: .*could not be fully read/);
 });

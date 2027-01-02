@@ -63,7 +63,10 @@ function assertBambooHRUrl(url) {
     throw new Error(`bamboohr: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`bamboohr: URL must use HTTPS: ${url}`);
-  if (!BAMBOOHR_HOST_RE.test(parsed.hostname)) {
+  if (parsed.username || parsed.password) throw new Error(`bamboohr: URL must not include credentials: ${url}`);
+  if (parsed.port && parsed.port !== '443') throw new Error(`bamboohr: unexpected port "${parsed.port}" in ${url}`);
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!BAMBOOHR_HOST_RE.test(hostname)) {
     throw new Error(`bamboohr: untrusted hostname "${parsed.hostname}" — must match <tenant>.bamboohr.com`);
   }
   return url;
@@ -76,6 +79,7 @@ function assertBambooHRUrl(url) {
  * @returns {string | null}
  */
 function resolveOrigin(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   const rawApi = typeof entry.api === 'string' ? entry.api : '';
   const rawCareers = typeof entry.careers_url === 'string' ? entry.careers_url : '';
   const raw = (rawApi || rawCareers).trim();
@@ -86,9 +90,10 @@ function resolveOrigin(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:') return null;
-  if (!BAMBOOHR_HOST_RE.test(parsed.hostname)) return null;
-  return `https://${parsed.hostname}`;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!BAMBOOHR_HOST_RE.test(hostname)) return null;
+  return `https://${hostname}`;
 }
 
 /** @type {Provider} */
@@ -218,18 +223,43 @@ export function bamboohrListingIdentity(tenant, id) {
 }
 
 /**
+ * An opening's place, with "Remote" appended for a remote opening. The place
+ * is the office in `location` (`city`, `state`), or when that is empty the one
+ * in `atsLocation` (`city`, `state` or `province`, `country`): a remote
+ * opening has no office, and its `atsLocation` is where the hire has to be,
+ * when the employer says. Live boards mark a remote opening with
+ * `locationType: "1"` and leave `isRemote` null (checked 2026-11-23); either
+ * one counts. "Remote" is not appended to a place that already says it.
+ * @param {any} j
+ * @returns {string}
+ */
+function locationOf(j) {
+  const office = j.location && typeof j.location === 'object' ? j.location : {};
+  const ats = j.atsLocation && typeof j.atsLocation === 'object' ? j.atsLocation : {};
+  const place = (office.city || office.state
+    ? [office.city, office.state]
+    : [ats.city, ats.state || ats.province, ats.country]
+  ).filter(Boolean).join(', ');
+  const remote = Boolean(j.isRemote) || String(j.locationType) === '1';
+  return remote && !/\bremote\b/i.test(place) ? [place, 'Remote'].filter(Boolean).join(', ') : place;
+}
+
+/**
  * Parse a BambooHR `/careers/list` response. Exported for unit tests.
  *
  * BambooHR returns:
  *   { meta: {...}, result: [{ id, jobOpeningName,
- *       location: { city?, state? }, isRemote?, employmentStatusLabel? }] }
+ *       location: { city?, state? },
+ *       atsLocation: { city?, state?, province?, country? },
+ *       isRemote?, locationType?, employmentStatusLabel? }] }
  *
  * - url: built as `<origin>/careers/<id>` — matches the public
  *   `jobOpeningShareUrl`. Rows without a non-empty `id` are dropped (no stable
  *   URL, and url is the scanner's dedup key — a blank id would emit
  *   `/careers/` and collapse distinct postings together).
- * - location: join `city` + `state`; append "Remote" when `isRemote` is truthy.
- *   BambooHR's `isRemote` is `1`/`true` when set and `null` otherwise.
+ * - location: the office's `city` + `state`, else the place in `atsLocation`
+ *   (where a remote opening has it), with "Remote" appended when
+ *   `locationType` is "1" or `isRemote` is truthy (see locationOf).
  * - listingIdentity: `bamboohr` / tenant / payload `id`, when the id has a
  *   canonical decimal form (see bamboohrListingIdentity); absent otherwise.
  *
@@ -251,11 +281,9 @@ export function parseBambooHRResponse(json, companyName, origin) {
   let tenant = null;
   try { tenant = new URL(origin).hostname.replace(/\.bamboohr\.com$/, ''); } catch { /* no identity */ }
   return rows
-    .filter(j => j && j.jobOpeningName && String(j.id ?? '').trim().length > 0)
+    .filter(j => j && typeof j === 'object' && typeof j.jobOpeningName === 'string' && j.jobOpeningName.trim() && String(j.id ?? '').trim().length > 0)
     .map(j => {
-      const loc = j.location || {};
-      const remote = j.isRemote ? 'Remote' : '';
-      const location = [loc.city, loc.state, remote].filter(Boolean).join(', ');
+      const location = locationOf(j);
       const id = String(j.id).trim();
       // A lone surrogate in id throws URIError out of encodeURIComponent and
       // aborts this .map(), losing every job on the page. Drop this one on a
@@ -264,7 +292,7 @@ export function parseBambooHRResponse(json, companyName, origin) {
       if (encodedId === null) return null;
       const listingIdentity = bamboohrListingIdentity(tenant, j.id);
       return {
-        title: String(j.jobOpeningName),
+        title: j.jobOpeningName.trim(),
         url: `${origin}/careers/${encodedId}`,
         company: companyName,
         ...(listingIdentity ? { listingIdentity } : {}),

@@ -34,8 +34,12 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
-  // Serialize: the delete must not run while an evaluation is writing the tracker
-  // (tracker.mjs delete doesn't share a lock with merge-tracker yet).
+  // Serialize against this dashboard's own runs, which hold the tracker open in
+  // this process. The delete itself acquires the shared writer transaction
+  // (openTrackerTransaction → trackerLockDirFor in tracker-utils.mjs), the lock
+  // merge-tracker and set-status use, so a concurrent CLI writer waits for it
+  // instead of interleaving — tests/tracker-writer-lock.test.mjs covers
+  // `tracker.mjs delete` under contention.
   if (isTrackerWriting()) {
     return Response.json(
       { error: "An evaluation is updating your tracker right now — try again in a moment." },
@@ -68,20 +72,49 @@ export async function POST(req: Request) {
       child.stdout.on("data", () => {
         /* delete reports to stderr; drain stdout so the pipe never stalls */
       });
-      const killer = setTimeout(() => {
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          /* ignore */
-        }
-      }, 30_000);
-      child.on("error", (e) => {
-        clearTimeout(killer);
-        resolve({ code: 1, err: e.message });
-      });
+      // CAREER_OPS_CHILD_TIMEOUT_MS lets a test prove the kill without waiting
+      // 30 seconds. A child that ignores SIGTERM used to leave this promise,
+      // and the deleting flag, open forever. Exit 0 during the grace window
+      // is the script finishing, so that result stands.
+      const requested = Number(process.env.CAREER_OPS_CHILD_TIMEOUT_MS);
+      const timeout = Number.isFinite(requested) && requested > 0 ? requested : 30_000;
+      const grace = 2_000;
+      let settled = false;
+      let stopping = false;
+      let gaveUp = false;
+      let killer: ReturnType<typeof setTimeout> | undefined;
+      let hardKill: ReturnType<typeof setTimeout> | undefined;
+      let giveUp: ReturnType<typeof setTimeout> | undefined;
+      const finish = (value: { code: number | null; err: string }) => {
+        if (settled) return;
+        settled = true;
+        if (killer) clearTimeout(killer);
+        if (hardKill) clearTimeout(hardKill);
+        if (giveUp) clearTimeout(giveUp);
+        resolve(value);
+      };
+      const timedOut = () => ({ code: null, err: "Delete timed out after 30 seconds and was stopped." });
+      killer = setTimeout(() => {
+        stopping = true;
+        try { child.kill("SIGTERM"); } catch { /* already gone */ }
+        hardKill = setTimeout(() => {
+          try { child.kill("SIGKILL"); } catch { /* already gone */ }
+        }, grace);
+        // close waits on the pipes. A descendant holding stdout never delivers
+        // it, and SIGKILL does not reach that descendant.
+        giveUp = setTimeout(() => {
+          gaveUp = true;
+          finish(timedOut());
+        }, grace + 1_000);
+      }, timeout);
+      child.on("error", (e) => finish({ code: 1, err: e.message }));
       child.on("close", (code) => {
-        clearTimeout(killer);
-        resolve({ code, err });
+        if (gaveUp) return;
+        if (stopping && code == null) {
+          finish(timedOut());
+          return;
+        }
+        finish({ code, err });
       });
     });
 

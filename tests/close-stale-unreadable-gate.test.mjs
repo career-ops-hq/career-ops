@@ -28,7 +28,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -71,6 +71,8 @@ function run(root, args = []) {
       CAREER_OPS_TRACKER: '',
       CAREER_OPS_DATA_DIR: '',
       CAREER_OPS_FOLLOWUPS: '',
+      // Keep the lock inside the fixture root, never the shared temp dir.
+      CAREER_OPS_TRACKER_LOCK: join(root, 'career-ops-merge-tracker-test.lock'),
     },
   });
 }
@@ -108,6 +110,9 @@ for (const file of ['follow-ups.md', 'active-interviews.md', 'status-log.tsv']) 
       // that protection switched off and rewrote the row to Discarded.
       assert.equal(readFileSync(tracker, 'utf-8'), before,
         `the tracker must be untouched when the ${file} gate could not be evaluated`);
+      // The refusal happens inside the lock window; it must still release it.
+      assert.equal(existsSync(join(root, 'career-ops-merge-tracker-test.lock')), false,
+        `the tracker lock must be released after the ${file} refusal`);
     });
   });
 }

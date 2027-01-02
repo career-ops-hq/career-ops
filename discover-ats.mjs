@@ -2,10 +2,13 @@
 /**
  * discover-ats.mjs — Company-list → scannable ATS board resolver for career-ops
  *
- * Takes a list of companies and resolves each to a scannable ATS board by
- * probing the public JSON APIs career-ops already supports (see VENDOR_ORDER)
- * via the existing providers/ layer — zero LLM tokens, zero auth. A company
- * "resolves" when a vendor's board exists AND currently lists ≥1 job.
+ * Takes a list of companies and resolves each to a scannable ATS board: first
+ * an exact name match in the employer registry (employers/boards), confirmed
+ * live, then — when the registry has none — by probing the public JSON APIs
+ * career-ops already supports (see VENDOR_ORDER) via the existing providers/
+ * layer — zero LLM tokens, zero auth. Guessed boards are marked `guessed: true`;
+ * several registry matches are listed instead of chosen. A company "resolves"
+ * when a board exists AND currently lists ≥1 job.
  *
  * portals.yml is a USER-LAYER file, so by DEFAULT this command is preview-only:
  * it prints the entries it WOULD add (pendingEntries) and writes nothing. Pass
@@ -31,11 +34,13 @@
  * Issue #1864 — github.com/career-ops-hq/career-ops
  */
 
-import { readFileSync, existsSync, writeFileSync } from 'fs';
-import { dirname, join, resolve } from 'path';
+import { readFileSync, existsSync, writeFileSync, rmSync } from 'fs';
+import { randomUUID } from 'crypto';
+import { dirname, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { renameSyncWithRetry } from './tracker-utils.mjs';
+import { renameSyncWithRetry, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
+import { normalizeTextKey } from './tracker-parse.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 
 import { makeHttpCtx, isRefusedRedirectError } from './providers/_http.mjs';
@@ -53,14 +58,21 @@ import rippling from './providers/rippling.mjs';
 import joinProvider from './providers/join.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { LEGAL } from './lib/company-legal-forms.mjs';
 import { DEFAULT_SMALL_THRESHOLD, isSmallBoard, smallBoardDetail } from './lib/small-board.mjs';
 import { findBlacklistEntry, loadBlacklist } from './scan.mjs';
-import { BOARD_URL_BUILDERS, SLUG_RE } from './lib/ats-board-url.mjs';
+import { BOARD_URL_BUILDERS, OWN_DOMAIN_ATS, SLUG_RE } from './lib/ats-board-url.mjs';
+import { companyBoardSlug } from './lib/output-names.mjs';
+import { loadProviders } from './providers/_registry.mjs';
+import { EXCLUDED_ATS, loadRegistryRows } from './employers-pick.mjs';
+import { resolveBlocklistPath } from './lib/blocklist-path.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || join(DATA_ROOT, 'portals.yml');
-const BLACKLIST_PATH = process.env.CAREER_OPS_BLACKLIST || join(DATA_ROOT, 'data', 'blacklist.md');
+// data/blocklist.md when the user has renamed the list, data/blacklist.md
+// otherwise, and CAREER_OPS_BLOCKLIST / CAREER_OPS_BLACKLIST when set (#8638).
+const BLACKLIST_PATH = resolveBlocklistPath(DATA_ROOT);
 
 // Safe charset for a slug that will be interpolated into an ATS URL. Consistent
 // with the SLUG_RE guard in scan-ats-full.mjs and seeds/vc-portfolios.mjs — a
@@ -77,6 +89,65 @@ export { buildBoardUrl } from './lib/ats-board-url.mjs';
 // Bounded concurrency for live probes — lower than scan-ats-full.mjs's 20
 // because Ashby's provider holds a ~30s connection per board.
 const DEFAULT_CONCURRENCY = 8;
+
+// The employer registry ships with the code (employers/boards/<ats>/<initial>.ndjson),
+// not with the user's data. Reading it once per directory keeps a multi-company
+// run from re-reading it for every company.
+const REGISTRY_DIR = join(CAREER_OPS, 'employers', 'boards');
+const registryRowsCache = new Map();
+function readRegistryRows(boardsDir) {
+  if (!registryRowsCache.has(boardsDir)) {
+    let rows = [];
+    try { rows = loadRegistryRows(boardsDir); } catch { rows = []; }
+    registryRowsCache.set(boardsDir, rows);
+  }
+  return registryRowsCache.get(boardsDir);
+}
+
+// Trailing legal forms come from lib/company-legal-forms.mjs, the same LEGAL
+// confirm-at-employer.mjs strips, so both keys read "Acme Labs, Inc." as
+// "Acme Labs"; a substring is never a match.
+// The matching key keeps word boundaries and every word that is not a legal
+// suffix: "AB" is not "A B", and a leading "The" is part of the name ("The A B"
+// is not "A B"). normalizeCompany() would drop the separators and the leading
+// "The" and fold those distinct names together. Case, Latin-1 accents and
+// punctuation still fold, so "ACME LABS INC." and "Acme Labs, Inc." are one key.
+const companyKey = (c) => normalizeTextKey(stripNationalAssociation(foldLatin1Accents(String(c || '').trim().replace(LEGAL, ''))), ' ') || '';
+
+/**
+ * Boards the employer registry (employers/boards) lists under exactly this
+ * employer name, legal suffixes aside. A name match is a lead, not proof: two
+ * employers can share a name, so the caller confirms each board is live. Retired
+ * rows and the systems employers-pick.mjs never picks are skipped. An unreadable
+ * registry only means no hint from it.
+ *
+ * A board on a company's own domain (OWN_DOMAIN_ATS) carries `provider`: its URL
+ * alone does not say which system reads it, as in employers-pick.
+ *
+ * @param {string} companyName
+ * @param {{boardsDir?: string}} [opts]
+ * @returns {{ats: string, board: string, careers_url: string, provider?: string}[]}
+ */
+export function registryBoards(companyName, { boardsDir = REGISTRY_DIR } = {}) {
+  const key = companyKey(companyName);
+  if (!key) return [];
+  const seen = new Set();
+  const out = [];
+  for (const row of readRegistryRows(boardsDir)) {
+    if (!row || typeof row.careers_url !== 'string' || row.retired === true) continue;
+    if (Object.hasOwn(EXCLUDED_ATS, row.ats)) continue;
+    if (companyKey(row.name) !== key) continue;
+    if (seen.has(row.careers_url)) continue;
+    seen.add(row.careers_url);
+    out.push({
+      ats: row.ats,
+      board: row.board,
+      careers_url: row.careers_url,
+      ...(OWN_DOMAIN_ATS.includes(row.ats) ? { provider: row.ats } : {}),
+    });
+  }
+  return out;
+}
 
 // Vendor probe registry. buildUrl(slug) produces a careers_url in the exact
 // shape each provider's detect() recognizes, so the probe reuses the real scan
@@ -137,6 +208,7 @@ const WORKDAY_INSTANCES = ['wd1', 'wd2', 'wd3', 'wd5', 'wd10', 'wd12', 'wd101', 
 const USAGE = `Usage:
   node discover-ats.mjs --in companies.yml            # PREVIEW — resolve + print entries, write nothing
   node discover-ats.mjs --in companies.yml --write    # opt in: append resolved entries to portals.yml
+  node discover-ats.mjs --in companies.yml --dry-run  # preview, even next to --write
   node discover-ats.mjs Stripe Ramp Mollie            # company names as positional args
   node discover-ats.mjs --in companies.yml --summary  # human-readable table
   node discover-ats.mjs --in companies.yml --vendors gh,ashby,lever  # restrict probes
@@ -151,7 +223,9 @@ portals.yml is a user-layer file: this command NEVER writes it unless you pass
 Vendors: gh, ashby, lever, workable, smartrecruiters, recruitee, bamboohr,
 breezy, pinpoint, rippling, join (all resolve from a name/slug) and workday
 (resolves from a coordinate hint — a name alone can't locate a Workday site).
-Default: all of them, probed in that order, first match wins.
+Default: all of them, probed in that order, first match wins. Before any probe,
+an exact name match in the employer registry (employers/boards) is confirmed
+live and used instead; several matches are listed, never chosen.
 
 Input YAML shape:
   companies:
@@ -170,17 +244,14 @@ Input YAML shape:
 // ── Pure functions (exported for tests) ──────────────────────────────
 
 /**
- * Derive a URL-safe slug from a company name. Mirrors seeds/vc-portfolios.mjs.
+ * Derive a URL-safe slug from a company name, accents folded ("Zürich" → "zurich").
  * Lowercases — so camelCase Ashby boards (AlephAlpha, DeepL) need an explicit
  * `slug` in the input; a derived slug will miss them.
  * @param {string} name
  * @returns {string}
  */
 export function deriveSlug(name) {
-  return String(name || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '');
+  return companyBoardSlug(name);
 }
 
 /**
@@ -217,7 +288,7 @@ export function parseCompanyInput(rawYaml, cliNames = []) {
     // object. parseWorkdayHint validates the contents downstream. Warn on a
     // present-but-wrong-typed value (e.g. a number) so it isn't dropped silently.
     if (typeof raw.workday === 'string' && raw.workday.trim()) entry.workday = raw.workday.trim();
-    else if (raw.workday && typeof raw.workday === 'object') entry.workday = raw.workday;
+    else if (raw.workday && typeof raw.workday === 'object' && !Array.isArray(raw.workday)) entry.workday = raw.workday;
     else if (raw.workday !== undefined && raw.workday !== null && raw.workday !== '') {
       warnings.push(`${origin}: ignored "workday" hint for "${name}" — expected a URL string or {tenant, site} object`);
     }
@@ -338,42 +409,37 @@ const WORKDAY_SEGMENT_RE = /^[A-Za-z0-9_-]+$/;
  * @returns {{tenant:string, instance:string|null, site:string}|null}
  */
 export function parseWorkdayHint(company) {
+  if (!company || typeof company !== 'object') return null;
   const clean = (v) => (typeof v === 'string' && WORKDAY_SEGMENT_RE.test(v) ? v : null);
 
   // 1. Explicit object form.
-  if (company.workday && typeof company.workday === 'object') {
+  if (company.workday && typeof company.workday === 'object' && !Array.isArray(company.workday)) {
     const tenant = clean(company.workday.tenant);
     const site = clean(company.workday.site);
     const instance = clean(company.workday.instance);
     if (tenant && site) return { tenant, instance: instance || null, site };
   }
 
-  // 2. URL form — check every field that might carry a Workday link. No
-  // substring pre-filter here (CodeQL js/incomplete-url-substring-sanitization):
-  // the anchored regexes below are the actual gate and already reject anything
-  // that isn't a well-formed *.myworkdayjobs.com URL.
+  // 2. URL form — parse through new URL so scheme/userinfo/trailing-dot/case
+  // variations are checked reliably before extracting tenant/instance/site.
   const urlCandidates = [company.workday, company.careers_url, company.website]
     .filter((v) => typeof v === 'string');
   for (const raw of urlCandidates) {
-    // A CXS endpoint carries the site one level deeper, behind /wday/cxs/{tenant}/.
-    // It also matches the careers-page pattern below, which captures the literal
-    // `wday` as the site — here that lands in a generated portals.yml entry as
-    // `careers_url: https://{tenant}.{instance}.myworkdayjobs.com/wday`, a
-    // plausible-looking line for a board that doesn't exist (#3498). Checked
-    // first, same as providers/workday.mjs resolveEndpoint().
-    // Both patterns are anchored: unanchored, they match a Workday URL embedded
-    // anywhere in the candidate (e.g. `https://evil.example/r?next=https://acme
-    // .wd5.myworkdayjobs.com/Careers`), so a redirect wrapper silently yields
-    // coordinates for whatever tenant it carries. Anchoring is also what the
-    // comment above has always claimed this gate does.
-    const cxs = raw.match(/^https?:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/wday\/cxs\/[\w-]+\/([^/?#]+)(?:\/jobs)?(?:[/?#]|$)/);
-    // The tenant comes from the host, not from the /wday/cxs/{tenant}/ segment:
-    // these coordinates rebuild a careers URL host-first (buildWorkdayCandidates),
-    // and the host is what has to stay reachable.
-    const m = cxs
-      || raw.match(/^https?:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/?#]+)/);
+    let u;
+    try {
+      u = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) continue;
+    const host = u.hostname.replace(/\.$/, '').toLowerCase();
+    const hostMatch = host.match(/^([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com$/);
+    if (!hostMatch) continue;
+    const [, tenant, instance] = hostMatch;
+    const cxs = u.pathname.match(/^\/wday\/cxs\/[\w-]+\/([^/?#]+)(?:\/jobs)?(?:\/|$)/);
+    const m = cxs || u.pathname.match(/^\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/?#]+)/);
     if (!m) continue;
-    const [, tenant, instance, site] = m;
+    const site = m[1];
     if (clean(tenant) && clean(instance) && clean(site)) {
       return { tenant, instance, site };
     }
@@ -397,18 +463,41 @@ export function buildWorkdayCandidates(coords) {
   }));
 }
 
+const YAML_LITERAL_RE = /^(?:true|false|yes|no|on|off|null|~|\.inf|[+-]\.inf|\.nan|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|0x[0-9a-f]+|0o[0-7]+)$/i;
+
 /**
- * Quote a YAML scalar only when it needs it. Bare values stay bare (matching the
- * existing hand-written portals.yml style); values with YAML-special characters
- * are double-quoted and escaped.
+ * Quote and escape a YAML scalar when needed so user/API values can never split
+ * YAML lines via control characters, inject sibling keys, or coerce into booleans/numbers.
  * @param {string} value
  * @returns {string}
  */
 export function yamlScalar(value) {
   const s = String(value ?? '');
-  const needsQuote = s === '' || /^[\s]|[\s]$/.test(s) || /[:#"'{}\[\],&*!|>%@`]/.test(s);
+  const needsQuote = s === ''
+    || /^[\s]|[\s]$/.test(s)
+    || /[\x00-\x1f\x7f-\x9f]/.test(s)
+    || /[:#"'{}\[\],&*!|>%@`]/.test(s)
+    || /^[-?]/.test(s)
+    || YAML_LITERAL_RE.test(s);
   if (!needsQuote) return s;
-  return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  const escaped = s
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\t/g, '\\t')
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return `"${escaped}"`;
+}
+
+function yamlSafeInlineValue(value) {
+  const s = String(value ?? '');
+  // Keep clean URLs/identifiers unquoted verbatim while quoting anything with
+  // whitespace, control characters, comments (#), or leading YAML syntax chars.
+  if (!s || /[\s#"'{}\[\]\x00-\x1f\x7f-\x9f]/.test(s) || /^[-?:,*!&|>%@`]/.test(s)) {
+    return yamlScalar(s);
+  }
+  return s;
 }
 
 /**
@@ -424,9 +513,9 @@ export function yamlScalar(value) {
  */
 export function renderPortalEntry(match) {
   const lines = [`  - name: ${yamlScalar(match.name)}`];
-  lines.push(`    careers_url: ${match.careers_url}`);
-  if (match.api) lines.push(`    api: ${match.api}`);
-  if (match.provider) lines.push(`    provider: ${match.provider}`);
+  lines.push(`    careers_url: ${yamlSafeInlineValue(match.careers_url)}`);
+  if (match.api) lines.push(`    api: ${yamlSafeInlineValue(match.api)}`);
+  if (match.provider) lines.push(`    provider: ${yamlSafeInlineValue(match.provider)}`);
   lines.push(`    enabled: true`);
   if (match.notes) lines.push(`    notes: ${yamlScalar(match.notes)}`);
   // A comment, not a key: portals.yml still parses to the same fields, but the
@@ -504,6 +593,13 @@ export function dedupeAgainstPortals(matches, existingEntries) {
  */
 export function insertIntoTrackedCompanies(fileText, snippets) {
   if (!snippets.length) return fileText;
+  // The splice and the snippets work on "\n". A portals.yml saved with CRLF
+  // (Windows editors) would get LF lines in the middle, so splice it as LF and
+  // give the CRLF back, as fix-slugs does (#8278). A file that already mixes
+  // the two is left as it is.
+  if (/\r\n/.test(fileText) && !/(?<!\r)\n/.test(fileText)) {
+    return insertIntoTrackedCompanies(fileText.replace(/\r\n/g, '\n'), snippets).replace(/\n/g, '\r\n');
+  }
   let block = snippets.join('');
 
   // The header line as a user can legitimately write it: bare, with a trailing
@@ -587,26 +683,35 @@ export async function probeVendor(company, candidate, ctx) {
     const jobCount = Array.isArray(jobs) ? jobs.length : 0;
     return { status: jobCount > 0 ? 'match' : 'empty', jobCount };
   } catch (err) {
-    /** @type {any} */
-    const out = { status: 'error', jobCount: 0, error: err?.message || String(err) };
-    // _http.mjs attaches the numeric status to the thrown error; keeping it is
-    // what lets the caller tell a definitive 404 from a transient 5xx instead of
-    // re-parsing the message text (#2883).
-    if (Number.isInteger(err?.status)) out.httpStatus = err.status;
-    // A refused redirect has no status at all: it is a bare `TypeError: fetch
-    // failed`, and the vendor's actual answer lives one level down in
-    // err.cause. Recording only err.message discarded that answer, so a
-    // BambooHR tenant that does not exist — answered with `302 →
-    // www.bamboohr.com`, not a 404 — reached the user as the single word
-    // "fetch failed" under advice to re-run it. Same reasoning as the
-    // httpStatus line above: keep the discriminator on the object rather than
-    // re-parsing prose downstream (#3788).
-    if (isRefusedRedirectError(err)) {
-      out.refusedRedirect = true;
-      out.error = `${out.error} (${err.cause.message})`;
-    }
-    return out;
+    return probeError(err);
   }
+}
+
+/**
+ * The failure shape every probe returns, so a registry board and a guessed one
+ * report a refused redirect or a definitive 404 the same way.
+ * @returns {{status:'error', jobCount:number, error:string, httpStatus?:number, refusedRedirect?:boolean}}
+ */
+function probeError(err) {
+  /** @type {any} */
+  const out = { status: 'error', jobCount: 0, error: err?.message || String(err) };
+  // _http.mjs attaches the numeric status to the thrown error; keeping it is
+  // what lets the caller tell a definitive 404 from a transient 5xx instead of
+  // re-parsing the message text (#2883).
+  if (Number.isInteger(err?.status)) out.httpStatus = err.status;
+  // A refused redirect has no status at all: it is a bare `TypeError: fetch
+  // failed`, and the vendor's actual answer lives one level down in
+  // err.cause. Recording only err.message discarded that answer, so a
+  // BambooHR tenant that does not exist — answered with `302 →
+  // www.bamboohr.com`, not a 404 — reached the user as the single word
+  // "fetch failed" under advice to re-run it. Same reasoning as the
+  // httpStatus line above: keep the discriminator on the object rather than
+  // re-parsing prose downstream (#3788).
+  if (isRefusedRedirectError(err)) {
+    out.refusedRedirect = true;
+    out.error = `${out.error} (${err.cause.message})`;
+  }
+  return out;
 }
 
 /**
@@ -622,6 +727,21 @@ export async function probeVendor(company, candidate, ctx) {
  */
 export function isDefinitiveAbsence(probeError) {
   return probeError?.httpStatus === 404 || probeError?.httpStatus === 410;
+}
+
+/**
+ * Whether an EMPTY answer to a slug probe establishes nothing, for a candidate
+ * URL that buildCandidateUrls built. SmartRecruiters' public postings API
+ * answers 200 with totalFound:0 for ANY slug, including one that does not
+ * exist (#4179), so an empty SmartRecruiters probe is not a board. The other
+ * probed vendors refuse an unknown slug. resolveCompany and
+ * confirm-at-employer.mjs both apply it.
+ *
+ * @param {string} careersUrl
+ * @returns {boolean}
+ */
+export function emptyProbeProvesNothing(careersUrl) {
+  try { return new URL(careersUrl).hostname === VENDORS.smartrecruiters.host; } catch { return false; }
 }
 
 /**
@@ -683,12 +803,136 @@ export async function resolveWorkday(company, coords, ctx) {
     : { status: 'error', tried, detail: lastError, refusedRedirect: lastRefusedRedirect };
 }
 
+let registryProvidersPromise = null;
+const registryProviderCache = new Map();
+
+// A registry row names its system, so load only that provider module and keep
+// the full provider directory as the fallback (one module is milliseconds; all
+// 200+ are seconds).
+async function registryProviderFor(ats) {
+  if (registryProviderCache.has(ats)) return registryProviderCache.get(ats);
+  let provider = null;
+  if (/^[a-z0-9-]+$/i.test(String(ats || ''))) {
+    try {
+      const mod = await import(new URL(`./providers/${ats}.mjs`, import.meta.url).href);
+      if (mod?.default && typeof mod.default.fetch === 'function' && mod.default.id === ats) provider = mod.default;
+    } catch { /* fall through to the full provider directory */ }
+  }
+  if (!provider) {
+    registryProvidersPromise ||= loadProviders(join(CAREER_OPS, 'providers'));
+    provider = (await registryProvidersPromise).get(ats) || null;
+  }
+  registryProviderCache.set(ats, provider);
+  return provider;
+}
+
 /**
- * Resolve one company: probe slug vendors in VENDOR_ORDER (first with ≥1 job
- * wins), then — if unresolved and Workday coordinates are present/requested —
- * probe Workday. Returns either a resolved record or an unresolved record.
+ * Confirm a registry board is live through the provider that reads its ATS.
+ * Capped to one page like the Workday probe: one answer is enough to know the
+ * board lists a job today.
+ * @returns {Promise<{status:'match'|'empty'|'error', jobCount:number, error?:string, httpStatus?:number, refusedRedirect?:boolean}>}
  */
-export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, includeWorkday = true } = {}) {
+export async function probeRegistryBoard(company, board, ctx) {
+  try {
+    const provider = await registryProviderFor(board.ats);
+    if (!provider) return { status: 'error', jobCount: 0, error: `no provider for ${board.ats}` };
+    const entry = { name: company.name, careers_url: board.careers_url, max_pages: 1, ...(board.provider ? { provider: board.provider } : {}) };
+    const jobs = await provider.fetch(entry, { ...(ctx || {}), maxPages: 1 });
+    const jobCount = Array.isArray(jobs) ? jobs.length : 0;
+    return { status: jobCount > 0 ? 'match' : 'empty', jobCount };
+  } catch (err) {
+    return probeError(err);
+  }
+}
+
+/**
+ * The `--summary` note on a guessed board. A guess is not the registry entry;
+ * when the registry does list the company under its name but that board could
+ * not be confirmed, it says so instead of "not in the employer registry".
+ * @param {{guessed?: boolean, registryBoard?: {careers_url: string, status: string}}} r
+ * @returns {string} empty when the board is not a guess
+ */
+export function guessOwnershipNote(r) {
+  if (!r?.guessed) return '';
+  const board = r.registryBoard;
+  if (!board) return 'guess — not in the employer registry; verify ownership';
+  const what = board.status === 'empty' ? 'lists no open jobs today' : 'did not answer';
+  return `guess — the employer registry lists ${board.careers_url}, which ${what}; verify ownership`;
+}
+
+/** One registry board as the JSON report lists it. */
+function registryBoardReport(board, result) {
+  return {
+    ats: board.ats,
+    careers_url: board.careers_url,
+    status: result.status === 'match' ? 'live' : result.status,
+    ...(result.status === 'match' ? { jobCount: result.jobCount } : {}),
+    ...(result.status === 'error' ? { error: result.error } : {}),
+  };
+}
+
+/** A resolved record for a registry board (not a guess). */
+function resolvedFromRegistry(company, board, jobCount) {
+  /** @type {any} */
+  const resolved = {
+    name: company.name,
+    vendor: board.ats,
+    slug: board.ats === 'workday' ? String(board.board || '').split('/')[0] : board.board,
+    careers_url: board.careers_url,
+    jobCount,
+    source: 'registry',
+    guessed: false,
+    registryChecked: true,
+  };
+  if (board.ats === 'workday' || OWN_DOMAIN_ATS.includes(board.ats)) resolved.provider = board.ats;
+  return resolved;
+}
+
+/**
+ * Resolve one company: look for an exact name match in the employer registry
+ * (employers/boards) and confirm it live; when the registry has none, probe
+ * slug vendors in VENDOR_ORDER (first with ≥1 job wins), then — if still
+ * unresolved and Workday coordinates are present/requested — probe Workday.
+ * Returns either a resolved record or an unresolved record.
+ */
+export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, includeWorkday = true, boardsDir, allRegistrySystems = true } = {}) {
+  // 1. The registry first: an exact whole-name match that is live is the board,
+  // no guessing needed. Several matches are listed, never chosen. When the run
+  // restricts vendors (--vendors), only registry boards on a probed system are
+  // candidates, so a restricted run never probes a system it was told to skip.
+  const allRegistryMatches = registryBoards(company.name, boardsDir ? { boardsDir } : {});
+  const allowedAts = new Set(vendors.map((v) => VENDORS[v]?.id).filter(Boolean));
+  if (includeWorkday) allowedAts.add('workday');
+  // includeWorkday: false means no Workday probe at all — the registry included.
+  // allRegistrySystems only widens the match to the other systems a restricted
+  // --vendors run would skip; it does not re-enable Workday.
+  const registryMatches = allRegistryMatches.filter((b) =>
+    (allRegistrySystems || allowedAts.has(b.ats)) && (includeWorkday || b.ats !== 'workday'));
+  let registryAttempt = null;
+  if (registryMatches.length > 1) {
+    const checked = await Promise.all(registryMatches.map(async (board) => {
+      const result = await probeRegistryBoard(company, board, ctx);
+      return registryBoardReport(board, result);
+    }));
+    return {
+      unresolved: {
+        name: company.name,
+        triedVendors: [],
+        reason: `several boards in the employer registry match "${company.name}" — listed instead of chosen: `
+          + checked.map((b) => `${b.careers_url} (${b.ats}${b.status === 'live' ? `, ${b.jobCount} jobs` : `, ${b.status}`})`).join('; ')
+          + '. Pick one with employers-pick.mjs or add it to portals.yml.',
+        registryChecked: true,
+        registryBoards: checked,
+      },
+    };
+  }
+  if (registryMatches.length === 1) {
+    const board = registryMatches[0];
+    const result = await probeRegistryBoard(company, board, ctx);
+    if (result.status === 'match') return { resolved: resolvedFromRegistry(company, board, result.jobCount) };
+    registryAttempt = { board, result };
+  }
+
   const { candidates, skipped, unsupported } = buildCandidateUrls(company, vendors);
   const triedVendors = [];
   const emptyBoards = [];
@@ -706,11 +950,18 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
         slug: candidate.slug,
         careers_url: candidate.careers_url,
         jobCount: result.jobCount,
+        source: 'guess',
+        guessed: true,
+        registryChecked: true,
       };
+      // A registry board that matched the name but could not be confirmed: the
+      // board below is still a guess, yet "not in the employer registry" would
+      // be false about this company, so record what that board answered.
+      if (registryAttempt) resolved.registryBoard = registryBoardReport(registryAttempt.board, registryAttempt.result);
       if (cfg.api) resolved.api = cfg.api(candidate.slug);
       return { resolved };
     }
-    if (result.status === 'empty' && candidate.vendor === 'smartrecruiters') {
+    if (result.status === 'empty' && emptyProbeProvesNothing(candidate.careers_url)) {
       // SmartRecruiters' public postings API answers 200 with totalFound:0
       // for ANY slug, including one that does not exist — unlike every other
       // probed vendor, "empty" here establishes nothing. Counting it in
@@ -736,13 +987,31 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
     }
   }
 
+  // A registry board that did not confirm live still counts as a board seen:
+  // an empty one can be re-run or force-added, an error leaves the status open.
+  if (registryAttempt) {
+    const { board, result } = registryAttempt;
+    if (result.status === 'empty') {
+      if (!emptyProbeProvesNothing(board.careers_url)) {
+        emptyBoards.push({ vendor: board.ats, careers_url: board.careers_url, source: 'registry' });
+      }
+    } else {
+      /** @type {any} */
+      const entry = { vendor: board.ats, error: result.error, source: 'registry' };
+      if (Number.isInteger(result.httpStatus)) entry.httpStatus = result.httpStatus;
+      if (result.refusedRedirect) entry.refusedRedirect = true;
+      if (isDefinitiveAbsence(result)) entry.definitive = true;
+      errors.push(entry);
+    }
+  }
+
   // Workday: only when a coordinate hint is present (a name alone can't resolve
   // a Workday site). Confirmed live via the real workday provider.
   const coords = includeWorkday ? parseWorkdayHint(company) : null;
   if (coords) {
     triedVendors.push('workday');
     const wd = await resolveWorkday(company, coords, ctx);
-    if (wd.resolved) return { resolved: wd.resolved };
+    if (wd.resolved) return { resolved: { ...wd.resolved, source: 'hint', guessed: false, registryChecked: true } };
     if (wd.status === 'empty') {
       // Use the host resolveWorkday actually confirmed empty, not always wd1.
       emptyBoards.push({ vendor: 'workday', careers_url: wd.careers_url });
@@ -783,7 +1052,7 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
   // the first establishes absence, which is why refusedRedirect gets its own
   // verdict below instead of joining isDefinitiveAbsence().
   const isSettled = (e) => isDefinitiveAbsence(e) || e.refusedRedirect === true;
-  const reason = emptyBoards.length
+  const baseReason = emptyBoards.length
     ? 'board(s) found but currently list 0 jobs — re-run later or force-add manually'
     // Every probe errored and nothing was confirmed absent or empty — don't
     // claim "no board found", the status is unknown.
@@ -820,9 +1089,15 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
               : 'no supported ATS board found. If this company uses Workday, add a hint — '
                 + 'a full careers URL (workday: https://<tenant>.wd<N>.myworkdayjobs.com/<site>) or '
                 + 'workday: {tenant, site} — and re-run; discover-ats will confirm and add it.';
+  const reason = registryMatches.length === 0 && allRegistryMatches.length === 0
+    ? `${baseReason} (not in the employer registry, employers/boards)`
+    : registryMatches.length === 0
+      ? `${baseReason} (the employer registry lists ${allRegistryMatches.map((b) => b.careers_url).join(', ')}, outside the probed systems)`
+      : baseReason;
 
   /** @type {any} */
-  const unresolved = { name: company.name, triedVendors, reason };
+  const unresolved = { name: company.name, triedVendors, reason, registryChecked: true };
+  if (registryAttempt) unresolved.registryBoards = [registryBoardReport(registryAttempt.board, registryAttempt.result)];
   if (skipped.length) unresolved.skippedUnsafeSlug = skipped;
   // Well-formed URL on the right host, but the vendor's own slug contract
   // rejects its shape — reported separately so it isn't read as a probe failure.
@@ -886,11 +1161,11 @@ async function parallelEach(items, limit, fn) {
  * Probe every company (bounded concurrency) and split into resolved/unresolved.
  * @returns {Promise<{resolved:any[], unresolved:any[]}>}
  */
-export async function runDiscovery(companies, { vendors = VENDOR_ORDER, ctx, concurrency = DEFAULT_CONCURRENCY, includeWorkday = true } = {}) {
+export async function runDiscovery(companies, { vendors = VENDOR_ORDER, ctx, concurrency = DEFAULT_CONCURRENCY, includeWorkday = true, boardsDir, allRegistrySystems = true } = {}) {
   const results = new Array(companies.length);
   const httpCtx = ctx || makeHttpCtx();
   await parallelEach(companies, concurrency, async (company, idx) => {
-    results[idx] = await resolveCompany(company, { vendors, ctx: httpCtx, includeWorkday });
+    results[idx] = await resolveCompany(company, { vendors, ctx: httpCtx, includeWorkday, boardsDir, allRegistrySystems });
   });
   const resolved = [];
   const unresolved = [];
@@ -902,6 +1177,19 @@ export async function runDiscovery(companies, { vendors = VENDOR_ORDER, ctx, con
 }
 
 // ── Summary output ────────────────────────────────────────────────────
+
+/**
+ * How the report names the do-not-apply list: the file this run read, relative
+ * to the data root when it lives there. Naming `data/blacklist.md` after a user
+ * renamed the list points them at a file that does not exist (#8638 review).
+ *
+ * @param {string} file resolved list path
+ * @param {string} [dataRoot]
+ * @returns {string}
+ */
+export function blocklistLabel(file, dataRoot = DATA_ROOT) {
+  return file.startsWith(dataRoot + sep) ? relative(dataRoot, file) : file;
+}
 
 function printSummary({ resolved, unresolved, duplicates, blacklisted = [] }) {
   console.log(`\n${'='.repeat(78)}`);
@@ -915,6 +1203,7 @@ function printSummary({ resolved, unresolved, duplicates, blacklisted = [] }) {
     for (const r of resolved) {
       console.log('  ' + String(r.name).substring(0, 22).padEnd(24)
         + String(r.vendor).padEnd(12) + String(r.jobCount).padEnd(7) + r.careers_url
+        + (r.guessed ? `  [${guessOwnershipNote(r)}]` : '')
         + (r.smallBoard ? `  [small board — verify ownership]` : ''));
     }
     console.log('');
@@ -930,7 +1219,7 @@ function printSummary({ resolved, unresolved, duplicates, blacklisted = [] }) {
   }
 
   if (blacklisted.length) {
-    console.log('  Skipped — on data/blacklist.md (never added):');
+    console.log(`  Skipped — on ${blocklistLabel(BLACKLIST_PATH)} (never added):`);
     for (const b of blacklisted) {
       console.log(`    - ${b.name} (matched "${b.entry}")${b.reason ? `: ${b.reason}` : ''}`);
     }
@@ -1111,8 +1400,9 @@ function runSelfTest() {
 // ── CLI arg parsing ──────────────────────────────────────────────────
 
 // --write is the explicit opt-in to modify portals.yml (a user-layer file);
-// without it the run is preview-only. --dry-run is accepted as a harmless alias
-// for "don't write" (the default) so an older invocation never surprises anyone.
+// without it the run is preview-only. --dry-run means "don't write": alone it
+// restates the default, and next to --write it wins, so a run that asks for a
+// dry run never touches portals.yml.
 const KNOWN_FLAGS = ['--in', '--vendors', '--small-threshold', '--write', '--dry-run', '--summary', '--self-test', '--help', '-h'];
 const VALUE_FLAGS = ['--in', '--vendors', '--small-threshold'];
 
@@ -1178,9 +1468,12 @@ function parseArgs(argv) {
     inPath: valueOf('--in'),
     vendors,
     includeWorkday,
-    // Preview by default; only --write may touch portals.yml. --dry-run is an
-    // accepted no-op alias (it just reaffirms the default).
-    write: args.includes('--write'),
+    // Preview by default; only --write may touch portals.yml, and --dry-run
+    // overrides it. Only --write was read before, so `--write --dry-run` wrote
+    // portals.yml.
+    write: args.includes('--write') && !args.includes('--dry-run'),
+    dryRun: args.includes('--dry-run'),
+    vendorsRestricted: vendorsArg !== null,
     summary: args.includes('--summary'),
     selfTest: args.includes('--self-test'),
     names,
@@ -1221,9 +1514,15 @@ async function main() {
     process.exit(0);
   }
 
-  const blacklist = loadBlacklist(BLACKLIST_PATH);
+  let blacklist;
+  try {
+    blacklist = loadBlacklist(BLACKLIST_PATH);
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  }
   const pre = partitionBlacklisted(companies, blacklist);
-  const discovered = await runDiscovery(pre.allowed, { vendors: opts.vendors, includeWorkday: opts.includeWorkday });
+  const discovered = await runDiscovery(pre.allowed, { vendors: opts.vendors, includeWorkday: opts.includeWorkday, allRegistrySystems: !opts.vendorsRestricted });
   const unresolved = discovered.unresolved;
   // A resolved board's host can hit a domain-scope entry the name did not
   // (e.g. a company listed under a different name on a blacklisted host).
@@ -1258,12 +1557,16 @@ async function main() {
       const current = readFileSync(PORTALS_PATH, 'utf-8');
       const next = insertIntoTrackedCompanies(current, snippets);
       if (splicedCorrectly(next, existingEntries.length + fresh.length)) {
-        // Write-to-temp-then-rename: atomic on the same filesystem, so a crash
-        // mid-write can't leave the user's portals.yml truncated.
-        const tmpPath = `${PORTALS_PATH}.tmp-${process.pid}`;
-        writeFileSync(tmpPath, next, 'utf-8');
-        renameSyncWithRetry(tmpPath, PORTALS_PATH);
-        written = true;
+        // Write-to-temp-then-rename: exclusive UUID temp on the same filesystem
+        // prevents predictable-path races and ensures cleanup on failure.
+        const tmpPath = `${PORTALS_PATH}.tmp-${process.pid}-${randomUUID()}`;
+        try {
+          writeFileSync(tmpPath, next, { encoding: 'utf-8', flag: 'wx' });
+          renameSyncWithRetry(tmpPath, PORTALS_PATH);
+          written = true;
+        } finally {
+          rmSync(tmpPath, { force: true });
+        }
       } else {
         // A text splice cannot cover every way tracked_companies can be written.
         // Rather than leave a portals.yml the scanner cannot parse, keep the file
@@ -1273,7 +1576,8 @@ async function main() {
     } else if (opts.write && fresh.length && !existsSync(PORTALS_PATH)) {
       warnings.push(`--write given but portals.yml not found at ${PORTALS_PATH} — printing entries instead`);
     } else if (!opts.write && fresh.length) {
-      warnings.push(`preview only — ${fresh.length} new entr${fresh.length === 1 ? 'y' : 'ies'} shown in pendingEntries; re-run with --write to append them to portals.yml`);
+      const rerun = opts.dryRun ? 'with --write and without --dry-run' : 'with --write';
+      warnings.push(`preview only — ${fresh.length} new entr${fresh.length === 1 ? 'y' : 'ies'} shown in pendingEntries; re-run ${rerun} to append them to portals.yml`);
     }
     return { fresh, duplicates, snippets, written };
   };

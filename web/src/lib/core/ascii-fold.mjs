@@ -6,7 +6,7 @@
  * is resolved at runtime via careerOpsRoot(), which the web bundle cannot
  * import from; and an install predating a given core file would not have it at
  * all. Keep the body byte-for-byte aligned with `lib/ascii-fold.mjs` — the
- * parity test in tests/lib/ascii-fold.test.mjs fails the build if they drift.
+ * parity test in tests/web-core-parity.test.mjs fails the build if they drift.
  *
  * WHAT IT IS FOR HERE: turning a company name into a DOMAIN GUESS
  * (app/api/logo/route.ts). That is the exact case the core module's docstring
@@ -20,11 +20,11 @@
  */
 
 /**
- * Latin letters that do NOT decompose under NFD, so stripping combining marks
+ * Latin letters that do NOT decompose under NFKD, so stripping combining marks
  * alone still deletes them. Lowercase only; `asciiFold` lowercases first.
  */
 // A stroke or bar through a letter is part of the GLYPH, not a combining
-// mark, so NFD leaves it and the [^a-z0-9] strip below then deletes the letter
+// mark, so NFKD leaves it and the [^a-z0-9] strip below then deletes the letter
 // outright — the failure this whole module exists to stop, surviving inside
 // it. Unlike the hostname case there is no substring luck here: "Işık" derived
 // "isk" and never "isik", so --add probed a slug no board uses.
@@ -47,7 +47,9 @@ const NON_DECOMPOSING_LATIN = [
  * @returns {string} Folded name, or '' when nothing Latin survives.
  */
 export function asciiFold(value, { punctuation = 'space' } = {}) {
-  let out = String(value ?? '').toLowerCase().normalize('NFD').replace(/\p{M}+/gu, '');
+  // Lowercase AFTER NFKD: compatibility forms (mathematical bold, ...) have
+  // no case mapping, and NFKD turns them into ASCII uppercase.
+  let out = String(value ?? '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase();
   for (const [re, to] of NON_DECOMPOSING_LATIN) out = out.replace(re, to);
   // 'space' (default) turns residual punctuation into a separator, so
   // "Smith&Jones" becomes two words. 'delete' removes it, so it stays one.

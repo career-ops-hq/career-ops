@@ -73,6 +73,12 @@ eq('DST: July wall time is UTC-4', new Date(wallToInstant({ y: 2026, mo: 7, d: 1
   eq('DURATION: end derived', event.end.utc, '2026-11-05T20:30:00Z');
   eq('DURATION: parse P1DT2H', parseDurationMinutes('P1DT2H'), 1560);
   eq('DURATION: garbage', parseDurationMinutes('soon'), null);
+  eq('DURATION: no components', parseDurationMinutes('PT'), null);
+  eq('DURATION: dangling T', parseDurationMinutes('P1DT'), null);
+  eq('DURATION: bare P', parseDurationMinutes('P'), null);
+  eq('DURATION: day only still reads', parseDurationMinutes('P1D'), 1440);
+  const bad = parseIcs(ics('DTSTART:20261105T190000Z', 'DURATION:PT'), { displayZone: 'UTC' });
+  eq('DURATION: empty value warns', bad.warnings.some((w) => w.code === 'bad-duration'), true);
 }
 
 // 5. All-day: reported as a date, never a time

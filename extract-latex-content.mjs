@@ -17,19 +17,30 @@ import { existsSync } from 'fs';
 import { resolve, basename } from 'path';
 import { buildManifest } from './lib/latex-content.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, validateFlags } from './lib/cli-flags.mjs';
+
+const USAGE = 'Usage: node extract-latex-content.mjs <source.tex> [--out manifest.json]';
 
 async function main() {
-  const args = process.argv.slice(2).filter(a => a !== '--help');
-  const outIdx = args.indexOf('--out');
-  let outPath = null;
+  const args = process.argv.slice(2);
+  // `--out ""` (a shell variable that expanded to nothing) passes requireOperand,
+  // which refuses only `--out=` and a swallowed flag. Read as no --out, it printed
+  // the manifest and wrote no file, at exit 0. Checked before validateFlags,
+  // which exits 0 on --help.
+  if (flagValue(args, '--out')?.trim() === '') {
+    console.error('Error: --out requires a value');
+    process.exit(1);
+  }
+  validateFlags(args, ['--out', '--help', '-h'], USAGE, { valueFlags: ['--out'], requireOperand: true });
+  const outPath = flagValue(args, '--out');
+  const outIdx = args.findIndex((arg) => arg === '--out' || arg.startsWith('--out='));
   if (outIdx !== -1) {
-    outPath = args[outIdx + 1];
-    args.splice(outIdx, 2);
+    args.splice(outIdx, args[outIdx] === '--out' ? 2 : 1);
   }
 
   const sourcePath = args[0];
   if (!sourcePath) {
-    console.error('Usage: node extract-latex-content.mjs <source.tex> [--out manifest.json]');
+    console.error(USAGE);
     process.exit(1);
   }
 

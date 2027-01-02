@@ -8,23 +8,37 @@ import { evaluationGateForJob, jobStateLabel } from "@/lib/job-gate.mjs";
 import { jobErrorHint } from "@/lib/job-error-hint.mjs";
 import { cn } from "@/lib/cn";
 import { isFencingNotice } from "@/lib/cli-fencing.mjs";
+import { useT } from "@/components/i18n-provider";
+import type { T } from "@/lib/i18n";
 
 // Humanize raw agent tool names into what the user actually cares about, so a
 // multi-minute evaluation reads as progress instead of a cryptic tool dump (#8).
-const STEP_LABELS: Record<string, string> = {
-  WebFetch: "Reading the posting",
-  WebSearch: "Searching the web",
-  Read: "Reading your CV & profile",
-  Glob: "Looking through your files",
-  Grep: "Looking through your files",
-  Write: "Writing the report",
-  Edit: "Updating the report",
-  NotebookEdit: "Updating the report",
-  Bash: "Saving to your tracker",
-  TodoWrite: "Planning the steps",
-  Task: "Working",
-};
-const humanizeStep = (label: string): string => STEP_LABELS[label] ?? label;
+function humanizeStep(t: T, label: string): string {
+  switch (label) {
+    case "WebFetch":
+      return t("Reading the posting");
+    case "WebSearch":
+      return t("Searching the web");
+    case "Read":
+      return t("Reading your CV & profile");
+    case "Glob":
+    case "Grep":
+      return t("Looking through your files");
+    case "Write":
+      return t("Writing the report");
+    case "Edit":
+    case "NotebookEdit":
+      return t("Updating the report");
+    case "Bash":
+      return t("Saving to your tracker");
+    case "TodoWrite":
+      return t("Planning the steps");
+    case "Task":
+      return t("Working");
+    default:
+      return label;
+  }
+}
 
 // The unfenced-runtime notice is emitted as the run's FIRST step, before the CLI
 // produces any output — and this card renders only the newest step, so it would be
@@ -87,12 +101,13 @@ export function WorkerCard({
   variant?: "tray" | "inline";
   trailing?: React.ReactNode;
 }) {
+  const t = useT();
   const gate = evaluationGateForJob(job);
   const tone = TONE[pillTone(job)];
   const running = job.status === "running";
   const elapsed = useElapsed(running, job.startedAt);
   const rawLast = job.steps[job.steps.length - 1]?.label;
-  const last = rawLast ? humanizeStep(rawLast) : undefined;
+  const last = rawLast ? humanizeStep(t, rawLast) : undefined;
   const bottom = gate?.message || (job.status === "done" && job.result?.summary ? job.result.summary : last);
   const inline = variant === "inline";
   const hasScore = job.status === "done" && job.result?.score != null;
@@ -140,7 +155,7 @@ export function WorkerCard({
       </div>
       {(bottom || running) && (
         <div className={cn("mt-1 truncate text-faint", inline ? "text-xs" : "text-[10px]")}>
-          {running ? `${last ?? "Working"} · ${fmtElapsed(elapsed)}` : bottom}
+          {running ? `${last ?? t("Working")} · ${fmtElapsed(elapsed)}` : bottom}
         </div>
       )}
       {errorHint && (
@@ -155,7 +170,7 @@ export function WorkerCard({
       )}
       {tokens > 0 && (
         <div className={cn("mt-1 text-faint tabular-nums", inline ? "text-xs" : "text-[10px]")}>
-          {fmtTokens(tokens)} tokens{job.cost?.usd != null ? ` · $${job.cost.usd.toFixed(2)}` : ""}
+          {t("{count} tokens", { count: fmtTokens(tokens) })}{job.cost?.usd != null ? ` · $${job.cost.usd.toFixed(2)}` : ""}
         </div>
       )}
     </div>

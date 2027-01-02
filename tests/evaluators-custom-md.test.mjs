@@ -3,32 +3,28 @@
  *
  * modes/_shared.md reads the user's modes/_custom.md "ALWAYS" and applies its
  * Scoring Rules to the Global score, and batch/batch-prompt.md honours it. The
- * standalone evaluators (openai-eval, gemini-eval, ollama-eval,
- * batch-evaluate-gemini) must pass it to the model as well, or house rules and
- * scoring rules silently stop applying depending on which evaluator ran.
+ * five direct-API evaluators (gemini-eval, batch-evaluate-gemini, ollama-eval,
+ * openai-eval, openrouter-runner) must pass it to the model as well, or house
+ * rules and scoring rules silently stop applying depending on which evaluator
+ * ran. openrouter-runner never sent it until lib/eval-context.mjs took over.
  *
  * Covers:
  *   1. buildBudgetedPrompt({ customContent }) — labelled section, ordering,
  *      omitted when empty, never compressed away.
- *   2. gemini-eval.mjs --context-only — behavioural: a present _custom.md
- *      grows the prompt, an absent one is a valid end state (no warning).
- *   3. Source guard over all four evaluators so the siblings cannot drift
- *      apart again (the _profile.md wiring did, see #5202).
+ *   2. All five engines, run against one data root: a present _custom.md is in
+ *      the system prompt under its label, BOM stripped; an absent one leaves
+ *      no section and no warning.
  *
  * Run: node --test tests/evaluators-custom-md.test.mjs
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { buildBudgetedPrompt } from '../lib/context-budget.mjs';
+import { rmSync } from 'node:fs';
+import { buildBudgetedPrompt, CUSTOM_RULES_LABEL } from '../lib/context-budget.mjs';
+import { dataRoot, runEngines } from './helpers/eval-engines.mjs';
 
-const ROOT = join(fileURLToPath(import.meta.url), '..', '..');
-const CUSTOM_HEADER = 'USER HOUSE RULES & SCORING RULES (_custom.md)';
+const CUSTOM_HEADER = CUSTOM_RULES_LABEL;
 const CUSTOM_BODY = 'Scoring Rules: add +0.3 for target-account companies.';
 
 // A _shared.md large enough to be worth compressing, made of P2 sections.
@@ -82,67 +78,39 @@ test('_custom.md is never removed by compression under a tight budget', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Behavioural: gemini-eval.mjs --context-only never calls the network and
-// reports the assembled prompt's token budget.
+// Behavioural: every engine's system prompt, captured without a network call
+// (tests/helpers/eval-engines.mjs).
 // ---------------------------------------------------------------------------
-function geminiContextOnly(customMd) {
-  const tmp = mkdtempSync(join(tmpdir(), 'career-ops-custom-md-'));
-  try {
-    mkdirSync(join(tmp, 'config'), { recursive: true });
-    mkdirSync(join(tmp, 'modes'), { recursive: true });
-    writeFileSync(join(tmp, 'config', 'profile.yml'), 'candidate:\n  full_name: Test\n', 'utf-8');
-    writeFileSync(join(tmp, 'cv.md'), 'My CV', 'utf-8');
-    writeFileSync(join(tmp, 'modes', '_profile.md'), 'My Profile', 'utf-8');
-    if (customMd !== null) writeFileSync(join(tmp, 'modes', '_custom.md'), customMd, 'utf-8');
-    writeFileSync(join(tmp, 'jd.txt'), 'Job description text', 'utf-8');
-    const r = spawnSync(process.execPath, [join(ROOT, 'gemini-eval.mjs'), '--file', join(tmp, 'jd.txt'), '--no-save', '--context-only'], {
-      cwd: tmp,
-      env: { ...process.env, GEMINI_API_KEY: 'mock-api-key-12345', CAREER_OPS_ROOT: tmp },
-      encoding: 'utf-8',
-      timeout: 30000,
-    });
-    assert.equal(r.status, 0, r.stderr || r.error?.message);
-    return {
-      tokens: Number((r.stdout.match(/Token budget: (\d+) tokens/) ?? [])[1]),
-      output: `${r.stdout}\n${r.stderr}`,
-    };
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-}
+const PROFILE = 'language:\n  output: en\n';
 
-test('gemini-eval: a present _custom.md grows the prompt; an absent one is silent', () => {
-  const without = geminiContextOnly(null);
-  const withCustom = geminiContextOnly('Scoring Rules: ' + 'house rule '.repeat(400));
-  assert.ok(Number.isFinite(without.tokens) && Number.isFinite(withCustom.tokens));
-  assert.ok(withCustom.tokens > without.tokens + 500,
-    `_custom.md was not loaded (${without.tokens} -> ${withCustom.tokens} tokens)`);
-  assert.ok(!/_custom\.md/.test(without.output), 'absent _custom.md must not warn');
+test('all five evaluators send a present _custom.md under its label', async () => {
+  const root = dataRoot(PROFILE, { custom: `\uFEFF${CUSTOM_BODY}\n` });
+  try {
+    const results = await runEngines(root);
+    assert.deepEqual(results.map(([engine]) => engine).sort(), [
+      'batch-evaluate-gemini', 'gemini-eval', 'ollama-eval', 'openai-eval', 'openrouter-runner',
+    ]);
+    for (const [engine, { prompt, out }] of results) {
+      assert.ok(prompt, `${engine} built no prompt\n${out.slice(-1500)}`);
+      const labelAt = prompt.indexOf(CUSTOM_HEADER);
+      assert.ok(labelAt >= 0, `${engine}: no _custom.md section`);
+      assert.ok(prompt.indexOf(`${CUSTOM_HEADER}\n${'═'.repeat(55)}\n${CUSTOM_BODY}`) === labelAt, `${engine}: the body does not follow its label, or kept its BOM`);
+      assert.ok(prompt.indexOf('# Profile') < labelAt, `${engine}: _custom.md must follow _profile.md`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
-// ---------------------------------------------------------------------------
-// Source guard: all four evaluators load _custom.md from the DATA_ROOT the
-// same way they load _profile.md, and the siblings stay in step.
-// ---------------------------------------------------------------------------
-const EVALUATORS = [
-  { file: 'openai-eval.mjs', budgeted: true },
-  { file: 'gemini-eval.mjs', budgeted: true },
-  { file: 'ollama-eval.mjs', budgeted: true },
-  { file: 'batch-evaluate-gemini.mjs', budgeted: false },
-];
-
-for (const { file, budgeted } of EVALUATORS) {
-  test(`${file} loads modes/_custom.md from the data root`, () => {
-    const src = readFileSync(join(ROOT, file), 'utf-8');
-    assert.match(src, /join\(DATA_ROOT, 'modes', '_custom\.md'\)/, 'must resolve _custom.md under DATA_ROOT');
-    assert.match(src, /customContent/, 'must read _custom.md into customContent');
-    assert.match(src, /existsSync\(PATHS\.custom\)/, '_custom.md is optional: guard with existsSync, not the required readFile');
-    if (budgeted) {
-      assert.match(src, /^\s*customContent,$/m, 'must pass customContent to buildBudgetedPrompt');
-      assert.match(src, /^\s*profileContent,$/m, 'must still pass profileContent to buildBudgetedPrompt');
-    } else {
-      assert.match(src, /\$\{customContent\}/, 'must interpolate customContent into the system prompt');
-      assert.match(src, /\$\{profileContent\}/, 'must still interpolate profileContent');
+test('all five evaluators run without a _custom.md, with no section and no warning', async () => {
+  const root = dataRoot(PROFILE);
+  try {
+    for (const [engine, { prompt, out }] of await runEngines(root)) {
+      assert.ok(prompt, `${engine} built no prompt\n${out.slice(-1500)}`);
+      assert.ok(!prompt.includes(CUSTOM_HEADER), `${engine}: a _custom.md section with no file`);
+      assert.doesNotMatch(out.replace(prompt, ''), /_custom\.md/, `${engine}: an absent _custom.md must not warn`);
     }
-  });
-}
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

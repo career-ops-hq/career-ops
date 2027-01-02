@@ -1078,7 +1078,7 @@ test('createLockWaitPolicy: a re-armed per-holder window still sleeps a full jit
 // Its three siblings all read it, and
 // followup-seed.mjs layers a second set on top. This one is a bare constant,
 // so the single window whose budget process startup spends is the one window a
-// caller cannot widen. followup-seed-tests.mjs test 16 backdates a lock 100ms
+// caller cannot widen. tests/followup-seed.test.mjs test 16 backdates a lock 100ms
 // into that 1s floor and then hands the rest to execFileSync plus Node startup;
 // on a slow runner the lock reads reclaimable, the child steals it and exits 0,
 // and both of test 16's assertions fail together. That is the macOS CI flake.

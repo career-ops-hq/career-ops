@@ -4,7 +4,8 @@
 // Like tests/batch-runner-cli-dispatch.test.mjs, this extracts the real
 // dispatch block and run_worker() from batch/batch-runner.sh and runs them
 // with a stub CLI on PATH, so the test cannot drift from the script.
-import { pass, fail, rmSync, getBash } from './helpers.mjs';
+import { pass, fail, rmSync, getBash, installHeadlessLaunch } from './helpers.mjs';
+import { dispatchBlock, dispatchPrelude } from './helpers/batch-dispatch.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
@@ -16,11 +17,12 @@ const SRC = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf-8').replace(/
 
 console.log('\nbatch-runner.sh — --cli grok, worker time limit, closed stdin');
 
-const dispatchBlock = SRC.match(/  local full_prompt=""\n  local -a model_args=\(\)\n[\s\S]*?\n    esac\n/)?.[0];
 const runWorker = SRC.match(/^run_worker\(\) \{\n[\s\S]*?\n\}\n/m)?.[0];
 
-if (/Supported: claude, opencode, gemini, qwen, grok/.test(SRC)) pass('check_prerequisites accepts --cli grok');
-else fail('check_prerequisites does not list grok as a supported --cli');
+// check_prerequisites takes the supported list from lib/headless-launch.mjs.
+const grokInfo = spawnSync(process.execPath, [join(ROOT, 'lib/headless-launch.mjs'), 'info', '--worker', 'batch', '--cli', 'grok'], { encoding: 'utf-8' });
+if (grokInfo.status === 0 && grokInfo.stdout === 'grok\ttask-file\n') pass('check_prerequisites accepts --cli grok');
+else fail(`check_prerequisites does not accept --cli grok: ${grokInfo.status} ${grokInfo.stderr}`);
 
 if (/--worker-timeout N/.test(SRC)) pass('usage documents --worker-timeout');
 else fail('usage does not document --worker-timeout');
@@ -40,6 +42,7 @@ function stub(bin, name, body) {
 
 if (dispatchBlock && runWorker) {
   const work = mkdtempSync(join(tmpdir(), 'batch-grok-'));
+  const taskFiles = [];
   try {
     const bin = join(work, 'bin');
     mkdirSync(bin);
@@ -52,19 +55,15 @@ if (dispatchBlock && runWorker) {
       const script = join(work, `${cli}.sh`);
       writeFileSync(script, [
         'set -euo pipefail',
-        `CLI=${cli}`,
-        'MODEL=""',
+        ...dispatchPrelude({ cli, batchDir: work, resolvedPrompt: systemPrompt, logFile }),
         `WORKER_TIMEOUT=${timeout}`,
-        'prompt="JOB PROMPT"',
-        `resolved_prompt=${JSON.stringify(systemPrompt)}`,
-        `log_file=${JSON.stringify(logFile)}`,
         runWorker,
         'wrapper() {',
-        '  local -a claude_args=(-p)',
         dispatchBlock,
         '    break',
         '  done',
         '  printf \'EXIT:%s\\n\' "$exit_code"',
+        '  if [[ -n "${task_file:-}" ]]; then printf \'TASK:%s\\n\' "$task_file"; fi',
         '}',
         'wrapper',
       ].join('\n'));
@@ -78,21 +77,27 @@ if (dispatchBlock && runWorker) {
       'if IFS= read -r line; then echo "STDIN:$line"; else echo "STDIN:eof"; fi',
     ].join('\n'));
     const grok = run('grok', 600);
+    for (const line of grok.out.split('\n')) if (line.startsWith('TASK:')) taskFiles.push(line.slice(5));
     const args = grok.log.split('\n').filter(l => l.startsWith('ARG:')).map(l => l.slice(4));
     if (/EXIT:0/.test(grok.out) && args[0] === '--always-approve' && args.includes('-p')) pass('--cli grok launches `grok --always-approve ... -p <prompt>`');
     else fail(`unexpected grok launch: ${JSON.stringify({ out: grok.out, args })}`);
-    if (args.at(-1) === 'SYSTEM PROMPT\n\nJOB PROMPT' || grok.log.includes('ARG:SYSTEM PROMPT\n\nJOB PROMPT')) pass('grok gets the system prompt and job prompt as one argument');
-    else fail(`grok prompt drifted: ${JSON.stringify(grok.log.slice(0, 160))}`);
+    const promptArg = args[args.indexOf('-p') + 1] || '';
+    const taskFile = promptArg.match(/"([^"]+)"/)?.[1];
+    const taskText = taskFile && existsSync(taskFile) ? readFileSync(taskFile, 'utf8') : '';
+    if (promptArg && !promptArg.includes('SYSTEM PROMPT') && taskText.includes('SYSTEM PROMPT') && taskText.includes('JOB PROMPT')) pass('grok reads the system prompt and the job from a file, not from one huge -p argument');
+    else fail(`grok prompt drifted: ${JSON.stringify(promptArg.slice(0, 160))}`);
     if (/STDIN:eof/.test(grok.log)) pass('the worker reads EOF, not the runner\'s stdin');
     else fail(`the worker read the runner's stdin: ${JSON.stringify(grok.log.match(/STDIN:.*/)?.[0])}`);
 
     stub(bin, 'grok', 'sleep 30');
     const slow = run('grok', 2);
+    for (const line of slow.out.split('\n')) if (line.startsWith('TASK:')) taskFiles.push(line.slice(5));
     if (/EXIT:124/.test(slow.out) && slow.seconds < 20) pass(`a worker past --worker-timeout is stopped with exit 124 (${slow.seconds.toFixed(1)}s)`);
     else fail(`slow worker: ${JSON.stringify({ out: slow.out, seconds: slow.seconds })}`);
     if (/worker timed out after 2s/.test(slow.log)) pass('the timeout is written to the worker log, where the failure message is read from');
     else fail(`no timeout line in the worker log: ${JSON.stringify(slow.log.slice(-160))}`);
   } finally {
+    for (const file of taskFiles) rmSync(file, { force: true });
     rmSync(work, { recursive: true, force: true });
   }
 }
@@ -105,6 +110,7 @@ if (dispatchBlock && runWorker) {
     const batch = join(work, 'batch');
     mkdirSync(batch);
     copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+    installHeadlessLaunch(work);
     writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
     writeFileSync(join(batch, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://jobs.fabrikam.example/1\ttest\t\n');
     // The prerequisite check wants a CLI on PATH; a dry run never calls it.

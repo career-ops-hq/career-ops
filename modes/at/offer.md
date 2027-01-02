@@ -71,7 +71,7 @@ fact; never "illegal" or "violation").
    the tier on this alone.
 3. **Aggregator copies** (AMS ALLE JOBS, karriere.at, LinkedIn, Indeed): confirm
    the role at the employer's own careers page or ATS before calling it live
-   (AGENTS.md → "Aggregator Listings — Confirm at the Employer").
+   (AGENTS.md → "Aggregator Listings -- Confirm at the Employer").
 
 ### Block H — Application Answers (Austrian additions)
 

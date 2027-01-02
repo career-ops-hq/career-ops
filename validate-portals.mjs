@@ -12,6 +12,7 @@
 
 import { buildWorkplacePolicy } from './providers/_country.mjs';
 import { parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
+import { parseStaffingAgencyFilterConfig } from './lib/staffing-agency-filter.mjs';
 import { normalizeWorkplaceType } from './providers/_workplace-type.mjs';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { join, dirname, resolve } from 'path';
@@ -131,6 +132,57 @@ function validateKeywordList(value, path, errors) {
   }
 }
 
+// Blank is not set, for scan.mjs too: `recheck_after_days:` with nothing
+// after it reads as absent.
+function isSet(value) {
+  return value !== undefined && value !== null && value !== '';
+}
+
+// The four tiers classify-tier.mjs gives a title.
+const SENIORITY_TIERS = ['intern', 'entry', 'mid', 'senior'];
+
+// skip_tiers, at the top level or on one entry. scan.mjs reads only a list, and
+// in it only these four names, in any case: any other entry matches no job.
+function validateSkipTiers(value, path, errors) {
+  if (!Array.isArray(value)) {
+    add(errors, path, `skip_tiers must be a list of ${SENIORITY_TIERS.join(', ')}`);
+    return;
+  }
+  for (const [idx, tier] of value.entries()) {
+    if (typeof tier !== 'string' || !SENIORITY_TIERS.includes(tier.toLowerCase())) {
+      add(errors, `${path}[${idx}]`, `unknown tier ${JSON.stringify(tier)} — must be one of: ${SENIORITY_TIERS.join(', ')}`);
+    }
+  }
+}
+
+// The checks buildSalaryFilter (scan.mjs) makes before it warns and reads the
+// block as not set. With a min_by_currency map it reads nothing else.
+function validateSalaryAmounts(block, errors) {
+  const floors = block.min_by_currency;
+  if (isObject(floors)) {
+    for (const [currency, floor] of Object.entries(floors)) {
+      const blank = floor == null || (typeof floor === 'string' && floor.trim() === '');
+      if (blank || !Number.isFinite(Number(floor)) || Number(floor) < 0) {
+        add(errors, `salary_filter.min_by_currency.${currency}`, 'must be a non-negative number');
+      }
+    }
+    return;
+  }
+  if (floors != null) {
+    add(errors, 'salary_filter.min_by_currency', 'must be a map of currency to floor, for example USD: 100000');
+  }
+  const currency = block.currency || '';
+  if (typeof currency !== 'string' || (currency.trim() !== '' && !/^[A-Z]{3}$/.test(currency.trim().toUpperCase()))) {
+    add(errors, 'salary_filter.currency', 'must be one three-letter currency code such as USD');
+  }
+  const min = Number(block.min ?? 0);
+  const max = Number(block.max ?? 0);
+  for (const [key, amount] of [['min', min], ['max', max]]) {
+    if (!Number.isFinite(amount) || amount < 0) add(errors, `salary_filter.${key}`, 'must be a non-negative number');
+  }
+  if (max > 0 && min > max) add(errors, 'salary_filter.min', 'cannot exceed salary_filter.max');
+}
+
 // content_filter `min_match` (#6020): an integer from 1 to the number of
 // distinct positive traits, counted the way scan.mjs counts them (" | "
 // alternatives are one trait, case-insensitive duplicates are one trait).
@@ -187,7 +239,8 @@ async function loadProviderIds() {
   // inactive-provider stub). Keep validation aligned with that contract.
   try {
     const { discoverPlugins, pluginRoots, resolveSuccessorIds } = await import('./plugins/_engine.mjs');
-    const manifests = discoverPlugins(pluginRoots(ROOT), resolveSuccessorIds(ROOT));
+    const dataRoot = getCareerOpsRoot();
+    const manifests = discoverPlugins(pluginRoots(ROOT, dataRoot), resolveSuccessorIds(ROOT, dataRoot));
     for (const manifest of manifests) {
       if (manifest.hooks.includes('provider')) ids.add(manifest.id);
     }
@@ -231,6 +284,7 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'country_eligibility_filter',
   'salary_filter',
   'employment_type_filter',
+  'staffing_agency_filter',
   'workplace_filter',
   'experience_filter',
   'portal_prune_quiet_days',
@@ -244,6 +298,10 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'company_aliases',
   'portal_health_threshold',
   'portal_health_stale_days',
+  'host_pacing',
+  'rate_limit_retry',
+  'index',
+  'index_per_company',
 ];
 
 export function portalTopLevelTypos(config) {
@@ -351,8 +409,8 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
   }
 
   // The languages a posting is wanted in, best first. scan.mjs skips an entry
-  // it cannot read, so a malformed list would quietly fall back to the default
-  // version — the typo can only surface here.
+  // it cannot read and falls back to the default version, so the typo surfaces
+  // here and in the warning scan.mjs prints from ignoredFilterValues().
   if (config.preferred_languages !== undefined) {
     const list = config.preferred_languages;
     if (!Array.isArray(list) && typeof list !== 'string') {
@@ -496,6 +554,7 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       }
       validateKeywordList(config.visa_filter.positive, 'visa_filter.positive', errors);
       validateKeywordList(config.visa_filter.negative, 'visa_filter.negative', errors);
+      validateKeywordList(config.visa_filter.location_pass, 'visa_filter.location_pass', errors);
     }
   }
 
@@ -506,6 +565,15 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       parseEmploymentTypeFilterConfig(config.employment_type_filter);
     } catch (err) {
       add(errors, 'employment_type_filter', err.message);
+    }
+  }
+
+  // #8148. The same parser scan.mjs uses for the user's staffing-agency list.
+  if (config.staffing_agency_filter !== undefined) {
+    try {
+      parseStaffingAgencyFilterConfig(config.staffing_agency_filter);
+    } catch (err) {
+      add(errors, 'staffing_agency_filter', err.message);
     }
   }
 
@@ -553,6 +621,60 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
           }
         }
       }
+    }
+  }
+
+  // The settings below are read leniently by scan.mjs: a value it cannot use
+  // counts as not set, and the scan goes on. Each check is the opposite of the
+  // scan's own test, so what is reported here is what the scan throws away.
+  // Blank, false and 0 are off for the scan, and a way to write "off": none is
+  // reported, here or by ignoredFilterValues.
+
+  // buildPostingAgeFilter: Number(value), used when that is a whole number.
+  // 0 or less, whole or not, is the documented way to turn the limit off.
+  const maxAge = Number(config.max_posting_age_days);
+  if (config.max_posting_age_days && !(maxAge <= 0 || Number.isInteger(maxAge))) {
+    add(errors, 'max_posting_age_days', 'max_posting_age_days must be a whole number of days, for example 45');
+  }
+
+  if (config.skip_tiers) validateSkipTiers(config.skip_tiers, 'skip_tiers', errors);
+
+  if (config.salary_filter) {
+    if (!isObject(config.salary_filter)) {
+      add(errors, 'salary_filter', 'salary_filter must be an object');
+    } else {
+      rejectUnknownFields(config.salary_filter, 'salary_filter', ['min', 'max', 'currency', 'min_by_currency'], errors);
+      validateSalaryAmounts(config.salary_filter, errors);
+    }
+  }
+
+  if (config.scan_history) {
+    const history = config.scan_history;
+    if (!isObject(history)) {
+      add(errors, 'scan_history', 'scan_history must be an object');
+    } else {
+      rejectUnknownFields(history, 'scan_history', ['recheck_after_days', 'dedup_include_location', 'dedup_include_language'], errors);
+      // scanHistoryPolicy: what parseInt reads, kept when it is 0 or more.
+      const days = Number.parseInt(history.recheck_after_days, 10);
+      if (isSet(history.recheck_after_days) && !(Number.isFinite(days) && days >= 0)) {
+        add(errors, 'scan_history.recheck_after_days', 'must be a whole number of days, 0 or more');
+      }
+      for (const key of ['dedup_include_location', 'dedup_include_language']) {
+        if (isSet(history[key]) && typeof history[key] !== 'boolean') {
+          add(errors, `scan_history.${key}`, 'must be a boolean when set');
+        }
+      }
+    }
+  }
+
+  if (config.country_eligibility_filter) {
+    const eligibility = config.country_eligibility_filter;
+    if (!isObject(eligibility)) {
+      add(errors, 'country_eligibility_filter', 'country_eligibility_filter must be an object');
+    } else {
+      rejectUnknownFields(eligibility, 'country_eligibility_filter', ['exclusionary', 'inclusive'], errors);
+      validateKeywordList(eligibility.exclusionary, 'country_eligibility_filter.exclusionary', errors);
+      validateKeywordList(eligibility.inclusive, 'country_eligibility_filter.inclusive', errors);
     }
   }
 
@@ -647,6 +769,23 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
         }
       }
 
+      // #5778. An entry's own skip_tiers replaces the top-level list. scan.mjs
+      // exits on one it cannot read, a blank one included, when it scans the entry.
+      if (entry.skip_tiers !== undefined) validateSkipTiers(entry.skip_tiers, `${base}.skip_tiers`, errors);
+
+      // #7244. Per-entry title_filter replaces top-level title_filter for this entry.
+      if (entry.title_filter !== undefined) {
+        if (!isObject(entry.title_filter)) {
+          add(errors, `${base}.title_filter`, 'title_filter must be an object');
+        } else {
+          rejectUnknownFields(entry.title_filter, `${base}.title_filter`, TITLE_FILTER_FIELDS, errors);
+          warnBareStringKeywords(entry.title_filter, `${base}.title_filter`, warnings);
+          validateKeywordList(entry.title_filter.positive, `${base}.title_filter.positive`, errors);
+          validateKeywordList(entry.title_filter.negative, `${base}.title_filter.negative`, errors);
+          validateKeywordList(entry.title_filter.seniority_boost, `${base}.title_filter.seniority_boost`, errors);
+        }
+      }
+
       validateParser(entry.parser, `${base}.parser`, errors);
     }
   };
@@ -655,6 +794,98 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
   validateEntryList(config.job_boards, 'job_boards', 'job board');
 
   return { errors, warnings };
+}
+
+// The settings scan.mjs reads leniently: a value it cannot use counts as "not
+// set", and the scan goes on. The blocks it refuses to start on
+// (employment_type_filter, staffing_agency_filter, field_filters) are not here.
+const LENIENT_SCAN_BLOCKS = [
+  'title_filter', 'location_filter', 'workplace_filter', 'content_filter',
+  'visa_filter', 'experience_filter', 'preferred_languages',
+  'max_posting_age_days', 'skip_tiers', 'salary_filter', 'scan_history',
+  'country_eligibility_filter',
+];
+// The two that `enabled: false` turns off. The others do not read `enabled`.
+const SWITCHABLE_BLOCKS = new Set(['visa_filter', 'experience_filter']);
+
+// What the scan does with the value instead, where that can be said.
+const SCAN_EFFECTS = {
+  title_filter: 'Put the words in lists under positive and negative. As written it leaves out no job.',
+  location_filter: 'Put the places in lists such as allow and block. As written it leaves out no job.',
+  'location_filter.strict': 'Write true or false. As written it counts as false, so strict leaves out no job.',
+  'location_filter.remote_title_fallback': 'Write true or false. As written it counts as true, so a remote title can keep a job whose place is not under allow.',
+  workplace_filter: 'Put the types in a list under allow. As written it leaves out no job.',
+  'workplace_filter.allow': 'Write it as a list, for example [remote]. As written the filter leaves out no job.',
+  'workplace_filter.include_unknown': 'Write true or false. As written it counts as true, so this filter keeps jobs that name no workplace type.',
+  content_filter: 'Put the words in lists under positive and negative. As written it leaves out no job.',
+  'content_filter.by_title_keyword': 'As written no title keyword has a rule of its own.',
+  visa_filter: 'As written the filter is on with its default words, and can leave out jobs. To turn it off, set enabled: false under it.',
+  'visa_filter.enabled': 'Write true or false. Any other value, no and off included, leaves the filter on, so it can leave out jobs.',
+  'visa_filter.require_mention': 'Write true or false. As written it counts as false.',
+  'experience_filter.action': 'As written it counts as label, so no job is left out.',
+  'experience_filter.stretch_years': 'Write it without a unit or quotes. A number above 60 is used as it is, any other value counts as 1.',
+  'experience_filter.concurrency': 'As written it counts as 4.',
+  preferred_languages: 'As written no language is preferred.',
+  max_posting_age_days: 'As written there is no age limit, so no job is left out for its age.',
+  skip_tiers: 'Write it as a list, for example [intern, entry]. As written this list leaves out no job.',
+  salary_filter: 'Put the amounts under it, for example min: 100000. As written no job is left out for its pay.',
+  scan_history: 'Put the settings under it, for example recheck_after_days: 30. As written none of them is set.',
+  'scan_history.recheck_after_days': 'As written it counts as not set, so a posting the scan has seen is not offered again.',
+  'scan_history.dedup_include_location': 'Write true or false. As written it counts as not set.',
+  'scan_history.dedup_include_language': 'Write true or false. As written it counts as false.',
+  country_eligibility_filter: 'Put the phrases in lists under exclusionary and inclusive. As written it leaves out no job.',
+  tracked_companies: 'Start each company with a dash: "- name: ...". As written no company is scanned.',
+  job_boards: 'Start each board with a dash: "- name: ...". As written no board is scanned.',
+};
+
+// scan.mjs or lib/scan-settings.mjs already says these.
+const SAID_ELSEWHERE = /^(experience_filter(\.enabled|\.years)?$|title_filter\.seniority_boost(\[|$)|salary_filter\.(min|max|currency|min_by_currency)(\.|$))/;
+
+// A blank value is not set, for the scan too: `years:` means the profile's, and
+// a blank by_title_keyword rule checks nothing. Three levels reach those rules.
+function withoutBlanks(block, levels = 3) {
+  if (!isObject(block) || levels === 0) return block;
+  return Object.fromEntries(Object.entries(block)
+    .filter(([, value]) => value !== null && value !== '')
+    .map(([key, value]) => [key, withoutBlanks(value, levels - 1)]));
+}
+
+/**
+ * What validatePortalsConfig finds in the blocks scan.mjs reads leniently, one
+ * line each, with SCAN_EFFECTS where it has an entry. For a warning, never an
+ * exit: these configs have always loaded.
+ *
+ * Silent for a block or value that is blank, for a block that is switched off,
+ * for SAID_ELSEWHERE, and for the single entries of the two lists.
+ *
+ * @param {unknown} config - parsed portals.yml
+ * @returns {Promise<string[]>}
+ */
+export async function ignoredFilterValues(config) {
+  if (!isObject(config)) return [];
+  const read = {};
+  for (const key of LENIENT_SCAN_BLOCKS) {
+    if (!config[key] || (SWITCHABLE_BLOCKS.has(key) && config[key].enabled === false)) continue;
+    read[key] = withoutBlanks(config[key]);
+  }
+  for (const key of ['tracked_companies', 'job_boards']) {
+    if (config[key] && !Array.isArray(config[key])) read[key] = config[key];
+  }
+  let found;
+  try {
+    found = await validatePortalsConfig(read);
+  } catch (err) {
+    return [`the filters could not be checked: ${err.message}`];
+  }
+  const { errors, warnings } = found;
+  // The other warnings are about lists that work but match nothing.
+  const bareStrings = warnings.filter(({ path }) => path.startsWith('title_filter.'));
+  return [...errors, ...bareStrings]
+    .filter(({ path }) => !SAID_ELSEWHERE.test(path))
+    .map(({ path, message }) => {
+      const what = message.startsWith(path) ? message : `${path}: ${message}`;
+      return Object.hasOwn(SCAN_EFFECTS, path) ? `${what}. ${SCAN_EFFECTS[path]}` : what;
+    });
 }
 
 function formatIssue(issue) {

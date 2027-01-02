@@ -30,6 +30,74 @@ try {
     ['Edtech platform raises $4.5M to help teach students how to vibe code', ''],
     ['Acme closes $25M Series A round - TechCrunch', 'Acme'],
     ['Ask HN: Who is hiring?', ''],
+    // The words between the name and the verb are not part of the name.
+    ['Lovable just raised $200M at a $1.8B valuation led by Accel', 'Lovable'],
+    ['Shield AI Just Raised $2B and Doubled Its Valuation in a Year', 'Shield AI'],
+    ['Acme has raised $40M', 'Acme'],
+    ['Acme just reportedly raised $40M', 'Acme'],
+    ['Acme in advanced talks to raise money', 'Acme'],
+    ['AI startup Acme has just closed a $10M Series A', 'Acme'],
+    ['Acme is now valued at $5B', 'Acme'],
+    ['Anthropic nears deal to raise funding at $170B valuation', 'Anthropic'],
+    ['Perplexity wrapping talks to raise $500M at $14B valuation', 'Perplexity'],
+    ['OpenAI is reportedly trying to raise $100B at an $830B valuation', 'OpenAI'],
+    ['Figure AI is in talks to raise $1.5B at 15x its last valuation', 'Figure AI'],
+    ['Nvidia backs AI data center startup Nscale as it hits $14.6B valuation', 'Nscale'],
+    ['Kalshi (YC W19) in talks to raise money at $65B valuation', 'Kalshi'],
+    // The same words inside a name stay.
+    ['Eat Just raises $200M', 'Eat Just'],
+    ['Eat Just raised $200M', 'Eat Just'],
+    ['Rent Now raised $5M', 'Rent Now'],
+    ['Eat Just in talks to raise money', 'Eat Just'],
+    ['Eat Just is in talks to raise money', 'Eat Just'],
+    ['Eat Just plans to raise $200M', 'Eat Just'],
+    ['Eat Just plans to raise prices, closes $50M round', 'Eat Just'],
+    ['Acme just in talks to raise money', 'Acme'],
+    ['Acme Just In Talks To Raise Money', 'Acme'],
+    // A plan to raise something else is not a funding round.
+    ['Netflix plans to raise prices', ''],
+    ['Acme in union talks to raise wages', ''],
+    ['Acme in advanced talks to raise wages', ''],
+    ['Acme in talks to raise wages after $50M round', ''],
+    ['Acme in advanced talks to raise wages as funding dries up', ''],
+    ['Acme plans to raise prices as it closes $50M round', 'Acme'],
+    ['Acme plans to raise prices to fund new round of hiring', ''],
+    ['Acme plans to raise prices, says funding is tight', ''],
+    ['Acme plans to raise $15 minimum wage', ''],
+    ['Acme plans to raise $50 round-trip fares', ''],
+    ['Acme plans to raise round-trip fares', ''],
+    ['Acme plans to raise seed-stage funding', 'Acme'],
+    ['Acme plans to raise $15 minimum wage after $50M funding round', ''],
+    ['Acme in talks to raise $50,000 in pre-seed funding', 'Acme'],
+    ['Acme in talks to raise $50,000', 'Acme'],
+    ['Acme in talks to raise $50,000.', 'Acme'],
+    ['Acme plans to raise $50,000. It sells anvils', 'Acme'],
+    ['Acme plans to raise funding', 'Acme'],
+    ['Acme plans to raise $25M Series A', 'Acme'],
+    ['Acme in talks to raise Series A-1', 'Acme'],
+    ['Acme in talks to raise Series C1', 'Acme'],
+    ['Acme plans to raise $50,000 in Series A-1', 'Acme'],
+    ['Acme in talks to raise as much as $2 billion', 'Acme'],
+    ['Acme in talks to raise from Sequoia', 'Acme'],
+    ['Acme hopes to raise $750,000', 'Acme'],
+    ['Acme in talks to raise $750000', 'Acme'],
+    ['Acme in talks to raise new, non-dilutive funding', 'Acme'],
+    ['Acme in talks to raise on-chain funding', 'Acme'],
+    ['Acme in talks to raise new, on-chain funding', 'Acme'],
+    ['Acme in talks to raise up to about $50M', 'Acme'],
+    ['Acme in talks to raise up to an estimated $50M', 'Acme'],
+    ['Acme in advanced talks to raise wages, but funding remains tight', ''],
+    ['Acme in advanced talks to raise wages. Funding remains tight', ''],
+    ['Acme plans to raise $15. Funding remains tight', ''],
+    // The end of a sentence can be inside a quote or a bracket.
+    ...['."', ".'", '.\u201d', '.\u2019', '.)', '!"', '?")'].map((end) => [`Acme in talks to raise wages${end} Funding remains tight`, '']),
+    ['Acme in talks to raise $50,000." It sells anvils', 'Acme'],
+    ['Acme in talks to raise "growth" funding', 'Acme'],
+    ['Acme in talks to raise Web3.0 funding', 'Acme'],
+    ['Acme in talks to raise approx. $50M', 'Acme'],
+    ['Acme in talks to raise U.S. funding', 'Acme'],
+    ['Acme in talks to raise $50,000 from angel investors', 'Acme'],
+    ['Acme plans to raise $50,000 salaries from Monday', ''],
   ];
   for (const [title, expected] of cases) {
     const got = mod.extractCompanyFromFundingTitle(title);
@@ -37,11 +105,106 @@ try {
     else fail(`extractCompanyFromFundingTitle(${JSON.stringify(title)}) = ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
   }
 
+  // One company, two headlines: one candidate with both sources.
+  const lovable = mod.buildCandidates([
+    { source: 'hn', title: 'Lovable raises a $200M Series A led by Accel', url: 'https://news.ycombinator.com/item?id=1', published_at: '2026-11-01T00:00:00Z' },
+    { source: 'hn', title: 'Lovable just raised $200M led by Accel', url: 'https://news.ycombinator.com/item?id=2', published_at: '2026-11-02T00:00:00Z' },
+  ], { now: new Date('2026-12-01T00:00:00Z') });
+  if (lovable.length === 1 && lovable[0].company === 'Lovable' && lovable[0].funding.sources.length === 2) {
+    pass('buildCandidates joins "Lovable just raised" with "Lovable raises"');
+  } else {
+    fail(`buildCandidates split one company: ${JSON.stringify(lovable.map((c) => [c.company, c.funding.sources.length]))}`);
+  }
+
   const details = mod.extractFundingDetails('Acme closes $25M Series A round - TechCrunch');
   if (details.amount === '$25M' && details.round === 'Series A') {
     pass('extractFundingDetails reads amount and round');
   } else {
     fail(`extractFundingDetails returned ${JSON.stringify(details)}`);
+  }
+
+  // A valuation in the headline is not the amount raised, whichever comes first.
+  const amounts = [
+    ['Lovable reaches $1.8B valuation with $200M Series A raise', '$200M'],
+    ['Fintech startup Ramp hits $60B valuation after $1.85B funding round', '$1.85B'],
+    ['Acme, valued at $2 billion, raises $150 million Series C', '$150 million'],
+    ['$2B-valued Acme raises $150M', '$150M'],
+    ['Acme valuation leaps to $5B after $300M round', '$300M'],
+    // No amount is stated, so none is reported.
+    ['Vercel raises Series F at $9.3B valuation', ''],
+    ['Temporal valued at $5B in Series D round led by A16Z', ''],
+    ['Anthropic raises Series E at $61.5B post-money valuation', ''],
+    ["CodeRabbit's new funding round values it at $550M", ''],
+    ['Acme hits $1.25T valuation', ''],
+    ['Anthropic eyes $1.4T IPO valuation', ''],
+    ['Acme valued by Series A investors at $2B', ''],
+    // The raised amount stays when the valuation follows it.
+    ['OpenAI raises $110B on $730B pre-money valuation', '$110B'],
+    ['Anthropic Raises $3.5B - Valued at 61.5 Billion', '$3.5B'],
+    ['Acme raises $20M valued at $200M', '$20M'],
+    // "value" with no price after it is an ordinary word.
+    ['Value-based care startup Acme raises $40M', '$40M'],
+    ['Acme gains in value, raises $50M', '$50M'],
+    ['Value-based care startup Acme closes Series A at $20M', '$20M'],
+    ['Value investing app Acme closes Series A at $20M', '$20M'],
+    ['Acme valuation doubles thanks to $20M Series B', '$20M'],
+    ['Acme valuation doubles as it raises up to $50M', '$50M'],
+    ['Valuation doubles as Acme gets up to $50M Series B', '$50M'],
+    ['Acme closes Series A, valuation raised to $2B after $200M funding', '$200M'],
+    ['Acme valuation has been raised to $5B with $200M round', '$200M'],
+    ['Acme closes Series A, valuation was recently raised to $2B after $200M funding', '$200M'],
+    ['Acme raises Series A as valuation gets to $2B after $50M funding', '$50M'],
+    ['Acme raises Series A as valuation doubles and funding is raised to $50M', '$50M'],
+    // Revenue is not raised money.
+    ['Acme valued at $2B, hits $100M ARR', ''],
+    ['Acme at $1B valuation with $50M revenue', ''],
+    ['Acme hits $100M in annual recurring revenue, raises $50M', '$50M'],
+    ['Acme raises $20M revenue-based financing', '$20M'],
+    ["Acme's ARR reaches $50M as it raises $20M Series A", '$20M'],
+    ["Acme's ARR grows to $50M as it raises $20M Series A", '$20M'],
+    ['Acme revenue has grown 3x to $50M, raises $20M Series A', '$20M'],
+    ['Acme ARR passed $50M before $20M Series A', '$20M'],
+    ["Acme's ARR grows 20% year-over-year to $50M as it raises $20M Series A", '$20M'],
+    ["Acme's ARR nearly doubled to $50M as it raises Series A", ''],
+    ['Acme revenue doubles as it closes up to $20M', '$20M'],
+    ['Acme doubles revenue to $50M, raises $20M', '$20M'],
+    ['Acme triples revenue and raises up to $20M', '$20M'],
+    ['Acme raises Series A as revenue grows thanks to $20M investment', '$20M'],
+    ['Acme raises Series A as revenue grows then announces funding of up to $20M', '$20M'],
+    ['Acme raises Series A as revenue then grows to $50M', ''],
+    ['Acme closes Series A as revenue has since grown to $50M', ''],
+    ['Acme closes Series A after revenue stalled then went up to $50M', ''],
+    ['Acme closes Series A as revenue grows since investors put in $20M', '$20M'],
+    ['Acme raises Series A as revenue grows then nearly doubles to $50M', ''],
+    ['Acme closes Series A as revenue grows then investors double the round to $20M', '$20M'],
+    ['Acme closes Series A as revenue grows so investors double the round to $20M', '$20M'],
+    ['Acme closes Series A as revenue grows since doubling the round to $20M', '$20M'],
+    ['Acme closes Series A as revenue from financing grows to $50M', ''],
+    ['Acme closes Series A as its ARR has then jumped past $50M', ''],
+    // A period or comma after the figure ends its clause, and is not part of it.
+    ['Acme raises $10,000,000. Valuation hits $100M', '$10,000,000'],
+    ['Acme raises $10,000,000, valuation hits $100M', '$10,000,000'],
+    // The unit is a whole word: "$10,500,000 before" is not "$10,500,000 b".
+    ['Acme raises $10,500,000 before launch', '$10,500,000'],
+  ];
+  for (const [title, expected] of amounts) {
+    const got = mod.extractFundingDetails(title).amount;
+    if (got === expected) pass(`extractFundingDetails amount: ${title}`);
+    else fail(`extractFundingDetails(${JSON.stringify(title)}).amount = ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
+  }
+
+  // The title and the body are separate fields: a body about revenue does not label the title's figure.
+  const amountOf = (title, text) => mod.buildCandidates([
+    { source: 'hacker_news', title, text, url: 'https://news.ycombinator.com/item?id=1', published_at: '2026-11-01T00:00:00Z' },
+  ], { now: new Date('2026-12-01T00:00:00Z') })[0]?.amount;
+  for (const [title, text, expected] of [
+    ['Acme raises $20M', 'Revenue doubled last year.', '$20M'],
+    ['Acme raises Series A', 'The $20M round follows $5M in revenue.', '$20M'],
+    ['Acme raises Series A', 'It has $20M revenue.', ''],
+  ]) {
+    const got = amountOf(title, text);
+    if (got === expected) pass(`buildCandidates amount: ${title} / ${text}`);
+    else fail(`buildCandidates amount for ${JSON.stringify([title, text])} = ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
   }
 
   if (
@@ -234,6 +397,20 @@ try {
     pass('buildCandidates includes older funding only when --months allows it');
   } else {
     fail(`extended window excluded OldCo: ${JSON.stringify(extendedWindow.map((c) => c.company))}`);
+  }
+
+  const monthEnd = mod.buildCandidates([{
+    source: 'techcrunch',
+    title: 'Acme raises $25M Series A',
+    url: 'https://techcrunch.com/acme',
+    observedDate: { value: '2026-03-01', precision: 'day', date: new Date('2026-03-01T00:00:00Z') },
+    text: 'Acme raises funding.',
+    categories: [],
+  }], { now: new Date('2026-05-31T00:00:00Z'), months: 3, limit: 10 });
+  if (monthEnd[0]?.company === 'Acme') {
+    pass('buildCandidates counts a 3-month window from May 31 back to Feb 28, not past March 1');
+  } else {
+    fail(`month-end window dropped a 2026-03-01 item: ${JSON.stringify(monthEnd)}`);
   }
 
   const currentYearInferred = mod.buildCandidates([{

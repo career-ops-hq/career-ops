@@ -104,6 +104,14 @@ function toEpochMs(ts) {
 }
 
 /**
+ * Number of <Hit> rows the source returned, before parseHits rejects any.
+ * @param {string} xml
+ */
+export function countHits(xml) {
+  return typeof xml === 'string' ? (xml.match(/<Hit\b[\s\S]*?<\/Hit>/g) || []).length : 0;
+}
+
+/**
  * Parse one Exalead card-search XML page into normalized jobs.
  * Deduped by card_id within the page; the fetch loop dedups again across pages.
  * Keeps only real Dassault-hosted postings (public URL on *.3ds.com).
@@ -117,15 +125,17 @@ export function parseHits(xml, entryName) {
   const byId = new Map();
   for (const hit of hits) {
     const meta = metaMap(hit);
-    const title = decodeEntities((meta.get('content_title') || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+    const title = decodeEntities((meta.get('content_title') || '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
     const url = decodeEntities((meta.get('content_cta_1_url') || '').trim());
     if (!title || !url) continue;
 
-    // Safety net: only accept postings hosted on 3ds.com. The refined query
-    // already guarantees this, but a broadened index must never leak through.
+    // Safety net: only accept HTTP(S) postings hosted on 3ds.com without userinfo.
+    // The refined query already guarantees this, but a broadened index must never leak through.
     let host;
     try {
-      host = new URL(url).host.toLowerCase();
+      const parsed = new URL(url);
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) continue;
+      host = parsed.hostname.replace(/\.$/, '').toLowerCase();
     } catch {
       continue;
     }
@@ -149,11 +159,14 @@ export default {
   id: 'dassault',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     const url = entry.api || entry.careers_url || '';
     if (typeof url !== 'string') return null;
     // Match the host, not a path segment, so evil.com/x.3ds.com can't spoof it.
     try {
-      const host = new URL(url).host.toLowerCase();
+      const parsed = new URL(url);
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return null;
+      const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
       if (host === '3ds.com' || host.endsWith('.3ds.com')) return { url };
     } catch {
       /* not an absolute URL */
@@ -164,13 +177,14 @@ export default {
   async fetch(entry, ctx) {
     const jobs = [];
     const seen = new Set();
-    for (let page = 0; page < MAX_PAGES; page++) {
+    const maxPages = Number(ctx?.maxPages) > 0 ? Math.min(MAX_PAGES, Math.max(1, Math.floor(Number(ctx.maxPages)))) : MAX_PAGES;
+    for (let page = 0; page < maxPages; page++) {
       const xml = await ctx.fetchText(buildUrl(page * PAGE_SIZE), {
         redirect: 'error',
         headers: { accept: 'application/xml, text/xml, */*' },
       });
-      const parsed = parseHits(xml, entry.name);
-      if (parsed.length === 0) break; // past the last page
+      const parsed = parseHits(xml, entry?.name);
+      if (countHits(xml) === 0) break; // past the last page (by the source's row count)
 
       let fresh = 0;
       for (const job of parsed) {
@@ -180,7 +194,9 @@ export default {
         const { _id, ...clean } = job; // drop the internal dedup key
         jobs.push(clean);
       }
-      if (fresh === 0) break; // server ignored the offset / looped
+      // Server ignored the offset / looped. A page whose hits were all rejected
+      // is not that: the next page may hold valid ones.
+      if (fresh === 0 && parsed.length > 0) break;
       if (jobs.length >= MAX_JOBS) break;
     }
     return jobs;

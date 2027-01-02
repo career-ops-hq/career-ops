@@ -41,6 +41,12 @@
  *                                                (same, but the posting location is read
  *                                                 from a file instead of a shell argument —
  *                                                 see CWE-78 note below)
+ *      node salary-gap.mjs --relocation --gross <amount> --posting-location-b64 <base64>
+ *                          [--home-location "<city, province>"] [--currency <code>]
+ *                                                (same, but the posting location arrives as
+ *                                                 base64 the caller computed as text; the
+ *                                                 only characters that reach argv are
+ *                                                 A-Z a-z 0-9 + / = — see CWE-78 note below)
  *      node salary-gap.mjs --self-test
  *
  * `--posting-location` vs `--posting-location-file` (#4696 CodeRabbit CWE-78
@@ -72,12 +78,17 @@ import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-res
 import { resolveColumns, parseTrackerRow, extractTrackerReportLinks, extractTrackerReportNumbers } from './tracker-parse.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
-import { parseAmount, compensationPeriod, isCurrencyCode } from './providers/_salary-text.mjs';
+import { appendLedgerRows } from './tracker-utils.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { summaryText } from './lib/machine-summary-section.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
+import { parseAmount, parseAnnualCompensation, compensationPeriod, compensationCurrency } from './providers/_salary-text.mjs';
+import { homePlace, locationBanded, parsePayBands, pickPayBand } from './lib/pay-bands.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
-const OBS_PATH = join(CAREER_OPS, 'data/salary-observations.tsv');
+/** The observation log of the workspace a tracker belongs to. */
+export const observationsPath = (workspaceRoot) => join(workspaceRoot, 'data/salary-observations.tsv');
+const OBS_PATH = observationsPath(CAREER_OPS);
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 // templates/ is SYSTEM layer (Data Contract) — resolved relative to this
 // script's own directory, never the (possibly different) user data root.
@@ -116,8 +127,6 @@ const compareIds = (a, b) => {
 const args = process.argv.slice(2);
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
-const statedForFlagIdx = args.indexOf('--stated-for');
-const statedForNum = statedForFlagIdx !== -1 ? args[statedForFlagIdx + 1] : null;
 // Relocation purchasing-power (#4694) — ad hoc mode: compute a comparison
 // directly from CLI inputs, without needing a tracker row or a saved report.
 // This is what modes/oferta.md Signal 17 calls during a FRESH evaluation,
@@ -132,6 +141,12 @@ const relocPostingLocation = flagValue(args, '--posting-location') ?? null;
 // shell metacharacters in the JD text are never given to a shell to expand in
 // the first place. See the file header comment for the full rationale.
 const relocPostingLocationFile = flagValue(args, '--posting-location-file') ?? null;
+// Base64 form (#4696 follow-up): the caller encodes the location as a pure text
+// transformation and passes only the resulting base64, so nothing but
+// `A-Z a-z 0-9 + / =` ever reaches argv. That removes the temp file and the
+// `node -e` decode step the prompt used to require, while keeping the location
+// out of the shell entirely.
+const relocPostingLocationB64 = flagValue(args, '--posting-location-b64') ?? null;
 // `flagValue` alone cannot distinguish "flag absent" from "flag present but
 // given a missing/invalid operand" — both collapse to `undefined`/`null`
 // above. `hasFlag` sees the token itself, so the two cases can be told apart
@@ -139,7 +154,37 @@ const relocPostingLocationFile = flagValue(args, '--posting-location-file') ?? n
 // falling back to --posting-location or misreading the next flag as a path
 // (#4696 CodeRabbit follow-up finding).
 const relocPostingLocationFileFlagPresent = hasFlag(args, '--posting-location-file');
+const relocPostingLocationB64FlagPresent = hasFlag(args, '--posting-location-b64');
 const relocHomeLocationFlag = flagValue(args, '--home-location') ?? null;
+
+/**
+ * Decode a base64 posting location (#4696).
+ *
+ * The caller computes this value as a pure text transformation on the JD text it
+ * already has, so the only characters that ever reach argv are `A-Z a-z 0-9 + / =`
+ * — none of them shell-special. `Buffer.from(..., 'base64')` is lenient (it skips
+ * junk and stops at the first bad byte), so validate the alphabet and the padding
+ * first, and treat a decode that produced U+FFFD as a failure: silently accepting
+ * it would hand the tax table a corrupted location.
+ *
+ * @param {string} value
+ * @returns {{ ok: true, text: string } | { ok: false, error: string }}
+ */
+export function decodePostingLocationB64(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return { ok: false, error: 'empty value' };
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw) || raw.length % 4 !== 0) {
+    return {
+      ok: false,
+      error: 'not base64 (expected A-Z a-z 0-9 + / = only, padded to a multiple of 4)',
+    };
+  }
+  const text = Buffer.from(raw, 'base64').toString('utf8');
+  if (!text || text.includes('\uFFFD')) {
+    return { ok: false, error: 'decoded bytes are not valid UTF-8' };
+  }
+  return { ok: true, text: text.trim() };
+}
 
 const TRUST = {
   actual: { contract: 3, 'offer-letter': 2, 'recruiter-verbal': 1, user: 0 },
@@ -170,9 +215,49 @@ export function parseObservations(content) {
     if (!VALID_TYPES.has(type)) continue;
     // blank currency cell -> UNKNOWN, so the fold's currency guard excludes it from
     // gap math ('' === '' would otherwise pass the strict-equality comparability check)
-    out.push({ num, date, type, amount, currency: currency ? currency.toUpperCase() : 'UNKNOWN', source, note, round, interviewer, parsed: parseAmount(amount) });
+    out.push({ num, date, type, amount, currency: currency ? currency.toUpperCase() : 'UNKNOWN', source, note, round, interviewer, parsed: parseAnnualCompensation(amount) });
   }
   return out;
+}
+
+/**
+ * Give a merged row's observations to the row that kept its place
+ * (dedup-tracker). The log is append-only, so the removed row's lines stay as
+ * written and copies go under the kept number, with `moved from #N` in front of
+ * the note. A copy the kept row already has (same date, type, amount, currency,
+ * source, round and interviewer) is not written again. A move whose source
+ * number is a live row is skipped. Moves are applied in order, so a chain
+ * carries on. The copies are appended, so a line another session adds after the
+ * read here is kept, and a failed append is not cut back: that could remove such
+ * a line, and a retry skips the copies that did land.
+ *
+ * @param {string} path - salary-observations.tsv.
+ * @param {Array<{from:number,to:number}>} moves
+ * @param {{live?: Set<number>}} [options]
+ * @returns {{moved: number}}
+ */
+export function copySalaryObservations(path, moves, { live } = {}) {
+  if (!existsSync(path)) return { moved: 0 };
+  const content = readFileSync(path, 'utf-8');
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const rows = content.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('#')).map(l => l.split('\t'));
+  // Every column but the number and the note, which the copy rewrites.
+  const sameFact = (a, b) => [1, 2, 3, 4, 5, 7, 8].every(i => String(a[i] ?? '').trim() === String(b[i] ?? '').trim());
+  const added = [];
+  for (const { from, to } of moves) {
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to || live?.has(from)) continue;
+    for (const cells of rows.filter(c => c.length >= 6 && normalizeId(c[0]) === String(from))) {
+      const copy = [String(to), ...cells.slice(1)];
+      const note = String(copy[6] ?? '').trim();
+      copy[6] = note ? `moved from #${from}; ${note}` : `moved from #${from}`;
+      if (rows.some(c => c.length >= 6 && normalizeId(c[0]) === String(to) && sameFact(c, copy))) continue;
+      rows.push(copy);
+      added.push(copy.join('\t'));
+    }
+  }
+  if (added.length === 0) return { moved: 0 };
+  appendLedgerRows(path, `${added.join(eol)}${eol}`, { rollback: false });
+  return { moved: added.length };
 }
 
 // --- Stated-comp lookup ---
@@ -187,34 +272,23 @@ export function getStatedObservations(observations, num) {
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
-// Like analyze-patterns.mjs:110 but WITHOUT `json`: analyze-patterns feeds the fence
-// body to a real YAML parser (JSON is a YAML subset, so json fences parse fine there),
-// while yamlStr below only extracts `key: value` lines — a json fence would "match"
-// and silently yield null company/role/advertised_comp. Rejecting it outright means
-// the report falls back to the legacy no-Machine-Summary path instead.
-const FENCE_RE = /^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i;
-const yamlStr = (body, key) => {
-  const m = body.match(new RegExp(`^${key}:\\s*(.*)$`, 'm'));
-  if (!m) return null;
-  const v = m[1].trim().replace(/^["']|["']$/g, '');
-  return v === 'null' || v === '' ? null : v;
-};
-
 // --- Report-derived advertised observations ---
 // Extracts advertised_comp + company + role from one report's Machine Summary.
 // num/date come from the filename ({###}-{slug}-{YYYY-MM-DD}.md).
-export function reportToObservation(content, num, date) {
-  const fence = machineSummarySection(content).match(FENCE_RE);
-  if (!fence) return null;
-  const body = fence[1];
-  const company = yamlStr(body, 'company');
-  const role = yamlStr(body, 'role');
-  const adv = yamlStr(body, 'advertised_comp');
+// `home` is the candidate's place ({city?, state}, from homePlace()). A
+// posting that lists one range per location is read as the home band; with
+// no band for home, the amount stays unparseable and the bands are listed.
+export function reportToObservation(content, num, date, home = null) {
+  const summary = loadMachineSummary(content);
+  if (!summary) return null;
+  const company = summaryText(summary.company);
+  const role = summaryText(summary.role);
+  const adv = summaryText(summary.advertised_comp);
   // posting_location (#4694): the JD's own stated work location, verbatim,
   // when it requires relocation — feeds the relocation purchasing-power
   // comparison (see computeRelocationAdjustment below). null when the JD
   // states no location, same no-invented-data posture as advertised_comp.
-  const postingLocation = yamlStr(body, 'posting_location');
+  const postingLocation = summaryText(summary.posting_location);
   // Currency = the one ISO-4217 code the value names, upper-case only on
   // purpose: lowercase 3-letter English words in sloppy values ("per", "and")
   // must not register as currencies. Tradeoff: a lowercase "100k eur" yields
@@ -225,17 +299,38 @@ export function reportToObservation(content, num, date) {
   // (CNY, TWD, HKD, JPY), so it stays UNKNOWN like a bare $. Two different
   // codes ("USD equivalent: 100k CAD", "USD 60-80 万人民币") are UNKNOWN too:
   // which one the parsed amount is in cannot be told from the text.
-  const codes = new Set([
-    ...(adv?.match(/\b[A-Z]{3}\b/g) ?? []).map((c) => (c === 'RMB' ? 'CNY' : c)).filter(isCurrencyCode),
-    ...(adv && /人民[币幣]/.test(adv) ? ['CNY'] : []),
-  ]);
-  const currencyGuess = adv ? (codes.size === 1 ? [...codes][0] : 'UNKNOWN') : null;
+  const currencyGuess = adv ? (compensationCurrency(adv) || 'UNKNOWN') : null;
+  let parsed = parseAnnualCompensation(adv);
+  let note = 'from report Machine Summary';
+  let bands = null;
+  // parsed is also null for hourly or monthly pay, which no band may replace.
+  // The currency is read from the whole text, so a band in another one ("£80k - £90k;
+  // ... USD 150k") would get the wrong code.
+  // compensationCurrency() gives '' for two different codes and undefined for none; a
+  // code hides a sign, so the signs are read again with the codes taken out.
+  const stated = adv ? compensationCurrency(adv) : undefined;
+  const signed = adv ? compensationCurrency(adv.replace(/(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])/g, ' ')) : undefined;
+  const oneCurrency = stated !== '' && signed !== '' && (!signed || signed === stated)
+    && !(stated && /(?<![A-Za-z])\$/.test(adv) && !/D$/.test(stated));
+  if (adv && parsed === null && oneCurrency && ['annual', null].includes(compensationPeriod(adv) ?? null)) {
+    const found = parsePayBands(adv);
+    if (locationBanded(found)) {
+      const pick = pickPayBand(found, home);
+      if (pick) {
+        parsed = { min: pick.min, max: pick.max, mid: (pick.min + pick.max) / 2 };
+        note += `, band: ${pick.label}`;
+      } else {
+        bands = found.map((b) => ({ label: b.label, min: b.min, max: b.max }));
+      }
+    }
+  }
   return {
     company, role, postingLocation,
     observation: adv === null ? null : {
       num, date, type: 'advertised', amount: adv, currency: currencyGuess,
-      source: 'jd', note: 'from report Machine Summary', parsed: parseAmount(adv),
+      source: 'jd', note, parsed,
       period: compensationPeriod(adv), postingLocation,
+      ...(bands ? { bands, ...(home ? {} : { homeUnread: true }) } : {}),
     },
   };
 }
@@ -505,7 +600,11 @@ export function computeRelocationAdjustment({ grossAnnual, homeCode, destCode, j
 export function relocationForApplication(a, { jurisdictions, homeLocation }) {
   const postingLocation = a?.advertised?.postingLocation;
   if (!jurisdictions || !homeLocation || !postingLocation || !a?.advertised) return null;
-  if (a.advertised.period !== 'annual') return null;
+  // parseAmount() already refuses every explicitly non-annual period. A
+  // periodless figure is annual only at annual-scale magnitude, so an
+  // unlabelled hourly rate cannot silently become a gross salary.
+  if (a.advertised.period && a.advertised.period !== 'annual') return null;
+  if (a.advertised.period === null && !(a.advertised.value >= 10000)) return null;
   const homeCode = matchJurisdiction(homeLocation, jurisdictions);
   const destCode = matchJurisdiction(postingLocation, jurisdictions);
   return computeRelocationAdjustment({
@@ -527,8 +626,9 @@ function pickEffective(type, candidates) {
   // check via Object.prototype and poison the trust sort with a function value.
   const usable = candidates.filter(o => o.type === type && o.parsed !== null && Object.hasOwn(tiers, o.source));
   if (!usable.length) return null;
-  usable.sort((a, b) => (tiers[b.source] - tiers[a.source]) || (a.date < b.date ? 1 : -1));
-  const top = usable[0];
+  const ranked = usable.map((o, i) => ({ o, i }));
+  ranked.sort((a, b) => (tiers[b.o.source] - tiers[a.o.source]) || (a.o.date < b.o.date ? 1 : a.o.date > b.o.date ? -1 : 0) || (b.i - a.i));
+  const top = ranked[0].o;
   return {
     value: top.parsed.mid, source: top.source, date: top.date,
     currency: top.currency, raw: top.amount,
@@ -557,7 +657,7 @@ export function fold(observations, apps, profileDesired) {
   const currencyMismatches = [];
   const unparseable = observations
     .filter(o => o.parsed === null && o.amount && o.amount !== '?')
-    .map(o => ({ num: normalizeId(o.num), type: o.type, raw: o.amount }));
+    .map(o => ({ num: normalizeId(o.num), type: o.type, raw: o.amount, ...(o.bands ? { bands: o.bands } : {}), ...(o.homeUnread ? { homeUnread: true } : {}) }));
   // pickEffective only trusts sources in TRUST[type]'s vocabulary — anything else
   // (e.g. the `recruiter_verbal` underscore typo) must be reported, not silently
   // dropped. Report-derived obs are always `jd` and profile obs `profile`, so in
@@ -566,9 +666,13 @@ export function fold(observations, apps, profileDesired) {
     .filter(o => TRUST[o.type] && !Object.hasOwn(TRUST[o.type], o.source))
     .map(o => ({ num: normalizeId(o.num), type: o.type, source: o.source }));
 
+  const explicitProfileCurrency = String(profileDesired?.currency ?? '').trim();
   const profileObs = profileDesired?.amount ? {
     num: '*', date: '0000-00-00', type: 'desired', amount: profileDesired.amount,
-    currency: (profileDesired.currency || 'UNKNOWN').toUpperCase(), source: 'profile', note: '', parsed: parseAmount(profileDesired.amount),
+    currency: explicitProfileCurrency
+      ? explicitProfileCurrency.toUpperCase()
+      : (compensationCurrency(profileDesired.amount) || 'UNKNOWN'),
+    source: 'profile', note: '', parsed: parseAnnualCompensation(profileDesired.amount),
   } : null;
   // a garbage profile target (e.g. "competitive") would otherwise vanish silently:
   // quality.unparseable above is built from TSV/report observations only
@@ -579,7 +683,7 @@ export function fold(observations, apps, profileDesired) {
   for (const [num, obs] of byNum) {
     const meta = appsByNum.get(num);
     if (!meta) { orphans.push({ num, count: obs.length }); continue; }
-    const trail = [...obs].sort((a, b) => (a.date < b.date ? -1 : 1));
+    const trail = [...obs].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     const desired = pickEffective('desired', profileObs ? [...obs, profileObs] : obs);
     const advertised = pickEffective('advertised', obs);
     const actual = pickEffective('actual', obs);
@@ -1458,13 +1562,14 @@ export function mapTrackerToApps(rows, reportsByNum) {
 function readReportsByNum() {
   const reportsByNum = new Map();
   if (!existsSync(REPORTS_DIR)) return reportsByNum;
+  const home = homePlace(loadProfileLocation());
   for (const file of readdirSync(REPORTS_DIR)) {
     const m = file.match(REPORT_FILE_RE);
     if (!m) continue;
     const [, num, date] = m;
     let content;
     try { content = readFileSync(join(REPORTS_DIR, file), 'utf-8'); } catch { continue; }
-    const r = reportToObservation(content, num, date);
+    const r = reportToObservation(content, num, date, home);
     // A report with no Machine Summary is still a real application, so it
     // registers with null company/role rather than being dropped.
     reportsByNum.set(normalizeId(num), r ?? { company: null, role: null, observation: null });
@@ -1582,7 +1687,9 @@ function printSummary(result) {
       }
       if (a.relocation?.ok) {
         const r = a.relocation;
-        console.log(`      relocation: ~$${fmtMoney(r.home.takeHome)} take-home in ${r.home.jurisdiction} vs ~$${fmtMoney(r.dest.takeHome)} in ${r.dest.jurisdiction} (bracket-tax estimate only, not financial/tax advice)`);
+        const cur = a.advertised?.currency && a.advertised.currency !== 'UNKNOWN' ? ` ${a.advertised.currency}` : '';
+        const prefix = cur ? '' : '$';
+        console.log(`      relocation: ~${prefix}${fmtMoney(r.home.takeHome)}${cur} take-home in ${r.home.jurisdiction} vs ~${prefix}${fmtMoney(r.dest.takeHome)}${cur} in ${r.dest.jurisdiction} (bracket-tax estimate only, not financial/tax advice)`);
       }
     }
 
@@ -1607,7 +1714,10 @@ function printSummary(result) {
   console.log('\n  Data quality:');
   if (quality.unparseable.length) {
     console.log(`  ⚠ ${quality.unparseable.length} unparseable amount${quality.unparseable.length === 1 ? '' : 's'} (excluded from all math):`);
-    for (const u of quality.unparseable) console.log(`      #${u.num} ${u.type}: "${u.raw}"`);
+    for (const u of quality.unparseable) {
+      console.log(`      #${u.num} ${u.type}: "${u.raw}"`);
+      if (u.bands) console.log(`        ${u.homeUnread ? 'your profile location names no US state' : 'no band for your location'}; posted bands: ${u.bands.map((b) => `${b.label ?? 'unlabelled'} ${fmtVal(b.min)}-${fmtVal(b.max)}`).join('; ')}`);
+    }
   } else {
     console.log('  unparseable amounts: none');
   }
@@ -1667,8 +1777,9 @@ function printSummary(result) {
 function main() {
   if (selfTestMode) { selfTest(); return; }
 
-  if (statedForFlagIdx !== -1) {
-    if (!statedForNum) {
+  if (hasFlag(args, '--stated-for')) {
+    const statedForNum = flagValue(args, '--stated-for');
+    if (!statedForNum || !/^\d+$/.test(statedForNum)) {
       console.error('Usage: node salary-gap.mjs --stated-for <tracker#>');
       process.exit(1);
     }
@@ -1683,21 +1794,39 @@ function main() {
     // directly from CLI inputs. This is what a FRESH evaluation uses —
     // before anything has been written to reports/ or the tracker, there is
     // no tracker# to fold against yet.
-    const gross = relocGrossRaw !== undefined ? parseAmount(relocGrossRaw)?.mid ?? null : null;
+    const gross = relocGrossRaw !== undefined ? parseAnnualCompensation(relocGrossRaw)?.mid ?? null : null;
+    const grossPeriod = relocGrossRaw !== undefined ? compensationPeriod(relocGrossRaw) : null;
     // --posting-location-file wins when both forms are given (#4696 CWE-78
     // fix): the file is the safe, non-shell-interpolated path, so prefer it
     // over the inline flag rather than silently falling back to the one a
     // caller may have meant to replace.
     let postingLocation = relocPostingLocation;
+    // Base64 form (#4696 follow-up) — the safe path the prompts now use. The
+    // file form still wins when both are present, because it is the older
+    // documented escape hatch and silently preferring a different operand
+    // would be a surprise.
+    if (relocPostingLocationB64FlagPresent && !relocPostingLocationFileFlagPresent) {
+      if (!relocPostingLocationB64 || relocPostingLocationB64.startsWith('-')) {
+        console.error(
+          `Usage: --posting-location-b64 requires a base64 operand (got ${
+            relocPostingLocationB64 ? `'${relocPostingLocationB64}', which looks like another flag` : 'none'
+          })`
+        );
+        process.exit(1);
+      }
+      const decoded = decodePostingLocationB64(relocPostingLocationB64);
+      if (!decoded.ok) {
+        console.error(`Invalid --posting-location-b64: ${decoded.error}`);
+        process.exit(1);
+      }
+      postingLocation = decoded.text;
+    }
     if (relocPostingLocationFileFlagPresent) {
       // The flag is present — require a real operand before ever touching
-      // the filesystem. Missing (`--posting-location-file` as the last
-      // token, or `--posting-location-file=`) and operand-looks-like-another-flag
-      // (`--posting-location-file --home-location "X"`, which would otherwise
-      // silently read `--home-location` as the path) both fail here with a
-      // distinct, specific message — never falling through to
-      // --posting-location or to a confusing "Could not read" error about a
-      // flag name instead of a path.
+      // the filesystem. validateFlags (requireOperand) has already rejected a
+      // missing operand, `--posting-location-file=`, and a following long
+      // flag; this catches a single-dash operand (`-x`) it leaves through, so
+      // a flag-shaped token is never read as a path.
       if (!relocPostingLocationFile || relocPostingLocationFile.startsWith('-')) {
         console.error(
           `Usage: --posting-location-file requires a file path operand (got ${
@@ -1714,19 +1843,23 @@ function main() {
       }
     }
     if (gross === null || !postingLocation) {
-      console.error('Usage: node salary-gap.mjs --relocation --gross <amount> (--posting-location "<city, province>" | --posting-location-file <path>) [--home-location "<city, province>"] [--currency <code>]');
+      console.error('Usage: node salary-gap.mjs --relocation --gross <amount> (--posting-location "<city, province>" | --posting-location-file <path> | --posting-location-b64 <base64>) [--home-location "<city, province>"] [--currency <code>]');
       process.exit(1);
     }
     const jurisdictions = loadRelocationTable();
     const homeLocation = relocHomeLocationFlag ?? loadProfileLocation();
     const homeCode = matchJurisdiction(homeLocation, jurisdictions);
     const destCode = matchJurisdiction(postingLocation, jurisdictions);
-    const result = computeRelocationAdjustment({
-      grossAnnual: gross, homeCode, destCode, jurisdictions, currency: relocCurrency,
-    });
+    const inferredRelocCurrency = compensationCurrency(relocGrossRaw);
+    const effectiveRelocCurrency = relocCurrency || (inferredRelocCurrency || null);
+    const result = grossPeriod === null && !(gross >= 10000)
+      ? { ok: false, reason: 'below-annual-scale' }
+      : computeRelocationAdjustment({
+        grossAnnual: gross, homeCode, destCode, jurisdictions, currency: effectiveRelocCurrency,
+      });
     console.log(JSON.stringify({
       inputs: {
-        grossAnnual: gross, currency: relocCurrency,
+        grossAnnual: gross, currency: effectiveRelocCurrency,
         homeLocation, postingLocation, homeCode, destCode,
       },
       ...result,
@@ -1764,19 +1897,33 @@ function main() {
 // describe an option that does not exist.
 const USAGE = `Usage:
   node salary-gap.mjs [--summary] [--stated-for <tracker#>] [--self-test]
+  node salary-gap.mjs --relocation --gross <amount>
+      (--posting-location "<city, province>" | --posting-location-file <path> | --posting-location-b64 <base64>)
+      [--home-location "<city, province>"] [--currency <code>]
 
   --summary                human-readable table instead of JSON
   --stated-for <tracker#>  prior stated-comp observations for one tracked row
   --self-test              run the built-in checks
+  --relocation             purchasing-power comparison from the flags below
+  --gross <amount>         annual gross to compare
+  --posting-location <loc> posting location, inline
+  --posting-location-file <path>  posting location, read from a file
+  --posting-location-b64 <base64> posting location, base64-encoded
+  --home-location <loc>    home location (default: config/profile.yml)
+  --currency <code>        currency of --gross
   --help, -h               print this and exit`;
 
+const VALUE_FLAGS = [
+  '--currency', '--gross', '--home-location', '--posting-location',
+  '--posting-location-b64', '--posting-location-file', '--stated-for',
+];
+const KNOWN_FLAGS = [...VALUE_FLAGS, '--help', '--relocation', '--self-test', '--summary', '-h'];
+
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work. Unhandled, `--help` fell through to the analysis: this
-  // script printed a full report for it, which is not what the flag asks for
-  // and hides that it was never recognised.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
+  // BEFORE any work. An unrecognised flag used to be discarded, so a typo
+  // (`--sumary`) printed the full JSON report at exit 0, and a value flag with
+  // no operand took the next flag as its value (`--posting-location
+  // --home-location X` compared against a city named "--home-location").
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true, rejectPositionals: true });
   main();
 }

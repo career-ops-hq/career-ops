@@ -42,8 +42,8 @@ language:
   modes_dir: modes/sg
 ```
 
-Remind the agent on your first session ("check `profile.yml`, I configured
-`language.modes_dir`"). For parallel campaigns (e.g. Singapore + Italy), declare
+The router reads `language.modes_dir` from `config/profile.yml` in every
+session and loads `modes/sg/` itself, so there is no need to remind the agent. For parallel campaigns (e.g. Singapore + Italy), declare
 both: `modes_dir: [modes/sg, modes/it]` — the first entry supplies the
 evaluation-mode file; per-JD market fit is judged from the JD's own signals
 (see AGENTS.md "Output Language vs Market Modes").

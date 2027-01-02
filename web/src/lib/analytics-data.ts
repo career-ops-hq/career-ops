@@ -1,25 +1,20 @@
 import { parseReport } from "@/lib/format";
 import { requestReportReader, type Application } from "@/lib/career-ops";
-import { machineSummarySection } from "@/lib/machine-summary-section.mjs";
+import { summaryText } from "@/lib/machine-summary-section.mjs";
+import { loadMachineSummary } from "@/lib/machine-summary.mjs";
 
 export type AnalyticsApplication = Application & {
   archetype: string;
   location: string;
   workMode: string;
   payMax: number;
-  paySource: "POSTED" | "est" | "";
+  paySource: "POSTED" | "";
 };
 
 // Keep suffixes token-bound so a requisition such as `340741BR` cannot be
 // misread as `340741B` (the same false-positive guard as the TUI parser).
 const MONEY = /(?:[$€£¥₹₺₩]|USD|EUR|GBP|PLN|CHF|SGD|AUD|CAD)?\s*(\d[\d,]*(?:\.\d+)?)\s*([KkMmBb])?(?![A-Za-z])(?:\s*[-–]\s*(?:[$€£¥₹₺₩]|USD|EUR|GBP|PLN|CHF|SGD|AUD|CAD)?\s*(\d[\d,]*(?:\.\d+)?)\s*([KkMmBb])?(?![A-Za-z]))?/g;
 const NON_USD_CURRENCY = /(?:€|£|¥|₹|₺|₩|\b(?:EUR|GBP|PLN|CHF|SGD|AUD|CAD)\b)/i;
-
-function scalar(source: string, key: string): string {
-  const match = source.match(new RegExp(`^${key}:\\s*(.+)$`, "im"));
-  if (!match) return "";
-  return match[1].trim().replace(/^['"]|['"]$/g, "").replace(/^null$/i, "");
-}
 
 function moneyNumber(value: string, suffix = ""): number {
   const numeric = Number(value.replace(/,/g, ""));
@@ -30,9 +25,12 @@ function moneyNumber(value: string, suffix = ""): number {
   return numeric;
 }
 
-function highestMoney(text: string): { value: number; source: "POSTED" | "est" | "" } {
+// Pay is only what the posting states: a note figure counts only when the note
+// marks it as posted. An estimate, a market figure or an unlabelled amount is
+// no pay value.
+function highestMoney(text: string): { value: number; source: "POSTED" | "" } {
   let highest = 0;
-  let source: "POSTED" | "est" | "" = "";
+  let source: "POSTED" | "" = "";
   for (const match of text.matchAll(MONEY)) {
     const before = text.slice(Math.max(0, (match.index ?? 0) - 8), match.index ?? 0);
     const after = text.slice((match.index ?? 0) + match[0].length, (match.index ?? 0) + match[0].length + 8);
@@ -42,10 +40,14 @@ function highestMoney(text: string): { value: number; source: "POSTED" | "est" |
     const value = Math.max(moneyNumber(match[1], match[2]), moneyNumber(match[3] ?? "0", match[4] ?? ""));
     const trailingText = text.slice((match.index ?? 0) + match[0].length);
     if (/^\s*(?:valuation|(?:total\s+)?raised|series\s|round\b)/i.test(trailingText)) continue;
+    // A marker qualifies only the amount in its own clause.
+    const lead = text.slice(Math.max(0, (match.index ?? 0) - 24), match.index ?? 0).split(/[;|\n]/).pop() ?? "";
+    const tail = trailingText.slice(0, 40).split(/[;|\n]/)[0];
+    const context = `${lead}${match[0]}${tail}`.toLowerCase();
+    if (!/posted/.test(context) || /\bnot[\s-]+posted\b|\bunposted\b|\best\b|estimat|market/.test(context)) continue;
     if (value > highest) {
       highest = value;
-      const context = text.slice(Math.max(0, (match.index ?? 0) - 24), Math.min(text.length, (match.index ?? 0) + match[0].length + 40)).toLowerCase();
-      source = /posted/.test(context) ? "POSTED" : /\best\b|estimate|market/.test(context) ? "est" : "";
+      source = "POSTED";
     }
   }
   return { value: highest, source };
@@ -59,7 +61,13 @@ function normalizeWorkMode(raw: string, text: string): string {
     if (explicit.includes("remote")) return "Remote";
     if (explicit.includes("onsite") || explicit.includes("on-site") || explicit.includes("in-office")) return "Full";
   }
-  const value = text.toLowerCase();
+  // A negated remote is an on-site statement: "On-site only, no remote" was
+  // charted as Remote. Same negation rule as scan.mjs REMOTE_NEGATED_RE, which
+  // web/ cannot import; it never crosses a letter, so "nonprofit … remote"
+  // keeps its remote.
+  const value = text.toLowerCase()
+    .replace(/\b(?:non|not|no)[^a-z.!;?\n]*remote\b/g, " on-site ")
+    .replace(/\bremote(?:[^\S\n]+work)?[^a-z.!;?\n]*(?:is[^\S\n]+)?(?:not|n't)[^\S\n]+(?:available|possible|allowed|offered|an option)\b/g, " on-site ");
   if (value.includes("hybrid")) return "Hybrid";
   if (value.includes("remote") && (value.includes("flex") || value.includes("remote-first") || value.includes("remote first"))) return "RemoteFlex";
   if (value.includes("remote")) return "Remote";
@@ -81,9 +89,9 @@ function reportArchetype(content: string, fallbackArchetype: string): string {
   const meta = parseReport(content);
   // No summary, no YAML to read: the rest of the report includes the archived
   // JD, whose own "archetype:" line is not the report's.
-  const machine = machineSummarySection(content).match(/^##\s+Machine Summary[\s\S]*?```(?:yaml)?\s*([\s\S]*?)```/i)?.[1] ?? "";
+  const machine: Record<string, unknown> = loadMachineSummary(content) ?? {};
   const archetypeTable = content.match(/\*\*(?:Archetype detected|Archetype)\*\*\s*\|\s*([^|\n]+)/i)?.[1]?.replace(/\*+/g, "").trim() ?? "";
-  return scalar(machine, "archetype_primary") || scalar(machine, "archetype") || archetypeTable || meta.fields.find((field) => field.label === "Archetype")?.value || fallbackArchetype;
+  return summaryText(machine.archetype_primary) || summaryText(machine.archetype) || archetypeTable || meta.fields.find((field) => field.label === "Archetype")?.value || fallbackArchetype;
 }
 
 /** Read-only Search stats display metadata, not a second lifecycle engine.

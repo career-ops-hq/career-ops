@@ -5,10 +5,12 @@ import { CalendarPlus } from "lucide-react";
 import type { ExploreFilters } from "@/lib/explore";
 import { Button } from "@/components/ui/button";
 import { cadenceMinimum, createScheduledJobRequest } from "@/lib/scheduled-job-client.mjs";
+import { useT } from "@/components/i18n-provider";
 
 type ScheduleUnit = "minutes" | "hours" | "days";
 
 export function ScheduleJobAction({ filters }: { filters: ExploreFilters }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("Scheduled scan");
   const [every, setEvery] = useState(3);
@@ -19,7 +21,7 @@ export function ScheduleJobAction({ filters }: { filters: ExploreFilters }) {
 
   const save = async () => {
     setSaving(true);
-    setState("Saving...");
+    setState(t("Saving..."));
     try {
       await createScheduledJobRequest({
           name,
@@ -29,10 +31,10 @@ export function ScheduleJobAction({ filters }: { filters: ExploreFilters }) {
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           startAt: new Date().toISOString(),
       });
-      setState("Scheduled scan created.");
+      setState(t("Scheduled scan created."));
       setOpen(false);
     } catch (error) {
-      setState(error instanceof Error ? error.message : "Could not create the scheduled scan.");
+      setState(error instanceof Error ? error.message : t("Could not create the scheduled scan."));
     } finally {
       setSaving(false);
     }
@@ -42,12 +44,12 @@ export function ScheduleJobAction({ filters }: { filters: ExploreFilters }) {
     <div className="inline-flex flex-wrap items-center gap-2">
       <Button type="button" variant="outline" onClick={() => setOpen((value) => !value)}>
         <CalendarPlus className="size-4" />
-        Schedule
+        {t("Schedule")}
       </Button>
       {open && (
         <div className="flex flex-wrap items-end gap-2 rounded-xl border border-border bg-surface p-3 text-sm">
           <label className="grid gap-1 text-xs text-muted">
-            Name
+            {t("Name")}
             <input
               className="rounded-md border border-border bg-background px-2 py-1.5 text-foreground"
               value={name}
@@ -56,7 +58,7 @@ export function ScheduleJobAction({ filters }: { filters: ExploreFilters }) {
             />
           </label>
           <label className="grid gap-1 text-xs text-muted">
-            Repeat every
+            {t("Repeat every")}
             <input
               className="w-16 rounded-md border border-border bg-background px-2 py-1.5 text-foreground"
               type="number"
@@ -66,21 +68,21 @@ export function ScheduleJobAction({ filters }: { filters: ExploreFilters }) {
             />
           </label>
           <select
-            aria-label="Schedule unit"
+            aria-label={t("Schedule unit")}
             className="rounded-md border border-border bg-background px-2 py-1.5 text-foreground"
             value={unit}
             onChange={(event) => setUnit(event.target.value as ScheduleUnit)}
           >
-            <option value="minutes">minutes</option>
-            <option value="hours">hours</option>
-            <option value="days">days</option>
+            <option value="minutes">{t("minutes")}</option>
+            <option value="hours">{t("hours")}</option>
+            <option value="days">{t("days")}</option>
           </select>
           <Button
             type="button"
             disabled={saving || !name.trim() || !Number.isFinite(every) || every < minimum}
             onClick={() => void save()}
           >
-            {saving ? "Saving..." : "Add scheduled scan"}
+            {saving ? t("Saving...") : t("Add scheduled scan")}
           </Button>
           {state && <span className="text-xs text-muted">{state}</span>}
         </div>

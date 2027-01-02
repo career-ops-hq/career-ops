@@ -19,17 +19,36 @@
   <a href="README.nb.md">Norsk (bokmål)</a> |
   <a href="README.ta.md">தமிழ்</a> |
   <a href="README.ar.md">العربية</a> |
+  <a href="README.fa.md">فارسی</a> |
   <a href="README.hi.md">हिन्दी</a> |
   <a href="README.tr.md">Türkçe</a> |
   <a href="README.vi.md">Tiếng Việt</a> |
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>本譯文可能落後於英文 README。兩者不一致時，以<a href="README.md">英文版</a>為準。</sub></p>
+
 <p align="center"><a href="https://career-ops.org/zh?utm_source=readme&utm_content=zh-tw">網站目前只有簡體中文版：career-ops.org/zh</a></p>
+
+<details>
+<summary><strong>2.0 新功能 · career-ops Map。</strong>你的掃描現在可以搜尋來自數萬家企業的數百萬筆職缺。<em>觀看影片（33&nbsp;秒）</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>和我們所有人一起搜尋。</strong>Map 建立在<a href="employers/">一份名錄</a>之上，任何人都能往裡面新增企業：<a href="https://career-ops.org/map">從網頁</a>或<a href="employers/README.md">透過 pull request</a>。每家企業都會先經過審核才會加入。<br>
+<strong>更少 token。</strong>Map 的職缺透過掃描腳本送到你手上，而不是靠你的 AI 代理上網搜尋。<br>
+<strong>你的履歷絕不會送到&nbsp;Map。</strong>
+</p>
+
+<p align="center">取得方式：<a href="#快速開始">在下方安裝 career-ops</a>，第一次掃描詢問時答應即可。 · <a href="https://career-ops.org/map">在瀏覽器中探索&nbsp;Map</a></p>
+</details>
 
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;由 <a href="https://github.com/santifer"><strong>@santifer</strong></a> 建立，&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.zh-TW.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.zh-TW.md#builders">800+ 位貢獻者</a>參與</p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;由 <a href="https://github.com/santifer"><strong>@santifer</strong></a> 建立，&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.zh-TW.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.zh-TW.md#builders">1000+ 位貢獻者</a>參與</p>
 
 <p align="center">
 <strong>幾個月投出去的履歷，全都石&#8288;沉&#8288;大&#8288;海。</strong><br>
@@ -156,7 +175,7 @@ career-ops 對求職者永久免費。這些公司贊助了本專案：
 - **不是你？** 用你真實的履歷給職缺打分，匹配度弱就叫你跳過。你可以不聽。
 - **值得投？** 它起草履歷、求職信和申請答案。你來讀。你來送。
 - **該找誰聊？** 它找到那個人，起草那則訊息。它從不替你送出。
-- **這些東西都去哪了？** 每一份申請都留在你的機器上。沒有任何東西上傳給我們。
+- **這些東西都去哪了？** 你的履歷不會離開你的機器，除了送往你選擇的 AI 供應商和你應徵的雇主。未經你同意，任何關於你的資料都不會被分享。詳情見[哪些資料會離開你的電腦](#哪些資料會離開你的電腦)。
 - **我該學什麼？** 連續被拒之後，它說出差距在哪。
 
 最初幾次執行會很粗糙。它還不了解你。跟它聊：你的履歷、你想要什麼、你拒絕什麼。把它當成一個招募顧問的第一週。
@@ -167,10 +186,32 @@ career-ops 對求職者永久免費。這些公司贊助了本專案：
 
 - **自動送出申請。** 它為每個欄位起草答案；你審閱，然後點擊送出。腳本從不發出 POST（`prepare-application.mjs`）。
 - **寄送郵件。** 只寫草稿。整個程式碼庫裡沒有任何郵件寄送模組。
-- **回傳資料。** 沒有遙測，沒有我們的後端。你的履歷只從你的機器送往你選擇的 AI 供應商，不去任何別的地方。唯一的公開紀錄就是這個儲存庫：`HIRED.md` 和它的 issue。
+- **未經你同意就分享任何關於你的資料。** 你的履歷和個人檔案只從你的機器送往你選擇的 AI 供應商和你應徵的雇主，不去任何別的地方。要不要搜尋共享地圖由你決定：它會先問你，只送出你的搜尋篩選條件，你也可以用 `index: off` 關掉。唯一的公開紀錄就是這個儲存庫：`HIRED.md` 和它的 issue。
 - **催你申請低於 4.0/5 的職缺。** 它會告訴你別申請。你可以不聽，它會明說。
 
 它會改寫你的履歷，但絕不能捏造。程式碼裡有一道檢查：PDF 裡的數字或事實如果在你的履歷和 `article-digest.md` 裡都找不到，就會被擋下；但它還無法判斷每一處改寫。每份履歷送出前都請自己讀一遍。詳情見 [FAQ](#常見問題faq)。
+
+## career-ops Map
+
+由求職者共同打造、關於誰在徵人的共享地圖。來自數萬家企業求職頁面的數百萬筆職缺。每筆職缺都連結到原始刊登頁面。免費，不需要帳號。
+
+- **和我們所有人一起搜尋。** 第一次掃描時，career-ops 會問：「也要搜尋 career-ops Map 嗎？只會送出你的搜尋篩選條件，絕不送出你的履歷。」有了 Map，你的掃描會看到清單以外的企業。見[哪些資料會離開你的電腦](#哪些資料會離開你的電腦)。
+- **更少 token。** Map 的職缺透過掃描腳本送到你手上，而不是靠你的 AI 代理上網搜尋。
+- **為自己的清單挑選企業。** `node employers-pick.mjs --name telefonica` 會列出 career-ops 內建名錄中符合的求職頁面。加上 `--write` 就會寫進你的 `portals.yml`。不連網，也不用 AI。
+- **建立在開放名錄之上。** Map 建立在[一份名錄](employers/)之上，任何人都能往裡面新增企業：[從網頁](https://career-ops.org/map)或[透過 pull request](employers/README.md)。每家企業都會先經過審核才會加入。
+
+在 [career-ops.org/map](https://career-ops.org/map) 查看。
+
+## 哪些資料會離開你的電腦
+
+- **送往你選擇的 AI 供應商：** 你要它讀的任何內容，包括你的履歷。適用對方的隱私權政策。
+- **送往共享地圖，只在你同意時：** career-ops 第一次搜尋地圖前會先問你（或由你設定 `index: on`）。之後每次掃描會送出你的搜尋篩選條件：職稱篩選中的關鍵字，以及你有設定時的工作型態、職缺類型和國家，再加上搜尋的起始日期。絕不送出你的履歷、個人檔案或申請紀錄。伺服器不會儲存你的搜尋文字。為了執行使用限制，它會在每天更換的隨機指紋下，按位址計算請求次數；這些計數每天刪除。如果你使用地圖，`doctor` 也會檢查伺服器是否正常運作。設定 `index: off` 即可停用；執行 `node scan.mjs --index-debug` 可以印出確切的請求內容而不送出。
+- **送往 career-ops.org，只在你分享企業時：** 用 Map 掃描之後，career-ops 可能會問你，要不要分享你追蹤、但名錄還沒有的求職頁面（最多每月一次）。如果你同意，它會先讀取每個求職頁面的一頁，確認上面有職缺，然後把每個求職頁面的網址送到 career-ops.org，此外什麼都不送：不送你的名字、履歷或搜尋內容。和任何網站一樣，你連線時它會看到你的 IP 位址。如果這一步失敗，你也可以改開一個公開的 pull request：在那裡，你的使用者名稱會公開顯示在你新增的企業旁邊，而 commit 會帶有你的 GitHub 帳號所使用的名字和電子郵件。見 [Share a company you know](employers/README.md#share-a-company-you-know)。
+- **你申請時：** 你填進雇主表單的內容會送給該雇主。按下送出的是你。
+- **送往求職網站和其他服務：** 執行你要求的事情所需的請求，直接從你的機器送出，包括你啟用的任何外掛。網頁應用程式從 Google 取得企業標誌：Google 會收到 career-ops 為該企業記錄或猜測的網域（可能嘗試不只一個），以及和任何請求一樣的你的 IP 位址。它也會向 GitHub 詢問是否有新版本，而安裝新版本會從 npm 下載套件，並下載 Playwright 用的瀏覽器。在開發模式下，Next.js 也會向 npm 檢查它自己的最新版本。
+- **送往我們的，沒有別的了。** 工具裡沒有分析追蹤，也沒有帳號。如果你打開 career-ops.org 的連結，那就是一般的網站造訪，網站有它自己的分析工具。
+
+伺服器由誰營運、什麼資料保留多久：[隱私權聲明](https://career-ops.org/privacy#index-server)。
 
 ## 功能特色
 
@@ -192,7 +233,7 @@ career-ops 對求職者永久免費。這些公司贊助了本專案：
 | **面試故事庫**           | 跨評估累積 STAR+反思故事：5 到 10 個主故事，可以針對你遇到的行為面試問題靈活調整                                                                         |
 | **談判話術**             | 薪資談判框架、應對地域折價、以競爭 offer 作為籌碼                                                                                         |
 | **申請郵件草稿**         | 從報告或貼上的職缺描述產生給招募人員、內推或主動應徵的正式郵件，包含主旨、附件清單、有憑有據的契合點，以及來自你個人資料的聯絡資訊區塊。僅限草稿：career-ops 從不寄送、送出或點擊任何內容。 |
-| **求職平台掃描器**       | 預先設定 100+ 家企業（Anthropic、OpenAI、ElevenLabs、Retool、n8n…）+ 跨 Ashby、Greenhouse、Lever、Wellfound 的自訂網頁搜尋查詢             |
+| **求職平台掃描器**       | 內建 50,000+ 家企業的名錄：career-ops Map（需自行開啟）替你搜尋這些企業的職缺，`employers-pick` 能把其中任何一家加進你自己的清單；這份清單一開始就預先設定了 180+ 家企業（Anthropic、OpenAI、ElevenLabs、Retool、n8n…）+ 跨 Ashby、Greenhouse、Lever、Wellfound 的自訂網頁搜尋查詢 |
 | **已募資企業探索**       | 以審閱為先的 `company:funded` 指令從結構化的公開資料來源列出近期獲得募資的企業與來源診斷，不更動你的資料                                    |
 | **批次處理**             | 用無頭 CLI worker（`claude -p` / `opencode run`）並行評估                                                                                  |
 | **Dashboard TUI**        | 在終端機裡瀏覽、篩選和排序你的流程                                                                                                        |
@@ -293,7 +334,7 @@ npm i -g @santifer/career-ops
 
 單獨輸入 `/career-ops` 會顯示命令選單（在使用它的 CLI 中）。自然語言在所有受支援的 CLI 中都能用。作為 Claude Code 外掛使用時，指令是 `/career-ops:career-ops`。
 
-它們共用同一個路由器 `.agents/skills/career-ops/SKILL.md` 和同一批 `modes/*.md` 檔案，所以每個 CLI 都以相同方式路由請求（大量使用瀏覽器的模式還需要 Playwright 工具）。Codex 不保證支援斜線命令：請用自然語言提出要求，或用 `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` 以無頭方式執行一則提示詞（[docs/CODEX.md](docs/CODEX.md)）。如何在每個受支援的 CLI 中執行、具備無頭命令的 CLI 所對應的命令，以及 各 CLI 的設定說明，都在 [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) 中。
+它們共用同一個路由器 `.agents/skills/career-ops/SKILL.md` 和同一批 `modes/*.md` 檔案，所以每個 CLI 都以相同方式路由請求（大量使用瀏覽器的模式還需要 Playwright 工具）。Codex 不保證支援斜線命令：請用自然語言提出要求，或用 `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` 以無頭方式執行一則提示詞（[docs/CODEX.md](docs/CODEX.md)）。如何在每個受支援的 CLI 中執行、具備無頭命令的 CLI 所對應的命令，以及 各 CLI 的設定說明，都在 [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) 中。
 
 ### 日常命令
 
@@ -318,6 +359,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | 掃描求職平台並發現新職缺 |
 | [`discover`](modes/discover.md) | 把公司名稱清單解析為可掃描的 ATS 招募頁。預設只預覽，僅在加上 `--write` 時才附加到 `portals.yml`（零 token） |
 | [`pipeline`](modes/pipeline.md) | 處理收件匣（`data/pipeline.md`）裡待處理的連結 |
+| [`capture`](modes/capture.md) | 把職缺記錄到收件匣（如有職缺描述文字也一併保存），不做評估。適合「先存著以後再看」 |
 | [`triage`](modes/triage.md) | 在完整評估之前，依據 `modes/_brief.md` 快速做一輪是否值得投的初篩（不寫入任何檔案） |
 | [`batch`](modes/batch.md) | 用無頭 worker 評估大量職缺（Claude 下並行，其他 CLI 下逐一處理） |
 | [`titles`](modes/titles.md) | 根據你的履歷推薦相近的職稱，以擴大搜尋範圍 |
@@ -343,7 +385,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | 就地客製化你自己的 `resume.tex`（需主動啟用；預設仍是 `cv.md`） |
 | [`cover`](modes/cover.md) | 求職信，根據貼上的職缺描述或已評估的報告（`cover {slug}`） |
 | [`email`](modes/email.md) | 正式的求職郵件草稿。僅限草稿：絕不寄出、提交或點擊 |
+| [`proposal`](modes/proposal.md) | markdown 格式的職缺或 Upwork 提案。僅限草稿：絕不提交 |
 | [`contacto`](modes/contacto.md) | 找到用人主管、招募人員或同業，並草擬一則 LinkedIn 訊息 |
+| [`gambit`](modes/gambit.md) | 向公司自薦一個尚未公開的職位：先研究有依據的需求，再草擬職位、履歷、求職信和自薦訊息。僅限草稿：絕不寄出 |
 | [`apply`](modes/apply.md) | 即時申請助手（使用此儲存庫中的 Playwright）。不會送出 |
 
 **面試**
@@ -386,6 +430,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | 根據你已評估的所有報告做技能落差分析 |
 | [`training`](modes/training.md) | 對照你的 North Star 評估課程或證照 |
 | [`project`](modes/project.md) | 評估作品集專案的想法 |
+| [`ideas`](modes/ideas.md) | 用來補足職缺描述中技能落差的專案與證照建議（免費與付費） |
 
 **系統**
 
@@ -398,7 +443,7 @@ npm i -g @santifer/career-ops
 
 ## 預設掃描平台
 
-掃描器內建 **100+ 家企業**可直接掃描，以及涵蓋主流求職網站的 **35+ 條搜尋查詢**。把 `templates/portals.example.yml` 複製為 `portals.yml`，再加入你自己的：
+career-ops 內建 **50,000+ 家企業**的名錄。career-ops Map（需自行開啟）替你搜尋這些企業的職缺；用 `employers-pick` 可以把其中任何一家加進你自己的清單。你的清單一開始有 **180+ 家企業**，以及涵蓋主流求職網站的 **40+ 條搜尋查詢**。把 `templates/portals.example.yml` 複製為 `portals.yml`，再加入你自己的：
 
 **AI 實驗室：** Anthropic、OpenAI、Mistral、Cohere、LangChain、Pinecone
 **語音 AI：** ElevenLabs、PolyAI、Parloa、Hume AI、Deepgram、Vapi、Bland AI
@@ -409,7 +454,7 @@ npm i -g @santifer/career-ops
 **自動化：** n8n、Zapier、Make.com
 **歐洲：** Factorial、Attio、Tinybird、Clarity AI、Travelperk
 
-**搜尋的求職網站：** 55+ 個供應商模組涵蓋 ATS API、整站資料來源、XML/RSS 來源、markdown 來源和本機解析器。完整表格見[支援的求職網站](docs/SUPPORTED_JOB_BOARDS.md)。
+**搜尋的求職網站：** 190+ 個供應商模組涵蓋 ATS API、整站資料來源、XML/RSS 來源、markdown 來源和本機解析器。完整表格見[支援的求職網站](docs/SUPPORTED_JOB_BOARDS.md)。
 
 預設情況下 `node scan.mjs`（即 `npm run scan`）信任每個 ATS 資料來源回傳的內容。有些企業在職缺關閉後仍會把過期職缺留在公開 API 裡，這些過期項目可能會混進 `pipeline.md`。加上 `--verify` 可以在 API 階段之後啟動 Playwright，在過期職缺進入流程之前把它們剔除：
 
@@ -538,6 +583,17 @@ Go 版儀表板 TUI、Node.js 腳本和 AI 代理模式都會自動遵循這個�
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
 </p>
 
+## 協助打造 career-ops 的公司
+
+career-ops 免費。這些公司把自家的產品提供給我們使用，以此幫助本專案。這不會換來對路線圖的發言權。
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
+</p>
+
 ## 同樣開源
 
 - **[cv-santiago](https://github.com/santifer/cv-santiago)**：作品集網站（santifer.io），附 AI 聊天機器人、LLMOps 儀表板和案例研究。如果你需要一個配合求職展示的作品集，fork 它，改成你自己的。
@@ -582,7 +638,7 @@ Wikidata：[Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org
 
 **career-ops 是一個在本機執行的開源工具，不是託管服務。** 使用本軟體即表示你確認：
 
-1. **你掌控自己的資料。** 你的履歷、聯絡方式和個人資料留在你的機器上，直接傳送給你選擇的 AI 供應商（Anthropic、OpenAI 等）。我們不收集、不儲存、也無法存取你的任何資料。
+1. **你掌控自己的資料。** 你的履歷、聯絡方式和個人資料留在你的機器上，直接傳送給你選擇的 AI 供應商（Anthropic、OpenAI 等）和你應徵的雇主。我們不收集也不儲存這些資料。如果你選擇搜尋 career-ops Map，它的伺服器會收到你的搜尋篩選條件，絕不會收到你的履歷：見[哪些資料會離開你的電腦](#哪些資料會離開你的電腦)。
 2. **你掌控 AI。** 預設提示詞指示 AI 不要自動送出申請，但 AI 模型可能出現無法預測的行為。如果你修改了提示詞或使用其他模型，風險自負。**送出前務必檢查 AI 產生內容的正確性。**
 3. **你遵守第三方條款。** 你必須按照所互動求職平台（Greenhouse、Lever、Workday、LinkedIn 等）的服務條款使用本工具。不要用本工具向雇主發送垃圾訊息或衝擊 ATS 系統。
 4. **不作任何保證。** 評估是建議，不是事實。AI 模型可能虛構技能或經歷。作者不對就業結果、被拒的申請、帳號限制或任何其他後果負責。

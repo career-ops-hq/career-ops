@@ -1,10 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Check, Clock, FileText, Loader2 } from "lucide-react";
+import { createPortal } from "react-dom";
 import { cn } from "@/lib/cn";
 import { CompanyLogo } from "@/components/company-logo";
 import { NextDateDialog } from "@/components/followups/next-date-dialog";
+import { useT } from "@/components/i18n-provider";
 
 export type FollowUp = {
   num?: number;
@@ -25,9 +27,17 @@ export type FollowUp = {
 // table row to data/follow-ups.md (append-only) so the core cadence advances;
 // "Snooze" pins a date through the same persisted schedule as /followups.
 export function FollowUpCard({ followup, onLogged }: { followup: FollowUp; onLogged?: () => void }) {
+  const t = useT();
+  const reasonId = useId();
   const [state, setState] = useState<"idle" | "logging" | "done" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showNextDate, setShowNextDate] = useState(false);
+  // A list loaded after the save that still has this follow-up: it is due again.
+  const [listed, setListed] = useState(followup);
+  if (listed !== followup) {
+    setListed(followup);
+    if (state === "done") setState("idle");
+  }
   if (state === "done") return null;
 
   const log = async () => {
@@ -45,10 +55,10 @@ export function FollowUpCard({ followup, onLogged }: { followup: FollowUp; onLog
           notes: "Followed up",
         }),
       });
-      // A 4xx/5xx means nothing was written — showing "done" would silently
-      // drop the log and the nag would just come back next visit. Surface the
-      // server's error detail so a validation reject reads differently from a
-      // transient failure (same j.error contract as next-date-dialog).
+      // Showing "done" on a 4xx/5xx would silently drop the log, and the nag
+      // would just come back next visit. Show the server's reason in full, so
+      // the user can judge whether to retry: a save that failed partway may
+      // have left part of the row (same j.error contract as next-date-dialog).
       if (!res.ok) {
         const j = (await res.json().catch(() => ({}))) as { error?: string };
         setErrorMsg(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
@@ -72,7 +82,7 @@ export function FollowUpCard({ followup, onLogged }: { followup: FollowUp; onLog
             {followup.role && <span className="text-muted"> · {followup.role}</span>}
           </p>
           <p className="flex items-center gap-1 text-[11px] text-faint">
-            <Clock className="size-3" /> {followup.appliedDate ? `applied ${followup.appliedDate}` : "follow-up due"}
+            <Clock className="size-3" /> {followup.appliedDate ? t("applied {date}", { date: followup.appliedDate }) : t("follow-up due")}
           </p>
         </div>
       </div>
@@ -81,38 +91,46 @@ export function FollowUpCard({ followup, onLogged }: { followup: FollowUp; onLog
           type="button"
           disabled={state === "logging"}
           onClick={log}
-          title={state === "error" && errorMsg ? errorMsg : undefined}
+          aria-describedby={state === "error" ? reasonId : undefined}
           className={cn(
             "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-surface-hover px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-brand-soft hover:text-brand-text max-sm:min-h-[44px]",
             state === "error" && "text-red-500 hover:text-red-400",
           )}
         >
           {state === "logging" ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}{" "}
-          <span className="hidden max-w-48 truncate sm:inline">{state === "error" ? `${errorMsg ?? "Failed"} — retry` : "Mark followed up"}</span>
-          <span className="sm:hidden">{state === "error" ? "Retry" : "Followed up"}</span>
+          <span className="hidden sm:inline">{state === "error" ? t("Retry") : t("Mark followed up")}</span>
+          <span className="sm:hidden">{state === "error" ? t("Retry") : t("Followed up")}</span>
         </button>
         {followup.num != null && (
-          <a href={`/pipeline/${followup.num}`} title="Open report"  aria-label={`Open report for ${followup.company}`} className="inline-flex shrink-0 items-center justify-center gap-1 rounded p-1 text-xs text-faint transition hover:text-brand-text max-sm:min-h-[44px] max-sm:min-w-[44px]">
+          <a href={`/pipeline/${followup.num}`} title={t("Open report")} aria-label={t("Open report for {company}", { company: followup.company })} className="inline-flex shrink-0 items-center justify-center gap-1 rounded p-1 text-xs text-faint transition hover:text-brand-text max-sm:min-h-[44px] max-sm:min-w-[44px]">
             <FileText className="size-4" />
-            <span>Open</span>
+            <span>{t("Open")}</span>
           </a>
         )}
         <button
           type="button"
           disabled={state === "logging" || followup.num == null}
           onClick={() => setShowNextDate(true)}
-          title={followup.num == null ? "An application number is required to snooze this follow-up." : "Choose the next follow-up date"}
+          title={followup.num == null ? t("An application number is required to snooze this follow-up.") : t("Choose the next follow-up date")}
           className="inline-flex shrink-0 items-center justify-center text-[11px] text-faint transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 max-sm:min-h-[44px] max-sm:min-w-[44px]"
         >
-          Snooze
+          {t("Snooze")}
         </button>
       </div>
+      {state === "error" && (
+        <p id={reasonId} role="alert" className="min-w-0 basis-full break-words text-xs text-red-700 dark:text-red-400">{errorMsg || t("Could not log the follow-up.")}</p>
+      )}
       {showNextDate && followup.num != null && (
-        <NextDateDialog
-          entry={{ ...followup, num: followup.num }}
-          onClose={() => setShowNextDate(false)}
-          onChanged={() => onLogged?.()}
-        />
+        // Outside the card: Today hides its cards while the list loads, and a
+        // dialog hidden with them would still hold the keyboard.
+        createPortal(
+          <NextDateDialog
+            entry={{ ...followup, num: followup.num }}
+            onClose={() => setShowNextDate(false)}
+            onChanged={() => onLogged?.()}
+          />,
+          document.body,
+        )
       )}
     </div>
   );

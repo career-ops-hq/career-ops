@@ -5,7 +5,7 @@
 // but it reads only web/src/lib/clis.ts. The root spawners are invisible to
 // it: batch-tailor.mjs launches the `pdf` worker with
 // --dangerously-skip-permissions, which hands back the Bash that #2172 took
-// away on the web path, and nothing went red. So the rule written in AGENTS.md
+// away on the web path, and nothing went red. So the rule written in modes/_headless.md
 // ("Headless worker permissions") is enforced here, in the root suite.
 //
 // Discovery, not a list of files to scan: the whole tree is walked and every
@@ -39,10 +39,11 @@ const AUTO_APPROVE = [
  *  added to an allowed file must fail too. Changing a line here is a
  *  permission change: it needs the same review as the spawner itself. */
 const KNOWN = new Map([
-  // pdf worker under claude -p — the gap #2876 tracks; the fix is the harness rendering the PDF, not a flag.
-  ['batch-tailor.mjs', { '--dangerously-skip-permissions': 1 }],
-  // evaluate worker under claude -p and grok -p — tracked in #2876.
-  ['batch/batch-runner.sh', { '--dangerously-skip-permissions': 1, '--always-approve': 1 }],
+  // Both grants live in the per-CLI launch table that batch-tailor.mjs and
+  // batch/batch-runner.sh read. tailor (batch-tailor's pdf worker) under claude:
+  // the gap #2876 tracks, and the fix is the harness rendering the PDF, not a
+  // flag. batch (batch-runner's evaluate worker) under claude and grok: also #2876.
+  ['lib/headless-launch.mjs', { '--dangerously-skip-permissions': 2, '--always-approve': 1 }],
   // Not a spawner: names the Codex flags in order to refuse them.
   ['web/src/lib/cli-fencing.mjs', { '--dangerously-bypass-approvals-and-sandbox': 1, '--yolo': 1, '--full-auto': 1 }],
 ]);
@@ -115,15 +116,15 @@ const hits = discover();
 test('the scan sees the spawners it is meant to see', () => {
   // Without this, a walk that silently skipped batch/ (or a regex that stopped
   // matching) would pass by finding nothing at all.
-  assert.ok(hits.has('batch-tailor.mjs'),
-    `batch-tailor.mjs not discovered — found: ${[...hits.keys()].join(', ') || '(none)'}`);
+  assert.ok(hits.has('lib/headless-launch.mjs'),
+    `lib/headless-launch.mjs not discovered — found: ${[...hits.keys()].join(', ') || '(none)'}`);
 });
 
 test('no file outside KNOWN passes a blanket auto-approve flag', () => {
   const unexpected = [...hits].filter(([file]) => !KNOWN.has(file))
     .map(([file, flags]) => `${file} (${Object.keys(flags).join(', ')})`);
   assert.deepEqual(unexpected, [],
-    `new blanket-approval grant(s): ${unexpected.join('; ')}. A headless worker may not get more write power than the web grants it — see "Headless worker permissions" in AGENTS.md. If a CLI cannot express the web's deny list, withhold the writing workers from it instead.`);
+    `new blanket-approval grant(s): ${unexpected.join('; ')}. A headless worker may not get more write power than the web grants it — see "Headless worker permissions" in modes/_headless.md. If a CLI cannot express the web's deny list, withhold the writing workers from it instead.`);
 });
 
 test('a KNOWN file carries exactly its pinned grants, no more and no others', () => {

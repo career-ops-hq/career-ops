@@ -56,7 +56,13 @@ $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.Wind
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Career Ops scheduled-jobs queue worker every 15 minutes (local-only, zero-token; current user must be logged in)' -Force | Out-Null
 $registered = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
 $actual = $registered.Principal
-if ($actual.UserId -ne $principal.UserId -or $actual.LogonType.ToString() -notin @('Interactive', 'InteractiveToken') -or $actual.RunLevel.ToString() -ne 'Limited') {
+# Get-ScheduledTask reads the principal back as the bare account name (e.g.
+# 'user') while [WindowsIdentity]::GetCurrent().Name carries the machine
+# prefix ('MACHINE\user'), so compare the account part only; the full
+# strings never match for local accounts (#8349).
+$actualUser = ($actual.UserId -split '\\')[-1]
+$expectedUser = ($principal.UserId -split '\\')[-1]
+if ($actualUser -ne $expectedUser -or $actual.LogonType.ToString() -notin @('Interactive', 'InteractiveToken') -or $actual.RunLevel.ToString() -ne 'Limited') {
   throw "Scheduled task '$taskName' has an unexpected security context (UserId=$($actual.UserId), LogonType=$($actual.LogonType), RunLevel=$($actual.RunLevel)); refusing to continue."
 }
 Write-Output "Installed '$taskName' for $($principal.UserId) (interactive; the user must be logged in)."

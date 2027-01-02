@@ -74,3 +74,20 @@ assert(rmbSuffix?.parsed?.mid === 600000 && rmbSuffix?.currency === 'CNY', 'RMB 
 assert(mid('600k RMB') === 600000 && parseAmount('600k rmb')?.mid === 600000, 'RMB suffix stripped, any case');
 assert(reportToObservation(report('年薪 60-80 万人民币'), '001', '2026-10-28')?.observation?.currency === 'CNY', '人民币 reads as CNY');
 assert(reportToObservation(report('CNY 60-80 万人民币'), '001', '2026-10-28')?.observation?.currency === 'CNY', 'CNY and 人民币 agree');
+
+// "an hour", "a month", "a week" and "a day" name the pay period the way "a
+// year" does, and "per yr" and "/y" close an annual figure like "per year".
+assert(compensationPeriod('$50 an hour') === 'hourly', '"an hour" is hourly pay');
+assert(compensationPeriod('$60 - $70 an hr') === 'hourly', '"an hr" is hourly pay');
+assert(compensationPeriod('$4,000 a month') === 'monthly', '"a month" is monthly pay');
+assert(compensationPeriod('$900 a week') === 'weekly', '"a week" is weekly pay');
+assert(compensationPeriod('$200 a day') === 'daily', '"a day" is daily pay');
+assert(compensationPeriod('$25/h') === 'hourly', '"/h" is hourly pay');
+assert(compensationPeriod('$4,000 per mo') === 'monthly', '"per mo" is monthly pay');
+assert(compensationPeriod('$120k per yr') === 'annual', '"per yr" is annual pay');
+assert(compensationPeriod('$25 per hour, reviewed twice a year') === 'hourly', 'an explicit period beats a weak annual hint');
+assert(parseAmount('$50 an hour') === null, 'an hourly figure written "an hour" stays unparseable');
+assert(parseAmount('$4,000 a month') === null, 'a monthly figure written "a month" stays unparseable');
+assert(mid('$120k per yr') === 120000, '"per yr" closes an annual figure');
+assert(mid('120k/y') === 120000, '"/y" closes an annual figure');
+assert(mid('£50,000 gross per annum') === 50000, '"gross per annum" closes an annual figure');

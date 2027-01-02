@@ -1,5 +1,8 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+/** @typedef {import('./_types.js').Job} Job */
+
+import { employmentTypeField } from './_employment-type.mjs';
 
 // Welcome to the Jungle provider — queries WTTJ's public Algolia search index
 // (the same one the welcometothejungle.com jobs UI calls). The Algolia app id
@@ -102,6 +105,14 @@ export function parseEnvPayload(text) {
   return { appId, apiKey };
 }
 
+/** One office as "city, country", or '' when it names neither. */
+function officePlace(office) {
+  return [office?.city, office?.country]
+    .map((part) => (typeof part === 'string' ? part.trim() : ''))
+    .filter(Boolean)
+    .join(', ');
+}
+
 /**
  * Normalize a single Algolia hit. Exported for tests.
  *
@@ -109,13 +120,15 @@ export function parseEnvPayload(text) {
  *   - title:    `name`
  *   - url:      /en/companies/{organization.slug}/jobs/{slug} on the WTTJ site
  *   - company:  `organization.name`
- *   - location: offices[0] city+country, with ", Remote" appended when the
- *               posting allows fulltime remote
+ *   - location: city+country of every office, joined with " · ", with "Remote"
+ *               appended when the posting allows fulltime remote
+ *   - locations: the same places, one entry per distinct place
  *   - postedAt: `published_at_timestamp` (epoch seconds → ms)
  *   - salary:   {min, max, currency} from salary_yearly_minimum/salary_maximum
+ *   - employmentType: `contract_type`, normalized (_employment-type.mjs); absent when unknown
  *
  * @param {any} h
- * @returns {{ title: string, url: string, company: string, location: string, postedAt?: number, salary?: {min: number, max: number, currency: string} } | null}
+ * @returns {Job | null}
  */
 export function normalizeWttjHit(h) {
   if (!h || typeof h !== 'object') return null;
@@ -132,15 +145,28 @@ export function normalizeWttjHit(h) {
       ? h.organization.name.trim()
       : 'Welcome to the Jungle';
 
-  const office = Array.isArray(h.offices) && h.offices.length > 0 ? h.offices[0] : null;
-  const parts = [];
-  if (office && typeof office.city === 'string' && office.city.trim()) parts.push(office.city.trim());
-  if (office && typeof office.country === 'string' && office.country.trim()) parts.push(office.country.trim());
-  if (h.remote === 'fulltime') parts.push('Remote');
-  const location = parts.join(', ');
+  const offices = Array.isArray(h.offices) ? h.offices : [];
+  // Keyed without case, so "Paris" and "paris" are one place in its first spelling.
+  const places = new Map();
+  for (const place of offices.map(officePlace).filter(Boolean)) {
+    const key = place.toLowerCase();
+    if (!places.has(key)) places.set(key, place);
+  }
+  const locations = [...places.values()];
+  let location = locations.join(' · ');
+  if (h.remote === 'fulltime') {
+    location = location ? `${location}${locations.length > 1 ? ' · ' : ', '}Remote` : 'Remote';
+  }
 
-  /** @type {{ title: string, url: string, company: string, location: string, postedAt?: number, salary?: {min: number, max: number, currency: string} }} */
-  const job = { title, url, company, location };
+  /** @type {Job} */
+  const job = {
+    title,
+    url,
+    company,
+    location,
+    ...(locations.length > 0 ? { locations } : {}),
+    ...employmentTypeField(h.contract_type),
+  };
 
   const ts = h.published_at_timestamp;
   if (Number.isFinite(ts) && ts > 0) job.postedAt = ts * 1000;
@@ -217,7 +243,7 @@ export default {
         query,
         hitsPerPage: String(maxHits),
         attributesToRetrieve:
-          'name,slug,organization,offices,remote,published_at_timestamp,salary_yearly_minimum,salary_maximum,salary_period,salary_currency',
+          'name,slug,organization,offices,remote,published_at_timestamp,salary_yearly_minimum,salary_maximum,salary_period,salary_currency,contract_type',
       });
       // Algolia parses `filters` as a filter expression against the index's
       // faceted attributes; it never reaches a URL or host, so the assertHost

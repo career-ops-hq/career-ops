@@ -36,12 +36,21 @@ export function evaluationGateForJob(job) {
 
 /** The presentation label never asserts that an unscored gate saved a report. */
 export function jobStateLabel(job) {
-  if (job?.status === "gated" || evaluationGateForJob(job)) return "Needs review";
+  if (evaluationNeedsReview(job)) return "Needs review";
   return job?.status === "done" ? "Completed" : job?.status === "error" ? "Failed" : "Running";
+}
+
+export function evaluationNeedsReview(job) {
+  return job?.status === "gated" || Boolean(evaluationGateForJob(job));
 }
 
 /** Retain the exact stored output; hide only a validated machine status block in the primary view. */
 export function jobOutputForDisplay(job) {
   const text = typeof job?.text === "string" ? job.text : "";
   return stripEvaluationGate(text);
+}
+
+/** Clear finished removes completed and failed workers, never a running one or a "Needs review" stop whose reason is stored nowhere else. */
+export function isClearableJob(job) {
+  return job.status !== "running" && job.status !== "gated" && !evaluationGateForJob(job);
 }

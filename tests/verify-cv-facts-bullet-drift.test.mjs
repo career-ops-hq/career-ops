@@ -44,6 +44,20 @@ for (const [bullet, word] of [
     claims.length === 1 && claims[0].kind === 'drift' && claims[0].added.includes(word), claims);
 }
 
+// A bullet that opens with a defined term names the work: "Learning" in
+// "Learning Management System (LMS)" is part of a name, not a verb.
+const LMS_SOURCE = '- Took ownership of the failing outsourced migration to ASP.NET, diagnosed and resolved critical issues, stabilized the platform, and successfully delivered the upgraded system.\n';
+const lms = bulletDriftClaims(ul('<strong>Learning Management System (LMS) migration,</strong> took ownership of the failing outsourced migration to ASP.NET, diagnosed and resolved critical issues, stabilized the platform and delivered the upgraded system.'), LMS_SOURCE);
+check('a defined term with its acronym is not read as an opening verb', lms.length === 0, lms);
+const lmsDrift = bulletDriftClaims(ul('Learning Management System (LMS) migration, rebuilt the platform and delivered the upgraded system'), LMS_SOURCE);
+check('the clauses after a defined term are still checked',
+  lmsDrift.length === 1 && lmsDrift[0].added.includes('rebuilt') && !lmsDrift[0].added.includes('learning'), lmsDrift);
+for (const bullet of ['Building Kafka pipelines for event ingestion in the billing service', 'Building Kafka Pipelines (KP) for event ingestion in the billing service']) {
+  const claims = drift(ul(bullet));
+  check(`an -ing verb before a name that is not a defined term still counts ("${bullet.slice(0, 30)}...")`,
+    claims.length === 1 && claims[0].added.includes('building'), claims);
+}
+
 const kafka = drift(ul('Led a Kafka migration for the billing service'))[0];
 check('quotes the anchored source bullet, not the whole source',
   kafka?.sourceLine === 'Used Kafka for event ingestion in the billing service', kafka);
@@ -221,6 +235,35 @@ check('reads LaTeX \\resumeItem bullets',
   drift('\\begin{document}\\resumeItem{Led a Kafka migration for the billing service}\\end{document}').length === 1, null);
 check('reads LaTeX \\item bullets',
   drift('\\begin{document}\\begin{itemize}\\item Rebuilt the payments service\n\\end{itemize}\\end{document}').length === 1, null);
+
+// The skills block of templates/cv-template.tex is one unlabelled \item of
+// "Category: items" rows. It lists skills and states no action, so it is not a
+// bullet: its first row must not read as a verb ("opens a clause with 'static'").
+const SKILLS_TEX = (rows) => '\\begin{document}\\section{Technical Skills}\n\\begin{itemize}\n[leftmargin=0.15in, label={}]\\small{\\item{\n'
+  + rows.map(row => `        ${row} \\\\\n`).join('') + '}}\n\\end{itemize}\\end{document}';
+const SKILLS_SOURCE = '# Jane Doe\n\n## Skills\n\n- Programming languages: Python, C\n- Security: Static analysis, fuzzing\n';
+const skillsDrift = (rows) => bulletDriftClaims(SKILLS_TEX(rows), SKILLS_SOURCE);
+check('does not read the LaTeX skills block as a bullet (rows in another order than cv.md)',
+  skillsDrift(['\\textbf{Security}{: }{Static analysis, fuzzing}', '\\textbf{Programming languages}{: }{Python, C}']).length === 0,
+  skillsDrift(['\\textbf{Security}{: }{Static analysis, fuzzing}', '\\textbf{Programming languages}{: }{Python, C}']));
+check('reads it the same with a row that has no category',
+  skillsDrift(['\\textbf{Security}{: }{Static analysis, fuzzing}', '{Python, C}']).length === 0, null);
+check('still reads a real \\item bullet next to the skills block',
+  drift(SKILLS_TEX(['\\textbf{Data}{: }{Kafka ingestion, billing service}'])
+    .replace('\\end{document}', '\\begin{itemize}\\item Rebuilt the payments service\n\\end{itemize}\\end{document}')).length === 1, null);
+check('a bullet that only starts with a bold label is still a bullet',
+  drift('\\begin{document}\\begin{itemize}\\item \\textbf{Payments}{: }Rebuilt the payments service\n\\end{itemize}\\end{document}').length === 1, null);
+check('reads it the same when no row has a category',
+  skillsDrift(['{Python, Docker, Kubernetes}', '{Static analysis, fuzzing}']).length === 0,
+  skillsDrift(['{Python, Docker, Kubernetes}', '{Static analysis, fuzzing}']));
+check('reads it the same with the list options on the \\begin line',
+  bulletDriftClaims(SKILLS_TEX(['\\textbf{Security}{: }{Static analysis, fuzzing}']).replace('\\begin{itemize}\n[', '\\begin{itemize}['),
+    SKILLS_SOURCE).length === 0, null);
+check('a bullet shaped like a skills row in a labelled list is still a bullet',
+  drift('\\begin{document}\\begin{itemize}\\item{\n\\textbf{Payments}{: }{Rebuilt the payments service} \\\\\n}\n\\end{itemize}\\end{document}').length === 1, null);
+check('a skills-shaped item after a closed unlabelled list is still a bullet',
+  drift(SKILLS_TEX(['\\textbf{Data}{: }{Kafka ingestion, billing service}'])
+    .replace('\\end{document}', '\\begin{itemize}\\item{\\textbf{Payments}{: }{Rebuilt the payments service} \\\\}\n\\end{itemize}\\end{document}')).length === 1, null);
 check('reads markdown bullets',
   drift('## Experience\n- Spearheaded the 2024 repricing analysis\n').length === 1, null);
 check('prose outside a list is not anchored',

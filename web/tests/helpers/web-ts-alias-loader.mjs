@@ -35,6 +35,17 @@ if (!globalThis.__careerOpsWebAliasRegistered) {
 const WEB_SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "src");
 const HAS_EXT = /\.(m?[jt]sx?|json)$/i;
 
+function extensionlessCandidates(base) {
+  return [
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.mjs`,
+    path.join(base, "index.ts"),
+    path.join(base, "index.tsx"),
+    path.join(base, "index.mjs"),
+  ];
+}
+
 export async function resolve(specifier, context, nextResolve) {
   // Extensionless RELATIVE specifiers ("./portals") are the same TS convention as
   // the alias form, and just as unresolvable by Node; only those from inside
@@ -42,15 +53,15 @@ export async function resolve(specifier, context, nextResolve) {
   if (/^\.\.?\//.test(specifier) && !HAS_EXT.test(specifier) && context.parentURL?.startsWith("file:")) {
     const from = path.dirname(fileURLToPath(context.parentURL));
     if (from.startsWith(WEB_SRC)) {
-      const hit = [".ts", ".tsx", ".mjs"].map((e) => path.resolve(from, specifier) + e).find((c) => existsSync(c));
+      const hit = extensionlessCandidates(path.resolve(from, specifier)).find((c) => existsSync(c));
       if (hit) return nextResolve(pathToFileURL(hit).href, context);
     }
   }
   if (!specifier.startsWith("@/")) return nextResolve(specifier, context);
   const base = path.join(WEB_SRC, specifier.slice(2));
   // Specifiers that already name an extension (e.g. "@/lib/tracker-table.mjs")
-  // resolve as-is; extensionless ones (the TS convention) try .ts then .tsx.
-  const candidates = HAS_EXT.test(specifier) ? [base] : [`${base}.ts`, `${base}.tsx`];
+  // resolve as-is; extensionless ones try .ts/.tsx/.mjs and then directory index files.
+  const candidates = HAS_EXT.test(specifier) ? [base] : extensionlessCandidates(base);
   // Falling back to the FIRST candidate rather than to the raw specifier keeps
   // Node's own error useful: a miss then reports the file that is actually
   // absent instead of blaming the unresolvable package "@/lib".
