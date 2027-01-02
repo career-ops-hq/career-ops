@@ -2586,6 +2586,14 @@ export async function mergeTracker(options = {}) {
         const candHasUrl = Boolean(normalizeUrl(candPostingUrl));
         const addHasUrl = Boolean(addUrl);
         if (candHasUrl !== addHasUrl) {
+          // A tracker with no URL column, or a pre-URL-column row still short
+          // of the header's trailing cells, cannot carry the posting identity
+          // this asymmetry reasons about. Only the same-day scored split below
+          // treats that missing cell as proof of a different posting; the other
+          // date branches still order the evaluations normally.
+          const candDataCells = String(cand.raw ?? '').split('|').length - 2;
+          const legacyKeylessLayout = !candHasUrl && (COLMAP.url == null
+            || (Number.isInteger(COLMAP.url) && candDataCells < COLMAP.url));
           // A pasted JD reference names one posting. It must match in both
           // arrival orders: a keyed addition may not claim a keyless row that
           // names a different (or no) JD reference, just as an older keyless
@@ -2605,7 +2613,11 @@ export async function mergeTracker(options = {}) {
               // The Date column cannot order one day. Two scored evaluations
               // stay apart whichever arrives first, so neither report is
               // orphaned; a placeholder (no score yet) is still completed.
-              if (!isUnscoreable(addition.score) && !isUnscoreable(cand.score)) return true;
+              // A legacy identity-less row (no URL column, or a short row from
+              // before the URL column) is the same company/title re-evaluation
+              // the web save flow updates in place, so it keeps the title match.
+              if (!legacyKeylessLayout
+                  && !isUnscoreable(addition.score) && !isUnscoreable(cand.score)) return true;
               // A stopped side records a decision, not a placeholder. On a
               // same-day one-sided pair the two stay apart in either merge
               // order, so a keyed evaluation is never placed under a stop and
