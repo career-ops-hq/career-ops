@@ -26,14 +26,21 @@ function assertNoFluffUrl(url) {
   return parsed;
 }
 
-function detectUrl(entry) {
-  const url = entry.api || entry.careers_url || '';
-  if (typeof url !== 'string' || !url.trim()) return null;
+// Parse one candidate value (api or careers_url) and return the URL when it is
+// a trusted nofluffjobs.com URL, else null. Each field is validated on its own
+// so a malformed or foreign api does not hide a valid careers_url.
+function trustedUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
-    return { url: assertNoFluffUrl(url).href };
+    return assertNoFluffUrl(raw);
   } catch {
     return null;
   }
+}
+
+function detectUrl(entry) {
+  const parsed = trustedUrl(entry?.api) || trustedUrl(entry?.careers_url);
+  return parsed ? { url: parsed.href } : null;
 }
 
 function normalizeLocation(posting) {
@@ -58,7 +65,7 @@ function postedAtMillis(value) {
 }
 
 function buildRequest(entry, pageTo) {
-  const apiUrl = assertNoFluffUrl(entry.api || API_URL);
+  const apiUrl = trustedUrl(entry?.api) || trustedUrl(entry?.careers_url) || assertNoFluffUrl(API_URL);
   apiUrl.pathname = '/api/search/posting';
   apiUrl.search = '';
   apiUrl.searchParams.set('sort', 'newest');
