@@ -75,3 +75,23 @@ test('a CV built from the default template has no template-caused warnings', () 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('comment markers inside CSS strings stay text and do not swallow later rules', () => {
+  assert.ok(ids(doc('body{font-family:Arial} .a { content: "/*"; } .kw { display: none; }')).includes('hidden-text'));
+  assert.ok(!ids(doc('body{font-family:Arial} .cv-consent:empty { content: "/*"; display: none; }')).includes('hidden-text'));
+});
+
+test('braces inside CSS strings do not terminate an :empty rule early', () => {
+  assert.ok(!ids(doc('body{font-family:Arial} .cv-consent:empty { content: "}"; display: none; }')).includes('hidden-text'));
+  assert.ok(ids(doc('body{font-family:Arial} .cv-consent:empty { content: "}"; } .kw { display: none; }')).includes('hidden-text'));
+});
+
+test('escaped colon in selector is not treated as :empty pseudo-class', () => {
+  assert.ok(ids(doc('body{font-family:Arial} .kw\\:empty { display: none; }')).includes('hidden-text'));
+  assert.ok(!ids(doc('body{font-family:Arial} .kw\\\\:empty { display: none; }')).includes('hidden-text'));
+});
+
+test('nested @media :empty rule is allowed while attribute comma selector works', () => {
+  assert.ok(!ids(doc('body{font-family:Arial} @media print { .cv-consent:empty { display: none; } }')).includes('hidden-text'));
+  assert.ok(!ids(doc('body{font-family:Arial} [data-note="a,b"]:empty { display: none; }')).includes('hidden-text'));
+});
