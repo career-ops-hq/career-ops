@@ -27,3 +27,21 @@ test("sorting by tracker leaves a blank row where it was instead of sorting it a
   const asc = sortRows(rows, { key: "tracker", dir: 1 }, scoreOf).map((r) => r.n);
   assert.deepEqual(asc, ["2", ""]);
 });
+
+test("sorting by tracker orders numbered rows across a blank row, leaving the blank in place", () => {
+  const blankBetween = [
+    { n: "2", company: "B", score: "4.0/5" },
+    { n: "", company: "Blank", score: "4.0/5" },
+    { n: "3", company: "C", score: "4.0/5" },
+  ];
+  const desc = sortRows(blankBetween, { key: "tracker", dir: -1 }, scoreOf).map((r) => r.n);
+  assert.deepEqual(desc, ["3", "", "2"]);
+
+  const reverse = [
+    { n: "3", company: "C", score: "4.0/5" },
+    { n: "", company: "Blank", score: "4.0/5" },
+    { n: "2", company: "B", score: "4.0/5" },
+  ];
+  const asc = sortRows(reverse, { key: "tracker", dir: 1 }, scoreOf).map((r) => r.n);
+  assert.deepEqual(asc, ["2", "", "3"]);
+});

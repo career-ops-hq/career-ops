@@ -21,6 +21,29 @@ function rowNumber(row) {
   return Number.isFinite(value) ? value : NaN;
 }
 
+/**
+ * Order tracker rows by row number, leaving rows with no usable number in the
+ * slots they already occupy. The numbered rows are sorted among themselves
+ * with compareTrackerNumbers, so a blank row between two numbered rows neither
+ * splits the ordering nor moves.
+ *
+ * @param {Array<{ n?: string }>} rows
+ * @param {1 | -1} [dir]
+ * @returns {Array<{ n?: string }>} A new array; the input is not mutated.
+ */
+export function sortTrackerRows(rows, dir = -1) {
+  const out = [...rows];
+  const slots = [];
+  for (let i = 0; i < out.length; i++) {
+    if (!Number.isNaN(compareTrackerNumbers(out[i], out[i]))) slots.push(i);
+  }
+  const ordered = slots.map((i) => out[i]).sort((a, b) => compareTrackerNumbers(a, b) * dir);
+  slots.forEach((slot, index) => {
+    out[slot] = ordered[index];
+  });
+  return out;
+}
+
 export const DEFAULT_SORT = { key: "score", dir: -1 };
 
 // Tabs whose rows were sent: the date that matters there is the application date.

@@ -11,7 +11,7 @@
  * moment a real tracker cell (`4.2/5`) met its `Number()` (#4333).
  */
 
-import { compareTrackerNumbers } from '../pipeline-sort.mjs';
+import { compareTrackerNumbers, sortTrackerRows } from '../pipeline-sort.mjs';
 
 /**
  * Order pipeline rows by the active key and direction.
@@ -37,6 +37,11 @@ import { compareTrackerNumbers } from '../pipeline-sort.mjs';
  */
 export function sortRows(rows, sort, scoreOf, companyLabel = (row) => String(row.company ?? '')) {
   const dir = sort.dir === 1 ? 1 : -1;
+
+  // The tracker column orders only the usable row numbers and leaves the rest
+  // in their slots, so a blank row between two numbered rows neither splits
+  // the ordering nor moves (#10897).
+  if (sort.key === 'tracker') return sortTrackerRows(rows, dir);
 
   /** A row's tracker number as an integer, or NaN when the row has none. */
   const numberOf = (row) => Number.parseInt(row.n, 10);
