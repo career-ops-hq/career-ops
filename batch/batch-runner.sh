@@ -3415,7 +3415,7 @@ unstarted_offer_holding_merge() {
   local id report_num tsv
   for id in "$@"; do
     case "$(get_status "$id")" in
-      # The input can list an id twice, so this run may have finished it.
+      # The worker of a killed run may have finished it in the meantime.
       none|completed|skipped) continue ;;
       processing|rate_limited) echo "$id"; return 0 ;;
     esac
@@ -3823,6 +3823,12 @@ main() {
           continue
         fi
       fi
+    fi
+
+    # Two workers for one id would overwrite each other's state row.
+    if [[ " ${pending_ids[*]-} " == *" $id "* ]]; then
+      echo "SKIP #$id: an earlier row already uses this id. A different posting needs its own id ($url)"
+      continue
     fi
 
     if (( LIMIT > 0 )) && (( ${#pending_ids[@]} >= LIMIT )); then
