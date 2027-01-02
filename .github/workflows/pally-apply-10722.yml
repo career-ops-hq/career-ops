@@ -1,0 +1,205 @@
+name: pally apply 10722
+on:
+  push:
+    branches:
+      - fix/merge-tracker-url-order-10606
+    paths:
+      - .github/workflows/pally-apply-10722.yml
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/merge-tracker-url-order-10606
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: apply patch, baseline, test, push
+        run: |
+          set -euo pipefail
+          git config user.name adityajai119
+          git config user.email tummalamohanaditya119@gmail.com
+          cat > /tmp/patch_tests.py <<'PYTESTS'
+          from pathlib import Path
+          t = Path('tests/merge-tracker-url-order.test.mjs')
+          ts = t.read_text(encoding='utf-8')
+          old_h = "// - Same day, both scored: two rows, so neither evaluation's report is left\n//   unlinked whichever arrives first.\n"
+          new_h = old_h + "// - Same-day placeholder completion does not apply to a stopped row (e.g.\n//   SKIP): the evaluation stays its own row.\n"
+          assert ts.count(old_h) == 1, ts.count(old_h)
+          ts = ts.replace(old_h, new_h)
+          NEW = r'''
+          test('a keyless row that omits the survivor JD reference stays (K1, U2, K3)', async () => {
+            const env = makeRoot();
+            try {
+              const evals = [
+                null,
+                evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1. JD: local:jds/aaa.md' }),
+                evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+                evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+              ];
+              await mergeAll(env, [[evals[1]], [evals[2]], [evals[3]]]);
+              const rows = rowsOf(env.tracker);
+              assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+              const keyedRow = rows.find((r) => r.includes('003-acme-2026-12-03.md'));
+              const keylessRow = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+              assert.ok(keyedRow, `the keyed row is missing:\n${rows.join('\n')}`);
+              assert.ok(keylessRow, `the keyless row that omits the JD reference was removed:\n${rows.join('\n')}`);
+              assert.ok(keyedRow.includes('local:jds/aaa.md'), `the survivor lost its JD reference: ${keyedRow}`);
+              assert.ok(!/https?:\/\//.test(keylessRow), `the keyless row gained a URL: ${keylessRow}`);
+            } finally {
+              rmSync(env.root, { recursive: true, force: true });
+            }
+          });
+
+          test('a keyless row that omits the survivor requisition stays (K1, U2, K3)', async () => {
+            const env = makeRoot();
+            try {
+              const evals = [
+                null,
+                evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1 Req: AAA111' }),
+                evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+                evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+              ];
+              await mergeAll(env, [[evals[1]], [evals[2]], [evals[3]]]);
+              const rows = rowsOf(env.tracker);
+              assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+              const keyedRow = rows.find((r) => r.includes('003-acme-2026-12-03.md'));
+              const keylessRow = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+              assert.ok(keyedRow, `the keyed row is missing:\n${rows.join('\n')}`);
+              assert.ok(keylessRow, `the keyless row that omits the requisition was removed:\n${rows.join('\n')}`);
+              assert.ok(keyedRow.includes('AAA111'), `the survivor lost its requisition: ${keyedRow}`);
+              assert.ok(!/https?:\/\//.test(keylessRow), `the keyless row gained a URL: ${keylessRow}`);
+            } finally {
+              rmSync(env.root, { recursive: true, force: true });
+            }
+          });
+
+          test('a stopped SKIP row is not completed by a same-day keyless evaluation', async () => {
+            const env = makeRoot();
+            try {
+              writeFileSync(env.tracker, [
+                HEADER,
+                SEP,
+                `| 1 | 2026-12-02 | Acme | Solutions Architect | N/A | SKIP | \u274c | [001](../reports/001-acme-2026-12-02.md) | placeholder | ${KEYED_URL} |`,
+                '',
+              ].join('\n'));
+              writeFileSync(join(env.root, 'reports', '001-acme-2026-12-02.md'), REPORT(KEYED_URL));
+              const keyless = evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.0/5', notes: 'u2 evaluated' });
+              await mergeAll(env, [[keyless]]);
+              const rows = rowsOf(env.tracker);
+              assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+              const stopped = rows.find((r) => r.includes('| SKIP |'));
+              const evaluated = rows.find((r) => r.includes('002-acme-2026-12-02.md'));
+              assert.ok(stopped, `the stopped row is missing:\n${rows.join('\n')}`);
+              assert.equal(cellsOf(stopped)[5], 'N/A', `the stopped row's score was replaced: ${stopped}`);
+              assert.ok(stopped.includes('001-acme-2026-12-02.md'), `the stopped row's report was replaced: ${stopped}`);
+              assert.ok(evaluated, `the keyless evaluation was archived without a row:\n${rows.join('\n')}`);
+              assert.equal(cellsOf(evaluated)[5], '4.0/5', `the keyless row lost its score: ${evaluated}`);
+              assert.ok(cellsOf(evaluated)[6] === 'Evaluated', `the keyless row lost its Evaluated status: ${evaluated}`);
+              assert.ok(!/https?:\/\//.test(evaluated), `the keyless row gained a URL: ${evaluated}`);
+            } finally {
+              rmSync(env.root, { recursive: true, force: true });
+            }
+          });
+          '''
+          if 'a keyless row that omits the survivor JD reference stays' not in ts:
+              ts += NEW
+          t.write_text(ts, encoding='utf-8')
+          print('tests patched')
+          PYTESTS
+          cat > /tmp/patch_code.py <<'PYCODE'
+          from pathlib import Path
+          p = Path('merge-tracker.mjs')
+          s = p.read_text(encoding='utf-8')
+
+          old1 = """            // The refreshed survivor keeps the identity it already held: a
+                      // re-evaluation that omits the requisition number or JD reference
+                      // leaves the row's existing Notes in place. Compare every candidate
+                      // with that retained identity too, so a keyless row whose own
+                      // requisition or JD reference conflicts with the survivor stays.
+                      const survivorReqNum = extractReqNumber(duplicate.notes);
+                      const survivorJdRef = jdReferenceNote(duplicate.notes);
+                      const conflictsWithSurvivor = (app) => {
+                        const appReqNum = extractReqNumber(app.notes);
+                        if (appReqNum && appReqNum !== survivorReqNum) return true;
+                        const appJdRef = jdReferenceNote(app.notes);
+                        return Boolean(appJdRef && survivorJdRef && appJdRef !== survivorJdRef);
+                      };"""
+          new1 = """            // The refreshed survivor keeps the identity it already held: a
+                      // re-evaluation that omits the requisition number or JD reference
+                      // leaves the row's existing Notes in place. Compare every candidate
+                      // with that retained identity too, so a keyless row whose own
+                      // requisition or JD reference conflicts with the survivor, or that
+                      // omits one the survivor carries, stays. Requisition numbers are
+                      // read without file names, as the arrival guard does.
+                      const survivorReqNum = extractReqNumber(withoutFileNames(duplicate.notes));
+                      const survivorJdRef = jdReferenceNote(duplicate.notes);
+                      const conflictsWithSurvivor = (app) => {
+                        const appReqNum = extractReqNumber(withoutFileNames(app.notes));
+                        if ((appReqNum || survivorReqNum) && appReqNum !== survivorReqNum) return true;
+                        const appJdRef = jdReferenceNote(app.notes);
+                        return Boolean((appJdRef || survivorJdRef) && appJdRef !== survivorJdRef);
+                      };"""
+          assert s.count(old1) == 1, s.count(old1)
+          s = s.replace(old1, new1)
+
+          old2 = """      const additionReqNum = extractReqNumber(addition.notes);
+                const additionJdRef = jdReferenceNote(addition.notes);
+                const urlBlocksHeuristic = (cand) => {"""
+          new2 = """      const additionReqNum = extractReqNumber(addition.notes);
+                const additionJdRef = jdReferenceNote(addition.notes);
+                // A terminal row (SKIP, Discarded, Rejected, Offer, Hired) is a recorded
+                // decision, not a placeholder waiting for a score.
+                const isStoppedRow = (cand) => {
+                  const stateId = resolveCanonicalStateId(cand.status, _canonicalStates);
+                  return stateId !== null
+                    && _canonicalStates.some((s) => s.id.toLowerCase() === stateId && s.terminal);
+                };
+                const urlBlocksHeuristic = (cand) => {"""
+          assert s.count(old2) == 1, s.count(old2)
+          s = s.replace(old2, new2)
+
+          old3 = """            if (addDay === rowDay) {
+                        // The Date column cannot order one day. Two scored evaluations
+                        // stay apart whichever arrives first, so neither report is
+                        // orphaned; a placeholder (no score yet) is still completed.
+                        return !isUnscoreable(addition.score) && !isUnscoreable(cand.score);
+                      }"""
+          new3 = """            if (addDay === rowDay) {
+                        // The Date column cannot order one day. Two scored evaluations
+                        // stay apart whichever arrives first, so neither report is
+                        // orphaned; a placeholder (no score yet) is still completed,
+                        // except on a stopped row: replacing its score and report while
+                        // the row keeps its terminal status would bury the incoming
+                        // evaluation.
+                        if (isStoppedRow(cand)) return true;
+                        return !isUnscoreable(addition.score) && !isUnscoreable(cand.score);
+                      }"""
+          assert s.count(old3) == 1, s.count(old3)
+          s = s.replace(old3, new3)
+
+          p.write_text(s, encoding='utf-8')
+          print('merge-tracker patched')
+          PYCODE
+          python3 /tmp/patch_tests.py
+          if node --test --test-name-pattern "a keyless row that omits the survivor|a stopped SKIP row" tests/merge-tracker-url-order.test.mjs > /tmp/baseline.log 2>&1; then
+            echo "BASELINE UNEXPECTEDLY PASSED"
+            tail -30 /tmp/baseline.log
+            exit 1
+          else
+            echo "BASELINE FAILED AS EXPECTED (new tests need the fix)"
+            tail -20 /tmp/baseline.log
+          fi
+          python3 /tmp/patch_code.py
+          node --test tests/merge-tracker*.test.mjs tests/dedup*.test.mjs tests/verify-pipeline*.test.mjs > /tmp/test.log 2>&1
+          tail -25 /tmp/test.log
+          git add merge-tracker.mjs tests/merge-tracker-url-order.test.mjs
+          git rm -q .github/workflows/pally-apply-10722.yml
+          git commit -m "fix(merge-tracker): keep stopped rows and missing identity apart on re-evaluation"
+          git push origin HEAD:fix/merge-tracker-url-order-10606
+          echo "NEW_HEAD $(git rev-parse HEAD)"
+          git show --stat --oneline HEAD
