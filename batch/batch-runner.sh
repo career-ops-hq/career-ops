@@ -1547,6 +1547,17 @@ reconcile_recovery_records() {
   fi
 }
 
+# The id of every offer with a record still waiting, one per line.
+waiting_record_ids() {
+  local rec rline
+  for rec in "$RECOVERY_DIR"/rec-*; do
+    [[ -f "$rec" ]] || continue
+    rline=""
+    IFS= read -r rline < "$rec" 2>/dev/null || true
+    printf '%s\n' "${rline%%$'\t'*}"
+  done
+}
+
 # Retry wrapper around update_state. Bare `update_state ...` calls under
 # `set -e` will silently kill the entire background worker subshell if a
 # single lock-timeout failure propagates — this wrapper retries a few times
@@ -1961,14 +1972,9 @@ count_files_in() {
 # refuses what such a worker writes later.
 set_aside_cut_off_attempts() {
   local id num report_num keep_report keep_id_row quarantine="$LOGS_DIR/quarantine"
-  local moved offers=0 recorded="" rec rline
+  local moved offers=0 recorded
   [[ -f "$STATE_FILE" ]] || return 0
-  for rec in "$RECOVERY_DIR"/rec-*; do
-    [[ -f "$rec" ]] || continue
-    rline=""
-    IFS= read -r rline < "$rec" 2>/dev/null || true
-    recorded+=$'\n'"${rline%%$'\t'*}"
-  done
+  recorded=$'\n'$(waiting_record_ids)
   while IFS=$'\t' read -r id keep_id_row num; do
     if [[ "$recorded"$'\n' == *$'\n'"$id"$'\n'* ]]; then
       echo "Leaving what offer #$id left in place: offer #$id has a state change still waiting in $RECOVERY_DIR."
@@ -3764,6 +3770,13 @@ main() {
     echo "Scope: company=$SCOPE_COMPANY ($(echo "$scope_ids" | wc -w | tr -d ' ') matching row(s))"
   fi
 
+  # Offers with a state change that could not be applied when this run started.
+  # A dry run does not try to apply them, so it cannot tell which would be left.
+  local recorded=""
+  if [[ "$DRY_RUN" != "true" ]]; then
+    recorded=$'\n'$(waiting_record_ids)
+  fi
+
   while IFS=$'\t' read -r id url source notes; do
     [[ "$id" == "id" ]] && continue  # skip header
     [[ -z "$id" || -z "$url" ]] && continue
@@ -3827,6 +3840,14 @@ main() {
 
     if (( LIMIT > 0 )) && (( ${#pending_ids[@]} >= LIMIT )); then
       break
+    fi
+
+    # The state row is out of date: the record may say that the offer finished
+    # or needs an answer. A run now would pay for it again and move its result
+    # aside, so it waits until a run can apply the record.
+    if [[ "$recorded"$'\n' == *$'\n'"$id"$'\n'* ]]; then
+      echo "SKIP #$id: an earlier result still waits in $RECOVERY_DIR because $STATE_FILE could not be updated; the next run tries again ($url)"
+      continue
     fi
 
     pending_ids+=("$id")
