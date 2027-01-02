@@ -14,8 +14,8 @@
 import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { loadYaml } from './lib/yaml-document.mjs';
-import { buildLocationFilter, seenJobKey, APPLICATIONS_PATH, PORTALS_PATH, SCAN_HISTORY_PATH, PIPELINE_PATH } from './scan.mjs';
+import { cleanScanConfig, parseScanConfig } from './lib/scan-config.mjs';
+import { buildLocationFilter, entryTitleFilterConfig, seenJobKey, APPLICATIONS_PATH, PORTALS_PATH, SCAN_HISTORY_PATH, PIPELINE_PATH } from './scan.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { mergeProviderPlugins } from './plugins/_engine.mjs';
@@ -245,8 +245,10 @@ function siteVerdict(posting, target, ctx) {
 export function entryTitleFilter(entry, globalFilter) {
   const own = entry?.title_filter;
   if (!own || typeof own !== 'object' || Array.isArray(own)) return null;
-  const hasPositives = Array.isArray(own.positive) && own.positive.some(k => typeof k === 'string' && k.trim().length > 0);
-  return !hasPositives && globalFilter?.positive ? { ...own, positive: globalFilter.positive } : own;
+  const cleanGlobal = globalFilter && typeof globalFilter === 'object' && !Array.isArray(globalFilter)
+    ? cleanScanConfig({ title_filter: globalFilter }).title_filter
+    : globalFilter;
+  return entryTitleFilterConfig(own, cleanGlobal);
 }
 
 /**
@@ -257,9 +259,10 @@ export function entryTitleFilter(entry, globalFilter) {
  */
 export function diagnose(posting, ctx) {
   const { url, company, title, location } = posting;
+  const config = ctx.config && typeof ctx.config === 'object' ? cleanScanConfig(ctx.config) : {};
   const evidence = [];
-  const titleOk = buildTitleFilter(ctx.config.title_filter);
-  const locationOk = location ? buildLocationFilter(ctx.config.location_filter)(location, url, title) : null;
+  const titleOk = buildTitleFilter(config.title_filter);
+  const locationOk = location ? buildLocationFilter(config.location_filter)(location, url, title) : null;
   const target = atsFromUrl(url);
 
   const seen = ctx.history.get(seenJobKey(url));
@@ -296,7 +299,7 @@ export function diagnose(posting, ctx) {
     } else {
       // Scanners with their own company lists (scan-hn.mjs, scan-interamt.mjs, ...)
       // show up only in scan-history, under their own portal names.
-      const searches = new Set((ctx.config.search_queries || []).map(q => q.name));
+      const searches = new Set((config.search_queries || []).map(q => q.name));
       const scanners = [...(ctx.historyCompanies.get(companyKey(company)) || [])].filter(p => !searches.has(p));
       if (scanners.length === 0) {
         evidence.push(resolved?.error || `no provider detects ${entry.careers_url || entry.name}`
@@ -321,7 +324,7 @@ export function diagnose(posting, ctx) {
     }
     // The scanner judges this entry's postings by its own title_filter when it
     // has one, so a miss (or a pass) under the global filter says nothing here.
-    const ownFilter = entryTitleFilter(entry, ctx.config.title_filter);
+    const ownFilter = entryTitleFilter(entry, config.title_filter);
     if (ownFilter) evidence.push(`"${entry.name}" has its own title_filter, which replaces the global one for its postings`);
     if (!(ownFilter ? buildTitleFilter(ownFilter) : titleOk)(title)) {
       return {
@@ -352,8 +355,8 @@ export function diagnose(posting, ctx) {
       evidence.push(list.has(target.slug)
         ? `in the reverse-sweep company list (${target.ats}: ${target.slug})`
         : `NOT in the reverse-sweep company list for ${target.ats} (${target.slug})`);
-      const full = buildTitleFilter(ctx.config.title_filter_full || ctx.config.title_filter);
-      evidence.push(`${ctx.config.title_filter_full ? 'title_filter_full' : 'title_filter'} ${full(title) ? 'keeps' : 'drops'} this title in the reverse sweep`);
+      const full = buildTitleFilter(config.title_filter_full || config.title_filter);
+      evidence.push(`${config.title_filter_full ? 'title_filter_full' : 'title_filter'} ${full(title) ? 'keeps' : 'drops'} this title in the reverse sweep`);
     }
   }
   const wouldPass = titleOk(title);
@@ -383,7 +386,7 @@ export function diagnose(posting, ctx) {
 }
 
 export function loadContext() {
-  const config = loadYaml(readFileSync(PORTALS_PATH, 'utf8')) || {};
+  const config = parseScanConfig(readFileSync(PORTALS_PATH, 'utf8')) || {};
   const entries = [...(config.tracked_companies || []), ...(config.job_boards || [])].filter(e => e && typeof e === 'object');
   const history = new Map();
   const historyCompanies = new Map();
