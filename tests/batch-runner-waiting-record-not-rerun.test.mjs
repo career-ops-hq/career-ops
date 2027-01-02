@@ -88,7 +88,7 @@ test('a finished offer whose record could not be applied is not run again, and i
     assert.deepEqual(f.result(), KEPT);
     assert.deepEqual(f.records(), ['rec-test01']);
     assert.match(out, /SKIP #2: .*batch-state-recovery\.d/);
-    assert.match(out, /the result of offer #2 is not in .*batch-state\.tsv yet/);
+    assert.match(out, /A result of it still waits in .*once .*batch-state\.tsv can be written/);
     // The next start can write, so the offer is finished with its files in place.
     assert.match(f.run(), /Merging results that an earlier run left/);
     assert.equal(f.status('2'), 'completed');

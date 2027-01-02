@@ -3394,13 +3394,12 @@ merge_leftover_results() {
   [[ "$found" == "true" && -f "$STATE_FILE" ]] || return 0
   recorded=$'\n'$(waiting_records)
   while IFS=$'\t' read -r id report_num listed; do
-    if [[ "$listed" == "yes" && "$recorded" == *$'\n'"$id"$'\t'* ]]; then
-      echo "Results from an earlier run are waiting in $TRACKER_DIR, but the result of offer #$id is not in $STATE_FILE yet."
-      echo "Run batch-runner.sh again without filters once that file can be written, to update it and go on."
-      return 0
-    fi
     if [[ "$listed" == "yes" ]]; then
       echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished."
+      if [[ "$recorded" == *$'\n'"$id"$'\t'* ]]; then
+        echo "A result of it still waits in $RECOVERY_DIR. Run batch-runner.sh again without filters once $STATE_FILE can be written."
+        return 0
+      fi
       echo "Run batch-runner.sh without filters to finish it and merge them."
       return 0
     fi
