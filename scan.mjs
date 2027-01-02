@@ -569,7 +569,9 @@ const UNSPACED_SCRIPT_CP = /^[\p{Script=Han}\p{Script_Extensions=Hiragana}\p{Scr
 const needsLocationBoundary = (cp) => LOCATION_WORD_CP.test(cp ?? '') && !UNSPACED_SCRIPT_CP.test(cp ?? '');
 
 // "USA" ending a place, bounded like TRAILING_ALPHA3 in providers/_country.mjs.
-const TRAILING_USA = /,\s*USA(?=\s*(?:$|[;·|()]|\s[/–—-]\s))/u;
+// It is the whole place ("USA (Phoenix)"), or it follows a comma or a state code
+// and its ZIP ("Cambridge, MA USA"). A ZIP may come last: "Austin, TX, USA, 78701".
+const TRAILING_USA = /(?:^|[;·|]|\s[/–—-]\s|,(?:\s*[A-Z]{2}(?:\s\d{5}(?:-\d{4})?)?\s)?)\s*USA(?:\s*,?\s*\d{5}(?:-\d{4})?)?(?=\s*(?:$|[;·|()]|\s[/–—-]\s))/u;
 
 // Boards ship locations with no-break spaces and doubled spaces: joinup.ch
 // returns "St.\u00a0Gallen", and `&#160;` decodes to a raw U+00A0. A
