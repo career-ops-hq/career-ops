@@ -184,7 +184,7 @@ career-ops 对求职者永久免费。这些公司赞助了本项目：
 
 ## career-ops 不做的事
 
-- **自动提交申请。** 它为每个字段起草答案；你审阅，然后点击提交。脚本从不发出 POST（`prepare-application.mjs`）。
+- **自动提交申请。** 它为每个字段起草答案，并设计为在提交前停下；你审阅，然后点击提交。脚本从不发出 POST（`prepare-application.mjs`）。
 - **发送邮件。** 只写草稿。整个代码库里没有任何邮件发送模块。
 - **未经你同意分享任何关于你的信息。** 你的简历和个人资料从你的机器发往你选择的 AI 提供商和你申请的雇主，不去任何别的地方。是否搜索共享地图由你决定：它会先问你，只发送你的搜索筛选条件，你也可以用 `index: off` 关闭。唯一的公开记录就是这个仓库：`HIRED.md` 和它的 issue。
 - **催你申请低于 4.0/5 的职位。** 它会告诉你别申请。你可以不听，它会明说。
@@ -218,7 +218,7 @@ career-ops 对求职者永久免费。这些公司赞助了本项目：
 | 功能                     | 说明                                                                                                                                     |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | **A-H 评估**             | 职位摘要、简历匹配（标注每条要求在这个职位里有多重要，以及权重来自职位描述的措辞、结构还是估算，逐条标注；估算永远不能进入最高档）、级别策略、薪酬调研、个性化、面试准备（STAR+R），再加上区块 G 的职位可信度检查（是否仍在招、是否为重复发布：只陈述观察，不下定论），以及一个工作许可信号（把明确不提供签证担保的职位描述标记为硬性阻碍） |
-| **Human-in-the-Loop**    | AI 评估并推荐，你决定并行动。系统从不提交申请：最终决定始终在你手中 <!-- hitl: absolute guarantee. Do not add "automatically", "by itself", "without your permission" or any other hedge when translating this row. -->               |
+| **Human-in-the-Loop**    | AI 评估并推荐，你决定并行动。career-ops 的设计目标是在提交前停下，由求职者审阅全部内容，并亲自点击提交 <!-- hitl: this row says how career-ops is designed. Keep "designed to stop before Submit" when translating it: no "never", "always", "cannot" or "guarantee", and no "automatically", "by itself" or "without your permission". -->               |
 | **ATS PDF 生成**         | ATS 可读的简历，基于你自己的经历、针对每份职位描述定制，采用 Space Grotesk + DM Sans 设计                                                  |
 | **求职信生成器**         | 基于调研的求职信：关键词呼应、四个交互式角度提问（为什么/问题/方法/语气）、在聊天中审批草稿，以及通过与简历相同的 HTML + Playwright 流水线生成 A4 PDF。每次评估自动起草；用 `/career-ops cover` 按需完成并生成 |
 | **简历之外**             | 公司调研（[`deep`](modes/deep.md)）揭示 AI 战略、近期动向、工程文化，以及你的简历应该采取的角度。联系人发现（[`contacto`](modes/contacto.md)）找出值得联系的招聘经理、招聘人员或团队成员，并起草一条不超过 300 字符、针对联系人类型调整过的 LinkedIn 消息。正式申请邮件草稿（[`email`](modes/email.md)）把已评估的报告或粘贴的职位描述变成主题、正文和附件清单，不发送、不提交、不点击任何内容。申请让你排进队伍，调研让你获得对话。 |
@@ -343,7 +343,7 @@ npm i -g @santifer/career-ops
 | *粘贴链接或职位描述* | 完整流水线：职位是否仍在招的检查（仅限链接）、A-G 评估（高分时另加 H）、报告、定制简历（默认 PDF）、追踪表新增一行 |
 | `scan` | 扫描你的招聘平台以发现新职位，并加入收件箱（`data/pipeline.md`） |
 | `pipeline` | 处理收件箱中等待的链接（standard 和 premium 档位可能跳过明显不匹配的） |
-| `apply` | 与你一起逐个字段填写申请表。提交前会停下 |
+| `apply` | 与你一起逐个字段填写申请表。设计为在提交前停下 |
 | `tracker` | 每份申请当前的进展 |
 | `followup` | 哪些申请该跟进了，并附草稿 |
 
@@ -388,7 +388,7 @@ npm i -g @santifer/career-ops
 | [`proposal`](modes/proposal.md) | markdown 格式的职位或 Upwork 提案。仅限草稿：绝不提交 |
 | [`contacto`](modes/contacto.md) | 找到招聘经理、招聘人员或同行，并起草一条 LinkedIn 消息 |
 | [`gambit`](modes/gambit.md) | 向公司自荐一个尚未发布的职位：先调研有依据的需求，再起草职位、简历、求职信和自荐信息。仅限草稿：绝不发送 |
-| [`apply`](modes/apply.md) | 实时申请助手（使用此仓库中的 Playwright）。不会提交 |
+| [`apply`](modes/apply.md) | 实时申请助手（使用此仓库中的 Playwright）。设计为在提交前停下 |
 
 **面试**
 
@@ -619,7 +619,7 @@ career-ops 通过开放的 Agent Skill Standard 运行在任何主流 AI 编码 
 career-ops 可以在 Windows 上运行。平台相关的设置和已知的坑（Git Bash 检测、行尾符、任务计划程序）在 [docs/WINDOWS.md](docs/WINDOWS.md)。如果安装时因符号链接错误导致 skills 无法加载，解决方法在 [docs/FAQ.md](docs/FAQ.md)。完整步骤见 [docs/SETUP.md](docs/SETUP.md)。
 
 **career-ops 会替我自动申请职位吗？**
-不会。career-ops 是一个过滤器，不是海投的自动申请器。AI 负责评估、排序和起草；你负责审阅与决定。它起草、填写，但从不提交。由你点击提交。这种保留人工决策的设计正是重点所在。
+不会。career-ops 是一个过滤器，不是海投的自动申请器。AI 负责评估、排序和起草；你负责审阅与决定。它起草、填写，设计目标是在提交前停下。由你点击提交。这种保留人工决策的设计正是重点所在。
 
 **career-ops 是免费开源软件吗？**
 是。career-ops 是免费开源软件，而且对求职者会一直如此。它是 [CareerOps 宣言](https://career-ops.org/manifesto)的首个参考实现。读一读，如果它说出了你的想法，就签名。

@@ -178,7 +178,7 @@ On first launch it asks for all that in chat. Nothing to configure by hand.
 
 ## What career-ops will not do
 
-- **Auto-submit an application.** It drafts the answer to every field; you review and click Submit. The script never POSTs (`prepare-application.mjs`).
+- **Auto-submit an application.** It drafts the answer to every field and is designed to stop before Submit; you review and click Submit. The script never POSTs (`prepare-application.mjs`).
 - **Send an email.** Drafts only. There is no mail transport anywhere in this codebase.
 - **Share anything about you without your yes.** Your CV and profile go from your machine to the AI provider you chose and to the employers you apply to, and nowhere else. Searching the shared map is your choice: it asks first, sends only your search filters, and you can turn it off with `index: off`. The only public ledger is this repo: `HIRED.md` and its issues.
 - **Push you to apply below 4.0/5.** It will tell you not to. You can override it, and it will say so.
@@ -212,7 +212,7 @@ Who runs the server and how long it keeps what: [privacy notice](https://career-
 | Feature                  | Description                                                                                                                              |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | **A-H Evaluation**       | Role summary, CV match (with how much each requirement matters for this posting, and whether that weight came from the JD's own wording, its structure, or an estimate, labelled per requirement; an estimate can never be top-band), level strategy, comp research, personalization, interview prep (STAR+R) -- plus a Block G posting-legitimacy check (is it still open, is it a repost: observations, not verdicts), and a Work-Auth signal that flags an explicit no-sponsorship JD as a hard blocker |
-| **Human-in-the-Loop**    | AI evaluates and recommends, you decide and act. The system never submits an application -- you always have the final call <!-- hitl: absolute guarantee. Do not add "automatically", "by itself", "without your permission" or any other hedge when translating this row. -->               |
+| **Human-in-the-Loop**    | AI evaluates and recommends, you decide and act. career-ops is designed to stop before Submit: the candidate reviews everything and presses it <!-- hitl: this row says how career-ops is designed. Keep "designed to stop before Submit" when translating it: no "never", "always", "cannot" or "guarantee", and no "automatically", "by itself" or "without your permission". -->               |
 | **ATS PDF Generation**   | ATS-readable CVs tailored to each JD from your own experience, in Space Grotesk + DM Sans design                                                                                 |
 | **Cover Letter Generator** | Research-backed cover letters with keyword mirroring, four interactive angle prompts (why/problems/approach/tone), draft-in-chat approval gate, and A4 PDF via the same HTML + Playwright pipeline as CVs. Auto-drafts on every evaluation; complete and generate on demand via `/career-ops cover` |
 | **Beyond the CV**        | Company research ([`deep`](modes/deep.md)) surfaces AI strategy, recent moves, engineering culture, and the angle your profile should take. Contact discovery ([`contacto`](modes/contacto.md)) identifies the hiring manager, recruiter, or team peer worth reaching out to and drafts a ≤300-character LinkedIn message tuned to each contact type. Formal application email drafts ([`email`](modes/email.md)) turn an evaluated report or pasted JD into a subject line, body, and attachment checklist without sending, submitting, or clicking anything. Applications get you in the queue; research gets you a conversation. |
@@ -340,7 +340,7 @@ All of them share one router, `.agents/skills/career-ops/SKILL.md`, and the same
 | *paste a URL or JD* | Full pipeline: liveness check (URLs only), A-G evaluation plus H at high scores, report, tailored CV (PDF by default), tracker row |
 | `scan` | Scan your portals for new postings and add them to the inbox (`data/pipeline.md`) |
 | `pipeline` | Work through the URLs waiting in the inbox (the standard and premium tiers may skip obvious mismatches) |
-| `apply` | Fill an application form with you, field by field. It stops before Submit |
+| `apply` | Fill an application form with you, field by field. It is designed to stop before Submit |
 | `tracker` | Where every application stands |
 | `followup` | Which applications are due a follow-up, with drafts |
 
@@ -385,7 +385,7 @@ All of them share one router, `.agents/skills/career-ops/SKILL.md`, and the same
 | [`proposal`](modes/proposal.md) | Job/Upwork proposal as markdown. Draft-only: never submits |
 | [`contacto`](modes/contacto.md) | Find the hiring manager, recruiter or a peer, and draft a LinkedIn message |
 | [`gambit`](modes/gambit.md) | Pitch a role a company has not posted: research an evidenced need, then draft the role, CV, cover letter and pitch. Draft-only: never sends |
-| [`apply`](modes/apply.md) | Live application assistant (Playwright from this checkout). Does not submit |
+| [`apply`](modes/apply.md) | Live application assistant (Playwright from this checkout). Designed to stop before Submit |
 
 **Interview**
 
@@ -621,7 +621,7 @@ career-ops runs on any major AI coding CLI (Claude Code, Codex, Gemini / Antigra
 career-ops runs on Windows. Platform-specific setup and the known sharp edges (Git Bash discovery, line endings, Task Scheduler) are in [docs/WINDOWS.md](docs/WINDOWS.md). If skills fail to load with a symlink error during install, the fix is in [docs/FAQ.md](docs/FAQ.md). Full steps are in [docs/SETUP.md](docs/SETUP.md). On NixOS, use the flake dev shell instead of `npx playwright install`; see [docs/NIXOS.md](docs/NIXOS.md).
 
 **Does career-ops auto-apply to jobs for me?**
-No. career-ops is a filter, not a spray-and-pray auto-applier. The AI evaluates, ranks and drafts; you review and decide. It drafts and fills; it never submits. You press Submit. That human-in-the-loop design is the whole point.
+No. career-ops is a filter, not a spray-and-pray auto-applier. The AI evaluates, ranks and drafts; you review and decide. It drafts and fills; it is designed to stop before Submit. You press Submit. That human-in-the-loop design is the whole point.
 
 **Is career-ops free and open source?**
 Yes. career-ops is free and open source, and for the candidate it always will be. It is the first reference implementation of the [CareerOps Manifesto](https://career-ops.org/manifesto). Read it, and if it says what you believe, sign it.

@@ -184,7 +184,7 @@ Na primeira execução ele pergunta tudo isso no chat. Nada para configurar à m
 
 ## O que o career-ops não faz
 
-- **Enviar uma candidatura automaticamente.** Ele redige a resposta de cada campo; você revisa e clica em Enviar. O script nunca faz POST (`prepare-application.mjs`).
+- **Enviar uma candidatura automaticamente.** Ele redige a resposta de cada campo e foi projetado para parar antes do envio; você revisa e clica em Enviar. O script nunca faz POST (`prepare-application.mjs`).
 - **Mandar um e-mail.** Só rascunhos. Não existe nenhum transporte de e-mail em todo este código.
 - **Compartilhar qualquer coisa sobre você sem o seu sim.** Seu currículo e seu perfil vão da sua máquina para o provedor de IA que você escolheu e para as empresas às quais você se candidata, e para nenhum outro lugar. Buscar no mapa compartilhado é escolha sua: ele pergunta antes, envia só os seus filtros de busca, e você pode desligar com `index: off`. O único registro público é este repositório: `HIRED.md` e suas issues.
 - **Empurrar você a se candidatar abaixo de 4.0/5.** Ele vai dizer para não fazer. Você pode ignorar, e ele vai avisar.
@@ -218,7 +218,7 @@ Quem opera o servidor e por quanto tempo guarda o quê: [aviso de privacidade](h
 | Funcionalidade           | Descrição                                                                                                                                |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | **Avaliação A-H**        | Resumo da vaga, aderência ao currículo (com o peso de cada requisito nesta vaga e se esse peso veio do texto da própria descrição, da estrutura dela ou de uma estimativa, marcado requisito a requisito; uma estimativa nunca pode ficar na faixa mais alta), estratégia de senioridade, pesquisa de compensação, personalização, preparação para entrevista (STAR+R), além de uma verificação de legitimidade da vaga no bloco G (se ainda está aberta, se é uma republicação: observações, não veredictos), e um sinal de autorização de trabalho que marca como bloqueio duro uma descrição que exclui explicitamente patrocínio de visto |
-| **Humano no loop**       | A IA avalia e recomenda, você decide e age. O sistema nunca envia uma candidatura: a decisão final é sempre sua <!-- hitl: absolute guarantee. Do not add "automatically", "by itself", "without your permission" or any other hedge when translating this row. -->               |
+| **Humano no loop**       | A IA avalia e recomenda, você decide e age. O career-ops foi projetado para parar antes do envio: é o candidato que revisa tudo e clica em Enviar <!-- hitl: this row says how career-ops is designed. Keep "designed to stop before Submit" when translating it: no "never", "always", "cannot" or "guarantee", and no "automatically", "by itself" or "without your permission". -->               |
 | **Geração de PDF ATS**   | Currículos legíveis por ATS, adaptados a cada descrição a partir da sua própria experiência, com design Space Grotesk + DM Sans          |
 | **Gerador de carta de apresentação** | Cartas baseadas em pesquisa com espelhamento de palavras-chave, quatro perguntas interativas de ângulo (por quê/problemas/abordagem/tom), aprovação do rascunho no chat e PDF A4 pelo mesmo pipeline HTML + Playwright dos currículos. Cria um rascunho automaticamente a cada avaliação; complete e gere sob demanda com `/career-ops cover` |
 | **Além do currículo**    | A pesquisa de empresa ([`deep`](modes/deep.md)) revela a estratégia de IA, os movimentos recentes, a cultura de engenharia e o ângulo que seu perfil deve assumir. A descoberta de contatos ([`contacto`](modes/contacto.md)) identifica o hiring manager, o recrutador ou o colega de equipe que vale a pena contatar e redige uma mensagem de LinkedIn de ≤300 caracteres ajustada a cada tipo de contato. Os rascunhos de e-mail formal de candidatura ([`email`](modes/email.md)) transformam um relatório avaliado ou uma descrição colada em assunto, corpo e checklist de anexos sem enviar, submeter ou clicar em nada. A candidatura coloca você na fila; a pesquisa consegue uma conversa. |
@@ -343,7 +343,7 @@ Todas compartilham um único roteador, `.agents/skills/career-ops/SKILL.md`, e o
 | *cole uma URL ou uma descrição de vaga* | Pipeline completo: verificação de que a vaga está aberta (só URLs), avaliação A-G mais H com notas altas, relatório, currículo adaptado (PDF por padrão), linha no tracker |
 | `scan` | Escaneia seus portais em busca de vagas novas e as adiciona à caixa de entrada (`data/pipeline.md`) |
 | `pipeline` | Percorre as URLs que esperam na caixa de entrada (os níveis standard e premium podem pular as que claramente não servem) |
-| `apply` | Preenche um formulário de candidatura com você, campo a campo. Para antes de Enviar |
+| `apply` | Preenche um formulário de candidatura com você, campo a campo. Foi projetado para parar antes de Enviar |
 | `tracker` | Em que pé está cada candidatura |
 | `followup` | Quais candidaturas precisam de follow-up, com rascunhos |
 
@@ -388,7 +388,7 @@ Todas compartilham um único roteador, `.agents/skills/career-ops/SKILL.md`, e o
 | [`proposal`](modes/proposal.md) | Proposta para uma vaga ou para o Upwork em markdown. Só rascunho: nunca submete |
 | [`contacto`](modes/contacto.md) | Encontra o gestor da vaga, um recrutador ou um colega de área e redige uma mensagem no LinkedIn |
 | [`gambit`](modes/gambit.md) | Propõe um cargo que a empresa não publicou: pesquisa uma necessidade com evidências e redige o cargo, o currículo, a carta de apresentação e o pitch. Só rascunho: nunca envia |
-| [`apply`](modes/apply.md) | Assistente de candidatura ao vivo (Playwright a partir deste checkout). Não envia |
+| [`apply`](modes/apply.md) | Assistente de candidatura ao vivo (Playwright a partir deste checkout). Projetado para parar antes do envio |
 
 **Entrevista**
 
@@ -619,7 +619,7 @@ O career-ops roda em qualquer uma das principais CLIs de código com IA (Claude 
 O career-ops roda no Windows. A configuração específica da plataforma e as arestas conhecidas (detecção do Git Bash, finais de linha, Agendador de Tarefas) estão em [docs/WINDOWS.md](docs/WINDOWS.md). Se as skills não carregarem por um erro de symlink durante a instalação, a correção está em [docs/FAQ.md](docs/FAQ.md). O passo a passo completo está em [docs/SETUP.md](docs/SETUP.md).
 
 **O career-ops se candidata às vagas por mim?**
-Não. O career-ops é um filtro, não um disparador automático de candidaturas em massa. A IA avalia, ranqueia e redige; você revisa e decide. Ele redige e preenche; nunca envia. Você clica em Enviar. Esse design com o humano no loop é justamente o ponto.
+Não. O career-ops é um filtro, não um disparador automático de candidaturas em massa. A IA avalia, ranqueia e redige; você revisa e decide. Ele redige e preenche; foi projetado para parar antes do envio. Você clica em Enviar. Esse design com o humano no loop é justamente o ponto.
 
 **O career-ops é gratuito e open source?**
 Sim. O career-ops é gratuito e open source, e para o candidato sempre será. É a primeira implementação de referência do [Manifesto CareerOps](https://career-ops.org/manifesto). Leia e, se ele diz o que você acredita, assine.

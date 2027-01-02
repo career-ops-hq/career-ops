@@ -182,7 +182,7 @@ Første gang du starter den, spør den om alt dette i chatten. Ingenting å konf
 
 ## Hva career-ops ikke gjør
 
-- **Sende inn en søknad automatisk.** Den skriver utkast til svaret i hvert felt; du går gjennom og klikker Send inn. Skriptet gjør aldri en POST (`prepare-application.mjs`).
+- **Sende inn en søknad automatisk.** Den skriver utkast til svaret i hvert felt og er laget for å stoppe før innsending; du går gjennom og klikker Send inn. Skriptet gjør aldri en POST (`prepare-application.mjs`).
 - **Sende e-post.** Bare utkast. Det finnes ingen e-posttransport noe sted i kodebasen.
 - **Dele noe om deg uten ditt ja.** CV-en og profilen din går fra maskinen din til AI-leverandøren du har valgt og til arbeidsgiverne du søker hos, og ingen andre steder. Å søke i det delte kartet er ditt valg: den spør først, sender bare søkefiltrene dine, og du kan slå det av med `index: off`. Det eneste offentlige registeret er dette repositoryet: `HIRED.md` og issuene der.
 - **Presse deg til å søke under 4,0/5.** Den ber deg la være. Du kan overstyre den, og den sier fra om det.
@@ -216,7 +216,7 @@ Hvem som driver serveren og hvor lenge den beholder hva: [personvernerklæring](
 | Funksjon                 | Beskrivelse                                                                                                                              |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | **A-H-vurdering**        | Rollesammendrag, CV-match (med hvor mye hvert krav betyr for denne annonsen, og om vekten kom fra annonsens egen ordlyd, strukturen dens eller et anslag, merket per krav; et anslag kan aldri havne i toppbåndet), nivåstrategi, lønnsresearch, personalisering, intervjuforberedelse (STAR+R) -- pluss en troverdighetssjekk av annonsen i blokk G (er den fortsatt åpen, er den lagt ut på nytt: observasjoner, ikke dommer), og et arbeidstillatelsessignal som markerer en annonse som uttrykkelig ikke tilbyr visumsponsing, som en absolutt hindring |
-| **Human-in-the-Loop**    | AI vurderer og anbefaler, du bestemmer og handler. Systemet sender aldri inn en søknad -- du har alltid siste ord <!-- hitl: absolute guarantee. Do not add "automatically", "by itself", "without your permission" or any other hedge when translating this row. -->               |
+| **Human-in-the-Loop**    | AI vurderer og anbefaler, du bestemmer og handler. career-ops er laget for å stoppe før innsending: kandidaten går gjennom alt og trykker selv på Send inn <!-- hitl: this row says how career-ops is designed. Keep "designed to stop before Submit" when translating it: no "never", "always", "cannot" or "guarantee", and no "automatically", "by itself" or "without your permission". -->               |
 | **ATS-PDF-generering**   | ATS-lesbare CV-er tilpasset hver annonse ut fra din egen erfaring, i Space Grotesk + DM Sans-design                                       |
 | **Søknadsbrevgenerator** | Researchbaserte søknadsbrev med speiling av nøkkelord, fire interaktive spørsmål om vinkling (hvorfor/problemer/tilnærming/tone), godkjenning av utkastet i chatten, og A4-PDF gjennom den samme HTML + Playwright-pipelinen som CV-ene. Lager utkast automatisk ved hver vurdering; fullfør og generer ved behov med `/career-ops cover` |
 | **Mer enn CV-en**        | Selskapsresearch ([`deep`](modes/deep.md)) avdekker AI-strategi, nylige grep, ingeniørkultur og vinklingen profilen din bør ta. Kontaktsøk ([`contacto`](modes/contacto.md)) finner den ansettende lederen, rekruttereren eller kollegaen det er verdt å kontakte, og skriver et LinkedIn-utkast på ≤300 tegn tilpasset hver kontakttype. Utkast til formelle søknads-e-poster ([`email`](modes/email.md)) gjør en vurdert rapport eller en innlimt annonse om til emnelinje, brødtekst og sjekkliste for vedlegg, uten å sende, sende inn eller klikke på noe. Søknader setter deg i køen; research gir deg en samtale. |
@@ -344,7 +344,7 @@ Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*
 | *lim inn en URL eller en annonse* | Hele pipelinen: sjekk av om annonsen er aktiv (bare URL-er), A-G-vurdering pluss H ved høy score, rapport, tilpasset CV (PDF som standard), rad i trackeren |
 | `scan` | Skann portalene dine for nye annonser og legg dem i innboksen (`data/pipeline.md`) |
 | `pipeline` | Gå gjennom URL-ene som venter i innboksen (standard- og premium-nivået kan hoppe over åpenbare mismatcher) |
-| `apply` | Fyll ut et søknadsskjema sammen med deg, felt for felt. Den stopper før Send inn |
+| `apply` | Fyll ut et søknadsskjema sammen med deg, felt for felt. Den er laget for å stoppe før Send inn |
 | `tracker` | Hvor hver søknad står |
 | `followup` | Hvilke søknader som skal følges opp, med utkast |
 
@@ -389,7 +389,7 @@ Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*
 | [`proposal`](modes/proposal.md) | Jobb- eller Upwork-tilbud som markdown. Bare utkast: sender aldri inn |
 | [`contacto`](modes/contacto.md) | Finn den ansettende lederen, en rekrutterer eller en kollega, og skriv utkast til en LinkedIn-melding |
 | [`gambit`](modes/gambit.md) | Foreslå en rolle selskapet ikke har lyst ut: undersøk et dokumentert behov, og skriv deretter utkast til rollen, CV, søknadsbrev og pitch. Bare utkast: sender aldri |
-| [`apply`](modes/apply.md) | Søknadsassistent i sanntid (Playwright fra denne checkouten). Sender ikke inn |
+| [`apply`](modes/apply.md) | Søknadsassistent i sanntid (Playwright fra denne checkouten). Laget for å stoppe før innsending |
 
 **Intervju**
 
@@ -624,7 +624,7 @@ career-ops kjører i alle de store AI-kode-CLI-ene (Claude Code, Codex, Gemini /
 career-ops kjører på Windows. Plattformspesifikt oppsett og de kjente fallgruvene (oppdagelse av Git Bash, linjeskift, Oppgaveplanlegging) står i [docs/WINDOWS.md](docs/WINDOWS.md). Feiler skills under installasjonen med en symlink-feil, står løsningen i [docs/FAQ.md](docs/FAQ.md). Alle trinnene står i [docs/SETUP.md](docs/SETUP.md). På NixOS bruker du flake-dev-shellet i stedet for `npx playwright install`; se [docs/NIXOS.md](docs/NIXOS.md).
 
 **Søker career-ops på jobber for meg automatisk?**
-Nei. career-ops er et filter, ikke en masseutsender av søknader. AI-en vurderer, rangerer og skriver utkast; du går gjennom og bestemmer. Den skriver utkast og fyller ut; den sender aldri inn. Du trykker på Send inn. Denne human-in-the-loop-utformingen er hele poenget.
+Nei. career-ops er et filter, ikke en masseutsender av søknader. AI-en vurderer, rangerer og skriver utkast; du går gjennom og bestemmer. Den skriver utkast og fyller ut; den er laget for å stoppe før innsending. Du trykker på Send inn. Denne human-in-the-loop-utformingen er hele poenget.
 
 **Er career-ops gratis og åpen kildekode?**
 Ja. career-ops er gratis og åpen kildekode, og for kandidaten vil det alltid være det. Den er den første referanseimplementeringen av [CareerOps-manifestet](https://career-ops.org/manifesto). Les det, og hvis det sier det du tror på, så skriv under.

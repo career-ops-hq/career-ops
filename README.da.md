@@ -182,7 +182,7 @@ Ved første start spørger den om alt det i chatten. Intet at konfigurere i hån
 
 ## Hvad career-ops ikke gør
 
-- **Sende en ansøgning automatisk.** Den skriver udkast til svaret i hvert felt; du gennemgår og klikker Send. Scriptet laver aldrig et POST (`prepare-application.mjs`).
+- **Sende en ansøgning automatisk.** Den skriver udkast til svaret i hvert felt og er designet til at stoppe før Send; du gennemgår og klikker Send. Scriptet laver aldrig et POST (`prepare-application.mjs`).
 - **Sender en e-mail.** Kun udkast. Der findes ingen mailtransport nogen steder i koden.
 - **Deler noget om dig uden dit ja.** Dit CV og din profil går fra din maskine til den AI-udbyder, du har valgt, og til de arbejdsgivere, du søger hos, og ingen andre steder. Om du søger i det fælles kort, er dit valg: den spørger først, sender kun dine søgefiltre, og du kan slå det fra med `index: off`. Det eneste offentlige register er dette repository: `HIRED.md` og dets issues.
 - **Presser dig til at søge under 4,0/5.** Den siger, du skal lade være. Du kan tilsidesætte det, og den siger det.
@@ -216,7 +216,7 @@ Hvem der driver serveren, og hvor længe den gemmer hvad: [privatlivserklæring]
 | Funktion                 | Beskrivelse                                                                                                                              |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | **A-H-vurdering**        | Rolleresumé, CV-match (med hvor meget hvert krav betyder for dette opslag, og om vægten kom fra jobbeskrivelsens egen ordlyd, dens struktur eller et skøn, mærket pr. krav; et skøn kan aldrig ligge i topbåndet), niveaustrategi, lønresearch, personalisering, samtaleforberedelse (STAR+R), plus et troværdighedstjek i blok G (er det stadig åbent, er det et genopslag: observationer, ikke domme), og et arbejdstilladelsessignal, der markerer en jobbeskrivelse med eksplicit ingen visumsponsorering som en hård blokering |
-| **Human-in-the-Loop**    | AI vurderer og anbefaler, du beslutter og handler. Systemet indsender aldrig en ansøgning: du har altid det sidste ord <!-- hitl: absolute guarantee. Do not add "automatically", "by itself", "without your permission" or any other hedge when translating this row. -->               |
+| **Human-in-the-Loop**    | AI vurderer og anbefaler, du beslutter og handler. career-ops er designet til at stoppe før afsendelse: kandidaten gennemgår det hele og trykker selv på Send <!-- hitl: this row says how career-ops is designed. Keep "designed to stop before Submit" when translating it: no "never", "always", "cannot" or "guarantee", and no "automatically", "by itself" or "without your permission". -->               |
 | **ATS-PDF-generering**   | ATS-læsbare CV'er tilpasset hver jobbeskrivelse ud fra din egen erfaring, i Space Grotesk + DM Sans-design                                |
 | **Ansøgningsgenerator**  | Researchbaserede ansøgninger med spejling af nøgleord, fire interaktive vinkelspørgsmål (hvorfor/problemer/tilgang/tone), godkendelse af udkast i chatten og A4-PDF via samme HTML + Playwright-pipeline som CV'er. Laver automatisk udkast ved hver vurdering; færdiggør og generér efter behov via `/career-ops cover` |
 | **Ud over CV'et**        | Virksomhedsresearch ([`deep`](modes/deep.md)) afdækker AI-strategi, seneste træk, engineering-kultur og den vinkel, din profil bør tage. Kontaktsøgning ([`contacto`](modes/contacto.md)) finder den hiring manager, rekrutterer eller kollega, det er værd at kontakte, og skriver et LinkedIn-udkast på ≤300 tegn tilpasset hver kontakttype. Formelle udkast til ansøgningsmails ([`email`](modes/email.md)) gør en vurderet rapport eller indsat jobbeskrivelse til emnelinje, brødtekst og tjekliste over vedhæftninger uden at sende, indsende eller klikke på noget. Ansøgninger sætter dig i køen; research giver dig en samtale. |
@@ -341,7 +341,7 @@ De deler alle én router, `.agents/skills/career-ops/SKILL.md`, og de samme `mod
 | *indsæt en URL eller jobbeskrivelse* | Hele pipelinen: tjek af om opslaget stadig er aktivt (kun URL'er), A-G-vurdering plus H ved høje scorer, rapport, tilpasset CV (PDF som standard), tracker-række |
 | `scan` | Scan dine portaler for nye opslag og læg dem i indbakken (`data/pipeline.md`) |
 | `pipeline` | Gennemgår de URL'er, der venter i indbakken (standard- og premium-niveauet kan springe åbenlyse uoverensstemmelser over) |
-| `apply` | Udfyld en ansøgningsformular sammen med dig, felt for felt. Den stopper før Send |
+| `apply` | Udfyld en ansøgningsformular sammen med dig, felt for felt. Den er designet til at stoppe før Send |
 | `tracker` | Hvor hver ansøgning står |
 | `followup` | Hvilke ansøgninger der skal følges op, med udkast |
 
@@ -386,7 +386,7 @@ De deler alle én router, `.agents/skills/career-ops/SKILL.md`, og de samme `mod
 | [`proposal`](modes/proposal.md) | Job- eller Upwork-tilbud som markdown. Kun udkast: indsender aldrig |
 | [`contacto`](modes/contacto.md) | Find den ansættende leder, en rekrutterer eller en kollega, og skriv udkast til en LinkedIn-besked |
 | [`gambit`](modes/gambit.md) | Foreslå en rolle, som virksomheden ikke har slået op: undersøg et dokumenteret behov, og skriv derefter udkast til rollen, CV, ansøgning og pitch. Kun udkast: sender aldrig |
-| [`apply`](modes/apply.md) | Live ansøgningsassistent (Playwright fra dette checkout). Sender ikke |
+| [`apply`](modes/apply.md) | Live ansøgningsassistent (Playwright fra dette checkout). Designet til at stoppe før Send |
 
 **Samtale**
 
@@ -617,7 +617,7 @@ career-ops kører på enhver større AI-kodnings-CLI (Claude Code, Codex, Gemini
 career-ops kører på Windows. Platformspecifik opsætning og de kendte faldgruber (Git Bash-detektion, linjeskift, Opgavestyring) findes i [docs/WINDOWS.md](docs/WINDOWS.md). Hvis skills ikke indlæses med en symlink-fejl under installationen, findes løsningen i [docs/FAQ.md](docs/FAQ.md). Fulde trin findes i [docs/SETUP.md](docs/SETUP.md).
 
 **Søger career-ops job for mig automatisk?**
-Nej. career-ops er et filter, ikke en spray-and-pray-autosøger. AI'en vurderer, rangerer og skriver udkast; du gennemgår og beslutter. Den skriver udkast og udfylder felterne; den indsender aldrig. Du trykker på Send. Det human-in-the-loop-design er hele pointen.
+Nej. career-ops er et filter, ikke en spray-and-pray-autosøger. AI'en vurderer, rangerer og skriver udkast; du gennemgår og beslutter. Den skriver udkast og udfylder felterne; den er designet til at stoppe før afsendelse. Du trykker på Send. Det human-in-the-loop-design er hele pointen.
 
 **Er career-ops gratis og open source?**
 Ja. career-ops er gratis og open source, og for kandidaten vil det altid være sådan. Det er den første referenceimplementering af [CareerOps-manifestet](https://career-ops.org/manifesto). Læs det, og hvis det siger, hvad du tror på, så skriv under.

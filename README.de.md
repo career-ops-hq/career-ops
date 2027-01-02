@@ -184,7 +184,7 @@ Beim ersten Start fragt es das alles im Chat ab. Nichts von Hand zu konfiguriere
 
 ## Was career-ops nicht tut
 
-- **Eine Bewerbung automatisch absenden.** Es entwirft die Antwort für jedes Feld; du prüfst und klickst auf Absenden. Das Skript sendet nie einen POST (`prepare-application.mjs`).
+- **Eine Bewerbung automatisch absenden.** Es entwirft die Antwort für jedes Feld und ist darauf ausgelegt, vor dem Absenden anzuhalten; du prüfst und klickst auf Absenden. Das Skript sendet nie einen POST (`prepare-application.mjs`).
 - **Eine E-Mail senden.** Nur Entwürfe. Nirgendwo in diesem Code gibt es einen Mailversand.
 - **Etwas über dich ohne dein Ja teilen.** Dein Lebenslauf und dein Profil gehen von deinem Rechner zum KI-Anbieter deiner Wahl und zu den Arbeitgebern, bei denen du dich bewirbst, und nirgendwo sonst. Ob du die gemeinsame Karte durchsuchst, entscheidest du: Es fragt vorher, sendet nur deine Suchfilter, und du kannst es mit `index: off` abschalten. Das einzige öffentliche Register ist dieses Repository: `HIRED.md` und seine Issues.
 - **Dich zu Bewerbungen unter 4,0/5 drängen.** Es rät dir davon ab. Du kannst dich darüber hinwegsetzen, und es sagt es dir.
@@ -218,7 +218,7 @@ Wer den Server betreibt und wie lange er was aufbewahrt: [Datenschutzhinweis](ht
 | Feature                  | Beschreibung                                                                                                                             |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | **A-H-Bewertung**        | Rollen-Zusammenfassung, Lebenslauf-Match (mit der Wichtigkeit jeder Anforderung für diese Anzeige und der Angabe, ob das Gewicht aus dem Wortlaut der Stellenbeschreibung, ihrer Struktur oder einer Schätzung stammt, pro Anforderung gekennzeichnet; eine Schätzung kann nie in der obersten Stufe landen), Level-Strategie, Vergütungsrecherche, Personalisierung, Interview-Vorbereitung (STAR+R), dazu eine Legitimitätsprüfung der Anzeige in Block G (ist sie noch offen, ist sie ein Repost: Beobachtungen, keine Urteile) und ein Work-Auth-Signal, das eine Stellenbeschreibung mit ausdrücklich ausgeschlossenem Visa-Sponsoring als harten Blocker kennzeichnet |
-| **Human-in-the-Loop**    | KI bewertet und empfiehlt, du entscheidest und handelst. Das System reicht niemals eine Bewerbung ein: die finale Entscheidung liegt immer bei dir <!-- hitl: absolute guarantee. Do not add "automatically", "by itself", "without your permission" or any other hedge when translating this row. -->               |
+| **Human-in-the-Loop**    | KI bewertet und empfiehlt, du entscheidest und handelst. career-ops ist darauf ausgelegt, vor dem Absenden anzuhalten: Wer sich bewirbt, prüft alles und klickt selbst auf „Absenden“ <!-- hitl: this row says how career-ops is designed. Keep "designed to stop before Submit" when translating it: no "never", "always", "cannot" or "guarantee", and no "automatically", "by itself" or "without your permission". -->               |
 | **ATS-PDF-Generierung**  | ATS-lesbare Lebensläufe, aus deiner eigenen Erfahrung auf jede Stellenbeschreibung zugeschnitten, im Space-Grotesk- und DM-Sans-Design  |
 | **Anschreiben-Generator** | Recherchegestützte Anschreiben mit Keyword-Mirroring, vier interaktiven Angle-Prompts (warum/Probleme/Ansatz/Ton), Freigabe des Entwurfs im Chat und A4-PDF über dieselbe HTML- und Playwright-Pipeline wie Lebensläufe. Entwirft bei jeder Bewertung automatisch; vervollständigen und erzeugen bei Bedarf mit `/career-ops cover` |
 | **Über den Lebenslauf hinaus** | Die Unternehmensrecherche ([`deep`](modes/deep.md)) legt KI-Strategie, jüngste Schritte, Engineering-Kultur und den Winkel offen, den dein Profil einnehmen sollte. Die Kontaktsuche ([`contacto`](modes/contacto.md)) identifiziert Hiring Manager, Recruiter:in oder Teammitglied, bei denen sich eine Nachricht lohnt, und entwirft eine LinkedIn-Nachricht mit ≤300 Zeichen, abgestimmt auf den Kontakttyp. Formelle Bewerbungs-E-Mail-Entwürfe ([`email`](modes/email.md)) machen aus einem bewerteten Report oder einer eingefügten Stellenbeschreibung Betreff, Text und Anhang-Checkliste, ohne etwas zu senden, einzureichen oder anzuklicken. Bewerbungen bringen dich in die Warteschlange; Recherche bringt dich ins Gespräch. |
@@ -343,7 +343,7 @@ Alle teilen sich einen Router, `.agents/skills/career-ops/SKILL.md`, und dieselb
 | *URL oder Stellenbeschreibung einfügen* | Komplette Pipeline: Aktualitätsprüfung (nur bei URLs), A-G-Bewertung plus H bei hoher Punktzahl, Report, angepasster Lebenslauf (standardmäßig PDF), Tracker-Zeile |
 | `scan` | Deine Portale nach neuen Stellen scannen und sie in die Inbox legen (`data/pipeline.md`) |
 | `pipeline` | Die wartenden URLs in der Inbox abarbeiten (die Stufen standard und premium können offensichtliche Fehlgriffe überspringen) |
-| `apply` | Ein Bewerbungsformular gemeinsam mit dir ausfüllen, Feld für Feld. Vor dem Absenden hält er an |
+| `apply` | Ein Bewerbungsformular gemeinsam mit dir ausfüllen, Feld für Feld. Er ist darauf ausgelegt, vor dem Absenden anzuhalten |
 | `tracker` | Wo jede Bewerbung steht |
 | `followup` | Welche Bewerbungen ein Follow-up brauchen, mit Entwürfen |
 
@@ -388,7 +388,7 @@ Alle teilen sich einen Router, `.agents/skills/career-ops/SKILL.md`, und dieselb
 | [`proposal`](modes/proposal.md) | Job- oder Upwork-Proposal als Markdown. Nur Entwurf: reicht nie ein |
 | [`contacto`](modes/contacto.md) | Hiring Manager, Recruiter oder eine Peer-Person finden und eine LinkedIn-Nachricht entwerfen |
 | [`gambit`](modes/gambit.md) | Eine Rolle vorschlagen, die das Unternehmen nicht ausgeschrieben hat: einen belegten Bedarf recherchieren, dann Rolle, Lebenslauf, Anschreiben und Pitch entwerfen. Nur Entwurf: sendet nie |
-| [`apply`](modes/apply.md) | Live-Bewerbungsassistent (Playwright aus diesem Checkout). Sendet nicht ab |
+| [`apply`](modes/apply.md) | Live-Bewerbungsassistent (Playwright aus diesem Checkout). Darauf ausgelegt, vor dem Absenden anzuhalten |
 
 **Interview**
 
@@ -619,7 +619,7 @@ career-ops läuft mit jeder gängigen KI-Coding-CLI (Claude Code, Codex, Gemini 
 career-ops läuft unter Windows. Die plattformspezifische Einrichtung und die bekannten Stolpersteine (Git-Bash-Erkennung, Zeilenenden, Aufgabenplanung) stehen in [docs/WINDOWS.md](docs/WINDOWS.md). Falls Skills während der Installation mit einem Symlink-Fehler nicht laden, steht die Lösung in [docs/FAQ.md](docs/FAQ.md). Die vollständigen Schritte findest du in [docs/SETUP.md](docs/SETUP.md).
 
 **Bewirbt sich career-ops automatisch für mich?**
-Nein. career-ops ist ein Filter, kein Spray-and-Pray-Auto-Bewerber. Die KI bewertet, sortiert und entwirft; du prüfst und entscheidest. career-ops entwirft und füllt aus, reicht aber nie etwas ein. Du klickst auf Absenden. Genau dieses Human-in-the-Loop-Design ist der Kern der Sache.
+Nein. career-ops ist ein Filter, kein Spray-and-Pray-Auto-Bewerber. Die KI bewertet, sortiert und entwirft; du prüfst und entscheidest. career-ops entwirft und füllt aus und ist darauf ausgelegt, vor dem Absenden anzuhalten. Du klickst auf Absenden. Genau dieses Human-in-the-Loop-Design ist der Kern der Sache.
 
 **Ist career-ops kostenlos und Open Source?**
 Ja. career-ops ist kostenlos und Open Source, und für Bewerber:innen wird es das immer bleiben. Es ist die erste Referenzimplementierung des [CareerOps-Manifests](https://career-ops.org/manifesto). Lies es, und wenn es sagt, woran du glaubst, unterschreib es.

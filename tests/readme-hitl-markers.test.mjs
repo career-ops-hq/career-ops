@@ -1,14 +1,18 @@
 // tests/readme-hitl-markers.test.mjs — every README (English and translated)
-// must carry the HITL guarantee marker, inside the table row it anchors.
+// must carry the HITL marker, inside the table row it anchors.
 //
-// The Human-in-the-Loop row is the product's central guarantee, and it is the
-// line translations weaken first: an audit found 10 of 16 translated READMEs
-// hedging it — a manner adverb ("automatically"), an emphatic reflexive ("by
-// itself"), or worst, a conditional ("without your permission") that turns an
-// absolute prohibition into an implied opt-in. The fix planted an invisible
-// marker in the row of all 17 files stating the rule for future translators:
+// The Human-in-the-Loop row says what career-ops does at the Submit button.
+// Until January 2027 it said "the system never submits an application", as an
+// absolute guarantee. Then two cloud assistants submitted a test form when the
+// user told them to (#11065): the rule is a text that an AI reads, not a lock.
+// So the row now says how career-ops is designed, and the same holds for every
+// language:
 //
-//   <!-- hitl: absolute guarantee. Do not add ... -->
+//   <!-- hitl: this row says how career-ops is designed. Keep ... -->
+//
+// Two ways to get it wrong, and translations have done the second one before
+// (10 of 16 in an audit): promise too much ("never", "guarantee"), or weaken it
+// until it reads as an opt-in ("without your permission", "by itself").
 //
 // An anchor nobody reads protects nothing. This file is the reader: a
 // translation that drops the marker, or moves it out of the row (on its own
@@ -19,9 +23,9 @@ import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { pass, fail, ROOT } from './helpers.mjs';
 
-console.log('\nREADME HITL markers — the guarantee row keeps its anchor');
+console.log('\nREADME HITL markers — the Human-in-the-Loop row keeps its anchor');
 
-const MARKER = '<!-- hitl: absolute guarantee.';
+const MARKER = '<!-- hitl: this row says how career-ops is designed.';
 const readmes = readdirSync(ROOT).filter((f) => /^README[\w.-]*\.md$/.test(f)).sort();
 
 // The whole family must be present: a marker check over an empty (or
@@ -78,10 +82,10 @@ for (const file of readmes) {
     const prose = mEnd === -1 ? null : line.slice(0, mStart) + line.slice(mEnd + '-->'.length);
     if (prose === null) {
       fail(`${file}: the HITL marker comment is never closed with -->`);
-    } else if (/never submits an application/i.test(prose)) {
-      pass(`${file}: the row states the prohibition in absolute terms`);
+    } else if (/is designed to stop before Submit/.test(prose)) {
+      pass(`${file}: the row says that it is designed to stop before Submit`);
     } else {
-      fail(`${file}: the HITL row no longer says "never submits an application"`);
+      fail(`${file}: the HITL row no longer says "is designed to stop before Submit"`);
     }
     const HEDGES = /\b(usually|generally|normally|typically|by default|unless|without your permission|automatically|by itself)\b/i;
     const hedge = prose === null ? null : prose.match(HEDGES);
@@ -89,10 +93,14 @@ for (const file of readmes) {
       // Already reported above; do not also claim the row is hedge-free, which
       // would be a green tick on a line that was never successfully read.
     } else if (hedge) {
-      fail(`${file}: the HITL row hedges with "${hedge[0]}" -- the guarantee is absolute, not a default`);
+      fail(`${file}: the HITL row hedges with "${hedge[0]}" -- it reads as an opt-in`);
     } else {
-      pass(`${file}: no hedge in the guarantee row`);
+      pass(`${file}: no hedge in the HITL row`);
     }
+    const PROMISES = /\b(never|always|cannot|can't|guarantee[sd]?|impossible)\b/i;
+    const promise = prose === null ? null : prose.match(PROMISES);
+    if (promise) fail(`${file}: the HITL row promises with "${promise[0]}" -- an AI reads the rule, it is not a lock (#11065)`);
+    else if (prose !== null) pass(`${file}: no absolute promise in the HITL row`);
   }
 
   // Wholesale-drift control: every README describes the report as A-H. This
