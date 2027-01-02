@@ -108,7 +108,7 @@ const HANG = fixture('process.on("SIGTERM", () => {});\nsetInterval(() => {}, 1e
 const EXIT_ON_TERM = fixture('process.on("SIGTERM", () => { console.log(JSON.stringify({ added: 1, already: 0, found: 1, message: "Added 1." })); process.exit(0); });\nsetInterval(() => {}, 1e9);\n');
 
 test("a tracker delete that ignores SIGTERM is stopped and the next delete can run", { timeout: 45_000 }, async () => {
-  writeFileSync(join(codeRoot, "tracker.mjs"), `// tracker.mjs delete --num\n${HANG}`);
+  writeFileSync(join(codeRoot, "tracker.mjs"), `// tracker.mjs delete --num --expect-row\n${HANG}`);
   const { POST } = await import("@/app/api/tracker/delete/route.ts");
   const started = Date.now();
   const res = await finishOrStop(POST(new Request("http://localhost/api/tracker/delete", {
@@ -123,7 +123,7 @@ test("a tracker delete that ignores SIGTERM is stopped and the next delete can r
   assert.ok(elapsed < REQUEST_CAP_MS, `the request stayed open (${elapsed}ms)`);
   if (canCatchTerm) assert.ok(elapsed >= graceFloor, `killed too soon (${elapsed}ms)`);
 
-  writeFileSync(join(codeRoot, "tracker.mjs"), fixture("// tracker.mjs delete --num\nprocess.exit(0);\n"));
+  writeFileSync(join(codeRoot, "tracker.mjs"), fixture("// tracker.mjs delete --num --expect-row\nprocess.exit(0);\n"));
   const again = await finishOrStop(POST(new Request("http://localhost/api/tracker/delete", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -132,7 +132,7 @@ test("a tracker delete that ignores SIGTERM is stopped and the next delete can r
   assert.equal(again.status, 200, JSON.stringify(await again.json()));
 
   if (!canCatchTerm) return;
-  writeFileSync(join(codeRoot, "tracker.mjs"), `// tracker.mjs delete --num\n${EXIT_ON_TERM}`);
+  writeFileSync(join(codeRoot, "tracker.mjs"), `// tracker.mjs delete --num --expect-row\n${EXIT_ON_TERM}`);
   const kept = await finishOrStop(POST(new Request("http://localhost/api/tracker/delete", {
     method: "POST",
     headers: { "content-type": "application/json" },

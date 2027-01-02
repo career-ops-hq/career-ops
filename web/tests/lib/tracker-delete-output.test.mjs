@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { parseOrphanReport } from "../../src/lib/tracker-delete-output.mjs";
+import { parseAmbiguousMatches, parseOrphanReport, parseRowIdentity } from "../../src/lib/tracker-delete-output.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -92,4 +92,44 @@ test("tracker.mjs still writes the two lines this parser reads", () => {
   const script = readFileSync(join(HERE, "..", "..", "..", "tracker.mjs"), "utf-8");
   assert.ok(script.includes("`(report file would be orphaned: ${report})`"), "dry-run line changed in tracker.mjs");
   assert.ok(script.includes("`Note: report file may now be orphaned — ${report}`"), "real-delete line changed in tracker.mjs");
+  assert.ok(
+    script.includes("`Application #${num} is on ${matches.length} rows in ${ctx.mdPath}; nothing was removed.`"),
+    "ambiguous-delete line changed in tracker.mjs",
+  );
+});
+
+// #49: a number on several rows is refused, and the route passes the count on.
+test("parseAmbiguousMatches reads the row count from a refused delete", () => {
+  const refused = [
+    "Application #42 is on 2 rows in /home/u/career-ops/data/applications.md; nothing was removed.",
+    "Rows carrying that number:",
+    "  --expect-row " + "a".repeat(64) + "  2026-09-01  Acme — Backend Engineer",
+    "",
+  ].join("\n");
+  assert.deepEqual(parseAmbiguousMatches(refused), {
+    matches: 2,
+    tracker: "/home/u/career-ops/data/applications.md",
+  });
+  assert.deepEqual(parseAmbiguousMatches(refused.replace(/\n/g, "\r\n")), {
+    matches: 2,
+    tracker: "/home/u/career-ops/data/applications.md",
+  });
+  assert.equal(parseAmbiguousMatches(DRY), null);
+  assert.equal(parseAmbiguousMatches("No application numbered 99 in /x/applications.md."), null);
+  assert.equal(parseAmbiguousMatches(undefined), null);
+});
+
+// A preview names the row it would delete, so the confirm can pin that row.
+test("parseRowIdentity reads the previewed row's hash", () => {
+  const hash = "b".repeat(64);
+  assert.equal(parseRowIdentity(`${DRY}(row identity: ${hash})\n`), hash);
+  assert.equal(parseRowIdentity(`(row identity: ${hash})\r\n`), hash);
+  assert.equal(parseRowIdentity(DRY), null);
+  assert.equal(parseRowIdentity("(row identity: ABC)"), null);
+  assert.equal(parseRowIdentity(undefined), null);
+});
+
+test("tracker.mjs still writes the row identity line this parser reads", () => {
+  const script = readFileSync(join(HERE, "..", "..", "..", "tracker.mjs"), "utf-8");
+  assert.ok(script.includes("`(row identity: ${preview.identity})`"), "row identity line changed in tracker.mjs");
 });

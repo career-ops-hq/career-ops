@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { rootScript, trackerCanDelete } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { isTrackerWriting } from "@/lib/core/run-registry";
-import { parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
+import { parseAmbiguousMatches, parseOrphanReport, parseRowIdentity } from "@/lib/tracker-delete-output.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -20,13 +20,19 @@ export const dynamic = "force-dynamic";
 let deleting = false;
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean }>(req);
+  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean; expectRow?: unknown }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
   const num = String(body.n ?? "").trim();
   if (!/^\d+$/.test(num)) {
     return Response.json({ error: "a numeric application number is required" }, { status: 400 });
   }
   const dryRun = !!body.dryRun;
+  // The row hash the preview returned. A real delete carries it so the CLI
+  // removes the row the dialog showed, never another row that took its number.
+  const expectRow = body.expectRow === undefined ? null : body.expectRow;
+  if (expectRow !== null && (typeof expectRow !== "string" || !/^[a-f0-9]{64}$/.test(expectRow))) {
+    return Response.json({ error: "expectRow must be a lowercase SHA-256 hash" }, { status: 400 });
+  }
 
   if (!trackerCanDelete()) {
     return Response.json(
@@ -52,6 +58,7 @@ export async function POST(req: Request) {
   if (!dryRun) deleting = true;
 
   const args = [rootScript("tracker"), "delete", "--num", num];
+  if (expectRow !== null) args.push("--expect-row", expectRow);
   if (dryRun) args.push("--dry-run");
 
   try {
@@ -119,13 +126,18 @@ export async function POST(req: Request) {
     });
 
     if (result.code !== 0) {
+      const error = result.err.trim().split("\n")[0] || "delete failed";
+      // The number is on several rows: the script removed nothing (#49). Pass
+      // the count on so the dialog can say how many rows carry it.
+      const ambiguous = parseAmbiguousMatches(result.err);
+      if (ambiguous !== null) return Response.json({ error, ...ambiguous }, { status: 409 });
+      // Exit 3 without a row count: the previewed row changed since the dry
+      // run. Nothing was removed.
+      if (result.code === 3) return Response.json({ error, stale: true }, { status: 409 });
       const notFound = /No application numbered/i.test(result.err);
-      return Response.json(
-        { error: result.err.trim().split("\n")[0] || "delete failed" },
-        { status: notFound ? 404 : 400 },
-      );
+      return Response.json({ error }, { status: notFound ? 404 : 400 });
     }
-    return Response.json({ ok: true, dryRun, orphanReport: parseOrphanReport(result.err) });
+    return Response.json({ ok: true, dryRun, orphanReport: parseOrphanReport(result.err), expectRow: parseRowIdentity(result.err) });
   } finally {
     if (!dryRun) deleting = false;
   }

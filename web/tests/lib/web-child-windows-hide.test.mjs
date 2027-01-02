@@ -91,7 +91,7 @@ test("runCoreCli (status and follow-up writes) launches with process.execPath an
 
 test("tracker delete launches tracker.mjs with windowsHide", async () => {
   // Given a tracker.mjs new enough to delete (trackerCanDelete reads its source)
-  standIn("tracker", "// tracker.mjs delete --num stand-in\nprocess.exit(0);");
+  standIn("tracker", "// tracker.mjs delete --num --expect-row stand-in\nprocess.exit(0);");
   const { POST } = await import("@/app/api/tracker/delete/route.ts");
 
   // When a dry-run delete is requested

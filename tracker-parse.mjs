@@ -490,17 +490,16 @@ export function splitTrackerRow(line, colmap, columns, { allowTabs = false } = {
 export const EXTRA_CELL_NOTICE = 'has a cell too many, and it is not clear which one. Remove the extra "|" from that row and run this again';
 
 /**
- * Parse one markdown table row into a tracker object using a column map.
- *
- * Header and separator rows (non-numeric `num` cell) and malformed rows return
- * null. The raw line is preserved so callers can locate/replace the exact line.
+ * The cells parseTrackerRow reads a row's fields from, with the pieces of a
+ * split note joined. For a caller that needs a cell as it was typed: `num` is a
+ * parsed integer, so `42abc` reads as 42 there.
  *
  * @param {string} line - One line from applications.md.
  * @param {Object<string,number>} [colmap] - From resolveColumns(); defaults to legacy.
- * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Opt in only when writes preserve this layout.
- * @returns {object|null} `{num,date,company,role,score,status,pdf,report,notes,url,location?,via?,raw}`.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - As in parseTrackerRow().
+ * @returns {string[]|null} Trimmed cells to index with `colmap`, or null when the line is not a full-width row.
  */
-export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
+export function trackerRowCells(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
   if (typeof line !== 'string' || !(allowIndentation ? line.trimStart() : line).startsWith('|')) return null;
   const parts = (allowTabs ? splitTrackerCells(line) : line.split('|')).map(s => s.trim());
   // Dynamic width guard: a complete row splits into leading '' + one cell per
@@ -512,7 +511,23 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // still complete (tracker-utils rebuildRow supports them).
   const width = Math.max(...Object.values(colmap)) + (line.trimEnd().endsWith('|') ? 2 : 1);
   if (parts.length < width) return null;
-  const cells = joinNotes(parts, colmap.notes, readExtraCells(parts, line, colmap).joined, ' | ');
+  return joinNotes(parts, colmap.notes, readExtraCells(parts, line, colmap).joined, ' | ');
+}
+
+/**
+ * Parse one markdown table row into a tracker object using a column map.
+ *
+ * Header and separator rows (non-numeric `num` cell) and malformed rows return
+ * null. The raw line is preserved so callers can locate/replace the exact line.
+ *
+ * @param {string} line - One line from applications.md.
+ * @param {Object<string,number>} [colmap] - From resolveColumns(); defaults to legacy.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Opt in only when writes preserve this layout.
+ * @returns {object|null} `{num,date,company,role,score,status,pdf,report,notes,url,location?,via?,raw}`.
+ */
+export function parseTrackerRow(line, colmap = LEGACY_COLMAP, options = {}) {
+  const cells = trackerRowCells(line, colmap, options);
+  if (cells === null) return null;
   // Read the number from the folded cells: a layout that puts Notes left of
   // the number is legal, and there the fold rewrites the cells the number
   // sits in - a number read from the pre-fold split is the note's tail

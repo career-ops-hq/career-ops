@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { careerOpsRoot, readReport, findApplication, trackerCanDelete } from "@/lib/career-ops";
+import { displayedRow } from "@/lib/displayed-row-identity";
 import { resolveTailoredCover } from "@/lib/apply/cover";
 import { ReportView } from "@/components/report-view";
 import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
@@ -17,7 +18,8 @@ export default async function ReportPage({ params, searchParams }: {
 }) {
   const { id } = await params;
   const query = pipelineQuery(await searchParams);
-  const app = findApplication(id);
+  const canDelete = trackerCanDelete();
+  const { app, rowIdentity } = canDelete ? await displayedRow(id) : { app: findApplication(id), rowIdentity: null };
   const report = readReport(id);
   if (missingTrackedJob({ hasApplication: !!app, hasReport: !!report })) notFound();
   // Resolved here rather than in the component so the link is only rendered when
@@ -37,7 +39,8 @@ export default async function ReportPage({ params, searchParams }: {
       app={app}
       report={report?.content ?? null}
       file={report?.file ?? null}
-      canDelete={trackerCanDelete()}
+      canDelete={canDelete}
+      rowIdentity={rowIdentity}
       pdfFileReady={pdfFileReady}
       applyPdfReady={disk.applyPdfReady}
       trackerMarkedPdf={(app?.pdf ?? "").includes("✅")}

@@ -71,6 +71,7 @@ export async function ReportView({
   report,
   file = null,
   canDelete = false,
+  rowIdentity = null,
   pdfFileReady = false,
   applyPdfReady = false,
   trackerMarkedPdf = false,
@@ -87,6 +88,8 @@ export async function ReportView({
    *  tells apart two jobs that had the same number, for unsaved answers. */
   file?: string | null;
   canDelete?: boolean;
+  /** Hash of the tracker row this page shows; the delete dialog only removes that row. */
+  rowIdentity?: string | null;
   /** A tailored CV file is on disk (index or a matching cv-* name). Not the tracker mark. */
   pdfFileReady?: boolean;
   applyPdfReady?: boolean;
@@ -256,7 +259,7 @@ export async function ReportView({
                   {actions}
                   {app && canDelete && (
                     <div className="mt-8 border-t border-border pt-4 print:hidden">
-                      <DeleteFromTracker n={id} />
+                      <DeleteFromTracker n={id} rowIdentity={rowIdentity} />
                     </div>
                   )}
                   <ScoreLevers report={report} />
@@ -272,7 +275,7 @@ export async function ReportView({
                 {actions}
                 {app && canDelete && (
                   <div className="mt-8 border-t border-border pt-4 print:hidden">
-                    <DeleteFromTracker n={id} />
+                    <DeleteFromTracker n={id} rowIdentity={rowIdentity} />
                   </div>
                 )}
                 <ScoreLevers report={report} />
@@ -361,7 +364,7 @@ export async function ReportView({
           )}
           {app && canDelete && (
             <div className="mt-8 border-t border-border pt-4 print:hidden">
-              <DeleteFromTracker n={id} />
+              <DeleteFromTracker n={id} rowIdentity={rowIdentity} />
             </div>
           )}
         </div>
