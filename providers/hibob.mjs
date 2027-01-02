@@ -48,6 +48,7 @@
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { hasWholeWord as containsWholeWord } from './_country.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 const HIBOB_CAREERS_SUFFIX = '.careers.hibob.com';
 const TENANT_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
@@ -114,6 +115,16 @@ export function parseHibobSalary(row) {
 }
 
 /**
+ * Workplace arrangement from workspaceTypeId (remote / hybrid / on_site),
+ * falling back to the display workspaceType; unknown values are omitted.
+ * @param {any} row
+ */
+function workplaceOf(row) {
+  const id = str(row?.workspaceTypeId);
+  return workplaceField(id.toLowerCase() === 'on_site' ? 'onsite' : (id || str(row?.workspaceType)));
+}
+
+/**
  * "<site>, <country>", with the country left out when the site name already
  * contains it, and "Remote" added for a remote posting whose site does not
  * say so.
@@ -155,7 +166,7 @@ export function parseHibobJobAds(json, origin, company) {
     const seg = safeEncodeURIComponent(id);
     if (seg === null) continue;
     /** @type {Job} */
-    const job = { title, url: `${origin}/jobs/${seg}`, company, location: locationOf(row) };
+    const job = { title, url: `${origin}/jobs/${seg}`, company, location: locationOf(row), ...workplaceOf(row) };
     const postedAt = toEpochMs(row.publishedAt);
     if (postedAt !== undefined) job.postedAt = postedAt;
     const language = str(row.language);
