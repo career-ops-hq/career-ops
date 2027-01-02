@@ -182,7 +182,7 @@ Lần khởi động đầu tiên, nó hỏi tất cả những điều đó nga
 
 ## career-ops sẽ không làm gì
 
-- **Tự động nộp đơn ứng tuyển.** Nó soạn nháp câu trả lời cho mọi ô; bạn xem lại và bấm Submit. Script không bao giờ POST (`prepare-application.mjs`).
+- **Tự động nộp đơn ứng tuyển.** Nó soạn nháp câu trả lời cho mọi ô và được thiết kế để dừng trước khi nộp; bạn xem lại và bấm Submit. Script không bao giờ POST (`prepare-application.mjs`).
 - **Gửi email.** Chỉ soạn nháp. Không có thành phần gửi thư nào trong codebase này.
 - **Chia sẻ bất cứ điều gì về bạn khi chưa có sự đồng ý của bạn.** CV và hồ sơ của bạn đi từ máy bạn tới nhà cung cấp AI bạn chọn và tới các nhà tuyển dụng bạn ứng tuyển, và không đi đâu khác. Tìm trên bản đồ chung là lựa chọn của bạn: nó hỏi trước, chỉ gửi bộ lọc tìm kiếm của bạn, và bạn có thể tắt bằng `index: off`. Sổ cái công khai duy nhất là repo này: `HIRED.md` và các issue của nó.
 - **Thúc bạn ứng tuyển khi điểm dưới 4.0/5.** Nó sẽ khuyên bạn đừng. Bạn có thể quyết định khác, và nó sẽ nói rõ điều đó.
@@ -345,7 +345,7 @@ Tất cả đều dùng chung một router, `.agents/skills/career-ops/SKILL.md`
 | *dán URL hoặc JD* | Pipeline đầy đủ: kiểm tra tin còn mở hay không (chỉ với URL), đánh giá A-G cộng H khi điểm cao, báo cáo, CV đã tùy chỉnh (mặc định là PDF), một dòng trong tracker |
 | `scan` | Quét các cổng của bạn để tìm tin mới và thêm vào hộp thư (`data/pipeline.md`) |
 | `pipeline` | Xử lý các URL đang chờ trong hộp thư (mức standard và premium có thể bỏ qua những URL rõ ràng không phù hợp) |
-| `apply` | Cùng bạn điền form ứng tuyển, từng trường một. Dừng lại trước khi Gửi |
+| `apply` | Cùng bạn điền form ứng tuyển, từng trường một. Được thiết kế để dừng lại trước khi Gửi |
 | `tracker` | Mỗi hồ sơ ứng tuyển đang ở đâu |
 | `followup` | Hồ sơ nào đến lúc cần follow-up, kèm bản nháp |
 
@@ -390,7 +390,7 @@ Tất cả đều dùng chung một router, `.agents/skills/career-ops/SKILL.md`
 | [`proposal`](modes/proposal.md) | Đề xuất cho công việc hoặc Upwork dưới dạng markdown. Chỉ là bản nháp: không bao giờ nộp |
 | [`contacto`](modes/contacto.md) | Tìm hiring manager, recruiter hoặc một đồng nghiệp cùng ngành, rồi soạn nháp tin nhắn LinkedIn |
 | [`gambit`](modes/gambit.md) | Đề xuất một vị trí mà công ty chưa đăng tuyển: nghiên cứu một nhu cầu có bằng chứng, rồi soạn nháp vị trí, CV, thư xin việc và lời chào. Chỉ là bản nháp: không bao giờ gửi |
-| [`apply`](modes/apply.md) | Trợ lý ứng tuyển trực tiếp (Playwright từ checkout này). Không tự nộp |
+| [`apply`](modes/apply.md) | Trợ lý ứng tuyển trực tiếp (Playwright từ checkout này). Được thiết kế để dừng trước khi nộp |
 
 **Phỏng vấn**
 

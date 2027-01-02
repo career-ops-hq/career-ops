@@ -184,7 +184,7 @@ Na primeira execução ele pergunta tudo isso no chat. Nada para configurar à m
 
 ## O que o career-ops não faz
 
-- **Enviar uma candidatura automaticamente.** Ele redige a resposta de cada campo; você revisa e clica em Enviar. O script nunca faz POST (`prepare-application.mjs`).
+- **Enviar uma candidatura automaticamente.** Ele redige a resposta de cada campo e foi projetado para parar antes do envio; você revisa e clica em Enviar. O script nunca faz POST (`prepare-application.mjs`).
 - **Mandar um e-mail.** Só rascunhos. Não existe nenhum transporte de e-mail em todo este código.
 - **Compartilhar qualquer coisa sobre você sem o seu sim.** Seu currículo e seu perfil vão da sua máquina para o provedor de IA que você escolheu e para as empresas às quais você se candidata, e para nenhum outro lugar. Buscar no mapa compartilhado é escolha sua: ele pergunta antes, envia só os seus filtros de busca, e você pode desligar com `index: off`. O único registro público é este repositório: `HIRED.md` e suas issues.
 - **Empurrar você a se candidatar abaixo de 4.0/5.** Ele vai dizer para não fazer. Você pode ignorar, e ele vai avisar.
@@ -343,7 +343,7 @@ Todas compartilham um único roteador, `.agents/skills/career-ops/SKILL.md`, e o
 | *cole uma URL ou uma descrição de vaga* | Pipeline completo: verificação de que a vaga está aberta (só URLs), avaliação A-G mais H com notas altas, relatório, currículo adaptado (PDF por padrão), linha no tracker |
 | `scan` | Escaneia seus portais em busca de vagas novas e as adiciona à caixa de entrada (`data/pipeline.md`) |
 | `pipeline` | Percorre as URLs que esperam na caixa de entrada (os níveis standard e premium podem pular as que claramente não servem) |
-| `apply` | Preenche um formulário de candidatura com você, campo a campo. Para antes de Enviar |
+| `apply` | Preenche um formulário de candidatura com você, campo a campo. Foi projetado para parar antes de Enviar |
 | `tracker` | Em que pé está cada candidatura |
 | `followup` | Quais candidaturas precisam de follow-up, com rascunhos |
 
@@ -388,7 +388,7 @@ Todas compartilham um único roteador, `.agents/skills/career-ops/SKILL.md`, e o
 | [`proposal`](modes/proposal.md) | Proposta para uma vaga ou para o Upwork em markdown. Só rascunho: nunca submete |
 | [`contacto`](modes/contacto.md) | Encontra o gestor da vaga, um recrutador ou um colega de área e redige uma mensagem no LinkedIn |
 | [`gambit`](modes/gambit.md) | Propõe um cargo que a empresa não publicou: pesquisa uma necessidade com evidências e redige o cargo, o currículo, a carta de apresentação e o pitch. Só rascunho: nunca envia |
-| [`apply`](modes/apply.md) | Assistente de candidatura ao vivo (Playwright a partir deste checkout). Não envia |
+| [`apply`](modes/apply.md) | Assistente de candidatura ao vivo (Playwright a partir deste checkout). Projetado para parar antes do envio |
 
 **Entrevista**
 

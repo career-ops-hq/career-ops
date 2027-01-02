@@ -182,7 +182,7 @@ Saat pertama kali dijalankan, semua itu akan ditanyakan langsung lewat obrolan (
 
 ## Apa yang tidak akan dilakukan career-ops
 
-- **Mengirim lamaran secara otomatis (*auto-submit*).** Alat ini membuatkan draf jawaban untuk setiap kolom; Anda yang meninjau dan menekan tombol Submit. Skripnya tidak pernah melakukan request POST (`prepare-application.mjs`).
+- **Mengirim lamaran secara otomatis (*auto-submit*).** Alat ini membuatkan draf jawaban untuk setiap kolom dan dirancang untuk berhenti sebelum lamaran dikirim; Anda yang meninjau dan menekan tombol Submit. Skripnya tidak pernah melakukan request POST (`prepare-application.mjs`).
 - **Mengirim email.** Hanya sebatas draf. Tidak ada mekanisme pengiriman email sama sekali di dalam *codebase* ini.
 - **Membagikan apa pun tentang Anda tanpa persetujuan Anda.** CV dan profil Anda dikirim dari komputer Anda ke penyedia AI yang Anda pilih dan ke perusahaan yang Anda lamar, tidak ke tempat lain. Mencari di peta bersama adalah pilihan Anda: alat ini bertanya terlebih dahulu, hanya mengirim filter pencarian Anda, dan Anda bisa mematikannya dengan `index: off`. Satu-satunya catatan publik adalah repositori ini: `HIRED.md` beserta *issue*-nya.
 - **Mendorong Anda melamar di bawah skor 4.0/5.** Sistem akan menyarankan Anda untuk tidak melamar. Anda tetap bisa memilih untuk melanjutkannya, dan sistem akan mencatatnya demikian.
@@ -344,7 +344,7 @@ Semuanya memakai satu router yang sama, `.agents/skills/career-ops/SKILL.md`, da
 | *tempel URL atau deskripsi lowongan* | Pipeline lengkap: cek apakah lowongan masih aktif (khusus URL), evaluasi A-G ditambah H pada skor tinggi, laporan, CV yang disesuaikan (PDF secara bawaan), baris tracker |
 | `scan` | Memindai portal Anda untuk mencari lowongan baru dan menambahkannya ke kotak masuk (`data/pipeline.md`) |
 | `pipeline` | Mengevaluasi setiap URL yang menunggu di kotak masuk |
-| `apply` | Mengisi formulir lamaran bersama Anda, kolom demi kolom. Berhenti sebelum tombol Kirim |
+| `apply` | Mengisi formulir lamaran bersama Anda, kolom demi kolom. Dirancang untuk berhenti sebelum tombol Kirim |
 | `tracker` | Posisi setiap lamaran saat ini |
 | `followup` | Lamaran mana saja yang sudah waktunya ditindaklanjuti, lengkap dengan drafnya |
 
@@ -389,7 +389,7 @@ Semuanya memakai satu router yang sama, `.agents/skills/career-ops/SKILL.md`, da
 | [`proposal`](modes/proposal.md) | Proposal pekerjaan atau Upwork dalam markdown. Hanya draf: tidak pernah mengirimkannya |
 | [`contacto`](modes/contacto.md) | Mencari hiring manager, rekruter, atau rekan sejawat, lalu membuat draf pesan LinkedIn |
 | [`gambit`](modes/gambit.md) | Menawarkan peran yang belum dibuka perusahaan: meneliti kebutuhan yang didukung bukti, lalu membuat draf peran, CV, surat lamaran, dan pitch. Hanya draf: tidak pernah mengirim |
-| [`apply`](modes/apply.md) | Asisten lamaran langsung (Playwright dari checkout ini). Tidak mengirim lamaran |
+| [`apply`](modes/apply.md) | Asisten lamaran langsung (Playwright dari checkout ini). Dirancang untuk berhenti sebelum lamaran dikirim |
 
 **Wawancara**
 

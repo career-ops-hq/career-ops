@@ -182,7 +182,7 @@ Første gang du starter den, spør den om alt dette i chatten. Ingenting å konf
 
 ## Hva career-ops ikke gjør
 
-- **Sende inn en søknad automatisk.** Den skriver utkast til svaret i hvert felt; du går gjennom og klikker Send inn. Skriptet gjør aldri en POST (`prepare-application.mjs`).
+- **Sende inn en søknad automatisk.** Den skriver utkast til svaret i hvert felt og er laget for å stoppe før innsending; du går gjennom og klikker Send inn. Skriptet gjør aldri en POST (`prepare-application.mjs`).
 - **Sende e-post.** Bare utkast. Det finnes ingen e-posttransport noe sted i kodebasen.
 - **Dele noe om deg uten ditt ja.** CV-en og profilen din går fra maskinen din til AI-leverandøren du har valgt og til arbeidsgiverne du søker hos, og ingen andre steder. Å søke i det delte kartet er ditt valg: den spør først, sender bare søkefiltrene dine, og du kan slå det av med `index: off`. Det eneste offentlige registeret er dette repositoryet: `HIRED.md` og issuene der.
 - **Presse deg til å søke under 4,0/5.** Den ber deg la være. Du kan overstyre den, og den sier fra om det.
@@ -344,7 +344,7 @@ Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*
 | *lim inn en URL eller en annonse* | Hele pipelinen: sjekk av om annonsen er aktiv (bare URL-er), A-G-vurdering pluss H ved høy score, rapport, tilpasset CV (PDF som standard), rad i trackeren |
 | `scan` | Skann portalene dine for nye annonser og legg dem i innboksen (`data/pipeline.md`) |
 | `pipeline` | Gå gjennom URL-ene som venter i innboksen (standard- og premium-nivået kan hoppe over åpenbare mismatcher) |
-| `apply` | Fyll ut et søknadsskjema sammen med deg, felt for felt. Den stopper før Send inn |
+| `apply` | Fyll ut et søknadsskjema sammen med deg, felt for felt. Den er laget for å stoppe før Send inn |
 | `tracker` | Hvor hver søknad står |
 | `followup` | Hvilke søknader som skal følges opp, med utkast |
 
@@ -389,7 +389,7 @@ Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*
 | [`proposal`](modes/proposal.md) | Jobb- eller Upwork-tilbud som markdown. Bare utkast: sender aldri inn |
 | [`contacto`](modes/contacto.md) | Finn den ansettende lederen, en rekrutterer eller en kollega, og skriv utkast til en LinkedIn-melding |
 | [`gambit`](modes/gambit.md) | Foreslå en rolle selskapet ikke har lyst ut: undersøk et dokumentert behov, og skriv deretter utkast til rollen, CV, søknadsbrev og pitch. Bare utkast: sender aldri |
-| [`apply`](modes/apply.md) | Søknadsassistent i sanntid (Playwright fra denne checkouten). Sender ikke inn |
+| [`apply`](modes/apply.md) | Søknadsassistent i sanntid (Playwright fra denne checkouten). Laget for å stoppe før innsending |
 
 **Intervju**
 

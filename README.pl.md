@@ -182,7 +182,7 @@ Przy pierwszym uruchomieniu pyta o to wszystko na czacie. Nic do ręcznej konfig
 
 ## Czego career-ops nie robi
 
-- **Automatycznie wysyłać aplikacji.** Przygotowuje szkic odpowiedzi do każdego pola; ty sprawdzasz i klikasz Wyślij. Skrypt nigdy nie wykonuje POST (`prepare-application.mjs`).
+- **Automatycznie wysyłać aplikacji.** Przygotowuje szkic odpowiedzi do każdego pola i zaprojektowano go tak, aby zatrzymywał się przed wysłaniem; ty sprawdzasz i klikasz Wyślij. Skrypt nigdy nie wykonuje POST (`prepare-application.mjs`).
 - **Nie wysyła maili.** Tylko szkice. W całym kodzie nie ma żadnego transportu poczty.
 - **Nie udostępnia niczego o tobie bez twojego „tak”.** Twoje CV i profil idą z twojej maszyny do wybranego przez ciebie dostawcy AI i do pracodawców, do których aplikujesz, i nigdzie indziej. Przeszukiwanie wspólnej mapy to twój wybór: najpierw pyta, wysyła tylko twoje filtry wyszukiwania, a wyłączysz je przez `index: off`. Jedyny publiczny rejestr to to repozytorium: `HIRED.md` i jego issues.
 - **Nie namawia do aplikowania poniżej 4.0/5.** Powie, żeby tego nie robić. Możesz to zignorować, a on to powie.
@@ -341,7 +341,7 @@ Wszystkie korzystają z jednego routera, `.agents/skills/career-ops/SKILL.md`, i
 | *wklej URL lub opis oferty* | Pełny pipeline: sprawdzenie, czy oferta jest aktualna (tylko URL-e), ocena A-G plus H przy wysokim wyniku, raport, dopasowane CV (domyślnie PDF), wiersz w trackerze |
 | `scan` | Skanuje Twoje portale w poszukiwaniu nowych ofert i dodaje je do skrzynki (`data/pipeline.md`) |
 | `pipeline` | Przetwarza URL-e czekające w skrzynce (poziomy standard i premium mogą pomijać oczywiste niedopasowania) |
-| `apply` | Wypełnia z Tobą formularz aplikacyjny, pole po polu. Zatrzymuje się przed wysłaniem |
+| `apply` | Wypełnia z Tobą formularz aplikacyjny, pole po polu. Zaprojektowano go tak, aby zatrzymywał się przed wysłaniem |
 | `tracker` | Na jakim etapie jest każda aplikacja |
 | `followup` | Które aplikacje wymagają follow-upu, wraz ze szkicami |
 
@@ -386,7 +386,7 @@ Wszystkie korzystają z jednego routera, `.agents/skills/career-ops/SKILL.md`, i
 | [`proposal`](modes/proposal.md) | Propozycja do oferty pracy lub zlecenia na Upwork jako markdown. Tylko szkic: nigdy jej nie przesyła |
 | [`contacto`](modes/contacto.md) | Znajduje osobę rekrutującą, rekrutera lub kogoś z zespołu i pisze szkic wiadomości na LinkedIn |
 | [`gambit`](modes/gambit.md) | Proponuje firmie stanowisko, którego nie ogłosiła: bada potrzebę popartą dowodami, a potem pisze szkic roli, CV, listu motywacyjnego i pitchu. Tylko szkic: nigdy nie wysyła |
-| [`apply`](modes/apply.md) | Asystent aplikowania na żywo (Playwright z tego checkoutu). Nie wysyła aplikacji |
+| [`apply`](modes/apply.md) | Asystent aplikowania na żywo (Playwright z tego checkoutu). Zaprojektowany tak, aby zatrzymywał się przed wysłaniem |
 
 **Rozmowa**
 

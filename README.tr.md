@@ -182,7 +182,7 @@ Bir ilan yapıştır. O akşama değip değmeyeceğini söyler.
 
 ## career-ops'un yapmadıkları
 
-- **Başvuruyu otomatik göndermek.** Her alan için cevabı taslak olarak hazırlar; sen kontrol eder ve Gönder'e tıklarsın. Betik asla POST yapmaz (`prepare-application.mjs`).
+- **Başvuruyu otomatik göndermek.** Her alan için cevabı taslak olarak hazırlar ve göndermeden önce duracak şekilde tasarlanmıştır; sen kontrol eder ve Gönder'e tıklarsın. Betik asla POST yapmaz (`prepare-application.mjs`).
 - **E-posta göndermek.** Yalnızca taslak. Bu kod tabanının hiçbir yerinde posta gönderimi yok.
 - **Senin hakkında herhangi bir şeyi sen evet demeden paylaşmak.** CV'n ve profilin makinenden seçtiğin yapay zekâ sağlayıcısına ve başvurduğun işverenlere gider, başka hiçbir yere gitmez. Ortak haritada arama yapmak senin seçimin: önce sorar, yalnızca arama filtrelerini gönderir ve `index: off` ile kapatabilirsin. Tek kamuya açık kayıt bu depo: `HIRED.md` ve issue'ları.
 - **Seni 4,0/5 altına başvurmaya itmek.** Başvurma der. Yok sayabilirsin, o da bunu söyler.
@@ -341,7 +341,7 @@ Hepsi tek bir yönlendiriciyi, `.agents/skills/career-ops/SKILL.md`, ve aynı `m
 | *bir URL veya iş tanımı yapıştır* | Tam pipeline: ilanın hâlâ yayında olup olmadığının denetimi (yalnızca URL'ler), A-G değerlendirmesi artı yüksek puanda H, rapor, uyarlanmış CV (varsayılan olarak PDF), tracker satırı |
 | `scan` | Portallarını yeni ilanlar için tarar ve bunları gelen kutusuna ekler (`data/pipeline.md`) |
 | `pipeline` | Gelen kutusunda bekleyen URL'leri işler (standard ve premium katmanları açıkça uymayanları atlayabilir) |
-| `apply` | Bir başvuru formunu seninle birlikte alan alan doldurur. Gönder'den önce durur |
+| `apply` | Bir başvuru formunu seninle birlikte alan alan doldurur. Gönder'den önce duracak şekilde tasarlanmıştır |
 | `tracker` | Her başvurunun durumu |
 | `followup` | Hangi başvurular takip bekliyor, taslaklarıyla birlikte |
 
@@ -386,7 +386,7 @@ Hepsi tek bir yönlendiriciyi, `.agents/skills/career-ops/SKILL.md`, ve aynı `m
 | [`proposal`](modes/proposal.md) | Markdown olarak iş veya Upwork teklifi. Yalnızca taslak: asla iletmez |
 | [`contacto`](modes/contacto.md) | İşe alım yöneticisini, işe alımcıyı veya bir meslektaşı bulur ve bir LinkedIn mesajı taslağı yazar |
 | [`gambit`](modes/gambit.md) | Şirketin ilan etmediği bir rolü önerir: kanıta dayalı bir ihtiyacı araştırır, ardından rol, CV, ön yazı ve sunum mesajı taslağı yazar. Yalnızca taslak: asla göndermez |
-| [`apply`](modes/apply.md) | Canlı başvuru asistanı (bu checkout'tan Playwright). Göndermez |
+| [`apply`](modes/apply.md) | Canlı başvuru asistanı (bu checkout'tan Playwright). Göndermeden önce duracak şekilde tasarlanmıştır |
 
 **Mülakat**
 

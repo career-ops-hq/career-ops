@@ -184,7 +184,7 @@ Au premier lancement, il te demande tout ça dans le chat. Rien à configurer à
 
 ## Ce que career-ops ne fait pas
 
-- **Envoyer une candidature automatiquement.** Il rédige la réponse de chaque champ ; tu relis et tu cliques sur Envoyer. Le script ne fait jamais de POST (`prepare-application.mjs`).
+- **Envoyer une candidature automatiquement.** Il rédige la réponse de chaque champ et il est conçu pour s'arrêter avant l'envoi ; tu relis et tu cliques sur Envoyer. Le script ne fait jamais de POST (`prepare-application.mjs`).
 - **Envoyer un e-mail.** Brouillons uniquement. Il n'y a aucun transport de courrier dans ce code.
 - **Partager quoi que ce soit sur toi sans ton oui.** Ton CV et ton profil vont de ta machine au fournisseur d'IA que tu as choisi et aux employeurs auprès desquels tu postules, et nulle part ailleurs. Chercher dans la carte partagée, c'est ton choix : il demande d'abord, n'envoie que tes filtres de recherche, et tu peux le couper avec `index: off`. Le seul registre public, c'est ce dépôt : `HIRED.md` et ses issues.
 - **Te pousser à postuler sous 4,0/5.** Il te dira de ne pas le faire. Tu peux passer outre, et il te le dira.
@@ -343,7 +343,7 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | *colle une URL ou une description d'offre* | Pipeline complet : vérification que l'offre est ouverte (URL uniquement), évaluation A-G plus H si le score est élevé, rapport, CV adapté (PDF par défaut), ligne dans le tracker |
 | `scan` | Scanner tes portails pour trouver de nouvelles offres et les ajouter à la boîte d'entrée (`data/pipeline.md`) |
 | `pipeline` | Parcourir les URL en attente dans la boîte d'entrée (les niveaux standard et premium peuvent écarter les offres manifestement hors sujet) |
-| `apply` | Remplir un formulaire de candidature avec toi, champ par champ. Elle s'arrête avant l'envoi |
+| `apply` | Remplir un formulaire de candidature avec toi, champ par champ. Elle est conçue pour s'arrêter avant l'envoi |
 | `tracker` | Où en est chaque candidature |
 | `followup` | Quelles candidatures sont à relancer, avec des brouillons |
 
@@ -388,7 +388,7 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`proposal`](modes/proposal.md) | Proposition pour un emploi ou pour Upwork en markdown. Brouillon uniquement : ne soumet jamais |
 | [`contacto`](modes/contacto.md) | Trouver le responsable du recrutement, un recruteur ou un pair, et rédiger un message LinkedIn |
 | [`gambit`](modes/gambit.md) | Proposer un poste que l'entreprise n'a pas publié : rechercher un besoin étayé par des preuves, puis rédiger le poste, le CV, la lettre de motivation et le pitch. Brouillon uniquement : n'envoie jamais |
-| [`apply`](modes/apply.md) | Assistant de candidature en direct (Playwright depuis ce dépôt). Ne soumet pas |
+| [`apply`](modes/apply.md) | Assistant de candidature en direct (Playwright depuis ce dépôt). Conçu pour s'arrêter avant l'envoi |
 
 **Entretien**
 

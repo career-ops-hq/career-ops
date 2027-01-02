@@ -184,7 +184,7 @@ Beim ersten Start fragt es das alles im Chat ab. Nichts von Hand zu konfiguriere
 
 ## Was career-ops nicht tut
 
-- **Eine Bewerbung automatisch absenden.** Es entwirft die Antwort für jedes Feld; du prüfst und klickst auf Absenden. Das Skript sendet nie einen POST (`prepare-application.mjs`).
+- **Eine Bewerbung automatisch absenden.** Es entwirft die Antwort für jedes Feld und ist darauf ausgelegt, vor dem Absenden anzuhalten; du prüfst und klickst auf Absenden. Das Skript sendet nie einen POST (`prepare-application.mjs`).
 - **Eine E-Mail senden.** Nur Entwürfe. Nirgendwo in diesem Code gibt es einen Mailversand.
 - **Etwas über dich ohne dein Ja teilen.** Dein Lebenslauf und dein Profil gehen von deinem Rechner zum KI-Anbieter deiner Wahl und zu den Arbeitgebern, bei denen du dich bewirbst, und nirgendwo sonst. Ob du die gemeinsame Karte durchsuchst, entscheidest du: Es fragt vorher, sendet nur deine Suchfilter, und du kannst es mit `index: off` abschalten. Das einzige öffentliche Register ist dieses Repository: `HIRED.md` und seine Issues.
 - **Dich zu Bewerbungen unter 4,0/5 drängen.** Es rät dir davon ab. Du kannst dich darüber hinwegsetzen, und es sagt es dir.
@@ -343,7 +343,7 @@ Alle teilen sich einen Router, `.agents/skills/career-ops/SKILL.md`, und dieselb
 | *URL oder Stellenbeschreibung einfügen* | Komplette Pipeline: Aktualitätsprüfung (nur bei URLs), A-G-Bewertung plus H bei hoher Punktzahl, Report, angepasster Lebenslauf (standardmäßig PDF), Tracker-Zeile |
 | `scan` | Deine Portale nach neuen Stellen scannen und sie in die Inbox legen (`data/pipeline.md`) |
 | `pipeline` | Die wartenden URLs in der Inbox abarbeiten (die Stufen standard und premium können offensichtliche Fehlgriffe überspringen) |
-| `apply` | Ein Bewerbungsformular gemeinsam mit dir ausfüllen, Feld für Feld. Vor dem Absenden hält er an |
+| `apply` | Ein Bewerbungsformular gemeinsam mit dir ausfüllen, Feld für Feld. Er ist darauf ausgelegt, vor dem Absenden anzuhalten |
 | `tracker` | Wo jede Bewerbung steht |
 | `followup` | Welche Bewerbungen ein Follow-up brauchen, mit Entwürfen |
 
@@ -388,7 +388,7 @@ Alle teilen sich einen Router, `.agents/skills/career-ops/SKILL.md`, und dieselb
 | [`proposal`](modes/proposal.md) | Job- oder Upwork-Proposal als Markdown. Nur Entwurf: reicht nie ein |
 | [`contacto`](modes/contacto.md) | Hiring Manager, Recruiter oder eine Peer-Person finden und eine LinkedIn-Nachricht entwerfen |
 | [`gambit`](modes/gambit.md) | Eine Rolle vorschlagen, die das Unternehmen nicht ausgeschrieben hat: einen belegten Bedarf recherchieren, dann Rolle, Lebenslauf, Anschreiben und Pitch entwerfen. Nur Entwurf: sendet nie |
-| [`apply`](modes/apply.md) | Live-Bewerbungsassistent (Playwright aus diesem Checkout). Sendet nicht ab |
+| [`apply`](modes/apply.md) | Live-Bewerbungsassistent (Playwright aus diesem Checkout). Darauf ausgelegt, vor dem Absenden anzuhalten |
 
 **Interview**
 

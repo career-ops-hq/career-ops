@@ -178,7 +178,7 @@ On first launch it asks for all that in chat. Nothing to configure by hand.
 
 ## What career-ops will not do
 
-- **Auto-submit an application.** It drafts the answer to every field; you review and click Submit. The script never POSTs (`prepare-application.mjs`).
+- **Auto-submit an application.** It drafts the answer to every field and is designed to stop before Submit; you review and click Submit. The script never POSTs (`prepare-application.mjs`).
 - **Send an email.** Drafts only. There is no mail transport anywhere in this codebase.
 - **Share anything about you without your yes.** Your CV and profile go from your machine to the AI provider you chose and to the employers you apply to, and nowhere else. Searching the shared map is your choice: it asks first, sends only your search filters, and you can turn it off with `index: off`. The only public ledger is this repo: `HIRED.md` and its issues.
 - **Push you to apply below 4.0/5.** It will tell you not to. You can override it, and it will say so.
@@ -340,7 +340,7 @@ All of them share one router, `.agents/skills/career-ops/SKILL.md`, and the same
 | *paste a URL or JD* | Full pipeline: liveness check (URLs only), A-G evaluation plus H at high scores, report, tailored CV (PDF by default), tracker row |
 | `scan` | Scan your portals for new postings and add them to the inbox (`data/pipeline.md`) |
 | `pipeline` | Work through the URLs waiting in the inbox (the standard and premium tiers may skip obvious mismatches) |
-| `apply` | Fill an application form with you, field by field. It stops before Submit |
+| `apply` | Fill an application form with you, field by field. It is designed to stop before Submit |
 | `tracker` | Where every application stands |
 | `followup` | Which applications are due a follow-up, with drafts |
 
@@ -385,7 +385,7 @@ All of them share one router, `.agents/skills/career-ops/SKILL.md`, and the same
 | [`proposal`](modes/proposal.md) | Job/Upwork proposal as markdown. Draft-only: never submits |
 | [`contacto`](modes/contacto.md) | Find the hiring manager, recruiter or a peer, and draft a LinkedIn message |
 | [`gambit`](modes/gambit.md) | Pitch a role a company has not posted: research an evidenced need, then draft the role, CV, cover letter and pitch. Draft-only: never sends |
-| [`apply`](modes/apply.md) | Live application assistant (Playwright from this checkout). Does not submit |
+| [`apply`](modes/apply.md) | Live application assistant (Playwright from this checkout). Designed to stop before Submit |
 
 **Interview**
 

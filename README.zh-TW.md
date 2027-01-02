@@ -184,7 +184,7 @@ career-ops 對求職者永久免費。這些公司贊助了本專案：
 
 ## career-ops 不做的事
 
-- **自動送出申請。** 它為每個欄位起草答案；你審閱，然後點擊送出。腳本從不發出 POST（`prepare-application.mjs`）。
+- **自動送出申請。** 它為每個欄位起草答案，並設計為在送出前停下；你審閱，然後點擊送出。腳本從不發出 POST（`prepare-application.mjs`）。
 - **寄送郵件。** 只寫草稿。整個程式碼庫裡沒有任何郵件寄送模組。
 - **未經你同意就分享任何關於你的資料。** 你的履歷和個人檔案只從你的機器送往你選擇的 AI 供應商和你應徵的雇主，不去任何別的地方。要不要搜尋共享地圖由你決定：它會先問你，只送出你的搜尋篩選條件，你也可以用 `index: off` 關掉。唯一的公開紀錄就是這個儲存庫：`HIRED.md` 和它的 issue。
 - **催你申請低於 4.0/5 的職缺。** 它會告訴你別申請。你可以不聽，它會明說。
@@ -343,7 +343,7 @@ npm i -g @santifer/career-ops
 | *貼上連結或職缺描述* | 完整流程：職缺是否仍在徵才的檢查（僅限連結）、A-G 評估（高分時另加 H）、報告、客製化履歷（預設 PDF）、追蹤表新增一列 |
 | `scan` | 掃描你的求職平台以發現新職缺，並加入收件匣（`data/pipeline.md`） |
 | `pipeline` | 處理收件匣中等待的連結（standard 與 premium 層級可能略過明顯不合的） |
-| `apply` | 與你一起逐欄填寫申請表。送出前會停下 |
+| `apply` | 與你一起逐欄填寫申請表。設計為在送出前停下 |
 | `tracker` | 每份申請目前的進度 |
 | `followup` | 哪些申請該跟進了，並附草稿 |
 
@@ -388,7 +388,7 @@ npm i -g @santifer/career-ops
 | [`proposal`](modes/proposal.md) | markdown 格式的職缺或 Upwork 提案。僅限草稿：絕不提交 |
 | [`contacto`](modes/contacto.md) | 找到用人主管、招募人員或同業，並草擬一則 LinkedIn 訊息 |
 | [`gambit`](modes/gambit.md) | 向公司自薦一個尚未公開的職位：先研究有依據的需求，再草擬職位、履歷、求職信和自薦訊息。僅限草稿：絕不寄出 |
-| [`apply`](modes/apply.md) | 即時申請助手（使用此儲存庫中的 Playwright）。不會送出 |
+| [`apply`](modes/apply.md) | 即時申請助手（使用此儲存庫中的 Playwright）。設計為在送出前停下 |
 
 **面試**
 

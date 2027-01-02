@@ -184,7 +184,7 @@ En el primer arranque te lo pregunta todo en el chat. Nada que configurar a mano
 
 ## Lo que career-ops no hace
 
-- **Enviar una candidatura automáticamente.** Redacta la respuesta de cada campo; tú revisas y pulsas Enviar. El script nunca hace POST (`prepare-application.mjs`).
+- **Enviar una candidatura automáticamente.** Redacta la respuesta de cada campo y está diseñado para detenerse antes de enviar; tú revisas y pulsas Enviar. El script nunca hace POST (`prepare-application.mjs`).
 - **Mandar un correo.** Solo borradores. No hay ningún transporte de correo en todo el código.
 - **Compartir algo sobre ti sin tu sí.** Tu CV y tu perfil van de tu máquina al proveedor de IA que elijas y a las empresas a las que te presentas, y a ningún otro sitio. Buscar en el mapa compartido lo decides tú: pregunta antes, solo envía tus filtros de búsqueda y lo apagas con `index: off`. El único registro público es este repositorio: `HIRED.md` y sus issues.
 - **Empujarte a aplicar por debajo de 4.0/5.** Te dirá que no lo hagas. Puedes ignorarlo, y te lo dirá.
@@ -343,7 +343,7 @@ Todos comparten un único enrutador, `.agents/skills/career-ops/SKILL.md`, y los
 | *pega una URL o una descripción de oferta* | Pipeline completo: comprobación de que la oferta sigue abierta (solo URLs), evaluación A-G más H con puntuaciones altas, informe, CV adaptado (PDF por defecto), fila en el tracker |
 | `scan` | Escanea tus portales en busca de ofertas nuevas y las añade a la bandeja (`data/pipeline.md`) |
 | `pipeline` | Recorre las URL que esperan en la bandeja (los niveles standard y premium pueden descartar las que claramente no encajan) |
-| `apply` | Rellena un formulario de candidatura contigo, campo por campo. Se detiene antes de Enviar |
+| `apply` | Rellena un formulario de candidatura contigo, campo por campo. Está diseñado para detenerse antes de Enviar |
 | `tracker` | En qué punto está cada candidatura |
 | `followup` | Qué candidaturas toca seguir, con borradores |
 
@@ -388,7 +388,7 @@ Todos comparten un único enrutador, `.agents/skills/career-ops/SKILL.md`, y los
 | [`proposal`](modes/proposal.md) | Propuesta para un empleo o para Upwork en markdown. Solo borrador: nunca la presenta |
 | [`contacto`](modes/contacto.md) | Encuentra al responsable de contratación, a un reclutador o a un par, y redacta un mensaje de LinkedIn |
 | [`gambit`](modes/gambit.md) | Propón un puesto que la empresa no ha publicado: investiga una necesidad con evidencias y redacta el puesto, el CV, la carta de presentación y el pitch. Solo borrador: nunca envía |
-| [`apply`](modes/apply.md) | Asistente de candidatura en vivo (Playwright desde este repositorio). No envía |
+| [`apply`](modes/apply.md) | Asistente de candidatura en vivo (Playwright desde este repositorio). Diseñado para detenerse antes de enviar |
 
 **Entrevista**
 
