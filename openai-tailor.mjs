@@ -30,7 +30,7 @@ import { readLockedSections } from './theme-style.mjs';
 import { redactIfEnabled, restoreIfEnabled } from './utils/privacy-filter.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting } from './posting-guard.mjs';
-import { splitReasoning } from './lib/tracker-addition.mjs';
+import { messageAnswer } from './lib/tracker-addition.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { endpointHeaders, buildTokenLimit, buildSamplingOptions, OPENAI_API_HOST, OPENAI_DEFAULT_MODEL } from './lib/endpoint-headers.mjs';
@@ -435,7 +435,7 @@ try {
   }
 
   const data = await res.json();
-  tailoredHtml = splitReasoning(data.choices?.[0]?.message?.content).answer.trim();
+  tailoredHtml = messageAnswer(data.choices?.[0]?.message).trim();
   // Before the empty check: a thinking model can spend the whole cap on
   // reasoning, and then this is the only explanation the user gets. A reply
   // cut off at the cap is a CV without its last sections, and saving it would

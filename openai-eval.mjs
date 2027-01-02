@@ -46,7 +46,7 @@ import { buildCavemanOutputRule, resolveCavemanMode } from './lib/token-optimize
 import { untrustedInput } from './lib/untrusted-input.mjs';
 import { endpointHeaders, buildTokenLimit, buildSamplingOptions, OPENAI_API_HOST, OPENAI_DEFAULT_MODEL } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
-import { splitReasoning } from './lib/tracker-addition.mjs';
+import { reasoningField, splitReasoning } from './lib/tracker-addition.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
@@ -586,7 +586,7 @@ try {
     if (d.tool_calls?.length || d.function_call) {
       throw new Error('The endpoint returned an unsupported tool call instead of an evaluation.');
     }
-    if (d.reasoning_content) reasoning += d.reasoning_content;
+    reasoning += reasoningField(d);
     if (d.content) answer += d.content;
   };
   const consumeLine = line => {

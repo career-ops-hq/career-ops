@@ -163,6 +163,8 @@ for (const [name, engine, reply] of [
   ['ollama-eval, only the closing tag', 'ollama', ndjson(`${DRAFT}\n</think>\n\n${ANSWER}`)],
   ['ollama-eval, reasoning in its own field, a closing tag on a line of the answer', 'ollama', ndjson(`${ANSWER}\n</think>`, DRAFT)],
   ['ollama-eval, a closing tag in the answer', 'ollama', ndjson(`<think>\n${DRAFT}\n</think>\n\n${ANSWER}\n\nSome models end with </think> here.`)],
+  ['openai-eval, reasoning in the field OpenRouter uses, a closing tag on a line of the answer', 'openai',
+    sse(delta({ reasoning: DRAFT }), delta({ content: `${ANSWER}\n</think>` }), STOP)],
   ['openai-eval, only the closing tag, at the end of a line', 'openai', sse(delta({ content: `${DRAFT}</think>\n${ANSWER}` }), STOP)],
 ]) {
   test(`${name}: the answer's verdict is saved`, () => {
@@ -190,10 +192,10 @@ test('a reply that is all reasoning is not saved as an evaluation', () => {
 const HTML = '<!DOCTYPE html><html><body><h1>Test Candidate</h1></body></html>';
 const REPORT = `**Score:** 4.4/5\n**Decision:** Apply\n**Legitimacy:** High Confidence\n\n${['Role', 'Match', 'Level', 'Comp', 'Plan', 'Interview', 'Legitimacy']
   .map((name, i) => `## ${'ABCDEFG'[i]}) ${name}\nThe posting and the CV both name Go services, so this part is covered.`).join('\n\n')}\n\n${summary('4.4', 'High Confidence')}\n`;
-const whole = (content) => JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] });
-const tailor = (content) => run('openai-tailor.mjs', whole(content), (dir) => [
+const whole = (content, fields) => JSON.stringify({ choices: [{ message: { content, ...fields }, finish_reason: 'stop' }] });
+const tailor = (content, fields) => run('openai-tailor.mjs', whole(content, fields), (dir) => [
   '--url', 'http://localhost:1234/v1', '--model', 'test-model', '--jd', join(dir, 'jd.txt'), '--report', join(dir, 'report.md')]);
-const openrouter = (content) => run('openrouter-runner.mjs', whole(content), () => [
+const openrouter = (content, fields) => run('openrouter-runner.mjs', whole(content, fields), () => [
   'eval', 'Acme is hiring a Backend Engineer to build and run its payments APIs in Go. '.repeat(4)]);
 
 test('openai-tailor saves the CV without the reasoning', () => {
@@ -207,6 +209,21 @@ test('openrouter-runner reads the score of the answer', () => {
   assert.equal(status, 0, out);
   assert.match(rows[0], /\t4\.4\/5\t/);
   assert.doesNotMatch(reports[0], /Let me draft/);
+});
+
+test('with the reasoning in its own field, a closing tag in the content is part of the answer', () => {
+  const page = HTML.replace('<h1>', '<!-- Written after\n</think>\n--><h1>');
+  for (const field of ['reasoning', 'reasoning_content']) {
+    const cv = tailor(page, { [field]: DRAFT });
+    assert.equal(cv.status, 0, cv.out);
+    assert.deepEqual(cv.html.map((text) => text.trim()), [page], field);
+    const { status, out, reports, rows } = openrouter(`${REPORT}\n</think>`, { [field]: DRAFT });
+    assert.equal(status, 0, out);
+    assert.match(rows[0], /\t4\.4\/5\t/);
+    assert.match(reports[0], /## A\) Role/, field);
+  }
+  // An empty field says nothing about where the reasoning is.
+  assert.deepEqual(tailor(`The CV has gaps.\n</think>\n${HTML}`, { reasoning: '' }).html.map((text) => text.trim()), [HTML]);
 });
 
 test('content that is not text is an empty reply, and nothing is saved', () => {
