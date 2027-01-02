@@ -13,7 +13,7 @@ import { careerOpsRoot, readMemory, findReportFile, readInbox, readLanguageConfi
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { dataFolderMissingMessage, unsafeDataRootMessage } from "@/lib/core/data-root.mjs";
 import { resolvePdfPaths, type PdfPaths } from "@/lib/pdf-paths.mjs";
-import { renderAndMarkPdf, writeCvHtml, pdfRunOutcome } from "@/lib/pdf-render.mjs";
+import { renderAndMarkPdf, renderFailedMessage, writeCvHtml, pdfRunOutcome } from "@/lib/pdf-render.mjs";
 import { materializeTailoredCv, withSharedPdfPath } from "@/lib/cv-from-json.mjs";
 import { saveBuiltCv } from "@/lib/pdf-run-save.mjs";
 import { createCvEnvelopeFilter } from "@/lib/cv-envelope.mjs";
@@ -618,7 +618,7 @@ export async function POST(req: Request) {
             ats,
           });
           if (result.kind === "render-failed") {
-            send({ type: "error", msg: result.error.slice(0, 1500) });
+            send({ type: "error", msg: renderFailedMessage(result) });
             return;
           }
           // Non-fatal issues (a defaulted page format, a tracker row not marked) still

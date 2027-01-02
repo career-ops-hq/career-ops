@@ -15,7 +15,9 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { DRAFT_KEPT } from "./cli-failure-patterns.mjs";
 import { dataFolderMissingMessage } from "./core/data-root.mjs";
+import { realInside } from "./safe-path.mjs";
 
 /**
  * @typedef {Object} PdfRunSignals
@@ -331,9 +333,63 @@ export function keepTailoredHtml(pdfPaths, warnings) {
 }
 
 /**
+ * Keep the tailored HTML of a run that delivered no PDF (#10958). The scratch
+ * copy is deleted right after the render, and a rejected CV is often one phrase
+ * away from passing, so without this the user pays for a whole new AI run.
+ *
+ * An earlier draft is never overwritten: the user may have edited it. The next
+ * free name is used instead, the way overflow drafts are numbered.
+ *
+ * Nothing is written outside the data root: generate-pdf.mjs refuses an output/
+ * linked elsewhere, so the draft must not land there either.
+ * @param {{html: string, rejectedDraft?: string}} pdfPaths
+ * @param {string} dataRoot
+ * @returns {string | null} The path written, or null when nothing was kept.
+ */
+export function keepRejectedDraft({ html, rejectedDraft }, dataRoot) {
+  // No HTML also means the data folder may be gone; mkdir would bring it back empty.
+  if (!rejectedDraft || !fs.existsSync(html)) return null;
+  const { dir, name, ext } = path.parse(rejectedDraft);
+  try {
+    // One folder at a time, so a linked output/ is refused before anything is made in it.
+    for (const folder of [path.dirname(dir), dir]) {
+      fs.mkdirSync(folder, { recursive: true });
+      if (!realInside(dataRoot, folder)) throw new Error(`${folder} is outside the data folder`);
+    }
+    for (let n = 1; n <= 99; n += 1) {
+      const target = n === 1 ? rejectedDraft : path.join(dir, `${name}-${n}${ext}`);
+      try {
+        // COPYFILE_EXCL: a name taken since the last run fails instead of being replaced.
+        fs.copyFileSync(html, target, fs.constants.COPYFILE_EXCL);
+        return target;
+      } catch (err) {
+        if (err.code !== "EEXIST") throw err;
+      }
+    }
+  } catch (err) {
+    console.error(`could not keep the rejected CV draft: ${err.message}`);
+  }
+  return null;
+}
+
+/**
+ * The message for a render that delivered no PDF: the reason, then where the
+ * draft is. Only the reason is cut to fit, so a long one cannot hide the path.
+ * @param {RenderFailedResult} result
+ * @param {number} [max]
+ * @returns {string}
+ */
+export function renderFailedMessage({ error, draft }, max = 1500) {
+  if (!draft) return error.slice(0, max);
+  const where = `\n${DRAFT_KEPT} Read it on the Preparation page: output/diagnostics/${path.basename(draft)}`;
+  return error.slice(0, Math.max(0, max - where.length)) + where;
+}
+
+/**
  * @typedef {Object} RenderFailedResult
  * @property {"render-failed"} kind
  * @property {string} error
+ * @property {string} [draft] - Where the tailored HTML was kept. Absent when it was not.
  */
 /**
  * @typedef {Object} RenderedResult
@@ -370,7 +426,7 @@ export function failureReason(stderr) {
  * Call after writeCvHtml for the same pdfPaths — this reads the HTML that
  * function wrote. `format` is passed in rather than read back off disk, so the two
  * no longer share a file and the only coupling left is the HTML itself.
- * @param {{spawnFn: Function, execPath: string, coreRoot: string, pdfPaths: {html: string, finalPdf: string}, format: "letter"|"a4", reportNum: string, dataRoot?: string, ats?: {html: string, finalPdf: string}|null}} args
+ * @param {{spawnFn: Function, execPath: string, coreRoot: string, pdfPaths: {html: string, finalPdf: string, rejectedDraft?: string}, format: "letter"|"a4", reportNum: string, dataRoot?: string, ats?: {html: string, finalPdf: string}|null}} args
  * @returns {Promise<RenderResult>}
  */
 export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, format, reportNum, dataRoot, ats = null }) {
@@ -421,10 +477,12 @@ export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, 
       warnings.push(`${headline}: ${why.replace(/\.\s*$/, "")}.${fate} Apply will use the styled PDF.`);
     }
   }
+  // Before the cleanup below, which deletes the only other copy.
+  const draft = render.delivered ? null : keepRejectedDraft(pdfPaths, dataRoot);
   cleanupPdfScratch(path.dirname(pdfPaths.html), `cv-web-${reportNum}.`);
 
   if (!render.delivered) {
-    return { kind: "render-failed", error: undeliveredRenderError(render, pdfPaths.finalPdf) };
+    return { kind: "render-failed", error: undeliveredRenderError(render, pdfPaths.finalPdf), ...(draft ? { draft } : {}) };
   }
 
   // A render that exits 0 can still have written advisories to stderr, and

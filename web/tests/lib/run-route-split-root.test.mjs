@@ -85,6 +85,8 @@ const { PassThrough } = await import("node:stream");
 
 /** Every script the route spawned, with its cwd. */
 let launches = [];
+/** What generate-pdf.mjs prints when it rejects the CV; empty when it delivers a PDF. */
+let rejection = "";
 globalThis.__routeSpawn = (execPath, args, options) => {
   const script = args[0];
   launches.push({ script, cwd: options?.cwd });
@@ -97,7 +99,8 @@ globalThis.__routeSpawn = (execPath, args, options) => {
   let stdout = "";
   const name = path.basename(script);
   if (name === "reserve-report-num.mjs" && !args.includes("--release")) stdout = "001\n";
-  if (name === "generate-pdf.mjs") fs.writeFileSync(args[2], "%PDF-1.4\n% fixture\n");
+  const rejected = name === "generate-pdf.mjs" ? rejection : "";
+  if (name === "generate-pdf.mjs" && !rejected) fs.writeFileSync(args[2], "%PDF-1.4\n% fixture\n");
   if (name === "merge-tracker.mjs") {
     // As the real one does: a row for the addition, which leaves the folder.
     const dir = path.join(DATA, "batch", "tracker-additions");
@@ -109,8 +112,8 @@ globalThis.__routeSpawn = (execPath, args, options) => {
   if (name === "mark-pdf-ready.mjs") stdout = JSON.stringify({ ok: true }) + "\n";
   setTimeout(() => {
     child.stdout.end(stdout);
-    child.stderr.end();
-    setTimeout(() => child.emit("close", 0, null), 5);
+    child.stderr.end(rejected);
+    setTimeout(() => child.emit("close", rejected ? 1 : 0, null), 5);
   }, 5);
   return child;
 };
@@ -182,7 +185,7 @@ fs.mkdirSync(path.join(DATA, "output"));
 
 assert.equal(path.relative(CHECKOUT, DATA).startsWith(".."), true, "the data root must sit outside the checkout");
 
-async function run(kind, input, answer) {
+async function runEvents(kind, input, answer) {
   launches = [];
   globalThis.__workerAnswer = answer;
   const response = await POST(new Request("http://fixture.invalid/api/run", {
@@ -190,7 +193,11 @@ async function run(kind, input, answer) {
     body: JSON.stringify({ kind, cliId: "claude", input }),
   }));
   assert.equal(response.status, 200, await response.clone().text());
-  const events = (await response.text()).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  return (await response.text()).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}
+
+async function run(kind, input, answer) {
+  const events = await runEvents(kind, input, answer);
   assert.equal(events.some((e) => e.type === "error"), false, `run errored: ${JSON.stringify(events.filter((e) => e.type === "error"))}`);
   assert.ok(events.some((e) => e.type === "done"), `run never finished: ${JSON.stringify(events)}`);
   return events;
@@ -237,4 +244,20 @@ test("a pdf run builds from the checkout, fills the data root's cv.template and 
   const tailored = fs.readFileSync(path.join(DATA, "output", html[0]), "utf8");
   assert.ok(tailored.includes(TEMPLATE_MARKER), "the tailored CV was not built from data/templates/cv-template.fixture.html");
   assert.ok(tailored.includes("Shipped the weekly report"), "the tailored CV carries the worker's payload");
+});
+
+test("a pdf run whose CV is rejected streams the reason and where the draft was kept", async () => {
+  rejection = '❌ PDF generation failed: Voice check failed: "proven track record".';
+  let events;
+  try {
+    events = await runEvents("pdf", "1", `<<cv-json format="letter">>\n${JSON.stringify(PAYLOAD)}\n<</cv-json>>\n`);
+  } finally {
+    rejection = "";
+  }
+  assert.equal(events.some((e) => e.type === "done"), false);
+  const { msg } = events.find((e) => e.type === "error");
+  assert.match(msg, /proven track record/);
+  const draft = /output\/diagnostics\/001-fixture-co-cv-draft-\d{4}-\d{2}-\d{2}\.html$/.exec(msg)?.[0];
+  assert.ok(draft, `no draft path in: ${msg}`);
+  assert.ok(fs.readFileSync(path.join(DATA, draft), "utf8").includes("Shipped the weekly report"));
 });

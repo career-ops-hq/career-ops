@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { StringDecoder } from "node:string_decoder";
-import { mkdtempSync, writeFileSync, mkdirSync, readdirSync, readFileSync, rmSync, existsSync, utimesSync, chmodSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, readdirSync, readFileSync, rmSync, existsSync, utimesSync, chmodSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { atsPdfPath, styledCvNames } from "../../src/lib/apply/ats-pdf.mjs";
@@ -23,6 +23,8 @@ import {
   keepTailoredHtml,
   renderAndMarkPdf,
   failureReason,
+  keepRejectedDraft,
+  renderFailedMessage,
 } from "../../src/lib/pdf-render.mjs";
 import { tailoredCvForKeywordMatch } from "../../src/lib/keyword-match-cv.mjs";
 
@@ -1265,4 +1267,150 @@ test("renderAndMarkPdf: a new ATS PDF replaces the previous file", async () => {
 test("failureReason: no failure marker -> whole stderr; empty -> generic message", () => {
   assert.equal(failureReason("boom"), "boom");
   assert.equal(failureReason(""), "PDF rendering failed.");
+});
+
+// --- rejected drafts (#10958) ---
+
+function rejectedRun() {
+  const root = mkdtempSync(join(tmpdir(), "co-rejected-draft-"));
+  const scratch = join(root, "scratch");
+  mkdirSync(scratch);
+  const pdfPaths = {
+    html: join(scratch, "cv-web-018.html"),
+    finalPdf: join(root, "output", "cv-jane-doe-018-acme-2027-01-02.pdf"),
+    rejectedDraft: join(root, "output", "diagnostics", "018-acme-cv-draft-2027-01-02.html"),
+  };
+  writeFileSync(pdfPaths.html, "<p>tailored</p>");
+  return { root, scratch, pdfPaths };
+}
+
+test("renderAndMarkPdf: a rejected CV keeps its draft and still cleans the scratch copy", async () => {
+  const { root, scratch, pdfPaths } = rejectedRun();
+  try {
+    const result = await renderAndMarkPdf({
+      spawnFn: () => fakeChild({ stderr: '❌ Banned phrase: "proven track record"', exitCode: 1 }),
+      execPath: "node", coreRoot: root, dataRoot: root, pdfPaths, format: "a4", reportNum: "018",
+    });
+    assert.equal(result.kind, "render-failed");
+    assert.equal(result.draft, pdfPaths.rejectedDraft);
+    assert.equal(readFileSync(pdfPaths.rejectedDraft, "utf8"), "<p>tailored</p>");
+    assert.deepEqual(readdirSync(scratch), []);
+    const message = renderFailedMessage(result);
+    assert.match(message, /proven track record/);
+    assert.match(message, /output\/diagnostics\/018-acme-cv-draft-2027-01-02\.html$/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("renderAndMarkPdf: a delivered CV leaves no rejected draft", async () => {
+  const { root, pdfPaths } = rejectedRun();
+  mkdirSync(join(root, "output"));
+  try {
+    const result = await renderAndMarkPdf({
+      spawnFn: (_bin, args) => String(args[0]).endsWith("generate-pdf.mjs")
+        ? fakeChild({ writes: pdfPaths.finalPdf })
+        : fakeChild({ stdout: "{}" }),
+      execPath: "node", coreRoot: root, dataRoot: root, pdfPaths, format: "a4", reportNum: "018",
+    });
+    assert.equal(result.kind, "rendered");
+    assert.equal(existsSync(join(root, "output", "diagnostics")), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("keepRejectedDraft: a second rejection does not overwrite a draft the user edited", () => {
+  const { root, pdfPaths } = rejectedRun();
+  try {
+    assert.equal(keepRejectedDraft(pdfPaths, root), pdfPaths.rejectedDraft);
+    writeFileSync(pdfPaths.rejectedDraft, "<p>edited by hand</p>");
+    const second = keepRejectedDraft(pdfPaths, root);
+    assert.equal(second, pdfPaths.rejectedDraft.replace(/\.html$/, "-2.html"));
+    assert.equal(readFileSync(pdfPaths.rejectedDraft, "utf8"), "<p>edited by hand</p>");
+    assert.equal(readFileSync(second, "utf8"), "<p>tailored</p>");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("keepRejectedDraft: a draft that cannot be written is null, not a throw", () => {
+  const { root, pdfPaths } = rejectedRun();
+  const logged = console.error;
+  console.error = () => {};
+  try {
+    writeFileSync(join(root, "output"), "a file where the folder should be");
+    assert.equal(keepRejectedDraft(pdfPaths, root), null);
+  } finally {
+    console.error = logged;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("renderAndMarkPdf: a data folder that went missing is not created again", async () => {
+  const { root, pdfPaths } = rejectedRun();
+  rmSync(root, { recursive: true, force: true });
+  const result = await renderAndMarkPdf({
+    spawnFn: () => { throw new Error("renderer started"); },
+    execPath: "node", coreRoot: root, dataRoot: root, pdfPaths, format: "a4", reportNum: "018",
+  });
+  const recreated = existsSync(root);
+  rmSync(root, { recursive: true, force: true });
+  assert.equal(result.kind, "render-failed");
+  assert.equal("draft" in result, false);
+  assert.equal(recreated, false);
+});
+
+for (const linked of ["output", join("output", "diagnostics")]) {
+  test(`keepRejectedDraft: a ${linked} linked outside the data folder gets no draft`, (t) => {
+    const { root, pdfPaths } = rejectedRun();
+    const outside = mkdtempSync(join(tmpdir(), "co-draft-outside-"));
+    const logged = console.error;
+    console.error = () => {};
+    try {
+      mkdirSync(join(root, linked, ".."), { recursive: true });
+      try {
+        symlinkSync(outside, join(root, linked), "junction");
+      } catch {
+        t.skip("symlinks not permitted here");
+        return;
+      }
+      assert.equal(keepRejectedDraft(pdfPaths, root), null);
+      assert.deepEqual(readdirSync(outside), []);
+    } finally {
+      console.error = logged;
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+}
+
+test("keepRejectedDraft: a data folder reached through a link still keeps the draft", (t) => {
+  const { root } = rejectedRun();
+  const link = `${root}-link`;
+  const pdfPaths = {
+    html: join(link, "scratch", "cv-web-018.html"),
+    rejectedDraft: join(link, "output", "diagnostics", "018-acme-cv-draft-2027-01-02.html"),
+  };
+  try {
+    try {
+      symlinkSync(root, link, "junction");
+    } catch {
+      t.skip("symlinks not permitted here");
+      return;
+    }
+    assert.equal(keepRejectedDraft(pdfPaths, link), pdfPaths.rejectedDraft);
+    assert.equal(readFileSync(pdfPaths.rejectedDraft, "utf8"), "<p>tailored</p>");
+  } finally {
+    rmSync(link, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("renderFailedMessage: a long reason is cut before the draft path, and no draft adds nothing", () => {
+  const draft = "/r/output/diagnostics/018-acme-cv-draft-2027-01-02.html";
+  const message = renderFailedMessage({ kind: "render-failed", error: "x".repeat(3000), draft });
+  assert.equal(message.length, 1500);
+  assert.match(message, /018-acme-cv-draft-2027-01-02\.html$/);
+  assert.equal(renderFailedMessage({ kind: "render-failed", error: "why" }), "why");
 });

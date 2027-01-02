@@ -28,6 +28,7 @@ export function slugify(s) {
  * @property {string} reportFile - Resolved report path relative to the data root, used by the tailoring prompt.
  * @property {string} html - Where the backend writes the tailored HTML it parsed out of the agent's envelope (#2185).
  * @property {string} finalPdf - Where the backend renders the final PDF (output/cv-{candidate}-{report}-{company}-{date}.pdf).
+ * @property {string} rejectedDraft - Where the tailored HTML is kept when no PDF is delivered. Not a deliverable, so it goes in output/diagnostics/ (DATA_CONTRACT.md).
  */
 
 /**
@@ -96,6 +97,7 @@ export function resolvePdfPaths(input, today, root, findReportFile) {
       reportFile: path.relative(root, reportFile).split(path.sep).join("/"),
       html: path.join(scratchDir, `cv-web-${reportNum}.html`),
       finalPdf: path.join(root, "output", `cv-${candidateSlug}-${reportNum}-${companySlug}-${today}.pdf`),
+      rejectedDraft: path.join(root, "output", "diagnostics", `${reportNum}-${companySlug}-cv-draft-${today}.html`),
     },
   };
 }

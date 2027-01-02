@@ -1,6 +1,7 @@
 import {
   AUTH_FAILURE_RE,
   CLAUDE_CODE_TIP,
+  DRAFT_KEPT,
   KEY_FAILURE_RE,
   KEY_STATUS_RE,
   NOT_CONFIGURED_RE,
@@ -91,7 +92,7 @@ function lastStepLabel(job) {
 
 /** Pick the hint (or null) for an errored job, based on its terminal label only. */
 export function jobErrorHint(job) {
-  const label = lastStepLabel(job);
+  const label = lastStepLabel(job).split(`\n${DRAFT_KEPT}`)[0];
   if (!label) return null;
   if (label === "Connection error") return HINTS.connection;
   if (label === "Interrupted (page reloaded)") return HINTS.interrupted;
