@@ -112,7 +112,7 @@ export default {
     const brand = resolveBrand(entry);
     if (!brand) throw new Error(`higherme: cannot derive brand id for ${entry?.name} — use https://app.higherme.com/careers/<brand>`);
     const entryMax = Number.isInteger(entry?.max_pages) && entry.max_pages > 0 ? Math.min(entry.max_pages, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-    const probeMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const probeMax = Number.isFinite(ctx?.maxPages) && ctx.maxPages > 0 ? Math.max(1, Math.floor(ctx.maxPages)) : Infinity;
     const maxPages = Math.min(entryMax, probeMax);
     const company = entry.name || brand;
 
