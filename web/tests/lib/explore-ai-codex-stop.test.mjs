@@ -107,7 +107,10 @@ async function startSearch(t) {
 test("a Codex search that runs out of time still shows the answer its worker writes last", { timeout: 20_000, skip: posixOnly }, async (t) => {
   const { response, workspace, timeUp } = await startSearch(t);
   timeUp();
-  assert.match(await response.text(), /Late answer/);
+  const events = (await response.text()).trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(events.filter((event) => event.type === "text").map((event) => event.text).join(""), "Late answer");
+  // The answer is kept, and the search is not passed off as one that finished.
+  assert.deepEqual(events.at(-1), { type: "complete", text: "[Codex: search incomplete — timed out after 8 minutes]", failed: true });
   assert.equal(fs.readFileSync(ended, "utf8"), "workspace kept");
   assert.equal(fs.existsSync(workspace), false, "the workspace is removed once the worker is gone");
 });
