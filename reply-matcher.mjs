@@ -2,7 +2,7 @@
  * reply-matcher.mjs — deterministic matcher that maps email reply candidates to application tracker entries.
  */
 
-import { inviteEvidence, refusedInviteSpans, undecidedInvites } from './lib/invite-evidence.mjs';
+import { inviteEvidence, joinWrappedLines, refusedInviteSpans, undecidedInvites, wrappedEvidence } from './lib/invite-evidence.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -1170,8 +1170,9 @@ function withoutRefusedInvites(text, keywords, subject, subjectKeywords = keywor
 }
 
 export function classifyReply(cand) {
-  const subject = cand.subject || '';
-  const body = cand.body_snippet || '';
+  // A phrase is the same phrase when its sentence wraps onto the next line.
+  const subject = joinWrappedLines(cand.subject || '');
+  const body = joinWrappedLines(cand.body_snippet || '');
   const text = `${cand.from || ''} ${subject} ${body}`;
   const subjectAt = String(cand.from || '').length + 1;
   const textLower = text.toLowerCase();
@@ -1334,7 +1335,7 @@ export function classifyReply(cand) {
   // an Interview unless it asks for an action first. Receipt wording alone
   // still reads as one. Dates are read relative to when the email arrived.
   const received = new Date(cand?.received_at ?? cand?.receivedAt ?? cand?.email_date ?? cand?.date ?? NaN);
-  const invite = inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text: body, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
+  const invite = wrappedEvidence(cand.body_snippet, (text, ignoreTimes) => inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text, ignoreTimes, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) }));
   // A cancelled interview, with nothing offered instead, is for the user to read:
   // the interview words below would suggest Interview.
   if (invite.calledOff) {
@@ -1387,7 +1388,9 @@ export function classifyReply(cand) {
   // "If selected, a recruiter will contact you to schedule an interview" says
   // what may happen later, as FRENCH_CONDITIONAL does for French. A promise to
   // "reach out" under the same condition is no answer yet either.
-  const decided = (reading, keywords) => blankSpans(reading, undecidedInvites(reading, keywordHits(reading, keywords))).toLowerCase();
+  // The condition is looked for in the whole text: `live` has a refused clause
+  // blanked, which can hold it ("there is no deadline" over "if selected, ...").
+  const decided = (reading, keywords) => blankSpans(reading, undecidedInvites(replyText, keywordHits(reading, keywords))).toLowerCase();
   const hasInterviewKeywords = check(interviewKeywords, decided(live, interviewKeywords))
     || checkFrench(frenchInvitePatterns, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW)
     || (frenchBodyRefuses && checkFrench(FRENCH_INVITATION_NEW_SLOT, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW));

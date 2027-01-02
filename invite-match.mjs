@@ -52,7 +52,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation, loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
-import { findRefusedCall, inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { findRefusedCall, inviteEvidence, joinWrappedLines, outsideSpans, refusedInviteSpans, wrappedEvidence } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -977,7 +977,7 @@ export function isAIInterviewerPlatform(text) {
 // --- Email-type classification (#2098) ---
 
 // Phrasings that suggest a rejection email. Case-insensitive substring match
-// against the raw text — small, documented, and extensible, same discipline
+// against the text, wrapped lines joined — small, documented, and extensible, same discipline
 // as COMPANY_LINE_PATTERNS above: this is "does this look like a rejection",
 // not an exhaustive NLP classifier. Ordered roughly by how common each
 // phrasing is in real ATS-generated rejection templates.
@@ -1159,6 +1159,8 @@ function invitePhrasesIn(text) {
  */
 export function classifyEmail(text) {
   if (!text) return { classification: 'unknown', matchedPhrases: [], phraseStrength: null };
+  // A phrase is the same phrase when its sentence wraps onto the next line.
+  text = joinWrappedLines(text);
   const lower = text.toLowerCase().replaceAll('\u2019', "'");
   const stated = lower.replace(CONDITIONAL_REFUSAL, '');
   const strongMatches = REJECTION_PHRASES_STRONG.filter(p => stated.includes(p));
@@ -1565,8 +1567,8 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // body that refuses the interview and invites nowhere else stays a refusal,
   // whatever the subject or calendar markers promote ("Subject: Invitation to
   // interview" over "we have decided not to move you forward to the next round").
-  const body = String(text || '');
-  const evidence = inviteEvidence({ subject: subject.trim(), text: body, refusalHits: invitePhraseHits(body) });
+  const body = joinWrappedLines(text);
+  const evidence = wrappedEvidence(text, (read, ignoreTimes) => inviteEvidence({ subject: subject.trim(), text: read, refusalHits: invitePhraseHits(read), ignoreTimes }));
   let classification = phrases.classification;
   if (classification !== 'rejection') {
     if (evidence.invite) classification = 'invite';
