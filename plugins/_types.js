@@ -29,14 +29,15 @@
  * @property {string}   id           REQUIRED. ^[a-z0-9][a-z0-9-]*$. MUST equal the directory name (dedup key + anti-spoof).
  * @property {number}   apiVersion   REQUIRED. Must be 1. The engine refuses unknown majors so ctx/hook-signature changes can be versioned once external plugins exist.
  * @property {string}   description  REQUIRED. One line, mission-framed (no revenue/pricing/moat/hosted wording — it ships in a public repo).
- * @property {string[]} hooks        REQUIRED, non-empty. Subset of {'provider','ingest','search','notify','export'}. Anything else (e.g. 'apply'/'submit') is REJECTED — there is deliberately no auto-submit hook.
+ * @property {string[]} hooks        REQUIRED, non-empty. Subset of {'provider','ingest','search','enrich','notify','export'}. Anything else (e.g. 'apply'/'submit') is REJECTED — there is deliberately no auto-submit hook.
  * @property {string[]} requiredEnv  REQUIRED (may be []). Env VARIABLE NAMES only, never values. The user supplies values in their own gitignored .env. A reserved-name denylist (core secrets, PATH, AWS_*, …) is rejected.
  * @property {string}   [name]       Optional human label for `doctor`/CLI listings.
  * @property {string}   [version]    Optional semver of the plugin itself.
  * @property {string}   [entry]      Optional. Default 'index.mjs'. Must be a relative *.mjs path that stays inside the plugin directory (traversal-guarded).
  * @property {string[]} [optionalEnv] Optional extra env var names (same denylist applies).
  * @property {string[]} [allowedHosts] Optional egress allowlist. REQUIRED (loader-enforced) when requiredEnv is non-empty. ADVISORY: it catches an honest plugin's own SSRF/redirect bugs when it routes through ctx — it is NOT a containment boundary against malicious code (see the trust note in README.md).
- * @property {boolean}  humanInTheLoop REQUIRED true. The loader hard-rejects false. A plugin may read/ingest/search/notify/export — never auto-submit a job application.
+ * @property {boolean}  humanInTheLoop REQUIRED true. The loader hard-rejects false. A plugin may read/ingest/search/enrich/notify/export — never auto-submit a job application.
+ * @property {number}   [ingestTimeoutMs] Optional. How long `ingest` may run, in ms: a whole number from 15000 (the default) to 120000. Any other value is REJECTED. The hook must save its work and return before this.
  * @property {string}   [homepage]   Optional URL.
  */
 
@@ -92,6 +93,8 @@
  * - ingest:  pull postings from a service (email, a Notion board) → Job[]. The
  *   engine appends them to data/pipeline.md canonically.
  * - search:  Job[] for a query string → engine writes canonically to pipeline.
+ * - enrich:  facts about the one posting at `url` (a drive time, say), or null
+ *   when nothing is known. The CLI prints them; the engine writes nothing.
  * - export:  receives a frozen read-only snapshot of the user's tracker and
  *   pushes it to the user's OWN external store; returns {pushed}. No file handle.
  * - notify:  outbound, ephemeral notification of a payload.
@@ -100,6 +103,7 @@
  * @property {{ id: string, detect?: (entry: object) => ({url: string}|null), fetch: (entry: object, ctx: PluginContext) => Promise<object[]> }} [provider]
  * @property {(ctx: PluginContext) => Promise<object[]>} [ingest]
  * @property {(query: string, ctx: PluginContext) => Promise<object[]>} [search]
+ * @property {(url: string, ctx: PluginContext) => Promise<object|null>} [enrich]
  * @property {(snapshot: Readonly<object>, ctx: PluginContext) => Promise<{pushed: number}|void>} [export]
  * @property {(payload: Readonly<object>, ctx: PluginContext) => Promise<void>} [notify]
  */

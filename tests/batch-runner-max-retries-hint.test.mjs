@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ROOT, getBash, rmSync } from './helpers.mjs';
+import { ROOT, getBash, rmSync, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 // An offer that has used its tries was skipped with "use --retry-failed to
@@ -16,6 +16,7 @@ function fixture(root) {
   mkdirSync(batch);
   mkdirSync(bin);
   copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+  installHeadlessLaunch(root);
   writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
   // The prefetch makes no request: its address check, lib/egress-pin.mjs, is not
   // in this root, and the runner skips the prefetch when that check fails.

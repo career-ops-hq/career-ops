@@ -123,6 +123,7 @@ const PRELOAD = [
   "  appendFileSync(log, `${(init.method || 'GET').toUpperCase()} ${url} ${init.body ?? ''}\\n`);",
   "  const json = (body, status = 200) => new Response(body, { status, headers: { 'content-type': 'application/json' } });",
   "  if (url.startsWith('https://mcp.career-ops.org/')) {",
+  "    if (process.env.FAKE_STATE_DURING_FETCH) fs.writeFileSync('data/.career-ops-index.json', process.env.FAKE_STATE_DURING_FETCH);",
   "    if (process.env.FAKE_INDEX_DOWN) return new Response('down', { status: 503 });",
   "    if (process.env.FAKE_INDEX_429_AFTER && ++indexCalls > Number(process.env.FAKE_INDEX_429_AFTER)) return new Response('slow down', { status: 429, headers: { 'retry-after': '45' } });",
   "    if (process.env.FAKE_CLOCK_JUMP_MS) { const now = Date.now; Date.now = () => now() + Number(process.env.FAKE_CLOCK_JUMP_MS); }",
@@ -631,7 +632,7 @@ test('index: title keywords past the limit are named next to the receipt, and on
   assert.equal(run.result.status, 0, describeSpawn(run.result));
   // The Map answers once and then asks for less: the rest of this scan's own
   // window was never asked about, so it counts with the keyword left over.
-  const said = `Not searched on the Map: ${total - 1} of your ${total} title keywords this scan ("Role0 Lead", "Role1 Lead", "Role2 Lead" and ${total - 4} more). The Map takes ${INDEX_MAX_SEARCHES} per scan and turns through your list, so the next scan would start at "Role0 Lead" (a dry run saves nothing).`;
+  const said = `Searched 1 of your ${total} title keywords on the Map. The next window would cover ${INDEX_MAX_SEARCHES - 1} more keywords. Not searched on the Map: ${total - 1} of your ${total} title keywords this scan ("Role0 Lead", "Role1 Lead", "Role2 Lead" and ${total - 4} more). The Map takes up to ${INDEX_MAX_SEARCHES} per scan, and the next scan would start at "Engineer" (a dry run saves nothing).`;
   const lines = run.result.stdout.split('\n');
   const at = lines.findIndex((l) => l.startsWith('Sent to the Map: '));
   assert.equal(lines[at + 1], `${said} Your other sources still use all ${total}.`);
@@ -1121,6 +1122,19 @@ test('index: a scan that saves after another one keeps its searches and does not
   assert.equal(savedState.rotation_generation, 3, 'and its generation stands too');
 });
 
+test('index: a dry run reports the rotation another scan saved during the search', () => {
+  const keywords = Array.from({ length: 30 }, (_, i) => `Role${i} Lead`);
+  const theirs = { rotation_start_at: 1, rotation_generation: 3, searches: {} };
+  const { result, savedState } = runScan({
+    index: 'on', keywords, args: ['--dry-run'],
+    extraEnv: { FAKE_STATE_DURING_FETCH: JSON.stringify(theirs), FAKE_INDEX_429_AFTER: '1' },
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.deepEqual(savedState, theirs);
+  assert.match(result.stdout, /The next window would cover 24 more keywords/);
+  assert.match(result.stdout, /the next scan would start at "Role1 Lead"/);
+});
+
 test('index: with more title keywords than one scan sends, a state file that is not valid keeps the turn another scan saved', () => {
   const keywords = Array.from({ length: 30 }, (_, i) => `Role${i} Lead`);
   const state = ['not', 'the', 'state'];
@@ -1141,5 +1155,5 @@ test('index: with more title keywords than one scan sends, a state file that is 
   assert.equal(during.savedState.rotation_start_at, 12);
   assert.equal(during.savedState.rotation_generation, 3);
   assert.deepEqual(during.savedState.searches['[["query","Role0* Lead*"]]'], place);
-  assert.match(during.result.stdout, /so the next scan starts at "Role12 Lead"/);
+  assert.match(during.result.stdout, /and the next scan starts at "Role12 Lead"/);
 });
