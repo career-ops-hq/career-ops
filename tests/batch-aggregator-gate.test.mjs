@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFi
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { ROOT, getBash, rmSync } from './helpers.mjs';
+import { ROOT, getBash, installHeadlessLaunch, rmSync } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 import { isAggregatorUrl } from '../url-key.mjs';
 
@@ -66,11 +66,11 @@ function runnerFixture({ url }) {
   mkdirSync(batch);
   mkdirSync(bin);
   copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+  installHeadlessLaunch(root);
   const shim = (path) => `export * from ${JSON.stringify(pathToFileURL(join(ROOT, path)).href)};\n`;
   writeFileSync(join(root, 'url-key.mjs'), shim('url-key.mjs'));
   writeFileSync(join(root, 'scan.mjs'), shim('scan.mjs'));
   // Without the resolver the runner takes the copy for a list-less install and runs no blacklist gate.
-  mkdirSync(join(root, 'lib'));
   writeFileSync(join(root, 'lib', 'blocklist-path.mjs'), shim('lib/blocklist-path.mjs'));
   writeFileSync(join(batch, 'company-scope.mjs'), shim('batch/company-scope.mjs'));
   writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');

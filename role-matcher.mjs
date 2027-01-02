@@ -208,7 +208,7 @@ function extractSeniorities(title) {
  * opening from two (two different boards), so the title is the only evidence.
  *
  * An aggregator often abbreviates the employer's title, so "Sr."/"Snr" and
- * "Jr." count as the words they stand for here, as they do in roleFuzzyMatch.
+ * "Jr."/"Jnr" count as the words they stand for here, as they do in roleFuzzyMatch.
  *
  * @param {string} a - First role title.
  * @param {string} b - Second role title.
@@ -254,7 +254,7 @@ function statedSeniorities(title) {
 // noise list holds capitalised words that carry no requisition identity.
 const SHORT_ACRONYM_NOISE = new Set([
   'ALL', 'AND', 'FOR', 'THE', 'NEW', 'FTE', 'PTE', 'LLC', 'INC', 'LTD',
-  'SR', 'JR', 'II', 'III', 'IV', 'VI',
+  'SR', 'SNR', 'JR', 'JNR', 'II', 'III', 'IV', 'VI',
 ]);
 
 export function extractShortAcronyms(title) {

@@ -42,9 +42,12 @@ import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerL
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
 import { normalizeUrl, isLossyPostingKey, fragmentRouteKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
+// The tracker's folder as its workspace has it: the base of a report link.
+import { trackerDirInWorkspace } from './tracker-utils.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { namesDifferentCities, trackerRowLocation } from './lib/location-normalize.mjs';
 import { syncTrackerPdfFlags } from './sync-pdf-flags.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { occupiedTrackerNumbersFromLedgers } from './reserve-report-num.mjs';
@@ -574,6 +577,9 @@ export async function mergeTracker(options = {}) {
   // Shared with sync-pdf-flags.mjs so the two agree on where a workspace's
   // siblings live — they disagreed before #2471.
   const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
+  // The folder report links are written relative to. Not TRACKER_DIR: in a
+  // linked data/ that is the real folder, somewhere else than REPORTS_ROOT.
+  const LINK_BASE_DIR = trackerDirInWorkspace(APPS_FILE);
   const PDF_INDEX_FILE = options.pdfIndexFile ?? join(REPORTS_ROOT, 'data', 'pdf-index.tsv');
   const CHILD_ENV = options.childEnv
     ?? { ...process.env, CAREER_OPS_TRACKER: APPS_FILE, CAREER_OPS_PDF_INDEX: PDF_INDEX_FILE };
@@ -589,7 +595,7 @@ export async function mergeTracker(options = {}) {
    * @param {string} reportField - Raw report cell from a TSV addition.
    * @returns {string} Markdown report link relative to the tracker file.
    */
-  const normalizeReportLink = (reportField) => normalizeLink(reportField, TRACKER_DIR, REPORTS_ROOT);
+  const normalizeReportLink = (reportField) => normalizeLink(reportField, LINK_BASE_DIR, REPORTS_ROOT);
 
   // Ensure required directories exist (fresh setup)
   mkdirSync(join(DATA_ROOT, 'data'), { recursive: true });
@@ -2595,6 +2601,14 @@ export async function mergeTracker(options = {}) {
         return Boolean(additionReqNum && appReqNum && additionReqNum !== appReqNum);
       };
 
+      // An employer posts one title in several cities, and without a URL the city
+      // is what tells those openings apart. Folding the second into the first
+      // moved an Applied row to a job nobody had applied to. Same rule as above:
+      // only two cities that are both stated and differ are evidence.
+      const statedLocation = (row) => trackerRowLocation(row) || reportPostingLocation(reportFieldForMetadata(row));
+      const cityDiffers = (cand) => !(addUrl && postingUrlRelation(postingUrl(cand), addition.url) === 'same')
+        && namesDifferentCities(statedLocation(cand), statedLocation(addition));
+
       // A pasted job description (#7854) has no posting URL. Its `JD:
       // local:jds/…` note is the posting's identity instead, so two different
       // references are two postings, the same evidence as two req numbers.
@@ -2791,6 +2805,7 @@ export async function mergeTracker(options = {}) {
         if (reqNumDiffers(app)) return false;
         if (jdRefDiffers(app)) return false;
         if (additionReqNum && !appReqNum) return false;
+        if (cityDiffers(app)) return false;
         return true;
       };
 

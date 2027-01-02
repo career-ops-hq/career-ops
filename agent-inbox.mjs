@@ -209,13 +209,17 @@ async function add() {
   // pending items it named stayed pending. Every occurrence is checked and taken
   // out; the first one's prefix is used.
   const args = process.argv.slice(3);
+  let json = false;
+  for (let i = args.length - 1; i >= 0; i--) {
+    if (args[i] === '--json') { json = true; args.splice(i, 1); }
+  }
   let supersede = null;
   let at;
   while ((at = args.findIndex((arg) => hasFlag([arg], '--supersede'))) !== -1) {
     const spaced = args[at] === '--supersede';
     const value = spaced ? args[at + 1] : flagValue([args[at]], '--supersede');
     if (value === undefined || value.startsWith('--') || !value.trim()) {
-      fail('--supersede needs a prefix, e.g. add "follow-up alert: 5 overdue" --supersede "follow-up alert:"');
+      failStructured(json, '--supersede needs a prefix, e.g. add "follow-up alert: 5 overdue" --supersede "follow-up alert:"');
     }
     // Keep the prefix literal: trimming "digest: " to "digest:" would also match
     // and resolve a pending "digest:x".
@@ -223,7 +227,7 @@ async function add() {
     args.splice(at, spaced ? 2 : 1);
   }
   const text = oneLine(args.join(' '));
-  if (!text) fail('add needs a request, e.g. node agent-inbox.mjs add "evaluate https://..."');
+  if (!text) failStructured(json, 'add needs a request, e.g. node agent-inbox.mjs add "evaluate https://..."');
   // Append rather than rewrite. This is the queue's concurrent path — anything
   // running in the background can drop an item in — and a read-whole-file /
   // write-whole-file cycle loses every request that lands between the two. With
@@ -278,32 +282,81 @@ async function add() {
   // Resolved items are never touched, and the prefix is matched against the
   // request, not the stamp, so a mid-sentence mention does not match.
   const superseded = [];
-  await withPipelineLock(PATH, () => {
-    ensureFile();
-    // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
-    const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
-    const item = `- [ ] ${stamp()} — ${text}`;
-    if (supersede !== null) {
-      const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
-      if (matches.length) {
-        const lines = readFileSync(PATH, 'utf8').split('\n');
-        for (const it of matches) {
-          lines[it.line] = tickLine(lines[it.line], 'superseded by a newer item');
-          superseded.push(it);
+  let newNum = null;
+  try {
+    await withPipelineLock(PATH, () => {
+      ensureFile();
+      // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
+      const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
+      const item = `- [ ] ${stamp()} — ${text}`;
+      // Count before writing: the new item is appended last, so its 1-based
+      // file position is the current count + 1. Reading after the write would
+      // report failure on a successful add if that read failed, and a retry
+      // would queue the item twice.
+      const items = parseItems();
+      newNum = items.length + 1;
+      if (supersede !== null) {
+        const matches = items.filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
+        if (matches.length) {
+          const lines = readFileSync(PATH, 'utf8').split('\n');
+          for (const it of matches) {
+            lines[it.line] = tickLine(lines[it.line], 'superseded by a newer item');
+            superseded.push(it);
+          }
+          // The last element is what follows the final newline: '' when the file
+          // ends with one, else an unterminated last line that needs its own.
+          const tail = lines.pop();
+          if (tail) lines.push(eol === '\r\n' && !tail.endsWith('\r') ? `${tail}\r` : tail);
+          lines.push(item + eol);
+          writeQueue(lines);
+          return;
         }
-        // The last element is what follows the final newline: '' when the file
-        // ends with one, else an unterminated last line that needs its own.
-        const tail = lines.pop();
-        if (tail) lines.push(eol === '\r\n' && !tail.endsWith('\r') ? `${tail}\r` : tail);
-        lines.push(item + eol);
-        writeQueue(lines);
-        return;
       }
-    }
-    appendLedgerRows(PATH, `${item}${eol}`, { rollback: 'own', eol });
-  }, { timeoutMs: 30_000 });
+      appendLedgerRows(PATH, `${item}${eol}`, { rollback: 'own', eol });
+    }, { timeoutMs: 30_000 });
+  } catch (err) {
+    if (json) failStructured(json, err.message);
+    throw err;
+  }
+  if (json) {
+    for (const it of superseded) process.stderr.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
+    process.stdout.write(JSON.stringify({ item: newNum, state: 'pending' }) + '\n');
+    return;
+  }
   for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
   process.stdout.write(`Queued: ${text}\n`);
+}
+
+// Look up one item by its 1-based file-position number. A lookup never changes
+// the inbox (no lock, no write) and returns only the item number and state, so a
+// client does not have to parse `list` output or read the whole queue.
+function get() {
+  const json = process.argv.includes('--json');
+  const raw = process.argv.slice(3).filter((a) => a !== '--json');
+  const n = Number(raw[0]);
+  if (raw.length !== 1 || !Number.isInteger(n) || n < 1) {
+    return failStructured(json, `get needs a 1-based item number (see \`list\`): ${raw.join(' ') || '(missing)'}`);
+  }
+  let items;
+  try {
+    items = parseItems();
+  } catch (err) {
+    if (json) return failStructured(json, err.message);
+    throw err;
+  }
+  const target = items[n - 1];
+  if (!target) {
+    return failStructured(json, `no item #${n} — inbox has ${items.length} item(s). Run \`list --all\`.`);
+  }
+  const state = target.done ? 'resolved' : 'pending';
+  if (json) return process.stdout.write(JSON.stringify({ item: n, state }) + '\n');
+  process.stdout.write(`#${n} [${target.done ? 'x' : ' '}] ${target.text}\n`);
+}
+
+function failStructured(json, msg) {
+  if (json) process.stderr.write(JSON.stringify({ error: msg }) + '\n');
+  else process.stderr.write(`agent-inbox.mjs: ${msg}\n`);
+  process.exit(1);
 }
 
 function list() {
@@ -493,8 +546,9 @@ function fail(msg) {
 
 const USAGE =
   'Usage:\n' +
-  '  node agent-inbox.mjs add "evaluate https://acme.com/jobs/42" [--supersede "prefix"]\n' +
+  '  node agent-inbox.mjs add "evaluate https://acme.com/jobs/42" [--supersede "prefix"] [--json]\n' +
   '  node agent-inbox.mjs list [--all]\n' +
+  '  node agent-inbox.mjs get <n> [--json]\n' +
   '  node agent-inbox.mjs resolve <n> [--expect "substring"] [--expect-exact "exact request"] [--expect-stamp "<stamp|none>"] [--result "..."]\n' +
   '  node agent-inbox.mjs reopen <n> [--expect "substring"] [--expect-exact "exact request"] [--expect-stamp "<stamp|none>"]\n' +
   '  node agent-inbox.mjs delete <n> [--expect "substring"] [--expect-exact "exact request"] [--expect-stamp "<stamp|none>"]\n' +
@@ -507,11 +561,16 @@ const USAGE =
   '--expect-exact aborts unless the target item request matches exactly.\n' +
   '--expect-stamp aborts unless the target item timestamp matches (or "none").\n' +
   '--supersede resolves pending items whose request starts with the prefix,\n' +
-  'then queues the new one (for a job that re-queues the same alert).\n';
+  'then queues the new one (for a job that re-queues the same alert).\n' +
+  '--json prints only JSON: add returns {"item":N,"state":"pending"}, get returns\n' +
+  '{"item":N,"state":"pending"|"resolved"}, and errors return {"error":"..."} with\n' +
+  'exit code 1 (no other inbox entries). Numbers are positions in one inbox, not\n' +
+  'global ids.\n';
 
 const cmd = process.argv[2];
 if (cmd === 'add') await add();
 else if (cmd === 'list') list();
+else if (cmd === 'get') get();
 else if (cmd === 'resolve') await resolve();
 else if (cmd === 'reopen') await reopen();
 else if (cmd === 'delete') await remove();
