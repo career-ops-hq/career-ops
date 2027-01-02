@@ -3508,8 +3508,18 @@ print_summary() {
   local -a dead_lines=()
   local -a rowless_lines=()
 
-  while IFS=$'\t' read -r sid surl sstatus _ scompleted sreport sscore serror _; do
+  local sline
+  while IFS= read -r sline || [[ -n "$sline" ]]; do
+    # Tab is IFS whitespace, so an empty cell (a failed row with no worker
+    # output leaves `error` empty) collapses the two tabs around it and every
+    # later column shifts left. Read the row whole and split on a non-whitespace
+    # separator, as update_state_unlocked and reconcile_recovery_records do.
+    IFS=$'\x1f' read -r sid surl sstatus _ scompleted sreport sscore serror _ <<< "${sline//$'\t'/$'\x1f'}"
     [[ "$sid" == "id" ]] && continue
+    sstatus="${sstatus%$'\r'}"
+    sreport="${sreport%$'\r'}"
+    sscore="${sscore%$'\r'}"
+    serror="${serror%$'\r'}"
     total=$((total + 1))
     case "$sstatus" in
       completed) completed=$((completed + 1))
@@ -3592,8 +3602,9 @@ print_status_table() {
   local score_sum=0 score_count=0
 
   # Read first line to skip header
-  local header=true
-  while IFS=$'\t' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries || [[ -n "$sid" ]]; do
+  local header=true sline
+  while IFS= read -r sline || [[ -n "$sline" ]]; do
+    IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
     if [[ "$header" == "true" ]]; then
       header=false
       continue
@@ -3643,7 +3654,8 @@ print_status_table() {
   printf "%-4s+%-19s+%-8s+%-7s+%-42s\n" "----" "-------------------" "--------" "-------" "------------------------------------------"
 
   header=true
-  while IFS=$'\t' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries || [[ -n "$sid" ]]; do
+  while IFS= read -r sline || [[ -n "$sline" ]]; do
+    IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
     if [[ "$header" == "true" ]]; then
       header=false
       continue
