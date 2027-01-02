@@ -47,6 +47,7 @@ import { trackerDirInWorkspace } from './tracker-utils.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { namesDifferentCities, trackerRowLocation } from './lib/location-normalize.mjs';
 import { syncTrackerPdfFlags } from './sync-pdf-flags.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { occupiedTrackerNumbersFromLedgers } from './reserve-report-num.mjs';
@@ -2600,6 +2601,14 @@ export async function mergeTracker(options = {}) {
         return Boolean(additionReqNum && appReqNum && additionReqNum !== appReqNum);
       };
 
+      // An employer posts one title in several cities, and without a URL the city
+      // is what tells those openings apart. Folding the second into the first
+      // moved an Applied row to a job nobody had applied to. Same rule as above:
+      // only two cities that are both stated and differ are evidence.
+      const statedLocation = (row) => trackerRowLocation(row) || reportPostingLocation(reportFieldForMetadata(row));
+      const cityDiffers = (cand) => !(addUrl && postingUrlRelation(postingUrl(cand), addition.url) === 'same')
+        && namesDifferentCities(statedLocation(cand), statedLocation(addition));
+
       // A pasted job description (#7854) has no posting URL. Its `JD:
       // local:jds/…` note is the posting's identity instead, so two different
       // references are two postings, the same evidence as two req numbers.
@@ -2796,6 +2805,7 @@ export async function mergeTracker(options = {}) {
         if (reqNumDiffers(app)) return false;
         if (jdRefDiffers(app)) return false;
         if (additionReqNum && !appReqNum) return false;
+        if (cityDiffers(app)) return false;
         return true;
       };
 

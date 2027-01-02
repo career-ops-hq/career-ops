@@ -370,3 +370,76 @@ test("a status key pressed during another save says on the row that it was not s
   assert.equal(await alertOn(13).count(), 0);
   assert.deepEqual([statusOf(12), statusOf(13)], ["Offer", "Interview"]);
 });
+
+test("a key pressed in the assistant panel leaves the table behind it alone", { skip: liveServerSkip("TRACKER_KEYS_TEST_URL", "TRACKER_KEYS_TEST_ROOT"), timeout: 120_000 }, async (t) => {
+  const origin = new URL(url);
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
+  const relative = path.relative(os.tmpdir(), fs.realpathSync(root));
+  assert.ok(relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+  assert.equal(fs.readFileSync(path.join(root, ".inline-status-fixture"), "utf8").trim(), "fictional-only");
+  const tracker = path.join(root, "data/applications.md");
+  const original = fs.readFileSync(tracker, "utf8");
+  // Own start values, so the result does not depend on the tests above.
+  const start = { 10: "Applied", 11: "Evaluated", 12: "Evaluated", 13: "Evaluated" };
+  t.after(() => fs.writeFileSync(tracker, original));
+  fs.writeFileSync(tracker, original.split("\n").map((line) => {
+    const cells = line.split("|");
+    const status = start[cells[1]?.trim()];
+    if (status) cells[6] = ` ${status} `;
+    return cells.join("|");
+  }).join("\n"));
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const row = (n) => page.locator("tbody tr").filter({ has: page.getByRole("link", { name: `#${n}`, exact: true }) });
+  const statusOf = (n) => fs.readFileSync(tracker, "utf8").split("\n").find((line) => line.startsWith(`| ${n} |`))?.split("|")[6]?.trim();
+  async function until(check, what) {
+    const begin = Date.now();
+    while (!await check()) {
+      if (Date.now() - begin > 15_000) assert.fail(`UI did not reach expected state: ${what}`);
+      await page.waitForTimeout(50);
+    }
+  }
+  // Added before the page loads: see the first test.
+  let statusPosts = 0;
+  await page.route("**/api/status", (route) => {
+    if (route.request().method() === "POST") statusPosts += 1;
+    return route.continue();
+  });
+
+  await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=tracker&dir=1`);
+  await row(13).getByRole("checkbox").waitFor();
+  await page.locator("h1").first().click();
+  await page.keyboard.press("j");
+  const cursor = page.locator('tr[data-tracker-cursor="true"]');
+  await until(async () => (await cursor.count()) === 1, "j marks a row");
+  const cursorN = Number((await cursor.getByRole("link", { name: /^#\d+$/ }).innerText()).replace("#", ""));
+  const before = statusOf(cursorN);
+  assert.notEqual(before, "Rejected");
+
+  // The panel is not a dialog, and it stays open over the table. Its text box
+  // takes the keys as any text box does. A button or a reply in it has to as well.
+  await page.getByRole("button", { name: "Ask the assistant", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Assistant", exact: true });
+  await panel.getByRole("textbox", { name: "Message to assistant", exact: true }).waitFor();
+  const close = panel.getByRole("button", { name: "Close assistant", exact: true });
+  await close.focus();
+  assert.equal(await close.evaluate((el) => el === document.activeElement), true);
+  await page.keyboard.press("6");
+  await page.keyboard.press("j");
+  await page.waitForTimeout(400);
+  assert.equal(statusPosts, 0, "a number key in the panel saves no status");
+  assert.equal(statusOf(cursorN), before);
+  assert.equal(await row(cursorN).getAttribute("data-tracker-cursor"), "true", "j in the panel does not move the row cursor");
+
+  // Closing the panel puts focus back on the page, where the keys act again.
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  await page.keyboard.press("6");
+  await until(() => statusOf(cursorN) === "Rejected", "the key works again once the panel is closed");
+  assert.equal(statusPosts, 1);
+  assert.deepEqual(errors, []);
+});

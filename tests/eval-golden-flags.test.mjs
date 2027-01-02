@@ -42,6 +42,16 @@ test('an empty, blank or missing value is refused', () => {
   }
 });
 
+for (const flags of [['--replay', '--live'], ['--live', '--replay']]) {
+  test(`${flags.join(' ')} is refused before starting the eval`, () => {
+    // A missing golden directory keeps the regression test offline on old code.
+    const r = run(...flags, '--golden=/no/such/golden-dir');
+    assert.equal(r.status, 1, `exit ${r.status}\n${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /--replay and --live are mutually exclusive/, r.stderr);
+    assert.equal(r.stdout, '', 'the conflicting flags started the eval');
+  });
+}
+
 test('control: the documented replay run still passes', () => {
   const r = run('--replay', '--model', 'cheap-stub', '--allow-missing');
   assert.equal(r.status, 0, `exit ${r.status}\n${r.stdout}${r.stderr}`);

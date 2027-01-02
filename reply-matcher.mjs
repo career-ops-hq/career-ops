@@ -6,7 +6,7 @@ import { inviteEvidence, refusedInviteSpans, undecidedInvites } from './lib/invi
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
-import { normalizeTextKey } from './tracker-parse.mjs';
+import { normalizeTextKey, plainTypography } from './tracker-parse.mjs';
 import {
   FRENCH_REJECTION, FRENCH_OFFER, FRENCH_AUTO, FRENCH_ACTION, FRENCH_INVITATION, FRENCH_INTERVIEW_FORMAT, foldFrench, frenchMatches, outsideCondition, affirmed, negated,
 } from './lib/french-replies.mjs';
@@ -155,9 +155,11 @@ function caselessForm(s) {
 export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, allowUppercaseSpacing = true } = {}) {
   if (!company || !text || isPlaceholderCompany(company)) return false;
   // An accented letter can arrive precomposed (NFC) or decomposed (NFD); some
-  // mail clients send NFD while the tracker usually holds NFC. Compare one form.
-  text = text.normalize('NFC');
-  company = company.trim().normalize('NFC');
+  // mail clients send NFD while the tracker usually holds NFC. Mail programs also
+  // put a curly apostrophe for ' and a no-break hyphen for -. Compare one form.
+  const written = text.normalize('NFC');
+  text = plainTypography(written);
+  company = plainTypography(company.trim().normalize('NFC'));
 
   // Count marks and supplementary-plane characters as word material when
   // deciding whether to allow spacing variants or an attached suffix.
@@ -189,7 +191,9 @@ export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, a
   }
 
   // Corporate form: the tracker says "Acme Inc." and the mail says "Acme".
-  return corporateFormStems(company).some(stem => textHasTokenRun(text, stem));
+  // normalizeTextKey() reads every one of these marks as a separator, so this
+  // takes the text as written: a plain apostrophe would end a web address early.
+  return corporateFormStems(company).some(stem => textHasTokenRun(written, stem));
 }
 
 // Legal suffixes only. The shared rule's default set also treats generic

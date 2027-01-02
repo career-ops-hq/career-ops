@@ -666,6 +666,7 @@ async function matchTracker(matchArg, event) {
     classification: result.classification,
     company: result.signals.company,
     candidates: result.candidates.slice(0, 3),
+    ...(result.needsConfirmation && { needsConfirmation: true }),
     lengthMinutes: event?.durationMinutes ?? null,
     lengthSource: event?.durationMinutes != null ? '.ics' : null,
   };
@@ -694,6 +695,7 @@ function printSummary(r) {
   if (r.match) {
     console.log(`\n  Tracker match (${r.match.classification}): ${r.match.company ?? '(no company found)'}`);
     for (const c of r.match.candidates) console.log(`    #${c.appNumber} ${c.company} - ${c.role} [${c.status}]`);
+    if (r.match.needsConfirmation) console.log('    Check that the invite is about this company. It is not filled in below.');
     if (r.match.lengthMinutes != null) console.log(`  Length from .ics: ${r.match.lengthMinutes} min`);
   }
   if (r.row) console.log(`\n  Row for data/active-interviews.md:\n  ${r.row}`);
@@ -737,7 +739,7 @@ async function main() {
     }
   }
   const top = match?.candidates?.[0] ?? null;
-  const row = buildRow(parsed.event, top && top.nameScore === 1 && match.candidates.length === 1 ? top : null);
+  const row = buildRow(parsed.event, top && top.nameScore === 1 && match.candidates.length === 1 && !match.needsConfirmation ? top : null);
 
   const result = { event: parsed.event, displayZone, row, match, warnings };
   if (args.includes('--summary')) printSummary(result);

@@ -17,14 +17,15 @@
 //     line; the boards checked list every posting on the one page.
 // Each page is bounded by the provider's own page ceiling, whatever the pager says.
 //
-// A tenant on the employer's own domain (a CNAME onto prospective) is not claimed
-// and not read: only `<tenant>.prospective.ch` hosts are. A page without the
-// `itemlist` container throws; a container with no postings is an empty board;
-// posting markers that yield no row throw (markup change).
+// A JavaScript Career Center exposes its medium ID in the tenant's script URL.
+// Branded sites need an explicit provider and public medium API URL. We never
+// fetch the branded site or execute the script.
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
+import { employmentTypeField } from './_employment-type.mjs';
+import { identityId } from './_ids.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const TENANT_HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.prospective\.ch$/;
@@ -32,6 +33,29 @@ const NOT_TENANTS = new Set(['www', 'direktlink', 'ohws']);
 const DEFAULT_MAX_PAGES = 30;
 const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 250;
+const MEDIUM_API_RE = /^https:\/\/ohws\.prospective\.ch\/public\/v1\/medium\/(\d+)\/jobs$/;
+
+/** @param {any} entry */
+function configuredMedium(entry) {
+  if (entry?.provider !== 'prospective' || typeof entry.api !== 'string') return null;
+  return MEDIUM_API_RE.exec(entry.api)?.[1] ?? null;
+}
+
+/** @param {string} html */
+async function shellMedium(html) {
+  const { parse } = await import('parse5');
+  const nodes = [...parse(html).childNodes];
+  const ids = new Set();
+  for (const node of nodes) {
+    if (!('tagName' in node)) continue;
+    for (const child of node.childNodes) nodes.push(child);
+    if (node.tagName !== 'script') continue;
+    const src = node.attrs.find((a) => a.name === 'src')?.value;
+    const id = src?.match(/^\/careercenter\/(\d+)\/static\/[^?#]+\.js(?:[?#].*)?$/)?.[1];
+    if (id) ids.add(id);
+  }
+  return ids.size === 1 ? [...ids][0] : null;
+}
 
 /** @param {unknown} raw @returns {string | null} */
 function tenantOf(raw) {
@@ -136,22 +160,89 @@ export function parseListPage(html, company) {
   };
 }
 
+/**
+ * @param {string} medium
+ * @param {string} company
+ * @param {import('./_types.js').Context} ctx
+ * @param {number} maxPages
+ * @param {boolean} warnOnCap
+ */
+async function fetchMedium(medium, company, ctx, maxPages, warnOnCap) {
+  const api = `https://ohws.prospective.ch/public/v1/medium/${medium}/jobs`;
+  /** @type {import('./_types.js').Job[]} */
+  const jobs = [];
+  const ids = new Set();
+  const urls = new Set();
+  let offset = 0;
+  let total = 0;
+  let totalChanged = false;
+  for (let page = 1; page <= maxPages; page++) {
+    if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    const data = await fetchJsonWithRetry(ctx, `${api}?lang=en&offset=${offset}&limit=96`, { redirect: 'error' });
+    if (data?.medium_id !== medium || data.offset !== offset || !Array.isArray(data.jobs) ||
+        !Number.isSafeInteger(data.total) || data.total < 0 ||
+        (data.jobs.length > 0 && data.total < offset + data.jobs.length)) {
+      const got = data && typeof data === 'object' ? Object.keys(data).join(', ') : typeof data;
+      throw new Error(`prospective: unexpected jobs response for medium ${medium} at offset ${offset}, got [${got}]`);
+    }
+    // Follow the current page's total, but report the largest board seen during the walk.
+    if (page > 1 && data.total !== total) totalChanged = true;
+    total = Math.max(total, data.total);
+    for (const row of data.jobs) {
+      const title = typeof row?.title === 'string' ? visibleText(row.title) : '';
+      const url = postingUrl(row?.links?.directlink, false);
+      const id = typeof row?.id === 'string' ? identityId(row.id) : null;
+      if (!title || !url) continue;
+      if (urls.has(url) || (id && ids.has(id))) continue;
+      urls.add(url);
+      if (id) ids.add(id);
+      const place = [row.szas?.['sza_location.city'], row.szas?.['sza_location.country']]
+        .filter((part) => typeof part === 'string').map(visibleText).join(', ');
+      const language = typeof row.language === 'string' ? row.language.trim() : '';
+      jobs.push({
+        title, url, company, location: tidyPlace(place),
+        ...employmentTypeField(row.szas?.sza_employment_type),
+        ...(language && { language }),
+        ...(id && { listingIdentity: { ats_provider: 'prospective', board_slug: medium, posting_id: id } }),
+      });
+    }
+    offset += data.jobs.length;
+    const atEnd = !data.jobs.length || offset >= data.total;
+    if ((atEnd || page === maxPages) && total > 0 && !jobs.length) {
+      throw new Error(`prospective: no valid postings for medium ${medium} after ${offset} of ${total} rows`);
+    }
+    if (atEnd) {
+      if (totalChanged) return markTruncated(jobs, 'total-changed', { fetched: jobs.length, total });
+      if (jobs.length < total) return markTruncated(jobs, 'short-read', { fetched: jobs.length, total });
+      return jobs;
+    }
+  }
+  if (warnOnCap) {
+    console.warn(`prospective: ${company || medium}: stopped at max_pages (${maxPages}) with ${jobs.length} of ${total} postings; raise max_pages on this entry`);
+    markTruncated(jobs, 'page-cap', { fetched: jobs.length, total });
+  }
+  return jobs;
+}
+
 /** @type {Provider} */
 export default {
   id: 'prospective',
 
   detect(entry) {
+    if (configuredMedium(entry)) return { url: entry.api };
     const tenant = resolveTenant(entry);
     return tenant ? { url: `https://${tenant}.prospective.ch/` } : null;
   },
 
   async fetch(entry, ctx) {
-    const tenant = resolveTenant(entry);
-    if (!tenant) throw new Error(`prospective: expected an https <tenant>.prospective.ch careers_url for ${entry?.name ?? 'entry'}`);
     const company = String(entry?.name ?? '');
     const ctxMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
     const entryMax = resolveMaxPages(entry);
     const maxPages = Math.min(entryMax, ctxMax);
+    const configured = configuredMedium(entry);
+    if (configured) return fetchMedium(configured, company, ctx, maxPages, entryMax <= ctxMax);
+    const tenant = resolveTenant(entry);
+    if (!tenant) throw new Error(`prospective: expected an https <tenant>.prospective.ch careers_url or explicit public medium API for ${entry?.name ?? 'entry'}`);
 
     /** @type {import('./_types.js').Job[]} */
     const jobs = [];
@@ -160,6 +251,10 @@ export default {
     for (let page = 1; page <= maxPages; page++) {
       if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const html = await fetchTextWithRetry(ctx, `https://${tenant}.prospective.ch/index.cfm?sprCd=en&wlgo=1&seq=${page}`, { redirect: 'error' });
+      if (page === 1 && !ITEMLIST_RE.test(html)) {
+        const medium = await shellMedium(html);
+        if (medium) return fetchMedium(medium, company, ctx, maxPages, entryMax <= ctxMax);
+      }
       const { jobs: parsed, markers, nextPage } = parseListPage(html, company);
       if (markers > 0 && parsed.length === 0) {
         throw new Error(`prospective: page ${page} of ${tenant} has vacancy markers but no row could be parsed — the listing markup changed`);
