@@ -829,3 +829,141 @@ async function checkPortalsCoverage() {
       // the scanner resolves and scans it (#4026). No-op for a plugin-free
       // install: mergeProviderPlugins returns before any work when
       // config/plugins.yml is absent.
+      const providers = await loadProviders(join(CODE_ROOT, 'providers'));
+      await mergeProviderPlugins(providers, { root: CODE_ROOT, dataRoot: CAREER_OPS });
+      const { silent, handoff, unknownProvider } = findUnclaimedEntries(entries, providers);
+
+      // findUnclaimedEntries silently skips an entry with no (or blank) `name` —
+      // it can't report what it can't label. Without this, that entry vanishes
+      // from silent/handoff/unknownProvider entirely, and the enabled count
+      // below (which doesn't share the same eligibility rule) would still
+      // include it — so a malformed entry never gets a provider check AND the
+      // "All N entries resolve" success line claims it as resolved anyway.
+      const malformed = entries.filter(e => e && e.enabled !== false && (typeof e.name !== 'string' || !e.name.trim()));
+      for (const e of malformed) {
+        warn(`portals.yml: an enabled entry has no name (careers_url: ${e.careers_url || 'none'}) — it cannot be provider-checked; give it a name`,
+             "add a name: field to that portals.yml entry, or set enabled: false");
+      }
+
+      for (const e of unknownProvider) {
+        error(`portals.yml: "${e.name}" sets an unknown provider — ${e.error}. The entry never scans (see providers/ for valid ids)`,
+              "correct the provider: value in portals.yml to an id from providers/, or remove the field to auto-detect");
+      }
+      for (const e of silent) {
+        warn(`portals.yml: "${e.name}" is enabled but no provider claims ${e.careers_url || 'its careers_url'} — scan.mjs skips it on every run without naming it (run node audit-portals.mjs)`,
+           "run node audit-portals.mjs for the per-entry diagnosis; fix the careers_url or set enabled: false");
+      }
+      if (silent.length === 0 && unknownProvider.length === 0 && malformed.length === 0) {
+        const enabled = entries.filter(e => e && e.enabled !== false).length;
+        ok(handoff.length > 0
+          ? `All ${enabled - handoff.length} scannable portals.yml entries resolve to a provider (${handoff.length} on websearch handoff)`
+          : `All ${enabled} enabled portals.yml entries resolve to a provider`);
+      }
+    } catch (err) {
+      // A check that could not run is a failed check, as for the sync check
+      // below: warn() leaves the exit code at 0, so a portals.yml that no longer
+      // parses read as a pass, and its unknown-provider errors went unreported.
+      error(`Portal coverage check could not run — portals.yml was NOT checked: ${err.message}`,
+           "check portals.yml parses as YAML and run node audit-portals.mjs for the underlying error");
+    }
+  }
+}
+
+await checkPortalsCoverage();
+
+// --- Check 16: invisible control bytes already in tracker cells (#3892) ---
+// cell() in tracker-utils.mjs strips these on the way in, which stops new ones
+// entering but can do nothing about the ones already written. This is the only
+// place such a byte is visible at all: it shifts or truncates the positional
+// `split('|')` parse, so a row silently reads as a different row or drops out
+// of a count entirely, while every renderer of the table — markdown, GitHub,
+// the web dashboard — shows the cell as correct. The corruption surfaces much
+// later as an unrelated arithmetic discrepancy with no trail back to the cause.
+//
+// Read off the RAW lines rather than the parsed `entries`, so a byte in a
+// column this file has no field for is caught too, and reported with the file
+// line number: a shifted parse is exactly the situation where the row's own #
+// cell is the thing not to trust.
+//
+// CONTROL_CHARS is imported, never re-declared — a second copy of the range
+// would let the write path and this detector disagree about what counts.
+let controlByteRows = 0;
+for (let i = 0; i < lines.length; i++) {
+  if (!lines[i].startsWith('|')) continue;
+  // .match() with a /g regex resets lastIndex; .test() would not, and would
+  // then skip every other offending row.
+  const found = lines[i].match(CONTROL_CHARS);
+  if (!found) continue;
+  const points = [...new Set(found.map(c => `U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`))];
+  error(`applications.md line ${i + 1}: tracker row contains invisible control character(s) ${points.join(', ')} — delete them; they render as nothing in every view but shift the positional column parse`,
+        "delete the invisible bytes from that line (retype the affected cell); no tool strips them from existing rows");
+  controlByteRows++;
+}
+if (controlByteRows === 0) ok('No control characters in tracker cells');
+
+// --- Check 17: JD archive coverage (#4525) ---
+// check-jd-archive.mjs is a plain local filesystem scan — no network, no cost
+// reason to keep it as a command a user has to remember to run separately the
+// way audit-portals.mjs's live half justifiably is. Its own CLI already
+// distinguishes two severities and this mirrors that split exactly:
+// `missing-jd-archive` is what its own exit code treats as hard (a SENT
+// application with no archived JD and no terminal status to excuse it), so it
+// reports here as an error; `jd-archive-review-due` is explicitly soft in its
+// own source (a still-live/unresolved row, not yet a confirmed miss), so it
+// reports as a warning, same as this file's own Check 9/10 warnings.
+const jdArchiveResult = checkJdArchive(REPORTS_DIR, JDS_DIR, { trackerPath: APPS_FILE, statesPath: STATES_FILE });
+const jdArchiveMissing = jdArchiveResult.findings.filter(f => f.type === 'missing-jd-archive');
+const jdArchiveReviewDue = jdArchiveResult.findings.filter(f => f.type === 'jd-archive-review-due');
+for (const f of jdArchiveMissing) error(`${f.file}: ${f.detail}`,
+  'run node check-jd-archive.mjs for details; paste the JD into the report under ## Job Description (archived verbatim), or archive it with node archive-posting.mjs --report=N');
+for (const f of jdArchiveReviewDue) warn(`${f.file}: ${f.detail}`,
+  'archive the JD now while the posting is live (same fix as the missing-archive errors: node check-jd-archive.mjs for details)');
+for (const w of jdArchiveResult.warnings) warn(`${w.file}: ${w.detail}`,
+  'run node check-jd-archive.mjs for details on this report');
+if (jdArchiveMissing.length === 0 && jdArchiveReviewDue.length === 0 && jdArchiveResult.warnings.length === 0) {
+  ok(jdArchiveResult.reportsScanned === 0
+    ? 'No reports yet — nothing to check for JD archives'
+    : `All ${jdArchiveResult.reportsScanned} report(s) have an archived JD or a resolvable jds/ capture`);
+}
+
+// --- Check 18: output filename standard (#6667) ---
+// Soft only: names with no report number keep their legacy form and are not
+// judged. A name that starts with a report number is held to the standard.
+const outputNamesResult = checkOutputNames(join(CAREER_OPS, 'output'), REPORTS_DIR);
+for (const f of outputNamesResult.findings) warn(`output/${f.file}: ${f.message}`,
+  'run node check-output-names.mjs for details; see modes/pdf.md for the naming standard');
+if (outputNamesResult.findings.length === 0) {
+  ok(outputNamesResult.checked === 0
+    ? 'No report-numbered artifacts in output/ — nothing to check for the filename standard'
+    : `All ${outputNamesResult.checked} report-numbered artifact(s) in output/ follow the filename standard`);
+}
+
+// --- Check 19: row URL matches its linked report (#6061) ---
+// verify-tracker-url-match.mjs compares each row's URL cell with the **URL:**
+// header of the report it links; Check 3 only proves that report exists and
+// Check 9 only compares reports with each other. Error, as the script's own
+// exit 1 is: it flags only two distinct employer-controlled postings, and
+// skips aggregators, one-sided ?language=, missing URLs and a row that agrees
+// with one of its reports.
+const urlMatchResult = checkTrackerUrlMatch();
+for (const m of urlMatchResult.mismatches) error(
+  `#${m.num}: row URL names a different posting than its linked report ${m.reportFile}: row ${m.rowUrl}, report ${m.reportUrl}`,
+  'open both and correct the row URL cell or the report header (node verify-tracker-url-match.mjs --summary lists every mismatch)');
+if (urlMatchResult.mismatches.length === 0) {
+  ok(urlMatchResult.checked === 0
+    ? 'No rows with both a URL and a report link, nothing to compare'
+    : `No row URL disagrees with its linked report (${urlMatchResult.checked} row(s) checked)`);
+}
+
+// --- Summary ---
+console.log('\n' + '='.repeat(50));
+console.log(`📊 Pipeline Health: ${errors} errors, ${warnings} warnings`);
+if (errors === 0 && warnings === 0) {
+  console.log('🟢 Pipeline is clean!');
+} else if (errors === 0) {
+  console.log('🟡 Pipeline OK with warnings');
+} else {
+  console.log('🔴 Pipeline has errors — fix before proceeding');
+}
+
+process.exit(errors > 0 ? 1 : 0);
