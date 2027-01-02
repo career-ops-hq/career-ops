@@ -400,8 +400,8 @@ so this piece runs `claude -p` (or your CLI's headless equivalent, see
 **It never sends or submits anything.** The draft-only file is the entire
 output — you read it, pick what's worth sending, and send it yourself (or
 ask your CLI agent to send/record it in a follow-up session). This mirrors
-the Ethical Use rule in `AGENTS.md`: nothing gets submitted without you
-reviewing it first, headless or not.
+the Ethical Use rule in `AGENTS.md`: the agent never submits, headless or
+not. The last click is yours.
 
 ### macOS — launchd
 
