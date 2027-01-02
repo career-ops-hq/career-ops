@@ -30,7 +30,8 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveBatchStatePaths } from './path-resolver.mjs';
 import {
-  extractTrackerReportNumbers, markedNotesReportLinks, parseMarkdownLinks, parseTrackerRow, resolveColumns,
+  detectColumns, extractTrackerReportNumbers, markedNotesReportLinks, parseMarkdownLinks, parseTrackerRow, resolveColumns,
+  splitTrackerCells,
 } from './tracker-parse.mjs';
 import {
   acquireTrackerLock, canonicalizeTrackerPath, resolveTrackerPath, trackerLockDirFor,
@@ -164,6 +165,26 @@ function reportNumbersInRow({ report, notes }) {
   ].filter(num => Number.isSafeInteger(num) && num > 0);
 }
 
+// The numbers of a row with a cell missing, such as one typed without its Notes.
+// parseTrackerRow refuses it, because nothing says which cell is missing. But
+// merge-tracker.mjs can match a row that is one cell short, so a number missed
+// here goes to a new job that then replaces this one. Another table can start with
+// a year or an ID, and the next report would be numbered after it. So outside the
+// tracker's own table a row counts only when its Report or Notes place names a
+// report, which is what the merge goes by.
+function numbersInShortRow(line, colmap, inTracker) {
+  // A missing cell moves the later ones to the left, so a link to a scan digest can
+  // stand where a report number is read. Its label is not taken for one.
+  const cells = splitTrackerCells(line).map(cell =>
+    cell.replace(/\[[^[\]]*\]\(\s*<?(?:[^()\s]*[\\/])?\d{4}-\d{2}-\d{2}\.md[^)]*\)/gi, '').trim());
+  if (cells[0] !== '' || !/^\d+\.?(?:\s|$)/.test(cells[colmap.num] ?? '')) return [];
+  const named = reportNumbersInRow({ report: cells[colmap.report] ?? '', notes: cells[colmap.notes] ?? '' });
+  if (!inTracker && !named.length) return [];
+  const isReport = (cell, at) => at === colmap.report || (at < colmap.report && /^\[\d+\](?:\(|$)/.test(cell));
+  return [parseInt(cells[colmap.num], 10), ...cells.flatMap((cell, at) =>
+    reportNumbersInRow({ report: isReport(cell, at) ? cell : '', notes: cell }))].filter(Number.isSafeInteger);
+}
+
 function occupiedFromTracker(trackerPath) {
   const occupied = new Set();
   if (!existsSync(trackerPath)) return occupied;
@@ -174,11 +195,13 @@ function occupiedFromTracker(trackerPath) {
   // must not be handed out again.
   const parseOptions = { allowTabs: true, allowIndentation: true };
   const colmap = resolveColumns(lines, parseOptions);
+  let inTracker = false;
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap, parseOptions);
-    if (!row) continue;
-    if (row.num > 0) occupied.add(row.num);
-    for (const reportNum of reportNumbersInRow(row)) occupied.add(reportNum);
+    inTracker = line.trimStart().startsWith('|')
+      && (inTracker || row !== null || detectColumns([line], parseOptions) !== null);
+    const nums = row ? [row.num, ...reportNumbersInRow(row)] : numbersInShortRow(line, colmap, inTracker);
+    for (const num of nums) if (num > 0) occupied.add(num);
   }
   return occupied;
 }
