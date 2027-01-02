@@ -57,6 +57,9 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
   On a later day, the applied date is the day of your first try if that try
   left a tracker addition that can be read, and otherwise that later day. It
   never submits anything for you.
+  Any other status you typed yourself, such as "Interview (2nd round)", also
+  stays as you wrote it, and a row that says "Applied 2026-01-05" gives the kit
+  that date.
 - **Report notes** — on a report, **What I did** answers a CV Match requirement.
   Each note is a file in `documents/notes/`, which `intake` reads. Your CV changes
   only through `intake`.

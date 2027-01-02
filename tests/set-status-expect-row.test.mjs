@@ -118,6 +118,29 @@ test('keeping the status still requires it to match the reviewed status', (t) =>
   assert.equal(existsSync(join(f.data, 'status-log.tsv')), false);
 });
 
+test('a note can be added to a row whose status is no state, which stays as typed', (t) => {
+  const f = fixture(t);
+  const typed = ROW_1.replace('| Applied |', '| Interview (2nd round) |');
+  writeFileSync(f.file, tracker([typed, ROW_2]));
+  const args = ['--row', '1', '--keep-status', '--note', 'screen complete', '--expect-status'];
+  const stale = run(f, ...args, 'Interview');
+  assert.equal(stale.status, 3, describeSpawn(stale));
+  assert.equal(stale.json.code, 'status-changed');
+  assert.equal(readFileSync(f.file, 'utf8'), tracker([typed, ROW_2]));
+
+  // A caller that does not say which status it saw is still refused.
+  const unseen = run(f, ...args.slice(0, -1));
+  assert.equal(unseen.status, 1, describeSpawn(unseen));
+  assert.equal(unseen.json.code, 'invalid-current-state');
+  assert.equal(readFileSync(f.file, 'utf8'), tracker([typed, ROW_2]));
+
+  const added = run(f, ...args, 'Interview (2nd round)');
+  assert.equal(added.status, 0, describeSpawn(added));
+  const result = readFileSync(f.file, 'utf8');
+  assert.match(result, /\| Interview \(2nd round\) \|.*screen complete/);
+  assert.equal(existsSync(join(f.data, 'status-log.tsv')), false);
+});
+
 test('a row already at the new status is a no-op, not a status conflict', (t) => {
   const f = fixture(t);
   const current = ROW_1.replace('| Applied |', '| Interview |');
