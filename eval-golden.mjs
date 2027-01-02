@@ -88,7 +88,12 @@ if (threshold !== undefined && (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(threshold
   process.exit(1);
 }
 
-const mode  = args.includes('--live') ? 'live' : 'replay';
+const live = args.includes('--live');
+if (live && args.includes('--replay')) {
+  console.error('Error: --replay and --live are mutually exclusive');
+  process.exit(1);
+}
+const mode = live ? 'live' : 'replay';
 const model = argValue('--model') || 'cheap-stub';
 const allowMissing = args.includes('--allow-missing');
 const goldenDir = argValue('--golden') || GOLDEN_DIR;

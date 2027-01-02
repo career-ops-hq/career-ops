@@ -20,6 +20,7 @@ import {
   mkdirSync,
   statSync,
   openSync,
+  readFileSync,
   readSync,
   unlinkSync,
 } from 'fs';
@@ -39,6 +40,8 @@ import {
   extractTrackerReportLinks, markedNotesReportLinks, splitNoteSegments, parseScore, normalizeTextKey,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
+import { namesDifferentCities, trackerRowLocation } from './lib/location-normalize.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 // Support both layouts: data/applications.md (boilerplate) and applications.md
@@ -428,6 +431,35 @@ function languageOnOneSide(a, b) {
   return relatePostingLanguageKeys(cachedLanguageKey(a), cachedLanguageKey(b)) === 'one-sided-language';
 }
 
+const statedLocations = new Map();
+
+/** A row's work location, else the `posting_location` its report records. */
+function statedLocation(row) {
+  if (!statedLocations.has(row)) {
+    let location = trackerRowLocation(row);
+    const report = location ? null : containedReportFile(row.report, REPORTS_ROOT);
+    if (report) location = loadMachineSummary(readFileSync(report, 'utf-8'))?.posting_location;
+    statedLocations.set(row, typeof location === 'string' ? location : '');
+  }
+  return statedLocations.get(row);
+}
+
+/**
+ * Check whether two tracker rows are one title in two cities, the rule
+ * merge-tracker.mjs applies as `cityDiffers` before it folds two rows. One
+ * report or one posting URL is stronger evidence than how a city is written, so
+ * those rows still merge. A tracker number is not: two rows can share one.
+ *
+ * @param {object} a - First parsed applications.md row.
+ * @param {object} b - Second parsed applications.md row.
+ * @returns {boolean} True when both rows state a city and the cities differ.
+ */
+function citiesConflict(a, b) {
+  if (a.reportTarget != null && a.reportTarget === b.reportTarget) return false;
+  if (relatePostingLanguageKeys(cachedLanguageKey(a), cachedLanguageKey(b)) === 'same') return false;
+  return namesDifferentCities(statedLocation(a), statedLocation(b));
+}
+
 /**
  * Check whether two tracker rows carry two different requisition ids in Notes.
  *
@@ -471,7 +503,8 @@ function reqNumsConflict(a, b) {
  * report identity still merges it, but it blocks the role-title match.
  * Two present-and-different requisition ids in Notes (`Job id 8157736` vs
  * `Job id 8157738`, the #1524 rule) veto every tier the same way, so one title
- * posted once per city or country keeps one row per posting.
+ * posted once per city or country keeps one row per posting. Two different
+ * cities say the same without an id, unless the rows share a report or a URL.
  * Blocking fails toward a duplicate the user can see; merging on a conflict
  * deletes a real application.
  *
@@ -482,10 +515,13 @@ function reqNumsConflict(a, b) {
 function roleMatch(a, b) {
   if (urlsConflict(a, b)) return false;
   if (reqNumsConflict(a, b)) return false;
+  // Reads both reports, so only for a pair the title could merge.
+  const sameTitle = normalizeRole(a.role) === normalizeRole(b.role);
+  if (sameTitle && citiesConflict(a, b)) return false;
 
   if (sameReportIdentity(a, b)) return true;
   if (languageOnOneSide(a, b)) return false;
-  if (normalizeRole(a.role) !== normalizeRole(b.role)) return false;
+  if (!sameTitle) return false;
 
   // Exact-title duplicates that have entered the real application pipeline are
   // kept separate. A user may already have applied to one row; deleting it

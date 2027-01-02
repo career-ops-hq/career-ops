@@ -533,27 +533,101 @@ export { resolveTrackerPath } from './path-resolver.mjs';
  * merge-tracker suite came to read a developer's real `data/pdf-index.tsv`
  * while writing an isolated temp tracker.
  *
+ * A linked `data/` keeps the workspace it is configured in. The path from
+ * resolveTrackerPath() has every link followed, so with `data/` as a link to a
+ * `data` folder somewhere else the tracker sits beside that folder's parent,
+ * where no `reports/`, `jds/` or `cv.md` is. The root is then the workspace the
+ * link is in, the one resolveWorkspaceRootFor() names (#3169), with its own
+ * links followed.
+ *
+ * Two cases stay with the folder beside the real tracker. A target whose parent
+ * has a `reports/` of its own is a workspace, and is used as one. And a link
+ * that would move `<root>/data` stays put (a target folder with another name,
+ * or only `applications.md` linked): the PDF index, the outcome journals and
+ * the hired-share state are saved under that folder.
+ *
  * @param {string} trackerPath - Tracker path, typically from resolveTrackerPath().
  * @returns {string} Absolute workspace root directory.
  */
 export function resolveWorkspaceRoot(trackerPath) {
+  const written = workspaceRootAsWritten(trackerPath);
+  const configured = trackerPathAsConfigured(trackerPath);
+  if (configured === trackerPath) return written;
+  const dataDir = dirname(trackerPath);
+  const linkedDir = dirname(configured);
+  // The same data/ folder under both roots, so no saved file moves.
+  if (basename(dataDir) !== 'data' || basename(linkedDir) !== 'data' || canonicalizeTrackerPath(linkedDir) !== dataDir) return written;
+  const root = canonicalizeTrackerPath(dirname(linkedDir));
+  return root === written || holdsReports(written) ? written : root;
+}
+
+/** Whether `root` has a `reports/` folder. One that can't be read counts: unreadable is not missing. */
+function holdsReports(root) {
+  try {
+    return statSync(join(root, 'reports')).isDirectory();
+  } catch (err) {
+    return err.code !== 'ENOENT' && err.code !== 'ENOTDIR';
+  }
+}
+
+/**
+ * The workspace root a tracker path names as written, with nothing looked up:
+ * the tracker's parent in the `data/applications.md` layout, else its own
+ * folder. For a tracker in a linked `data/` this is the folder beside the
+ * link's target. Only a reader that also accepts a report there wants it;
+ * every other caller wants resolveWorkspaceRoot().
+ *
+ * @param {string} trackerPath - Tracker path.
+ * @returns {string} Absolute directory.
+ */
+export function workspaceRootAsWritten(trackerPath) {
   const trackerDir = dirname(trackerPath);
   return basename(trackerDir) === 'data' ? dirname(trackerDir) : trackerDir;
 }
 
 /**
- * Workspace root for a script started from `rootDir`, derived from the
- * *uncanonicalized* tracker path. Unlike `resolveWorkspaceRoot(resolveTrackerPath(rootDir))`,
- * this does not realpath the tracker first, so a workspace that only symlinks its
- * `data/` directory (the natural workaround for #524) still resolves to the repo
- * rather than the symlink's target (#3169). Pointing `CAREER_OPS_TRACKER` at a
- * genuinely external workspace keeps moving the whole set together (#2471), since
- * the raw path is then the external tracker itself.
+ * The tracker's folder as its workspace has it. A report link is written
+ * relative to this folder. It is dirname(trackerPath), except in a linked
+ * `data/` that keeps its workspace (see resolveWorkspaceRoot): the real folder
+ * is then somewhere else, and a link worked out from there would name the
+ * report by a path through that other place.
  *
- * The returned root is left in its lexical form, exactly as
- * `resolveWorkspaceRoot(resolveTrackerPath(rootDir))` was, so it keeps the same
- * spelling the module's containment checks compare against (they realpath both
- * sides themselves for the symlinked-ancestor case, e.g. /tmp -> /private/tmp).
+ * @param {string} trackerPath - Tracker path, typically from resolveTrackerPath().
+ * @returns {string} Absolute directory, spelled like resolveWorkspaceRoot().
+ */
+export function trackerDirInWorkspace(trackerPath) {
+  const root = resolveWorkspaceRoot(trackerPath);
+  return root === workspaceRootAsWritten(trackerPath) ? dirname(trackerPath) : join(root, 'data');
+}
+
+/**
+ * The `jds/` folders that can hold a saved posting for this tracker's rows:
+ * the workspace's own, then the one beside the real tracker. They differ in a
+ * linked `data/`, where moving a row to Interview saved its posting beside the
+ * link's target before resolveWorkspaceRoot() kept the workspace.
+ *
+ * @param {string} trackerPath - Absolute tracker path.
+ * @returns {string[]} Absolute folders, the workspace's first.
+ */
+export function captureDirsFor(trackerPath) {
+  return [...new Set([resolveWorkspaceRoot(trackerPath), workspaceRootAsWritten(trackerPath)])].map((root) => join(root, 'jds'));
+}
+
+/**
+ * Workspace root for a script started from `rootDir`, derived from the
+ * *uncanonicalized* tracker path. This does not realpath the tracker first, so
+ * a workspace that only symlinks its `data/` directory (the natural workaround
+ * for #524) resolves to the repo rather than the symlink's target (#3169).
+ * Pointing `CAREER_OPS_TRACKER` at a genuinely external workspace keeps moving
+ * the whole set together (#2471), since the raw path is then the external
+ * tracker itself.
+ *
+ * Where resolveWorkspaceRoot() keeps the workspace of a linked `data/`,
+ * `resolveWorkspaceRoot(resolveTrackerPath(rootDir))` names the same workspace
+ * with its links followed. This function does not canonicalize the root, so it
+ * keeps the spelling the module's containment checks compare against (they
+ * realpath both sides themselves for the symlinked-ancestor case, e.g. /tmp ->
+ * /private/tmp).
  *
  * @param {string} rootDir - The career-ops data root directory.
  * @returns {string} Absolute workspace root directory.
@@ -611,7 +685,7 @@ export function resolvePdfIndexPath(trackerPath) {
  * @param {string} path - Raw tracker path from config, env, or the default.
  * @returns {string} Absolute canonical path when the file exists, else resolved path.
  */
-import { canonicalizeTrackerPath, rawTrackerPath, storedSpelling } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, rawTrackerPath, storedSpelling, trackerPathAsConfigured } from './path-resolver.mjs';
 export { canonicalizeTrackerPath };
 
 /**

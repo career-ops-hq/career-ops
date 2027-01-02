@@ -70,8 +70,16 @@ try {
     && applyInboxSkip(twice, BETA, true, { expectOpen: 2 }).changed === 2
     && applyInboxSkip(FIXTURE, BETA, true, { expectOpen: 1 }).text === SKIPPED
     && applyInboxSkip(SKIPPED, BETA, true, { expectOpen: 1 }).changed === 0);
+  const betaBlocked = BETA_PENDING.replace('[ ]', '[!]');
+  const withBlocked = FIXTURE.replace(BETA_PENDING, `${BETA_PENDING}\n${betaBlocked}`);
+  check('expectOpen neither counts nor flips a blocked [!] row',
+    applyInboxSkip(withBlocked, BETA, true, { expectOpen: 1 }).text === withBlocked.replace(BETA_PENDING, BETA_SKIPPED)
+    && applyInboxSkip(FIXTURE.replace(BETA_PENDING, betaBlocked), BETA, true, { expectOpen: 1, pendingOnly: true }).error === 'unmatched');
   const undone = applyInboxSkip(SKIPPED, BETA, false);
   check('undo restores the file exactly', undone.ok && undone.changed === 1 && undone.text === FIXTURE);
+  const legacyX = ['## Pending', `- [X] ${BETA} | Beta | Platform Engineer | NYC`, ''].join('\n');
+  check('undo of a legacy unnoted [X] row restores [ ]',
+    applyInboxSkip(legacyX, BETA, false).text === legacyX.replace('- [X]', '- [ ]'));
   const again = applyInboxSkip(SKIPPED, BETA, true);
   check('skipping a skipped row matches it and changes nothing', again.ok && again.matched === 1 && again.changed === 0 && again.text === SKIPPED);
   check('a row under Processed is never flipped', skipped.text.split('\n').includes(BETA_PROCESSED));

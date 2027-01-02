@@ -21,7 +21,7 @@
 import { chromium } from './lib/hardened-chromium.mjs';
 import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
-import { loadYaml } from './lib/yaml-document.mjs';
+import { parseScanConfig } from './lib/scan-config.mjs';
 import {
   appendToPipeline,
   appendToScanHistory,
@@ -106,7 +106,7 @@ if (hasFlag(args, '--keyword') && (!SINGLE_KEYWORD || SINGLE_KEYWORD.startsWith(
 
 let config = {};
 if (existsSync(PORTALS_PATH)) {
-  config = loadYaml(readFileSync(PORTALS_PATH, 'utf-8')) || {};
+  config = parseScanConfig(readFileSync(PORTALS_PATH, 'utf-8')) || {};
 }
 
 /**

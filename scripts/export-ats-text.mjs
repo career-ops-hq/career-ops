@@ -299,7 +299,9 @@ export function normalizeProfile(raw = {}, cvData = {}) {
   const name = candidate.full_name || raw.name || cvData.name || '';
   const email = candidate.email || raw.email || cvData.email || '';
   const phone = candidate.phone || raw.phone || cvData.phone || '';
-  const location = candidate.location || raw.location || cvData.location || '';
+  // The example profile uses top-level location for settings such as timezone and visa status.
+  const location = [candidate.location, raw.location, cvData.location]
+    .find(value => typeof value === 'string' && value.trim()) ?? '';
   const linkedin = candidate.linkedin || raw.linkedin || cvData.linkedin || '';
 
   let summary = raw.summary || '';

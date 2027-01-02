@@ -41,6 +41,8 @@ test("posted desc, chosen explicitly, puts undated rows last", () => {
 test("a row reposted after its first posted date is reposted", () => {
   assert.equal(isReposted({ postedAt: "2026-01-01", repostedAt: "2026-03-01" }), true);
   assert.equal(isReposted({ postedAt: "2026-03-01", repostedAt: "2026-03-01" }), false);
+  // A new URL's own posting day is its repost day.
+  assert.equal(isReposted({ postedAt: "2026-03-01", repostedAt: "2026-03-01", relisted: true }), true);
   assert.equal(isReposted({ postedAt: "2026-01-01" }), false);
   assert.equal(isReposted({}), false);
 });

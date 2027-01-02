@@ -347,10 +347,12 @@ const ANNUAL_THEN_REVIEW_RE = new RegExp(String.raw`\b${ANNUAL_WORD}\s+(?:salary
  * blanked out.
  *
  * @param {unknown} raw
+ * @param {(phrase: string) => string} [blank] - What stands in for a phrase. A caller that uses
+ *   positions in the text passes one that keeps the length.
  * @returns {string}
  */
-export function withoutReviewTiming(raw) {
-  return String(raw ?? '').replace(REVIEW_THEN_ANNUAL_RE, ' ').replace(ANNUAL_THEN_REVIEW_RE, ' ');
+export function withoutReviewTiming(raw, blank = () => ' ') {
+  return String(raw ?? '').replace(REVIEW_THEN_ANNUAL_RE, blank).replace(ANNUAL_THEN_REVIEW_RE, blank);
 }
 
 // "pcm" and "per calendar month" count only right after a money figure: one
@@ -365,7 +367,7 @@ export function withoutReviewTiming(raw) {
 // Lakh and crore express magnitude. LPA already specifies an annual period.
 const PCM_MAGNITUDE = String.raw`(?:\s?[kK]|[^\S\r\n]*(?:lakhs?|lacs?|crores?|cr)\b)`;
 // "£10 000" and "£10'000" group thousands with a space or an apostrophe.
-const PCM_NUMBER = String.raw`(?:\d{1,3}(?:[ \u00a0\u202f'\u2019\u02bc]\d{3})+(?!\d)|\d[\d,.]*)`;
+const PCM_NUMBER = String.raw`(?:\d{1,3}(?:[ \u00a0\u2009\u202f'\u2019\u02bc]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d[\d,.]*)`;
 const PCM_FIGURE = String.raw`${PCM_NUMBER}(?:${PCM_MAGNITUDE})?`;
 // A three-letter "lac" is a magnitude suffix, even after a signed amount, and "pcm" is the
 // marker of the lower bound in "£2,000 pcm - £2,500 pcm".
@@ -458,6 +460,49 @@ export function joinPcmWraps(text) {
   return joined.size ? value.replace(/[\r\n]/g, (char, offset) => (joined.has(offset) ? ' ' : char)) : value;
 }
 
+// A plural amount takes a plural adjective: "R$ 8.000 mensais", "2 500 € bruts
+// mensuels", "2.000 € lordi mensili". It counts only right after the pay figure:
+// in "60.000 €, buoni pasto mensili", "60.000 €, buoni pasto da 150 € mensili" and
+// "buoni pasto da 150 € mensili, 60.000 €" the vouchers are monthly, not the pay.
+const PLURAL_CURRENCY = String.raw`(?:R?\p{Sc}|(?<!\p{L})(?:eur(?:os?)?|reais|brl|chf|usd)(?!\p{L}))`;
+// One number: a comma or a space inside it must separate a group of thousands or the cents.
+// The lengths are bounded, so a long run of groups is still read in linear time.
+const PLURAL_NUMBER = String.raw`(?:\d{1,3}(?:[.,' \u00a0\u202f]\d{3}){1,3}(?!\d)|\d{1,9})(?:[.,]\d{1,2}(?!\d))?`;
+const PLURAL_FIGURE = String.raw`${PLURAL_CURRENCY}?\s?${PLURAL_NUMBER}\s?k?\s?${PLURAL_CURRENCY}?\s?(?:(?:brut[oi]?s?|nett?[oi]?s?|lordi|(?:il)?l[íi]quidos)\s)?`;
+const MONTHLY_PLURAL_RE = new RegExp(String.raw`(?<![\d.,])${PLURAL_FIGURE}\s?(?:(?:[-/\u2012-\u2015]|(?:a|à|até)\s)\s?${PLURAL_FIGURE})?(?:mensais|mensuels|mensili)(?![\p{L}\p{N}])`, 'giu');
+const ANY_NUMBER_RE = new RegExp(String.raw`(?<![\d.,])(${PLURAL_NUMBER})\s?(k(?!\p{L}))?`, 'giu');
+// "Inizio 2027" is a date, "2000 €" is not.
+const YEAR_RE = new RegExp(String.raw`(?<![\d.,]|${PLURAL_CURRENCY}\s?)(?:19|20)\d\d(?![.,]?\d|\s?k(?!\p{L})|\s?${PLURAL_CURRENCY})`, 'giu');
+
+// "Entreprise de 1 000 salariés" counts people, not pay.
+const HEADCOUNT_RE = new RegExp(String.raw`(?<![\d.,]|\p{Sc}\s?)(?:${PLURAL_NUMBER}\s?(?:[-\u2012-\u2015]|(?:a|à|até)\s)\s?)?${PLURAL_NUMBER}\+?\s?(?:salari[ée]s|employ[ée]s|collabora(?:teurs|trices|tori)|personnes|dipendenti|addetti|persone|colaborador[ea]s|funcion[áa]rios|empregados|pessoas)(?!\p{L})`, 'giu');
+
+/** @param {string} text */
+function largestNumber(text) {
+  let largest = 0;
+  for (const [, number, thousands] of text.matchAll(ANY_NUMBER_RE)) {
+    const value = Number(canonicalizeSeparators(number.replace(/[' \u00a0\u202f]/g, '')));
+    largest = Math.max(largest, thousands ? value * 1000 : value);
+  }
+  return largest;
+}
+
+/**
+ * Whether a plural makes the pay monthly. A figure more than five times larger
+ * elsewhere in the text is the pay, and the monthly one a benefit. A smaller one
+ * can be a bonus: "2.000 € mensili, premio 1.000 €".
+ *
+ * @param {string} text
+ */
+function hasMonthlyPluralPay(text) {
+  let monthly = 0;
+  const rest = text.replace(MONTHLY_PLURAL_RE, (figure) => {
+    monthly = Math.max(monthly, largestNumber(figure));
+    return ';';
+  });
+  return monthly > 0 && largestNumber(rest.replace(HEADCOUNT_RE, '').replace(YEAR_RE, '')) <= monthly * 5;
+}
+
 /**
  * The pay period a compensation string names, or null when it names none.
  *
@@ -477,6 +522,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
   // UK postings write a monthly figure as "pcm" or "per calendar month".
   if (includePcm && pcmAfterMoneyIndex(withoutBonusInstallment) >= 0) return 'monthly';
+  if (hasMonthlyPluralPay(withoutBonusInstallment)) return 'monthly';
   if (/(?:\/\s*(?:month|mo|monat|mon\.?|mois|m[êe]s|mes|mese|mnd|maand|mies(?:i[ąa]c|\.)?|m[ěe]s(?:[íi]c|\.)?|m[åa]n(?:ad|ed)|h[óo])(?![\p{L}\p{N}])|\bper\s+(?:month|mo|maand|mese|[åa]r\s*m[åa]nad|m[åa]nad|m[åa]ned(?:en)?)(?![\p{L}\p{N}])|\b(?:monthly|monatsgehalt|monatslohn|pro\s+monat|im\s+monat|monatlich|salaire\s+mensuel|par\s+mois|mensuel(?:le|lement)?|salario\s+mensual|sueldo\s+mensual|al\s+mes|por\s+mes|mensual(?:es|mente)?|sal[áa]rio\s+mensal|por\s+m[êe]s|ao\s+m[êe]s|mensal(?:mente)?|maandelijks|maandsalaris|al\s+mese|mensile|mensilmente|miesi[ęe]cznie|na\s+miesi[ąa]c|m[åa]nedsl[øo]nn?|m[åa]nadsl[öo]n|m[åa]natligen|m[åa]nedlig|m[ěe]s[íi][čc]n[ěe]|havonta|havi)\b)/iu.test(withoutBonusInstallment)) return 'monthly';
   if (/(?:\/\s*(?:week|wk|woche|semaine|semana|settimana|uke|uge|vecka|tydzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:week|wk|vecka)(?![\p{L}\p{N}])|\b(?:weekly|pro\s+woche|w[öo]chentlich|par\s+semaine|hebdomadaire|semanal(?:mente)?|por\s+semana|a\s+la\s+semana|alla\s+settimana|settimanale|wekelijks)\b)/iu.test(value)) return 'weekly';
   if (/(?:\/\s*(?:day|tag|jour|d[íi]a|dia|giorno|dag|dzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:day|dag)(?![\p{L}\p{N}])|\b(?:daily|tagess?atz|pro\s+tag|t[äa]glich|tjm|par\s+jour|journalier|journali[èe]re|diari[oa]|por\s+d[íi]a|al\s+d[íi]a|por\s+dia|al\s+giorno|giornalier[oa]|dagelijks|dziennie)\b)/iu.test(value)) return 'daily';

@@ -13,6 +13,7 @@ import { ATS_LABEL, ATS_SOURCES, type AtsSource, type DiscoveredOffer, type Expl
 import { mergeScanResults, timedOutMessage } from "./scan-merge.mjs";
 import { parseScanJsonStdout } from "./scan-json.mjs";
 import { scannerArgs } from "./scan-args.mjs";
+import { firstMatch } from "./title-keyword-fallback.mjs";
 
 export type { DiscoveredOffer, ScanEvent, AtsSource } from "@/lib/explore";
 export { ATS_SOURCES } from "@/lib/explore";
@@ -42,12 +43,6 @@ const ATS_DONE_RE = /done \((\d+) unreachable boards skipped\)/;
 const COMPANIES_RE = /Companies scanned:\s+(\d+)/;
 const UNREACHABLE_RE = /Unreachable boards:\s+(\d+)/;
 const SUMMARY_RE = /New matches:\s+(\d+)/;
-
-function firstMatch(title: string, positives: string[]): string | undefined {
-  const lower = title.toLowerCase();
-  for (const k of positives) if (k && lower.includes(k.toLowerCase())) return k;
-  return undefined;
-}
 
 /**
  * Profile target roles for the free fit band (#3260), loaded ONCE per scan run
@@ -95,7 +90,7 @@ function ingestJsonOffer(
     ats: source.replace(/-full$/, ""),
     source,
     url,
-    matchedKeyword: firstMatch(o.title, filters.positive),
+    matchedKeyword: o.matchedKeyword || firstMatch(o.title, filters.positive),
     ...fitField(o.title, roleTargets),
   };
   offers.push(offer);
@@ -147,7 +142,7 @@ export function scannerSupportsJson(): boolean {
   }
 }
 
-type JsonOffer = { geographyEvidence?: Record<string, unknown>; company?: string; title?: string; url?: string; location?: string | null; postedAt?: string | null; source?: string };
+type JsonOffer = { geographyEvidence?: Record<string, unknown>; company?: string; title?: string; url?: string; location?: string | null; postedAt?: string | null; source?: string; matchedKeyword?: string | null };
 type ScanJson = {
   companiesAvailable?: number;
   companiesScanned?: number;

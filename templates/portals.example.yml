@@ -377,6 +377,7 @@
 #   personio         employment_type_slug and schedule_slug (careers page),
 #                    <employmentType> and <schedule> (XML feed); trainee
 #                    (an apprenticeship) stays unknown
+#   prospective      szas.sza_employment_type (Career Center feed only)
 #   recruitee        employment_type_code (fixed term counts as temporary)
 #   remotive         job_type ("freelance" counts as contract)
 #   smartrecruiters  typeOfEmployment.label; an experienceLevel of
@@ -523,14 +524,15 @@
 #
 # Whole-word / stem matching (opt-in, per entry): a plain keyword is a
 # substring, so a negative "java" also rejects "JavaScript" and "ios" rejects
-# "curiosity". Prefix an entry with `word:` or `stem:` — identical semantics to
-# title_filter (see that section above for the full table):
+# "curiosity". Prefix an entry with `word:` or `stem:`, which set the same word
+# boundaries as in title_filter (see that section above for the full table):
 #   - `word:java`   whole word only — keeps "JavaScript", still blocks a Java shop
 #   - `stem:ios`    left boundary only — keeps "curiosity", still blocks "iOS"
 # A keyword that STARTS the unwanted word ("java" in "javascript") needs
 # `word:`; one that lands MID-word ("ios" in "curiosity") is closed by `stem:`
 # too. Entries without a prefix are unchanged, so existing configs behave
-# exactly as before.
+# exactly as before. Unlike in title_filter, a hyphen and a space are different
+# here: list both "full stack" and "full-stack" to match both.
 #
 # Example: keep roles that mention Rust/Go, drop legacy PHP/WordPress shops
 # content_filter:
@@ -723,9 +725,21 @@ title_filter:
   # 2-3 letter keyword ("AI", "ML", "VP"), which is matched on word boundaries
   # so it does not fire inside another word ("AI" will not match "Maintenance").
   # A CJK character counts as a boundary, so "AI" does match "AI工程师".
-  # Either way an entry expresses the exact spelling you write, and nothing
-  # else: real titles vary in separator and word order, and every variant your
-  # list does not literally contain is dropped in silence.
+  # Either way an entry expresses the phrase you write, and nothing else: real
+  # titles vary in separator and word order, and every variant your list does
+  # not contain is dropped in silence.
+  #
+  # The exception is a hyphen or a space between words. Either one matches both,
+  # in both lists and with the prefixes below, so list one spelling:
+  #
+  #   full stack    "Full Stack Engineer" yes   "Full-Stack Engineer" yes
+  #   full-stack    "Full Stack Engineer" yes   "Full-Stack Engineer" yes
+  #
+  # A hyphen next to a single letter or digit matches only as written:
+  # "Control-M" does not match "Export Control Manager". To cover "E-Commerce" and
+  # "E Commerce", write `stem:E Commerce` (prefixes below): a plain "E Commerce"
+  # also matches "Mobile Commerce". A joined spelling ("fullstack") needs its own
+  # entry.
   #
   # Prefix an entry with `word:` to demand a WHOLE WORD at any length, in either
   # list. This matters most on the negative side, where a short word hides inside
@@ -961,7 +975,8 @@ title_filter:
 # `positive_extra` keywords are ADDITIVE to (never a replacement for)
 # title_filter.positive above, and the global `negative` list still applies.
 # They match the way title_filter.positive does: case, accents and spacing
-# are folded, and AND-groups and `word:`/`stem:` prefixes work.
+# are folded, a hyphen and a space match each other, and AND-groups and
+# `word:`/`stem:` prefixes work.
 #
 # v1 keeps matching simple and explicit: a literal slug list, no
 # company-type inference and no domain heuristics. A company not listed in
@@ -1018,7 +1033,8 @@ title_filter:
 # "Cryptocurrency". Prefix an entry with `stem:` when a longer form matters, the
 # same prefix title_filter uses — `stem:smart contract` matches "Smart
 # Contracts" and carries no junk risk, since no unrelated word begins with it.
-# `word:` is accepted too and is simply explicit about the default.
+# `word:` is accepted too and is simply explicit about the default. Unlike in
+# title_filter, an entry matches only the hyphen or space you write.
 #
 # Known limit: an aggregator board is not one employer. A job aggregator that
 # carries some in-domain roles passes the gate and brings its unrelated
@@ -1480,6 +1496,7 @@ search_queries:
 #   recruitee       <slug>.recruitee.com
 #   bamboohr        <tenant>.bamboohr.com               (or api: field)
 #   breezy          <tenant>.breezy.hr                  (or api: field)
+#   prospective     <tenant>.prospective.ch             (for a branded Career Center, set provider: prospective and api: as below)
 #   dvinci          <tenant>.dvinci-hr.com              (or provider: dvinci for a tenant on its own domain)
 #   taleez          <tenant>.taleez.com                 (or api: field)
 #   inhire          <tenant>.inhire.app                 (or api: field; Brazilian ATS, one list request per tenant)
@@ -1490,6 +1507,7 @@ search_queries:
 #   kula            careers.kula.ai/<slug>              (Kula career site, any path under it; reads the tenant RSS feed /<slug>/feed)
 #   manatal         (www.)careers-page.com/<slug>       (Manatal career page, any path under it; reads the public Career Page API)
 #   peopleforce     <tenant>.peopleforce.io             (PeopleForce careers page, any path; reads the public /careers.json feed; descriptions opt-in)
+#   peopleadmin     <tenant>.peopleadmin.(com|ca)       (PeopleAdmin career site, US and Canadian universities, any path; reads /postings/all_jobs.atom; branded host → provider: peopleadmin)
 #   darwinbox       <tenant>.darwinbox.in/ms/candidatev2/<companyId>/careers/...   (or darwinbox.com; the company id is required; a bare tenant host is not claimed)
 #   turbohire       <tenant>.turbohire.co               (TurboHire careers page, any path; the org id is looked up from the subdomain)
 #   varbi           <tenant>.varbi.com                  (HTTPS careers_url or api; reads /what:rssfeed/)
@@ -1726,6 +1744,9 @@ search_queries:
 #
 # - name: Example Prospective Co
 #   careers_url: https://exampleco.prospective.ch/        # any <tenant>.prospective.ch host
+#   # For an employer-hosted page, use its own careers_url and set both fields below.
+#   # provider: prospective
+#   # api: https://ohws.prospective.ch/public/v1/medium/1234567/jobs  # ID from /careercenter/1234567/
 #   max_pages: 30          # optional page cap (default 30, max 100)
 #   enabled: true
 #
@@ -1771,6 +1792,12 @@ search_queries:
 #   peopleforce:
 #     fetchDetails: true   # optional; one extra request per vacancy for its description
 #     detailLimit: 25      # 1..100, default 25
+#   enabled: true
+#
+# - name: Example PeopleAdmin University
+#   careers_url: https://exampleu.peopleadmin.com/postings/search   # any <tenant>.peopleadmin.com or .ca page
+#   # Branded host: careers_url: https://jobs.example.edu/postings/search + provider: peopleadmin
+#   default_location: "Exampleville, NC"   # optional: the feed names no place, so this is every posting's location
 #   enabled: true
 #
 # - name: Example Darwinbox Co
@@ -4033,6 +4060,12 @@ tracked_companies:
     notes: "Stans (Switzerland). Aircraft. prospective.ch classic paged list (22 pages of 10 on 2026-12-09)."
     enabled: false
 
+  - name: University of Zurich
+    careers_url: https://jobs.uzh.ch/
+    provider: prospective
+    api: https://ohws.prospective.ch/public/v1/medium/1002007/jobs
+    enabled: false
+
   - name: Alfred-Wegener-Institut
     careers_url: https://jobs.awi.de/Jobs/All
     provider: umantis
@@ -4525,6 +4558,23 @@ tracked_companies:
     careers_url: https://www.applitrack.com/camas/onlineapp/default.aspx?all=1
     default_location: "Camas, WA"
     notes: "Frontline AppliTrack. 25 postings when checked."
+    enabled: false
+
+  # -- PeopleAdmin career sites (US and Canadian universities) --
+  # Examples of the peopleadmin provider. Disabled: single employers — copy the
+  # pattern for your own. The feed names no place, so default_location fills it.
+  # Checked 2026-12-31.
+  - name: University of North Carolina at Chapel Hill
+    careers_url: https://unc.peopleadmin.com/postings/search
+    default_location: "Chapel Hill, NC"
+    notes: "PeopleAdmin. Faculty, research and staff postings. 459 postings when checked."
+    enabled: false
+
+  - name: North Carolina State University
+    careers_url: https://jobs.ncsu.edu/postings/search
+    provider: peopleadmin
+    default_location: "Raleigh, NC"
+    notes: "PeopleAdmin on its own host (explicit provider). 423 postings when checked."
     enabled: false
 
   # -- PageUp-hosted boards (universities, public sector) --

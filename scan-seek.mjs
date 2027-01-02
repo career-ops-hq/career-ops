@@ -38,7 +38,7 @@ try {
 } catch (e) {}
 
 import { readFileSync, existsSync } from 'fs';
-import { loadYaml } from './lib/yaml-document.mjs';
+import { parseScanConfig } from './lib/scan-config.mjs';
 import { appendToPipeline, appendToScanHistory, saveOrWarn, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -464,7 +464,7 @@ export function seekSearchConfigError(search, { site = SEEK_SITES.nz, daterange 
 function loadPortals() {
   if (!existsSync(PORTALS_PATH)) return {};
   try {
-    return loadYaml(readFileSync(PORTALS_PATH, 'utf-8')) || {};
+    return parseScanConfig(readFileSync(PORTALS_PATH, 'utf-8')) || {};
   } catch (err) {
     console.error(`Error: failed to parse ${PORTALS_PATH}: ${err.message}`);
     process.exit(1);

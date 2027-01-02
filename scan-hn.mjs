@@ -15,6 +15,7 @@ try {
 
 import { readFileSync, existsSync } from 'fs';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { parseScanConfig } from './lib/scan-config.mjs';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { appendToPipeline, appendToScanHistory, saveOrWarn, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
@@ -32,6 +33,7 @@ installPiiInterceptor();
 // Import the deterministic provider
 import hnProvider from './providers/hackernews.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { safeForTerminal } from './lib/terminal-safe.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 
@@ -55,7 +57,7 @@ Flags:
 function loadPortals() {
   if (!existsSync(PORTALS_PATH)) return {};
   try {
-    return loadYaml(readFileSync(PORTALS_PATH, 'utf-8')) || {};
+    return parseScanConfig(readFileSync(PORTALS_PATH, 'utf-8')) || {};
   } catch (err) {
     // Same message and exit as scan.mjs. Swallowing this ran the scan on the
     // default keyword, so a user who set hn_hiring.keywords got postings they
@@ -216,7 +218,7 @@ async function main() {
       const judged = extracted.location === UNKNOWN_LOCATION ? { ...offer, location: job.location || '' } : offer;
       if (gate.check(judged, { titleText: job.title })) continue;
       newOffers.push(offer);
-      console.log(`  ✅ AI Match: ${extracted.company}`);
+      console.log(`  ✅ AI Match: ${safeForTerminal(extracted.company)}`);
     }
   } else {
     // STEP 3: Fallback Mode (Deterministic/No-Key)

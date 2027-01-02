@@ -254,6 +254,12 @@ Produce a table with: detected archetype, domain, function, seniority, remote/wo
 
 Quote sponsorship evidence verbatim. If structured profile keys are absent, infer conservatively from `visa_status` and default to **Unstated** rather than guessing a blocker.
 
+**Unavailable-dates check (opt-in):** only when `config/profile.yml` → `unavailable` lists periods (`from` / `to`, both days included; skip an entry that is not two valid `YYYY-MM-DD` dates in order). If a **start date** or **interview date(s)** the JD itself states falls in or overlaps a period, add one line at the top of Block B, with the label in `language.output` and the quote verbatim:
+
+`🗓️ **Unavailable dates:** posting states "{verbatim JD line}", which falls in your unavailable period {from} to {to}`
+
+No guessing: "ASAP", "immediately", an application deadline, a posting date, a contract end date, a date with no year, an ambiguous numeric date or a vague one ("spring", "Q1") emits nothing; a month with no day counts only when the whole month is inside the period. Warn only: no score change, no `hard_stop`. The periods are private: never put them in a CV, cover letter, form answer or outreach draft. No field, no stated date or no overlap: emit nothing.
+
 #### Block B — CV Match
 
 One table, one row per significant JD requirement, mapped to exact evidence from `cv.md` or `article-digest.md`. Never emit a second matrix re-enumerating the same requirements — Block B *is* the requirement→evidence mapping.

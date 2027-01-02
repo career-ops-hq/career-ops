@@ -63,7 +63,7 @@ function foldLabel(s) {
 
 /**
  * Normalize dedicated workplaceType field to 'remote' | 'hybrid' | 'onsite'.
- * Trims + lowercases; maps 'on-site'/'onsite' -> 'onsite'. The whole-label
+ * Trims + lowercases; maps 'on-site'/'onsite'/'on site'/'on_site'/'in office' -> 'onsite'. The whole-label
  * wording of German, Spanish, French, Italian, Portuguese, Dutch, Swedish and
  * Polish boards ("Homeoffice", "Télétravail", "Híbrido", "Vor Ort") maps the
  * same way. Anything else (blank, 'unspecified', unknown) returns undefined.
@@ -78,6 +78,7 @@ export function normalizeWorkplaceType(val) {
   if (s === 'hybrid') return 'hybrid';
   if (s === 'onsite' || s === 'on-site') return 'onsite';
   const folded = foldLabel(s);
+  if (folded === 'on site' || folded === 'in office') return 'onsite';
   for (const kind of /** @type {const} */ (['remote', 'hybrid', 'onsite'])) {
     if (LOCALIZED_LABELS[kind].has(folded)) return kind;
   }

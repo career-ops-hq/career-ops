@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { atomicWrite } from "@/lib/core/safe-write";
+import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { CHANNELS, isRealISODate, localISODate } from "@/lib/followups";
 import { parseFollowupId } from "@/lib/followup-id.mjs";
 import { followupsLogPath, withFollowupsWrite, followupsWriteError } from "@/lib/followups-server";
@@ -186,7 +186,9 @@ export async function DELETE(req: Request) {
       }
       if (idx === "gone") return Response.json({ error: `follow-up #${num} not found` }, { status: 404 });
       lines.splice(idx, 1);
-      atomicWrite(file, lines.join("\n"));
+      // Follow a linked data/follow-ups.md so the delete updates the shared
+      // file instead of replacing the link with a regular copy.
+      atomicWrite(resolveUserFileWriteTarget(file), lines.join("\n"));
       return Response.json({ ok: true, num });
     });
   } catch (e) {
