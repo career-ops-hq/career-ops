@@ -1220,8 +1220,8 @@ export async function mergeTracker(options = {}) {
   // width implied by COLMAP.
   let HEADER_WIDTH = null;
 
-  // Rows of other tables in the file. They have columns of their own, so a cell
-  // missing under the tracker's header may not be missing there.
+  // The text of the rows in the file's other tables. They have columns of their own,
+  // so a cell missing under the tracker's header may not be missing there.
   let OTHER_TABLE_ROWS = new Set();
 
   /**
@@ -2107,8 +2107,8 @@ export async function mergeTracker(options = {}) {
       }
       return null;
     })();
-    // The tracker's table ends where the next one's header stands. Without a
-    // header, the first table is the tracker's.
+    // The tracker's table ends at the next separator row. Without a header, the
+    // first table is the tracker's.
     const separators = appLines.flatMap((line, i) => (SEPARATOR_ROW_RE.test(line) ? [i] : []));
     const headerAt = appLines.findIndex(line => line.startsWith('|') && isHeaderRow(line));
     const tableStart = headerAt >= 0 ? headerAt : (separators[0] ?? 0);

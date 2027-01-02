@@ -491,7 +491,10 @@ export function restoreMissingCell(parts, line, colmap, { isState = () => false,
   const typed = misfits(parts);
   if (typed < 2) return parts;
   let readings = Array.from({ length: last }, (_, i) => [...parts.slice(0, i + 1), '', ...parts.slice(i + 1)]);
-  const known = [parts, ...readings].filter((cells) => isState(at(cells, 'status')));
+  // A known status as typed stays. `Hold` can be typed as a score too.
+  const status = at(parts, 'status');
+  const settled = isState(status) ? (v) => v === status : isState;
+  const known = [parts, ...readings].filter((cells) => settled(at(cells, 'status')));
   if (known.length > 0) readings = known.filter((cells) => cells !== parts);
   const fewest = Math.min(...readings.map(misfits));
   if (typed - fewest < 2) return parts;

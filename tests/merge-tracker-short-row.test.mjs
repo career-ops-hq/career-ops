@@ -146,7 +146,7 @@ for (const Report of ['[002]', '002']) {
 
 // An odd score never pushes the status out of Status, also where the cell after
 // Status takes any text.
-for (const score of ['8/10', 'TBD', 'B+', '~4/5']) {
+for (const score of ['8/10', 'TBD', 'B+', '~4/5', 'Skip']) {
   const columns = ['#', 'Date', 'Company', 'Role', 'Score', 'Status', 'Notes'];
   const { rows, read } = run({ row: rowWithout('Notes', { columns, Score: score }), columns, url: OTHER });
   check(`Notes last and missing, score ${score}: an update keeps the status`, rows.length === 1 && read(rows[0])?.status === 'Applied', rows);
@@ -162,6 +162,7 @@ for (const [name, missing, columns, change] of [
   ['Notes right after Status', 'Notes', SHORT, {}],
   ['Notes right after Status, odd score', 'Notes', SHORT, { Score: '8/10' }],
   ['own column after Status', 'Notes', NEXT, { Score: 'TBD', 'Next step': '', PDF: '', Report: '' }],
+  ['a status word as the score', 'Notes', COLUMNS, { Score: 'Hold', PDF: '—', Report: '—' }],
   ['a word in the PDF cell', 'Notes', COLUMNS, { PDF: 'yes' }],
 ]) {
   const row = rowWithout(missing, { columns, ...change });
