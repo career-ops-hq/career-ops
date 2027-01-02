@@ -146,7 +146,7 @@ function trimName(raw) {
 }
 
 // Only abbreviations that come BEFORE the rest of a title; "VP." or "Mgr." can end one.
-const TITLE_ABBREV = 'sr|jr|snr|asst|assoc|exec';
+const TITLE_ABBREV = 'sr|jr|snr|jnr|asst|assoc|exec';
 // An abbreviation opens the title ("Sr. Recruiter", "Sr. Asst. Director"): its
 // period is part of the title. After other words it completed the title
 // ("Account Exec."), so the period ends the sentence instead.
