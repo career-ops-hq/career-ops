@@ -24,8 +24,6 @@ jobs:
           cat > /tmp/fix.mjs <<'NODE'
           import { readFileSync, writeFileSync } from 'node:fs';
           let m = readFileSync('merge-tracker.mjs', 'utf8');
-          console.log('has stopped addition:', m.includes('isStoppedRow(addition)'));
-          console.log('has notesFromArchive:', m.includes('notesFromArchive'));
           if (!m.includes('isStoppedRow(addition)')) {
             const reGuard = /^([ \t]*)\/\/ evaluation\.\r?\n([ \t]*)if \(isStoppedRow\(cand\)\) return true;\r?\n/m;
             if (!reGuard.test(m)) throw new Error('anchor: stopped guard not found');
@@ -113,6 +111,8 @@ jobs:
           }
           TESTS
           fi
+          echo "== install deps =="
+          npm ci --no-audit --no-fund --ignore-scripts || npm install --no-audit --no-fund --ignore-scripts
           echo "== run targeted tests =="
           node --test tests/merge-tracker-url-order.test.mjs
           echo "== tests passed, committing =="
