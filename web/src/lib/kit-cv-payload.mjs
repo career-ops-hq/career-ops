@@ -64,7 +64,7 @@ function linksIn(text) {
  */
 function readSections(markdown, cvMarkdown, aliasSectionKey) {
   const { normalizePandocLine, headingText, isExperienceHeading, toPlainText } = cvMarkdown;
-  const doc = { name: "", preamble: [], sections: [] };
+  const doc = { name: "", preamble: [], sections: [], extraHeadings: [] };
   let current = null;
   // HTML comments (notes to the author, one line or many) are not CV text.
   // Stripped until nothing changes: one pass over "<!<!---->--" would leave a
@@ -80,6 +80,7 @@ function readSections(markdown, cvMarkdown, aliasSectionKey) {
     const h1 = headingText(line, 1);
     if (h1 !== null) {
       if (!doc.name) doc.name = toPlainText(h1).replace(NAME_PREFIX, "").trim();
+      else doc.extraHeadings.push(toPlainText(h1).trim());
       continue;
     }
     const h2 = headingText(line, 2);
@@ -134,6 +135,15 @@ function readBlocks(lines, cvMarkdown) {
     }
   }
   return blocks;
+}
+
+/**
+ * A block's bullets and text lines in the order they were written. build-cv-
+ * html.mjs lists them as given, so reading the two arrays one after the other
+ * would move a paragraph written after a bullet ahead of it.
+ */
+function inOrder(block) {
+  return block.items.map((item) => (item.kind === "bullet" ? block.bullets : block.text)[item.index]);
 }
 
 // A period spelled out in full ("Septiembre de 2019 hasta Septiembre de 2021")
@@ -240,19 +250,32 @@ function experienceEntry(block, cvMarkdown) {
   return entry;
 }
 
+// A place in a project heading: "Example City, EX", "Remote, USA", "Hybrid".
+// "Python, SQL" and "Python, Go" are not: no upper-case two-letter region code
+// ends them.
+const isProjectPlace = (p) => /,\s*[A-Z]{2}$/.test(p) || /\b(?:remote|hybrid|on-?site)\b/i.test(p);
+
 function projectFromHeading(block, cvMarkdown) {
   const { toPlainText } = cvMarkdown;
   const raw = block.heading.split("|").map((p) => p.trim()).filter(Boolean);
   const url = raw.flatMap(linksIn)[0]?.url;
   const dates = raw.slice(1).find((p) => DATES.test(p) && linksIn(p).length === 0);
-  const name = `${toPlainText(raw[0])}${dates ? ` (${toPlainText(dates)})` : ""}`;
-  const project = { name, ...(url ? { url } : {}) };
-  const text = block.text.map((t) => toPlainText(t)).join(" ");
-  // The builder reads `description` OR `bullets`, never both, so a paragraph
-  // above the bullets goes in as the first of them rather than being dropped.
-  const bullets = block.bullets.map(cvMarkdown.stripMarkdownLinks);
-  if (bullets.length) project.bullets = text ? [cvMarkdown.stripMarkdownLinks(text), ...bullets] : bullets;
-  else if (text) project.description = cvMarkdown.stripMarkdownLinks(text);
+  // The other parts of the heading are kept (#8918 review). A place
+  // ("Example City, EX", "Remote") goes in brackets after the name with the
+  // dates, as the builder has no project location. Anything else ("Python and
+  // SQL" in `### Report Kit | Python and SQL | 2023`) is the project's stack,
+  // which the builder shows as `tech`. A part that is only a link gave the URL.
+  const isLinkOnly = (p) => linksIn(p).length > 0 && !p.replace(LINK, "").trim();
+  const others = raw.slice(1).filter((p) => p !== dates && !isLinkOnly(p)).map((p) => toPlainText(p).trim()).filter(Boolean);
+  const places = others.filter(isProjectPlace);
+  const tech = others.filter((p) => !isProjectPlace(p));
+  const note = [...places, ...(dates ? [toPlainText(dates)] : [])].join(", ");
+  const name = `${toPlainText(raw[0])}${note ? ` (${note})` : ""}`;
+  const project = { name, ...(url ? { url } : {}), ...(tech.length ? { tech: tech.join(", ") } : {}) };
+  // The builder reads `description` OR `bullets`, never both, so with bullets a
+  // paragraph goes in as one of them, in the place it was written.
+  if (block.bullets.length) project.bullets = inOrder(block).map((t) => cvMarkdown.stripMarkdownLinks(block.bullets.includes(t) ? t : toPlainText(t)));
+  else if (block.text.length) project.description = cvMarkdown.stripMarkdownLinks(block.text.map((t) => toPlainText(t)).join(" "));
   return project;
 }
 
@@ -308,7 +331,7 @@ function educationEntries(text, cvMarkdown) {
  */
 function educationFromHeading(block, cvMarkdown) {
   const { toPlainText } = cvMarkdown;
-  const lines = [...block.text, ...block.bullets].map((t) => toPlainText(t)).filter(Boolean);
+  const lines = inOrder(block).map((t) => toPlainText(t)).filter(Boolean);
   const entry = { title: toPlainText(block.heading).trim() };
   const rest = [];
   for (const line of lines) {
@@ -316,7 +339,14 @@ function educationFromHeading(block, cvMarkdown) {
     const yearOnly = /^\(?\s*(?:19|20)\d{2}(?:\s*[-–]\s*(?:(?:19|20)\d{2}|present))?\s*\)?$/i.test(line);
     // A range ("2023 - Present") is kept whole: cutting it to its first year
     // would turn an ongoing degree into a finished one.
-    if (yearOnly) entry.year = line.replace(/^\(\s*|\s*\)$/g, "");
+    if (yearOnly) {
+      const value = line.replace(/^\(\s*|\s*\)$/g, "");
+      // The builder shows one year per entry: a second one would be lost.
+      if (entry.year !== undefined && entry.year !== value) {
+        return { reason: `"${entry.title}" has two dates, ${entry.year} and ${value}, and the template shows one. Write them as one range, such as "${entry.year} - ${value}".` };
+      }
+      entry.year = value;
+    }
     else if (!entry.org) {
       const [org, ...where] = line.replace(/\s*\(\s*(?:19|20)\d{2}\s*\)\s*$/, "").split(",").map((p) => p.trim());
       entry.org = org;
@@ -325,7 +355,7 @@ function educationFromHeading(block, cvMarkdown) {
     } else rest.push(line);
   }
   if (rest.length) entry.description = rest.join(" ");
-  return entry;
+  return { entry };
 }
 
 function skillLine(text, cvMarkdown) {
@@ -358,26 +388,42 @@ function candidateFrom(name, preamble, cvMarkdown) {
   };
   let contactSeen = false;
   let lone = null;
+  // The builder shows one value per field. A second, different email, phone or
+  // link, or header text that fits no field, would be left out of the PDF, so
+  // the read fails with the reason instead (#8918 review).
+  let reason = null;
+  const shown = (v) => (typeof v === "string" ? v : v.display || v.url);
+  const put = (key, value, what) => {
+    const prev = candidate[key];
+    if (prev === undefined) candidate[key] = value;
+    else if (JSON.stringify(prev) !== JSON.stringify(value)) {
+      reason ??= `The header has two ${what} values, "${shown(prev)}" and "${shown(value)}", and the template shows one.`;
+    }
+  };
   for (const { label, value, alone } of tokens) {
     if (!value) continue;
     const before = Object.keys(candidate).length;
     const plain = toPlainText(value);
     const hay = `${label} ${value}`;
-    if (/linkedin/i.test(hay)) candidate.linkedin ??= asLink(value);
-    else if (/github/i.test(hay)) candidate.github ??= asLink(value);
-    else if (/e-?mail/i.test(label) || (EMAIL.test(plain) && !linksIn(value).length)) candidate.email ??= EMAIL.exec(plain)?.[0] ?? plain;
-    else if (/phone|tel/i.test(label) || (!label && PHONE.test(plain) && plain.replace(PHONE, "").trim() === "")) candidate.phone ??= plain;
-    else if (/location|address|city/i.test(label)) candidate.location ??= plain;
-    else if (/portfolio|website|web|site|scholar/i.test(label) || linksIn(value).length) candidate.portfolio ??= asLink(value);
+    if (/linkedin/i.test(hay)) put("linkedin", asLink(value), "LinkedIn");
+    else if (/github/i.test(hay)) put("github", asLink(value), "GitHub");
+    else if (/e-?mail/i.test(label) || (EMAIL.test(plain) && !linksIn(value).length)) put("email", EMAIL.exec(plain)?.[0] ?? plain, "email");
+    else if (/phone|tel/i.test(label) || (!label && PHONE.test(plain) && plain.replace(PHONE, "").trim() === "")) put("phone", plain, "phone");
+    else if (/location|address|city/i.test(label)) put("location", plain, "location");
+    else if (/portfolio|website|web|site|scholar/i.test(label) || linksIn(value).length) put("portfolio", asLink(value), "website");
     else if (!label && alone && !contactSeen && lone === null && !looksLikePlace(plain)) {
       // A line of its own above the contact details: "Senior Data Engineer"
       // (a headline) or "London" (a city). Decided after the loop.
       lone = plain;
       continue;
     }
-    else if (!label && !candidate.location && !/\d{3}/.test(plain)) candidate.location = plain;
+    else if (!label && !/\d{3}/.test(plain)) put("location", plain, "location");
+    else reason ??= label
+      ? `The header field "${label}" has no place in the CV template.`
+      : `The header text "${plain}" has no place in the CV template.`;
     if (Object.keys(candidate).length > before) contactSeen = true;
   }
+  if (reason) return { reason };
   if (lone !== null) {
     // With the location written elsewhere, the line is the headline under the
     // name, which the builder shows as candidate.title (#8918 review). With no
@@ -409,6 +455,7 @@ const hasContent = (block) => block.bullets.length > 0 || block.text.length > 0;
 export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
   const doc = readSections(markdown, cvMarkdown, aliasSectionKey);
   if (!doc.name) return fail("It has no `# Name` heading.");
+  if (doc.extraHeadings.length) return fail(`It has a second \`#\` heading, "${doc.extraHeadings[0]}", and the template has a place for one only: the name.`);
   const experienceSections = doc.sections.filter((s) => s.key === "experience");
   if (experienceSections.length === 0) return fail("It has no Experience section.");
 
@@ -448,7 +495,7 @@ export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
     const [lead, ...rest] = readBlocks(summary.section.lines, cvMarkdown);
     if (rest.length) return fail(`"${summary.section.title}" has \`###\` entries.`);
     const text = cvMarkdown.stripMarkdownLinks(
-      lead.items.map((item) => (item.kind === "bullet" ? lead.bullets : lead.text)[item.index]).join(" "),
+      inOrder(lead).join(" "),
     ).trim();
     if (text) {
       payload.summary = text;
@@ -459,7 +506,7 @@ export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
   const projectSections = doc.sections.filter((s) => s.key === "projects");
   const projects = projectSections.flatMap((s) => readBlocks(s.lines, cvMarkdown).flatMap((b) => (
     b.heading === null
-      ? [...b.bullets, ...b.text].map((t) => projectFromBullet(t, cvMarkdown))
+      ? inOrder(b).map((t) => projectFromBullet(t, cvMarkdown))
       : [projectFromHeading(b, cvMarkdown)]
   ))).filter((p) => p.name);
   if (projects.length) {
@@ -471,9 +518,12 @@ export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
   if (education.error) return education.error;
   if (education.section) {
     const [lead, ...blocks] = readBlocks(education.section.lines, cvMarkdown);
+    const headed = blocks.map((b) => educationFromHeading(b, cvMarkdown));
+    const unreadable = headed.find((h) => h.reason);
+    if (unreadable) return fail(unreadable.reason);
     const entries = [
-      ...[...lead.bullets, ...lead.text].flatMap((t) => educationEntries(t, cvMarkdown)),
-      ...blocks.map((b) => educationFromHeading(b, cvMarkdown)),
+      ...inOrder(lead).flatMap((t) => educationEntries(t, cvMarkdown)),
+      ...headed.map((h) => h.entry),
     ].filter((e) => e.title);
     if (entries.length) {
       payload.education = entries;
@@ -486,9 +536,12 @@ export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
     if (found.error) return found.error;
     if (!found.section) continue;
     const [lead, ...blocks] = readBlocks(found.section.lines, cvMarkdown);
+    const headed = blocks.map((b) => educationFromHeading(b, cvMarkdown));
+    const unreadable = headed.find((h) => h.reason);
+    if (unreadable) return fail(unreadable.reason);
     const entries = [
-      ...[...lead.bullets, ...lead.text].flatMap((t) => educationEntries(t, cvMarkdown)),
-      ...blocks.map((b) => educationFromHeading(b, cvMarkdown)),
+      ...inOrder(lead).flatMap((t) => educationEntries(t, cvMarkdown)),
+      ...headed.map((h) => h.entry),
     ].filter((e) => e.title);
     // The builder renders a certification or award as title, org and year only.
     const extra = entries.find((e) => e.location || e.description);
@@ -502,9 +555,9 @@ export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
   const skillSections = doc.sections.filter((s) => s.key === "skills");
   const skills = skillSections.flatMap((s) => readBlocks(s.lines, cvMarkdown).flatMap((b) => (
     b.heading === null
-      ? [...b.bullets, ...b.text].map((t) => skillLine(t, cvMarkdown))
+      ? inOrder(b).map((t) => skillLine(t, cvMarkdown))
       : [hasContent(b)
-        ? { category: cvMarkdown.toPlainText(b.heading), items: [...b.bullets, ...b.text].map((t) => cvMarkdown.toPlainText(t)).join(", ") }
+        ? { category: cvMarkdown.toPlainText(b.heading), items: inOrder(b).map((t) => cvMarkdown.toPlainText(t)).join(", ") }
         : { items: cvMarkdown.toPlainText(b.heading) }]
   ))).filter((line) => line && line.items);
   if (skills.length) {

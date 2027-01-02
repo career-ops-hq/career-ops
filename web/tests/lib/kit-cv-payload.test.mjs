@@ -148,7 +148,7 @@ test("reads the `### Role | Company | Location | Dates` shape and drops HTML com
     { company: "Globex", role: "Data Scientist", location: "Remote, USA", dates: "Aug 2023 - Present", bullets: ["Built the forecasting model"] },
   ]);
   assert.deepEqual(p.projects, [
-    { name: "Founder, Example App (2025 - 2026)", url: "https://example.app", bullets: ["Built the app", "Ran the beta"] },
+    { name: "Founder, Example App (Example City, EX, 2025 - 2026)", url: "https://example.app", bullets: ["Built the app", "Ran the beta"] },
   ]);
   assert.equal(p.sections.projects, "Entrepreneurial Experience");
   assert.deepEqual(p.education, [
@@ -525,4 +525,100 @@ test("a headline with a labelled location keeps both", () => {
   const p = payloadOf(`# Jane Doe\n\nSenior Data Engineer\n\n**Location:** London | jane@example.com\n${CONTACT_TAIL}`);
   assert.equal(p.candidate.title, "Senior Data Engineer");
   assert.equal(p.candidate.location, "London");
+});
+
+// The six CodeRabbit comments santifer asked to take in this PR: header text,
+// headings and dates the template has one place for fail the read with a
+// reason instead of being dropped, and content keeps its written order.
+const EXPERIENCE_TAIL = `
+## Experience
+
+### Globex -- Remote
+
+**Analyst**
+2020 - 2024
+
+- Built the pipelines
+`;
+
+test("a second, different contact value fails the read", () => {
+  assert.match(reasonOf(`# Jane Doe\n\njane@a.example | jane@b.example\n${EXPERIENCE_TAIL}`),
+    /two email values, "jane@a\.example" and "jane@b\.example"/);
+  assert.match(reasonOf(`# Jane Doe\n\n**Location:** Example City, EX | **Phone:** +1 555 010 0100 | **Phone:** +1 555 010 0199\n${EXPERIENCE_TAIL}`),
+    /two phone values/);
+  // The same value twice loses nothing, so it still reads.
+  assert.equal(payloadOf(`# Jane Doe\n\n**Location:** Example City, EX | jane@example.com\n**Email:** jane@example.com\n${EXPERIENCE_TAIL}`).candidate.email, "jane@example.com");
+});
+
+test("a labelled header field with no place in the template fails the read", () => {
+  assert.match(reasonOf(`# Jane Doe\n\n**Location:** Example City, EX | **Visa:** EU citizen\n${EXPERIENCE_TAIL}`),
+    /header field "Visa" has no place/);
+});
+
+test("a second `#` heading after the name fails the read", () => {
+  assert.match(reasonOf(`# Jane Doe\n\n# AWS Certified\n\n**Location:** Example City, EX\n${EXPERIENCE_TAIL}`),
+    /second `#` heading, "AWS Certified"/);
+});
+
+test("the other parts of a project heading go to tech, and a place stays with the name", () => {
+  const p = payloadOf(`# Jane Doe\n\n**Location:** Example City, EX\n${EXPERIENCE_TAIL}
+## Projects
+
+### Report Kit | Python, Go | 2023
+
+- Shipped the first release
+
+### Field App | Remote | 2021 - 2022 | [field.example](https://field.example)
+
+- Ran the beta
+`);
+  assert.deepEqual(p.projects, [
+    { name: "Report Kit (2023)", tech: "Python, Go", bullets: ["Shipped the first release"] },
+    { name: "Field App (Remote, 2021 - 2022)", url: "https://field.example", bullets: ["Ran the beta"] },
+  ]);
+});
+
+test("projects, education and skills keep bullets and paragraphs in written order", () => {
+  const p = payloadOf(`# Jane Doe\n\n**Location:** Example City, EX\n${EXPERIENCE_TAIL}
+## Projects
+
+### Report Kit
+
+- First achievement.
+
+Concluding context.
+
+## Education
+
+### MS Statistics
+
+Example University
+
+- Thesis on forecasting
+
+Graduated with honours
+
+## Skills
+
+- **Languages:** Python
+**Tools:** dbt
+- **Cloud:** AWS
+`);
+  assert.deepEqual(p.projects[0].bullets, ["First achievement.", "Concluding context."]);
+  assert.equal(p.education[0].description, "Thesis on forecasting Graduated with honours");
+  assert.deepEqual(p.skills.map((s) => s.category), ["Languages", "Tools", "Cloud"]);
+});
+
+test("an Education entry with two year lines fails the read", () => {
+  assert.match(reasonOf(`# Jane Doe\n\n**Location:** Example City, EX\n${EXPERIENCE_TAIL}
+## Education
+
+### MS Statistics
+
+Example University
+
+2019
+
+2021
+`), /"MS Statistics" has two dates, 2019 and 2021/);
 });
