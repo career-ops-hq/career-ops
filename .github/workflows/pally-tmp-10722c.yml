@@ -26,11 +26,12 @@ jobs:
           for f in tests/merge-tracker-url-order.test.mjs tests/merge-tracker-older-evaluation.test.mjs tests/merge-tracker-url-dedup.test.mjs tests/merge-tracker-unkeyed-stop.test.mjs tests/merge-tracker-placeholder-url-cell.test.mjs tests/merge-tracker-submitted-url.test.mjs; do
             echo "=== $f ==="
             if grep -q "from 'node:test'" "$f"; then
-              node --test "$f" || fail=1
+              if node --test "$f" > /tmp/out.txt 2>&1; then echo "node:test passed"; else fail=1; echo "node:test FAILED"; grep -E 'not ok|AssertionError|Error:' /tmp/out.txt | head -40 || true; tail -30 /tmp/out.txt; fi
+              grep -E 'tests [0-9]|pass [0-9]|fail [0-9]' /tmp/out.txt | tail -5 || true
             else
-              out=$(node "$f" 2>&1) || fail=1
-              echo "$out"
-              if echo "$out" | grep -q '❌'; then fail=1; fi
+              node "$f" > /tmp/out.txt 2>&1 || fail=1
+              echo "checks passed: $(grep -c '✅' /tmp/out.txt || true)"
+              if grep -q '❌' /tmp/out.txt; then fail=1; echo "--- failures in $f ---"; grep '❌' /tmp/out.txt | head -20; fi
             fi
           done
           if [ "$fail" -ne 0 ]; then echo "TESTS FAILED"; exit 1; fi
